@@ -24,6 +24,9 @@ using namespace storm::ship::phonk;
 static_assert(PHONK_WARHEAD_THERMOBARIC == thermobaricWarhead);
 static_assert(PHONK_WARHEAD_TANDEM == tandemWarhead);
 constexpr size_t maxMissiles = 64;
+// Shared input/release policy, independent of payload scatter/impact behavior.
+bool isPayloadCarrier(const NuclearMissile &m)
+{ return m.split && (m.cluster || m.warhead == PHONK_WARHEAD_TANDEM); }
 
 CVECTOR fortAaShellPosition(const FortAaShell &shell, float age)
 {
@@ -1838,7 +1841,7 @@ void SHIP::ExecutePhonkMissilesForOwner(SHIP *sourceShip, entid_t fortModel, uin
                 ATTRIBUTES::IsLive(cameraControl) && cameraControl->GetAttributeAsDword("active", 0) && cameraControl->GetAttributeAsDword("manual", 0) &&
                 cameraControl->GetAttributeAsDword("sequence", 0) == missile.shotId;
             const bool aimHeld = steer && cameraControl->GetAttributeAsDword("aimHeld", 0) != 0;
-            if (steer && missile.cluster && missile.split) missile.manualCluster = true;
+            if (steer && isPayloadCarrier(missile)) missile.manualCluster = true;
             const CVECTOR aim = aimHeld ? CVECTOR(cameraControl->GetAttributeAsFloat("aimX", 0.f), cameraControl->GetAttributeAsFloat("aimY", 0.f),
                 cameraControl->GetAttributeAsFloat("aimZ", 0.f)) : CVECTOR(0.f);
             if (missile.coasting && steer) {
@@ -2067,13 +2070,13 @@ void SHIP::ExecutePhonkMissilesForOwner(SHIP *sourceShip, entid_t fortModel, uin
             // one tick and skip separation.
             float release = 2.f;
             if (missile.split && missile.cluster && missile.intercepted) release = 0.f;
-            else if (missile.split && missile.cluster && missile.manualCluster) {
+            else if (isPayloadCarrier(missile) && !missile.intercepted && missile.manualCluster) {
                 if (steer && cameraControl->GetAttributeAsDword("release", 0)) {
                     release = 0.f;
                     if (!planning) cameraControl->SetAttributeUseDword("release", 0);
                 }
             }
-            else if (missile.split && missile.cluster && (missile.manualFlight || missile.coasting || missile.age >= missile.duration * .55f) &&
+            else if (isPayloadCarrier(missile) && !missile.intercepted && (missile.manualFlight || missile.coasting || missile.age >= missile.duration * .55f) &&
                 (missile.manualFlight || missile.coasting || missile.type != storm::ship::phonk::missile::Type::Kalibr || missile.ignitionPlayed)) {
                 const float flightX = missile.target.x - missile.launch.x;
                 const float flightZ = missile.target.z - missile.launch.z;
@@ -2137,7 +2140,7 @@ void SHIP::ExecutePhonkMissilesForOwner(SHIP *sourceShip, entid_t fortModel, uin
                 const float end = seconds * float(n + 1) / float(steps);
                 const float life = missile.age >= missile.duration ?
                     std::clamp((missile.duration - substepStartAge) / (end - start), 0.f, 1.f) : 2.f;
-                const bool nonClusterSplit = missile.split && !missile.cluster && hit > 1.f && missile.age >= missile.duration * .7f;
+                const bool nonClusterSplit = missile.split && !missile.cluster && missile.warhead != PHONK_WARHEAD_TANDEM && hit > 1.f && missile.age >= missile.duration * .7f;
                 const float expiryFraction = std::min(std::min(hit, release), std::min(life, nonClusterSplit ? 1.f : 2.f));
                 const float movingEnd = start + (end-start) * std::min(1.f, life);
                 if (movingEnd > start) framePlan->segments.push_back({start, movingEnd, before, after});
@@ -2174,7 +2177,7 @@ void SHIP::ExecutePhonkMissilesForOwner(SHIP *sourceShip, entid_t fortModel, uin
             const float visualFraction = std::clamp(std::min({1.f, hit, release, interceptAt}), 0.f, 1.f);
             const auto visualEnd = before + (after-before)*visualFraction;
             if (visualFraction > 0.f && !missile.intercepted && !missile.interceptionFragment &&
-                !isClusterSubmunition(missile) && sonicBoom(missile.sonicBoomPlayed, state.sonicSoundCooldown,
+                !isBallisticSubmunition(missile) && sonicBoom(missile.sonicBoomPlayed, state.sonicSoundCooldown,
                     before, visualEnd, (missile.age - substepStartAge) * visualFraction, listener)) {
                 if (!sourceLive()) return;
             }
@@ -2188,7 +2191,7 @@ void SHIP::ExecutePhonkMissilesForOwner(SHIP *sourceShip, entid_t fortModel, uin
                         missile.visualHeat = advanceReentryHeat(missile.visualHeat, velocity, altitude, visualDt, true);
                 }
             }
-            if (visualFraction > 0.f && !missile.interceptionFragment && !isClusterSubmunition(missile) &&
+            if (visualFraction > 0.f && !missile.interceptionFragment && !isBallisticSubmunition(missile) &&
                 substepStartAge + (missile.age-substepStartAge)*visualFraction > 1.f && !missile.flybyPlayed &&
                 state.flybySoundCooldown <= 0.f && (~(visualEnd-listener)) < 150.f*150.f) {
                 missile.flybyPlayed = true;
@@ -2202,7 +2205,7 @@ void SHIP::ExecutePhonkMissilesForOwner(SHIP *sourceShip, entid_t fortModel, uin
             // Drop old substeps after a long stall; never replay a smoke backlog.
             const bool kalibrEject = missile.type == storm::ship::phonk::missile::Type::Kalibr &&
                 !missile.continueVelocity && missile.age <= missile::kalibrEjectionDuration(missile.flightVariation);
-            if (visualFraction > 0.f && !missile.intercepted && !missile.interceptionFragment && !isClusterSubmunition(missile) && (steps-n-1)*seconds/float(steps) <= .20f &&
+            if (visualFraction > 0.f && !missile.intercepted && !missile.interceptionFragment && !isBallisticSubmunition(missile) && (steps-n-1)*seconds/float(steps) <= .20f &&
                 (missile.type != storm::ship::phonk::missile::Type::Kalibr || missile.continueVelocity || missile.ignitionPlayed || kalibrEject)) {
                 const auto velocity = visualEnd-before;
                 const float visualAge = substepStartAge + (missile.age-substepStartAge)*visualFraction;
@@ -2274,10 +2277,10 @@ void SHIP::ExecutePhonkMissilesForOwner(SHIP *sourceShip, entid_t fortModel, uin
                 }
                 break;
             }
-            if (missile.split && (clusterRelease || (!missile.cluster && hit > 1.f && missile.age >= missile.duration * .7f)))
+            if (missile.split && (clusterRelease || (!missile.cluster && missile.warhead != PHONK_WARHEAD_TANDEM && hit > 1.f && missile.age >= missile.duration * .7f)))
             {
                 const auto burstPosition = clusterRelease ? before + (after-before)*release : after;
-                if (missile.cluster && (missile.manualFlight || missile.coasting || missile.intercepted)) {
+                if (isPayloadCarrier(missile) && (missile.manualFlight || missile.coasting || missile.intercepted)) {
                     const auto velocity = missile.intercepted ? missile.interceptedVelocity : nuclearVelocity(missile, missile.age);
                     const float height = std::max(0.f, burstPosition.y - pSea->WaveXZ(burstPosition.x, burstPosition.z));
                     const float time = std::clamp((velocity.y + std::sqrt(velocity.y*velocity.y + 19.62f*height)) / 9.81f, .05f, 3.f);
@@ -2292,7 +2295,7 @@ void SHIP::ExecutePhonkMissilesForOwner(SHIP *sourceShip, entid_t fortModel, uin
                 const CVECTOR side = missile.cluster ? heading : CVECTOR(-heading.z, 0.f, heading.x);
                 CVECTOR releaseVelocity(0.f);
                 float scatterTravel = 1.f;
-                if (missile.cluster && !missile.intercepted) {
+                if (isPayloadCarrier(missile) && !missile.intercepted) {
                     releaseVelocity = nuclearVelocity(missile, substepStartAge + (missile.age - substepStartAge) * release);
                     const CVECTOR flightHeading(releaseVelocity.x, 0.f, releaseVelocity.z);
                     if ((~flightHeading) > .001f) heading = !flightHeading;
@@ -2300,16 +2303,18 @@ void SHIP::ExecutePhonkMissilesForOwner(SHIP *sourceShip, entid_t fortModel, uin
                     const float height = std::max(0.f, burstPosition.y - pSea->WaveXZ(burstPosition.x, burstPosition.z));
                     scatterTravel = std::max(.05f, clusterFallTravel(height, releaseVelocity.y));
                 }
-                const auto clusterAim = missile.cluster && !missile.intercepted ?
+                const auto clusterAim = isPayloadCarrier(missile) && !missile.intercepted ?
                     clusterImpactAim(missile, burstPosition, releaseVelocity, pSea) : missile.target;
+                const bool tandemCarrier = missile.warhead == PHONK_WARHEAD_TANDEM;
                 const size_t separatedBefore = separated.size();
                 unsigned airburstCount = 0;
-                for (unsigned index = 0; index < missile.warheadCount; ++index)
+                for (unsigned index = 0; index < (tandemCarrier ? 2u : missile.warheadCount); ++index)
                 {
                     const bool oreshnik = missile.type == missile::Type::Oreshnik;
                     const float spreadAlong = oreshnik ? 700.f : 75.f, spreadSide = oreshnik ? 700.f : 55.f;
-                    const float offset = 2.f * float(index) / float(missile.warheadCount - 1) - 1.f;
-                    auto target = missile.cluster ? clusterAim : missile.target + side * (180.f * offset);
+                    const float offset = tandemCarrier ? (index == 0 ? -1.f : 1.f) : 2.f * float(index) / float(missile.warheadCount - 1) - 1.f;
+                    // Tandem children share one endpoint and one longitudinal axis.
+                    auto target = tandemCarrier ? missile.target : (missile.cluster ? clusterAim : missile.target + side * (180.f * offset));
                     if (missile.cluster) {
                         // Scatter across an area, rather than making one
                         // evenly spaced row along the flight direction.
@@ -2329,14 +2334,14 @@ void SHIP::ExecutePhonkMissilesForOwner(SHIP *sourceShip, entid_t fortModel, uin
                             if (alongFlight < 0.f) target -= heading * (1.35f * alongFlight);
                         }
                     }
-                    if (offset != 0.f && !missile.cluster) target.y = pSea->WaveXZ(target.x, target.z);
+                    if (offset != 0.f && !missile.cluster && !tandemCarrier) target.y = pSea->WaveXZ(target.x, target.z);
                     auto child = missileTo(burstPosition, target, missile.owner, missile.type);
                     if (missile.cluster && missile.type == missile::Type::Oreshnik) {
                         child.suppressReentryHeat = missile.intercepted;
                         if (!missile.intercepted && std::isfinite(missile.visualHeat))
                             child.visualHeat = std::clamp(missile.visualHeat, 0.f, 1.f);
                     }
-                    child.initialVelocity = nuclearVelocity(missile, missile.age);
+                    child.initialVelocity = nuclearVelocity(missile, tandemCarrier ? substepStartAge + (missile.age - substepStartAge) * release : missile.age);
                     const float inheritedSpeed = std::sqrt(~child.initialVelocity);
                     const float carrierMeanSpeed = missile.nominalMeanSpeed;
                     if (std::isfinite(inheritedSpeed) && inheritedSpeed > 1.f)
@@ -2390,14 +2395,49 @@ void SHIP::ExecutePhonkMissilesForOwner(SHIP *sourceShip, entid_t fortModel, uin
                         const float height = std::max(0.f, burstPosition.y - pSea->WaveXZ(burstPosition.x, burstPosition.z));
                         child.duration = std::max(30.f, clusterFallSeconds(height, child.initialVelocity.y) + 1.f);
                     }
+                    if (tandemCarrier) {
+                        // Two unpowered bodies on the same cluster ballistic path.
+                        // Same one-time bounded release correction as cluster, without scatter.
+                        // No seeker or post-release guidance/engine.
+                        child.initialVelocity = releaseVelocity;
+                        if (!missile.manualCluster && !missile.manualFlight && !missile.coasting) {
+                            CVECTOR correction((clusterAim.x-burstPosition.x)/scatterTravel-releaseVelocity.x, 0.f,
+                                               (clusterAim.z-burstPosition.z)/scatterTravel-releaseVelocity.z);
+                            const float limit = 30.f + .35f * std::sqrt(~releaseVelocity);
+                            const float correctionSpeed = std::sqrt(~correction);
+                            if (correctionSpeed > limit) correction *= limit / correctionSpeed;
+                            child.initialVelocity += correction;
+                        }
+                        if (index == 1) {
+                            const auto originalLaunch = child.launch;
+                            const auto originalVelocity = child.initialVelocity;
+                            const float speed = std::sqrt(~originalVelocity);
+                            const float travelled = std::sqrt(~(burstPosition - missile.launch));
+                            float lag = std::min(.18f, std::min(12.f, travelled * .5f) / std::max(1.f, speed));
+                            for (unsigned attempt = 0; attempt < 9; ++attempt) {
+                                child.launch = originalLaunch;
+                                child.initialVelocity = originalVelocity;
+                                offsetTrailingTandemChild(child, lag);
+                                if (manual_aim::finite(child.launch) && manual_aim::finite(child.initialVelocity) &&
+                                    firstSurface(pSea, pIsland, receivers, originalLaunch, child.launch, 0, nullptr, true) > 1.f) break;
+                                lag = attempt < 7 ? lag * .5f : 0.f;
+                            }
+                        }
+                        const float height = std::max(0.f, child.launch.y - pSea->WaveXZ(child.launch.x, child.launch.z));
+                        child.duration = std::max(30.f, clusterFallSeconds(height, child.initialVelocity.y) + 1.f);
+                    }
                     child.yield = missile.yield;
                     child.conventional = missile.conventional;
                     child.cluster = missile.cluster;
                     child.manualCluster = missile.manualCluster && !missile.intercepted;
-                    child.warhead = missile.warhead;
+                    // Both children are ordinary HE impacts; never recurse into ID7 or its old two-pulse renderer.
+                    child.warhead = tandemCarrier ? 1u : missile.warhead;
+                    child.tandemChild = tandemCarrier;
+                    child.split = false;
+                    child.warheadCount = 1;
                     child.submunitionVariant = uint8_t(index);
                     child.shotId = missile.shotId;
-                    child.damageScale = missile.damageScale;
+                    child.damageScale = missile.damageScale * (tandemCarrier ? .5f : 1.f);
                     child.blastScale = missile.blastScale;
                     child.surrenderEpoch = missile.surrenderEpoch;
                     // A hit can detonate some submunitions immediately. Keep
@@ -2416,7 +2456,7 @@ void SHIP::ExecutePhonkMissilesForOwner(SHIP *sourceShip, entid_t fortModel, uin
 #ifdef STORM_METAL_SCENE_HUD_BOUNDARY
                 // One visual-only flash at carrier separation; impact sounds
                 // continue to use the existing shared cooldown.
-                if (missile.cluster && separated.size() > separatedBefore)
+                if ((missile.cluster || tandemCarrier) && separated.size() > separatedBefore)
                     StormMetalMissileVfxBurst(pRS->GetNativeDevice(), &burstPosition.x, 2);
 #else
                 (void)separatedBefore;
@@ -2430,7 +2470,7 @@ void SHIP::ExecutePhonkMissilesForOwner(SHIP *sourceShip, entid_t fortModel, uin
                 missile.split = false;
             }
             if (hit > 1.f && missile.age < missile.duration) continue;
-            if (hit > 1.f && isClusterSubmunition(missile) && !missile.intercepted) { missile.active = false; break; }
+            if (hit > 1.f && isBallisticSubmunition(missile) && !missile.intercepted) { missile.active = false; break; }
             if (hit > 1.f && !missile.intercepted && !missile.coasting) {
                 const auto velocity = missile.manualFlight ? missile.manualVelocity : nuclearVelocity(missile, missile.age);
                 missile.launch = after;
@@ -2579,7 +2619,7 @@ void SHIP::ExecutePhonkMissilesForOwner(SHIP *sourceShip, entid_t fortModel, uin
                         }
                         rendered = StormMetalClusterImpact(pRS->GetNativeDevice(), &visualImpact.x, &direction.x,
                                                            unsigned(surface), visualRadius,
-                                                           (missile.intercepted && missile.warhead != PHONK_WARHEAD_THERMOBARIC) || missile.warhead == 3 ||
+                                                           (missile.intercepted && missile.warhead != PHONK_WARHEAD_THERMOBARIC) || missile.warhead == 3 || missile.warhead == PHONK_WARHEAD_TANDEM ||
                                                            (surface == ImpactSurface::Ship && missile.warhead == 4) ? 1u : missile.warhead);
                     }
 #endif
@@ -2650,14 +2690,14 @@ void SHIP::FinishPhonkMissilesLate()
             for (const auto &missile : state.missiles) {
                 if (!missile.active || missile.interceptionFragment || missile.shotId != state.cameraShot) continue;
                 flight = true;
-                cluster |= isClusterSubmunition(missile);
+                cluster |= isBallisticSubmunition(missile);
                 const float renderAge = missileRenderAge(missile, core.GetScaledDeltaRemainder());
                 state.cameraPosition = nuclearPosition(missile, renderAge);
-                if (isClusterSubmunition(missile) && missile.manualCluster) {
+                if (isBallisticSubmunition(missile) && missile.manualCluster) {
                     manualClusterCenter += state.cameraPosition;
                     ++manualClusterCount;
                 }
-                if (!isClusterSubmunition(missile)) {
+                if (!isBallisticSubmunition(missile)) {
                     flightAge = missile.age;
                     const auto direction = nuclearVelocity(missile, renderAge);
                     if ((~direction) > .001f) state.cameraTarget = state.cameraPosition + direction;
@@ -3008,8 +3048,8 @@ void SHIP::ExecutePhonkOrdnance(uint32_t deltaTime)
                 const auto warhead = std::min(3u, unsigned(shotVariation(serial, owner, 0x3bd8e19fu) * 4.f));
                 shot.warhead = warhead == 0 ? 1u : warhead == 1 ? 2u : warhead == 2 ? 4u : PHONK_WARHEAD_THERMOBARIC;
                 shot.cluster = shot.warhead == 2;
-                shot.warheadCount = shot.cluster ? 24u : 1u;
-                shot.split = shot.cluster;
+                shot.warheadCount = shot.warhead == PHONK_WARHEAD_TANDEM ? 2u : (shot.cluster ? 24u : 1u);
+                shot.split = shot.warheadCount > 1;
                 shot.seeker = true;
                 shot.guidedShip = target->GetId();
                 shot.lastGuidedPosition = target->GetPos();
@@ -3543,8 +3583,8 @@ void SHIP::ExecutePhonkOrdnance(uint32_t deltaTime)
                 incoming.conventional = true;
                 incoming.warhead = enemyState.testVolleyWarhead;
                 incoming.cluster = incoming.warhead == 2;
-                incoming.warheadCount = incoming.cluster ? 24u : 1u;
-                incoming.split = incoming.cluster;
+                incoming.warheadCount = incoming.warhead == PHONK_WARHEAD_TANDEM ? 2u : (incoming.cluster ? 24u : 1u);
+                incoming.split = incoming.warheadCount > 1;
                 const entid_t routeTarget = validShipTarget ? target->GetId() : 0;
                 if (pIsland && !planTerrainRoute(pSea, pIsland, receivers, *testShip, nullptr, incoming,
                         conventionalMissileRadius(kind, incoming.cluster, incoming.warhead) * incoming.blastScale,
@@ -4094,15 +4134,15 @@ void SHIP::ExecutePhonkOrdnance(uint32_t deltaTime)
     for (const auto &missile : state.missiles) {
         if (!missile.active || missile.interceptionFragment || missile.shotId != state.cameraShot) continue;
         cameraFlight = true;
-        cameraCluster |= isClusterSubmunition(missile);
-        if (!isClusterSubmunition(missile)) cameraFlightAge = missile.age;
+        cameraCluster |= isBallisticSubmunition(missile);
+        if (!isBallisticSubmunition(missile)) cameraFlightAge = missile.age;
         const float renderAge = missileRenderAge(missile, core.GetScaledDeltaRemainder());
         state.cameraPosition = nuclearPosition(missile, renderAge);
-        if (isClusterSubmunition(missile) && missile.manualCluster) {
+        if (isBallisticSubmunition(missile) && missile.manualCluster) {
             manualClusterCenter += state.cameraPosition;
             ++manualClusterCount;
         }
-        if (!isClusterSubmunition(missile)) {
+        if (!isBallisticSubmunition(missile)) {
             const auto direction = nuclearVelocity(missile, renderAge);
             if ((~direction) > .001f) state.cameraTarget = state.cameraPosition + direction;
         }
@@ -4473,7 +4513,7 @@ void SHIP::ExecutePhonkOrdnance(uint32_t deltaTime)
             }
             missile.guidedOffset = state.targetOffset + aimError;
             missile.aimError = aimError;
-            missile.warheadCount = missile.cluster ? state.clusterCount : (missile.conventional ? 1 : state.warheadCount);
+            missile.warheadCount = missile.warhead == PHONK_WARHEAD_TANDEM ? 2u : (missile.cluster ? state.clusterCount : (missile.conventional ? 1 : state.warheadCount));
             missile.split = missile.warheadCount > 1;
             if (missile.type == missile::Type::Kalibr &&
                 !planTerrainRoute(pSea, pIsland, receivers, *this, ai, missile,
@@ -4636,7 +4676,7 @@ void SHIP::DrawPhonkOrdnanceForOwner(SHIP *sourceShip, entid_t fortModel, uint64
         if ((~trailSide) > .001f) trailSide = !trailSide;
         else trailSide = side;
         const float modelScale = missile.interceptionFragment ? std::clamp(missile::outerRadius(missile.type) * .75f, .5f, 1.7f) : missile.continueVelocity ? (missile.cluster ? (missile.type == missile::Type::Oreshnik ? 2.4f : .8f) : .6f) : 1.f;
-        const bool submunition = isClusterSubmunition(missile);
+        const bool submunition = isClusterSubmunition(missile) || missile.tandemChild;
         const float noseOffset = submunition ? clusterSubmunitionNose : missile::noseTip(missile.type);
         const float tailOffset = submunition ? clusterSubmunitionTail : missile::tailTip(missile.type);
         const float bodyLength = (noseOffset - tailOffset) * modelScale;
@@ -4676,11 +4716,11 @@ void SHIP::DrawPhonkOrdnanceForOwner(SHIP *sourceShip, entid_t fortModel, uint64
             add(a); add(b); add(c);
         };
         if (missile.interceptionFragment) interceptionDebrisGeometry(missile.submunitionVariant,emit);
-        else if (isClusterSubmunition(missile)) clusterSubmunitionGeometry(missile.submunitionVariant,emit);
+        else if (isClusterSubmunition(missile) || missile.tandemChild) clusterSubmunitionGeometry(missile.submunitionVariant,emit);
         else storm::ship::phonk::missile::geometry(missile.type, emit);
         const bool cruise = missile.type == storm::ship::phonk::missile::Type::Kalibr;
         const float visualAge = cruise && missile.manualFlight && missile.kalibrManualAge >= 0.f ? missile.kalibrManualAge : missile.age;
-        const bool burning = !missile.interceptionFragment && !isClusterSubmunition(missile) && (!cruise || missile.continueVelocity || missile.ignitionPlayed);
+        const bool burning = !missile.interceptionFragment && !isBallisticSubmunition(missile) && (!cruise || missile.continueVelocity || missile.ignitionPlayed);
 #ifdef STORM_METAL_SCENE_HUD_BOUNDARY
         const float speedSquared = ~actualVelocity;
         const bool supersonic = std::isfinite(speedSquared) && speedSquared > 343.f * 343.f;
@@ -4718,7 +4758,7 @@ void SHIP::DrawPhonkOrdnanceForOwner(SHIP *sourceShip, entid_t fortModel, uint64
             StormMetalMissileVfxMotor(pRS->GetNativeDevice(), &head.x, &axis.x, 4, missile.age);
             if (!missileVfx) missileVfx = StormMetalMissileVfxCapture(pRS->GetNativeDevice());
         }
-        if (missileVfx && cruise && !burning && visualAge < missile::kalibrEjectionDuration(missile.flightVariation) && !missile.interceptionFragment && !isClusterSubmunition(missile)) {
+        if (missileVfx && cruise && !burning && visualAge < missile::kalibrEjectionDuration(missile.flightVariation) && !missile.interceptionFragment && !isBallisticSubmunition(missile)) {
             const auto tail = head - axis * (4.f * modelScale);
             StormMetalMissileVfxMotor(pRS->GetNativeDevice(), &tail.x, &axis.x, 8, visualAge);
         }
@@ -4756,7 +4796,7 @@ void SHIP::DrawPhonkOrdnanceForOwner(SHIP *sourceShip, entid_t fortModel, uint64
         if (missileVfx && burning) { const auto tail=head-axis*((missile.continueVelocity&&missile.cluster?2.f:(cruise?4.f:missile.type==missile::Type::Shtorm?6.f:5.f))*modelScale); const auto bend=exhaustBend(axis,visualAge,missile.visualExhaustAxis,missile.visualExhaustAge); StormMetalMissileVfxMotorBend(pRS->GetNativeDevice(), &tail.x, &axis.x, &bend.x, missileVfxType(missile.type), visualAge); }
 #endif
         if (!missileVfx && burning) strip(head - axis * 10.f, head - axis * 4.f, trailSide * (cruise ? .8f : 1.4f), cruise ? 0xffa6d8ffu : 0xffffad37u);
-        for (unsigned n = 0; !missileVfx && !missile.interceptionFragment && !isClusterSubmunition(missile) && n < 12; ++n)
+        for (unsigned n = 0; !missileVfx && !missile.interceptionFragment && !isBallisticSubmunition(missile) && n < 12; ++n)
         {
             const float a = missile.age - float(n) * .025f;
             if (a <= 0.f) break;
