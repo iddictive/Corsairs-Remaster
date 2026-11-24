@@ -423,11 +423,12 @@ float4 seaFoamModernColor(SeaO o,constant SeaU& u,array<texture2d<float>,8> t,ar
     float antitileBlend=seaFoamAntitileBlend(o);
     if(profiles) {
         float2 substrate=modernSeaProfileSubstrate(o,u);
-        if(native) {
+        const float waveRange=o.t3.w; // seafoam_vs packs the range here, not in t4.x
+        if(waveRange>.001f) {
             // Bend the existing two reads across large, nonparallel wave
             // packets rather than laying identical normal tiles in rows.
             const float2 p=o.worldXZ;
-            const float bend=mix(.42f,1.18f,smoothstep(.45f,7.5f,o.t4.x));
+            const float bend=mix(.42f,1.18f,smoothstep(.45f,7.5f,waveRange));
             substrate+=bend*float2(sin(dot(p,float2(.053f,.091f))),
                                    sin(dot(p,float2(.083f,-.047f))+2.06f));
         }

@@ -436,7 +436,7 @@ static std::string causticLogicalDepthSource(){
  return replacements==2?source:std::string{};
 }
 struct Device : storm_render::Device {
- storm_metal::LightingScene lightingScene;LandShadow landShadow;FrameArena frameArena;FFPFrameCache ffpCache;IndexedSpanFrameCache indexedSpanCache;FrameProfile profile;SDL_Window* profileWindow=nullptr;id<MTLDevice> metal; id<MTLCommandQueue> queue; id<MTLLibrary> library; id<MTLLibrary> seaLibrary,particlesLibrary,causticLibrary; simd_float4 vertexConstants[256]{},pixelConstants[32]{}; SDL_MetalView view; CAMetalLayer* layer;
+ storm_metal::LightingScene lightingScene;LandShadow landShadow;FrameArena frameArena;FFPFrameCache ffpCache;IndexedSpanFrameCache indexedSpanCache;FrameProfile profile;SDL_Window* profileWindow=nullptr;id<MTLDevice> metal; id<MTLCommandQueue> queue; id<MTLLibrary> library; id<MTLLibrary> seaLibrary,particlesLibrary,causticLibrary; bool seaLibraryAttempted=false,seaReflectionDepthKernelAttempted=false; simd_float4 vertexConstants[256]{},pixelConstants[32]{}; SDL_MetalView view; CAMetalLayer* layer;
  id<MTLCommandBuffer> command; id<MTLRenderCommandEncoder> encoder; id<CAMetalDrawable> drawable;GPUFrameCapture gpuCapture;
  struct Flight {id<MTLCommandBuffer> command=nil;bool luminancePending=false;uint64_t frame=0;};
  FrameFlightRing flightRing;std::array<Flight,FrameFlightRing::count> flights;
@@ -1473,12 +1473,32 @@ storm_render::Result applyStateLegacy(uint64_t shaderKey,id<MTLLibrary> shaderLi
   snapshotViewport=vp;snapshotProjection=u.projection;snapshotView=u.viewMatrix;snapshotDepthSource=renderDepth();snapshotDepthEpoch=sceneDepthEpoch;snapshotReverseZ=reverseSceneDepth();waterSnapshotReady=true;u.depthRefractionEnabled=1;
   if(!snapshotLogged){fprintf(stderr,"[StormMetal] GPU scene color/depth snapshot %lux%lu before water\n",(unsigned long)width,(unsigned long)height);snapshotLogged=true;}return true;
  }
+ // The source and compile options are fixed for this device lifetime. A failed
+ // compile must never be retried by every water draw and reflection every frame.
+ bool prepareSeaLibrary(){
+  if(seaLibraryAttempted)return seaLibrary!=nil;
+  seaLibraryAttempted=true;
+  NSError*error=nil;
+  seaLibrary=[metal newLibraryWithSource:[NSString stringWithUTF8String:seaShaderSource] options:nil error:&error];
+  if(!seaLibrary)fprintf(stderr,"[StormMetal] sea shader compile failed; skipping water passes: %s\n",error.localizedDescription.UTF8String ?: "unknown Metal error");
+  return seaLibrary!=nil;
+ }
+ bool prepareSeaReflectionDepthKernel(){
+  if(!prepareSeaLibrary())return false;
+  if(seaReflectionDepthKernelAttempted)return seaReflectionDepthKernel!=nil;
+  seaReflectionDepthKernelAttempted=true;
+  NSError*error=nil;
+  auto function=[seaLibrary newFunctionWithName:@"sea_reflection_depth"];
+  if(function)seaReflectionDepthKernel=[metal newComputePipelineStateWithFunction:function error:&error];
+  if(!seaReflectionDepthKernel)fprintf(stderr,"[StormMetal] sea reflection depth unavailable; retaining color-only reflection: %s\n",error.localizedDescription.UTF8String ?: "missing sea_reflection_depth function");
+  return seaReflectionDepthKernel!=nil;
+ }
  storm_render::Result drawSea(SeaShaderKind kind,storm_render::Primitive type,uint32_t primitives,const uint8_t* data,uint32_t vertexStride,const void* indexData,storm_render::IndexFormat indexFormat,int32_t base){
  const bool reverse=reverseSceneDepth();const bool bridgeMatches=seaBridgeCurrent()&&seaMatrixBridge.valid&&!std::memcmp(seaMatrixBridge.logical,vertexConstants+24,sizeof(seaMatrixBridge.logical));
  simd_float4 physicalSea[4]{},logicalSeaZ{};if(bridgeMatches){std::memcpy(physicalSea,seaMatrixBridge.physical,sizeof(physicalSea));logicalSeaZ=seaMatrixBridge.logical[2];}invalidateSeaMatrixBridge();
  if(reverse&&!bridgeMatches){fprintf(stderr,"[StormMetal] sea draw rejected: missing, stale, or mismatched physical WVP\n");return storm_render::result::failure;}
  if(!data||vertexStride<32||type!=storm_render::PrimitiveTriangleList)return storm_render::result::invalidCall;
- if(!seaLibrary){NSError*error=nil;seaLibrary=[metal newLibraryWithSource:[NSString stringWithUTF8String:seaShaderSource] options:nil error:&error];if(!seaLibrary){fprintf(stderr,"[StormMetal] sea shader compile: %s\n",error.localizedDescription.UTF8String);return storm_render::result::failure;}}
+ if(!prepareSeaLibrary())return storm_render::result::failure;
  uint32_t vertexCount=primitives*3;if(indexData){uint32_t maximum=0;for(uint32_t i=0;i<vertexCount;i++)maximum=std::max(maximum,indexFormat==storm_render::IndexFormat::UInt32?((const uint32_t*)indexData)[i]:uint32_t(((const uint16_t*)indexData)[i]));if(base<0)return storm_render::result::invalidCall;vertexCount=maximum+base+1;}
 	 auto vertices=submissionBuffer(data,size_t(vertexCount)*vertexStride);if(!vertices.buffer)return storm_render::result::outOfMemory;
  SeaUniform uniforms{};memcpy(uniforms.vc,vertexConstants,sizeof(vertexConstants));memcpy(uniforms.pc,pixelConstants,sizeof(pixelConstants));uniforms.stride=vertexStride;uniforms.fogColor=color(rs[storm_render::RenderFogColor]);uniforms.fogEnabled=rs[storm_render::RenderFog];uniforms.waterIrradiance=color(rs[storm_render::RenderAmbient]);for(int i=0;i<8;i++)if(enabled[i]&&lights[i].Type==storm_render::LightKind::Directional)uniforms.waterIrradiance+=simd_make_float4(lights[i].Diffuse.r,lights[i].Diffuse.g,lights[i].Diffuse.b,0);uniforms.waterIrradiance.w=(ambientAssigned||directionalAssigned)?1.f:0.f;
@@ -2326,8 +2346,7 @@ extern "C" void StormMetalBeginSeaReflectionCube(void*pointer,void*texture,uint3
  if(!d->modernWater||!origin||(faces!=0x37u&&faces!=0x3fu)||!cube->gpu())return;
  simd_float4x4 projection;memcpy(&projection,&d->matrices[storm_render::TransformProjection],64);
  if(!std::isfinite(simd_determinant(projection))||std::abs(simd_determinant(projection))<1.e-12f)return;
- if(!d->seaLibrary){NSError*error=nil;d->seaLibrary=[d->metal newLibraryWithSource:[NSString stringWithUTF8String:seaShaderSource] options:nil error:&error];if(!d->seaLibrary){fprintf(stderr,"[StormMetal] sea reflection shader: %s\n",error.localizedDescription.UTF8String);return;}}
- if(!d->seaReflectionDepthKernel){NSError*error=nil;d->seaReflectionDepthKernel=[d->metal newComputePipelineStateWithFunction:[d->seaLibrary newFunctionWithName:@"sea_reflection_depth"] error:&error];if(!d->seaReflectionDepthKernel)return;}
+ if(!d->prepareSeaReflectionDepthKernel())return;
  if(!cube->reflectionDepth||!cube->reflectionDepthArray||!cube->reflectionBackground){
   auto desc=[MTLTextureDescriptor textureCubeDescriptorWithPixelFormat:MTLPixelFormatR32Float size:cube->gpu().width mipmapped:NO];desc.storageMode=MTLStorageModePrivate;desc.usage=MTLTextureUsageShaderRead|MTLTextureUsageShaderWrite|MTLTextureUsagePixelFormatView;
   cube->reflectionDepth=[d->metal newTextureWithDescriptor:desc];cube->reflectionDepthArray=[cube->reflectionDepth newTextureViewWithPixelFormat:MTLPixelFormatR32Float textureType:MTLTextureType2DArray levels:NSMakeRange(0,1) slices:NSMakeRange(0,6)];
