@@ -66,7 +66,10 @@ struct MastSweep {
     double seconds=0.,closing=0.,approachA=0.;
     MastVec point{};
     float time=1.f;
-    bool contact=false,previousOverlap=false;
+    bool contact=false,previousOverlap=false,wasContact=false;
+    // For a persistent pair the caller only needs existence to keep its key.
+    // An overlap on the old axis likewise disqualifies the whole new impact.
+    bool presenceDecided() const { return contact && (wasContact || previousOverlap); }
 };
 // The contact witness must keep clipped polygon edges. MODEL's bounded Clip
 // already rejects far receiver hierarchies before enumerating any triangles.
@@ -86,6 +89,9 @@ bool mastAxisHit(MastVec a,MastVec b,const MastTriangle &triangle,MastVec &point
 bool mastSweepPolygon(const CVECTOR *vertices,int32_t count) {
     using namespace storm_ship_hull;
     auto &query=*activeMastSweep;
+    // Some model hierarchies continue with other nodes after one node's
+    // polygon iterator stops. Those callbacks have nothing left to resolve.
+    if(query.presenceDecided())return false;
     CMatrix receiverCurrent=query.receiver->current; // Native vector math has non-const member APIs.
     for(int32_t n=1;n+1<count;++n){
         MastTriangle receiver{};const CVECTOR world[]={vertices[0],vertices[n],vertices[n+1]};
@@ -93,6 +99,7 @@ bool mastSweepPolygon(const CVECTOR *vertices,int32_t count) {
         const auto raw=cross(receiver[1].position-receiver[0].position,receiver[2].position-receiver[0].position);
         if(length(raw)<1.e-12f)continue;const auto normal=normalized(raw);
         MastVec oldPoint;query.previousOverlap|=mastAxisHit(query.quad[0],query.quad[1],receiver,oldPoint);
+        if(query.presenceDecided())return false;
         for(unsigned half=0;half<2;++half){
             const unsigned corners[2][3]={{0,1,2},{0,2,3}};MastTriangle swept{};
             for(unsigned c=0;c<3;++c)swept[c].position=query.quad[corners[half][c]];
@@ -117,6 +124,7 @@ bool mastSweepPolygon(const CVECTOR *vertices,int32_t count) {
                 const auto travel=(query.quad[3]-query.quad[0])*(1.f-along)+(query.quad[2]-query.quad[1])*along;
                 const double closing=std::max(0.,-double(dot(travel,normal))/query.seconds);
                 query.contact=true;
+                if(query.presenceDecided())return false;
                 if(closing>query.closing){
                     query.closing=closing;query.point=point;query.time=time;
                     const auto worldTravel=(query.worldQuad[3]-query.worldQuad[0])*(1.f-along)+
@@ -156,7 +164,8 @@ class TOUCH_MASTS final:public Entity {
             auto *model=dynamic_cast<MODEL *>(core.GetEntityPointer(b.model));if(!model)continue;
             CMatrix ownPrevious=a.previous,ownCurrent=a.current,receiverPrevious=b.previous,receiverCurrent=b.current;
             for(size_t index=0;index<a.masts.size();++index){const auto &mast=a.masts[index];
-                MastSweep query;query.receiver=&b;query.seconds=seconds;
+                const Key key{uint64_t(a.ship),uint64_t(a.model),mast.number,uint64_t(b.ship),uint64_t(b.model),mast.generation};
+                MastSweep query;query.receiver=&b;query.seconds=seconds;query.wasContact=contacts.count(key)!=0;
                 const CVECTOR endpoints[]={ownPrevious*mast.base,ownPrevious*mast.tip,ownCurrent*mast.tip,ownCurrent*mast.base};
                 for(unsigned c=0;c<4;++c){CVECTOR local;(c<2?receiverPrevious:receiverCurrent).MulToInv(endpoints[c],local);query.quad[c]=mastVector(local);query.worldQuad[c]=mastVector(endpoints[c]);}
                 // Linear within-frame relative-axis motion. The native Clip
@@ -173,8 +182,8 @@ class TOUCH_MASTS final:public Entity {
                 }
                 activeMastSweep=previous;
                 if(!query.contact)continue;
-                const Key key{uint64_t(a.ship),uint64_t(a.model),mast.number,uint64_t(b.ship),uint64_t(b.model),mast.generation};next.insert(key);
-                if(query.previousOverlap||contacts.count(key)||!(query.closing>0.))continue;
+                next.insert(key);
+                if(query.previousOverlap||query.wasContact||!(query.closing>0.))continue;
                 const double share=b.mass/(a.mass+b.mass);
                 // Mast-only contact uses the same admitted speed envelope as
                 // hull contact; boosted travel cannot repay its raw motor energy here.

@@ -166,6 +166,7 @@ inline Contact closingPoint(const Proxy &a, const Proxy &b, Pose pa, Pose pb, Co
 inline double releaseInterval(const Proxy &a, const Proxy &b, Pose pa, Pose pb, Vec2 normal,
                               double horizon)
 {
+    if (!(horizon > 0)) return 0;
     double longest = 0;
     const double slack = tolerance(a, b) * 2;
     const double angularA = a.blocked ? 0 : a.angular, angularB = b.blocked ? 0 : b.angular;
@@ -204,6 +205,43 @@ inline double releaseInterval(const Proxy &a, const Proxy &b, Pose pa, Pose pb, 
             2 * std::abs(planeAngular) * length(relativeVelocity);
         const double relativeAngularA = angularA - planeAngular, relativeAngularB = angularB - planeAngular;
         const double curvatureA = std::pow(relativeAngularA, 2), curvatureB = std::pow(relativeAngularB, 2);
+        // Most grazing contacts need only a yes/no certificate through the
+        // end of this frame. The same quadratic gap used below is concave
+        // (nonnegative curvature is subtracted), so positive endpoints prove
+        // the entire interval. At each endpoint the minimum over all vertex
+        // pairs separates into a B minimum and an A maximum: O(A+B), no
+        // vertex-pair roots. Ambiguous roundoff or a partial interval still
+        // takes the exact original path; no penetration tolerance is relaxed.
+        if (a.hull.points.size() * b.hull.points.size() >= 64)
+        {
+            const double h = horizon, h2 = .5 * h * h;
+            const auto support = [&](const auto &arms, std::size_t count, double w,
+                                     double curvature, double sign) {
+                double at0 = -INFINITY, atH = -INFINITY;
+                for (std::size_t i = 0; i < count; ++i)
+                {
+                    const auto &arm = arms[i];
+                    const auto p = arm.position.vector();
+                    const double s = sign * dot(p, normal);
+                    const double v = sign * dot(detail::pointVelocity({}, w, p), normal);
+                    at0 = std::max(at0, s);
+                    atH = std::max(atH, s + h * v + h2 * curvature * arm.radius);
+                }
+                return std::pair{at0, atH};
+            };
+            const auto sa = support(armsA, a.hull.points.size(), relativeAngularA, curvatureA, 1.);
+            const auto sb = support(armsB, b.hull.points.size(), relativeAngularB, curvatureB, -1.);
+            const double offset = dot(relativePosition, normal) + slack;
+            const double startGap = offset - sa.first - sb.first;
+            const double endGap = offset + h * positionalRate - h2 * positionalCurvature - sa.second - sb.second;
+            const double separation = length(relativePosition), speed = length(relativeVelocity);
+            const double scale = 1. + slack + separation + a.hull.radius + b.hull.radius +
+                h * (speed + std::abs(planeAngular) * separation +
+                     std::abs(relativeAngularA) * a.hull.radius + std::abs(relativeAngularB) * b.hull.radius) +
+                h2 * (positionalCurvature + curvatureA * a.hull.radius + curvatureB * b.hull.radius);
+            const double roundoff = 128. * std::numeric_limits<double>::epsilon() * scale;
+            if (std::isfinite(roundoff) && startGap > roundoff && endGap > roundoff) return horizon;
+        }
         std::array<Pair, detail::maxHullPoints> velocityArmsB;
         for (std::size_t j = 0; j < b.hull.points.size(); ++j)
         {
@@ -281,8 +319,9 @@ inline Event nextConvexPair(const FrameBody &fa, const FrameBody &fb, const Prox
         if (c.separation <= tol && (c.penetration > tol || response.normalClosing > 0))
             return {true, a.blocked || b.blocked, at, 0, 0, c, response};
         const double left = remaining * (hi - at);
+        if (!(left > 0)) return {};
         const double release = releaseInterval(a, b, pa, pb, c.normal, left);
-        if (release >= left || !(left > 0)) return {};
+        if (release >= left) return {};
         if (!(release > 0) || !std::isfinite(release))
             return {true, true, at, 0, 0, c, {}};
         // The interval is already certified even when there is no budget to
