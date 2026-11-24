@@ -63,26 +63,31 @@ CVECTOR *AIShipTouchController::GetPentagonBox()
 
 void AIShipTouchController::TestCollision(AIShip *pOtherShip)
 {
-    Assert(pOtherShip);
-    if (GetAIShip() == pOtherShip)
+    auto *const own = GetAIShip();
+    if (!own || !pOtherShip || own == pOtherShip)
+        return;
+
+    // A roster entry can outlive the physical hull it refers to. Never
+    // dispatch position, prediction or box getters on a retired entity.
+    const auto *const ownHull = own->GetShipBasePointer();
+    const auto *const otherHull = pOtherShip->GetAIObjShipPointer();
+    if (!ownHull || !otherHull)
         return;
 
     uint32_t i;
     CMatrix m;
     CVECTOR vBox[5], vBoxSize;
-    CVECTOR vOurPos, vEnemyPos, vEnemyPredictionPos;
+    CVECTOR vEnemyPos;
 
-    const auto fSpeed = GetAIShip()->GetShipBasePointer()->State.vSpeed.z;
+    const auto fSpeed = ownHull->State.vSpeed.z;
     if (fSpeed < 0.1f)
         return;
 
-    vOurPos = GetAIShip()->GetPos();
-    vEnemyPos = pOtherShip->GetPos();
-    pOtherShip->GetPrediction(10.0f, &vEnemyPredictionPos, nullptr);
-    vEnemyPos = vEnemyPredictionPos;
+    auto vOurPos = ownHull->GetPos();
+    pOtherShip->GetPrediction(10.0f, &vEnemyPos, nullptr);
 
-    vBoxSize = pOtherShip->GetBoxsize() / 2.0f;
-    m.BuildRotateY(pOtherShip->GetAng().y);
+    vBoxSize = otherHull->GetBoxsize() / 2.0f;
+    m.BuildRotateY(otherHull->GetAng().y);
     vBox[0] = CVECTOR(-vBoxSize.x, 0.0f, -vBoxSize.z);
     vBox[1] = CVECTOR(vBoxSize.x, 0.0f, -vBoxSize.z);
     vBox[2] = CVECTOR(vBoxSize.x, 0.0f, vBoxSize.z / 1.5f);
@@ -94,7 +99,7 @@ void AIShipTouchController::TestCollision(AIShip *pOtherShip)
     for (i = 0; i < aTouchRays.size(); i++)
     {
         const auto fAng =
-            GetAIShip()->GetAng().y + static_cast<float>(i) / static_cast<float>(aTouchRays.size()) * PIm2;
+            ownHull->GetAng().y + static_cast<float>(i) / static_cast<float>(aTouchRays.size()) * PIm2;
         auto vPos = vOurPos + fRaySize * CVECTOR(sinf(fAng), 0.0f, cosf(fAng));
         for (uint32_t j = 0; j < 5; j++)
         {
@@ -120,13 +125,12 @@ void AIShipTouchController::Execute(float fDeltaTime)
     CMatrix m;
     CVECTOR vBoxSize; // , v[4];
 
-    if (!GetAIShip()->isAIControlled())
+    auto *const own = GetAIShip();
+    auto *const pShip = own ? own->GetShipBasePointer() : nullptr;
+    if (!pShip || !own->isAIControlled())
         return;
 
-    auto *pShip = static_cast<SHIP_BASE *>(GetAIShip()->GetShipPointer());
-    Assert(pShip);
-
-    vBoxSize = GetAIShip()->GetBoxsize() / 2.0f;
+    vBoxSize = pShip->GetBoxsize() / 2.0f;
     const auto fSpeed = KNOTS2METERS(pShip->State.vSpeed.z);
     fRaySize = vBoxSize.z * 5.0f + fSpeed * 10.0f;
 
