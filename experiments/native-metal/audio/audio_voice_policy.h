@@ -104,7 +104,9 @@ constexpr SpatialVoicePolicy SpatialPolicyForAlias(std::string_view lowerAlias)
         return {true, 1.0f, 1.0f, true};
     // Water fragments may use either alias; missile impacts also layer bomb2bort.
     // The authored maximum is a silence boundary for these positional effects.
-    if (lowerAlias == "debris_splash" || lowerAlias == "ball_splash" ||
+    if (lowerAlias == "debris_splash" || lowerAlias == "mast_fall")
+        return {true, 1.0f, 1.0f, true};
+    if (lowerAlias == "ball_splash" ||
         lowerAlias.starts_with("phonk_missile_"))
         return {true, 1.0f, 1.0f};
     // Ordinary effects decay smoothly instead of cutting off at the authored range.
@@ -116,7 +118,6 @@ constexpr SpatialVoicePolicy SpatialPolicyForAlias(std::string_view lowerAlias)
 constexpr std::string_view ClusteredVoiceKey(std::string_view alias)
 {
     if (HullContactKindForAlias(alias) != HullContactKind::none) return "hull_contact";
-    if (alias == "debris_splash") return "ball_splash";
     if (alias == "phonk_missile_heavy" || alias.starts_with("phonk_missile_launch_") ||
         alias == "phonk_missile_interceptor" || alias == "phonk_missile_interceptor_patriot")
         return "phonk_missile_launch";
@@ -125,7 +126,8 @@ constexpr std::string_view ClusteredVoiceKey(std::string_view alias)
 
 constexpr std::size_t MaxClusteredVoices(std::string_view key)
 {
-    if (key == "hull_contact") return 3;
+    if (key == "hull_contact" || key == "debris_splash") return 3;
+    if (key == "mast_fall") return 2;
     if (key == "phonk_missile_launch") return 6;
     if (key == "phonk_missile_cruise" || key == "phonk_missile_sonic") return 4;
     if (key == "phonk_missile_flyby") return 3;
