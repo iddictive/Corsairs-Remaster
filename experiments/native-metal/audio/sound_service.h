@@ -83,6 +83,7 @@ class SoundService final : public VSoundService
 
     static constexpr size_t kSlots = 4095;
     std::array<Slot, kSlots> slots_{};
+    storm::metal::audio::HullContactEpisodes<CVECTOR> hullContactEpisodes_;
     struct EnvironmentBus { ma_lpf_node node{}; bool attempted{}; bool attached{}; };
     std::array<EnvironmentBus, storm::metal::audio::kEnvironmentLowPassHz.size()> environmentBuses_{};
     size_t pendingEnvironmentCues_{};

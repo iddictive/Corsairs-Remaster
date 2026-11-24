@@ -514,6 +514,16 @@ TSD_ID SoundService::Play(const char *name, eSoundType type, eVolumeType volumeT
     // A moving loop needs its handle even when created outside its audible range.
     if ((!looped && distanceGain <= 0.f) || (localLinear && distanceSquared >= maxDistance * maxDistance))
         return SOUND_INVALID_ID;
+    const bool clusteredImpact = spatial && position && !looped && !simpleCache && volumeType == VOLUME_FX &&
+        storm::metal::audio::IsClusteredImpactAlias(aliasKey);
+    const auto impactStarted = clusteredImpact ? std::chrono::steady_clock::now() :
+        std::chrono::steady_clock::time_point{};
+    const auto hullContact = clusteredImpact ? storm::metal::audio::HullContactKindForAlias(aliasKey) :
+        storm::metal::audio::HullContactKind::none;
+    if (hullContact != storm::metal::audio::HullContactKind::none &&
+        (!enabled_ || !active_ || soundsStopped_ || fxVolume_ <= 0.f ||
+         hullContactEpisodes_.Extend(hullContact, *position, impactStarted)))
+        return SOUND_INVALID_ID;
     storm::metal::audio::VariationChoice take;
     if (variation) {
         take = storm::metal::audio::PlanEnvironmentVariation(authoredAlias->choices, authoredAlias->variationState, aliasKey);
@@ -531,11 +541,7 @@ TSD_ID SoundService::Play(const char *name, eSoundType type, eVolumeType volumeT
         !storm::metal::audio::CanQueueEnvironmentCue(environmentProcessing, pendingEnvironmentCues_,
                                                      core.GetTimeScale() > 0.0f))
         return SOUND_INVALID_ID;
-    const bool clusteredImpact = spatial && position && !looped && !simpleCache && volumeType == VOLUME_FX &&
-        storm::metal::audio::IsClusteredImpactAlias(aliasKey);
     const auto impactKey = storm::metal::audio::ClusteredVoiceKey(aliasKey);
-    const auto impactStarted = clusteredImpact ? std::chrono::steady_clock::now() :
-        std::chrono::steady_clock::time_point{};
     Slot *quietCollision = nullptr;
     if (clusteredImpact)
     {
@@ -550,10 +556,12 @@ TSD_ID SoundService::Play(const char *name, eSoundType type, eVolumeType volumeT
             ++activeImpacts;
             if (rankByAudibility)
             {
-                const float score = storm::metal::audio::LinearVoiceAudibility(
-                    std::sqrt(ListenerDistanceSquared(slot.impactPosition, listener)),
-                    ma_sound_get_min_distance(&slot.sound), ma_sound_get_max_distance(&slot.sound),
-                    slot.volume * slot.mixGain);
+                const float distance = std::sqrt(ListenerDistanceSquared(slot.impactPosition, listener));
+                const float gain = slot.volume * slot.mixGain;
+                const float score = storm::metal::audio::ValidAuthoredFade(slot.fadeNear, slot.fadeFar) ?
+                    gain * storm::metal::audio::AuthoredFadeGain(distance, slot.fadeNear, slot.fadeFar) :
+                    storm::metal::audio::LinearVoiceAudibility(distance, ma_sound_get_min_distance(&slot.sound),
+                        ma_sound_get_max_distance(&slot.sound), gain);
                 if (std::isfinite(score) && (!quietCollision || score < quietest ||
                     (score == quietest && slot.impactStarted < quietCollision->impactStarted)))
                 {
@@ -576,9 +584,10 @@ TSD_ID SoundService::Play(const char *name, eSoundType type, eVolumeType volumeT
         if (activeImpacts < limit) quietCollision = nullptr;
         else
         {
-            const float incoming = storm::metal::audio::LinearVoiceAudibility(std::sqrt(distanceSquared),
-                minDistance, maxDistance, volume * spatialPolicy.volumeGain *
-                storm::metal::audio::ImpactMixGain(localImpacts + 1));
+            const float gain = volume * spatialPolicy.volumeGain *
+                storm::metal::audio::ImpactMixGain(localImpacts + 1);
+            const float incoming = authoredFade ? gain * distanceGain :
+                storm::metal::audio::LinearVoiceAudibility(std::sqrt(distanceSquared), minDistance, maxDistance, gain);
             if (!quietCollision || environmentProcessing.delayMs ||
                 !storm::metal::audio::PreferNearbyImpact(activeImpacts, limit, incoming, quietest))
                 return SOUND_INVALID_ID;
@@ -722,6 +731,8 @@ TSD_ID SoundService::Play(const char *name, eSoundType type, eVolumeType volumeT
         return SOUND_INVALID_ID;
     }
     if (quietCollision) Release(*quietCollision, false);
+    if (hullContact != storm::metal::audio::HullContactKind::none)
+        hullContactEpisodes_.Admit(hullContact, *position, impactStarted);
     if (variation && EffectiveVolume(*it) > 0.f) authoredAlias->variationState = take.next;
     return id;
 }
@@ -775,6 +786,7 @@ void SoundService::SoundStop(TSD_ID id, int32_t fadeMs)
     if (id.master() || static_cast<int32_t>(id) == SOUND_INVALID_ID)
     {
         soundsStopped_ = true;
+        hullContactEpisodes_.Clear();
         ClearCinematicTails();
         stoppingAll_ = true;
         for (auto &s : slots_) if (s.initialized) StopVoice(s, fadeMs);

@@ -1,6 +1,8 @@
 #pragma once
 
 #include <algorithm>
+#include <array>
+#include <chrono>
 #include <cstddef>
 #include <cstdint>
 #include <cmath>
@@ -23,6 +25,62 @@ constexpr std::size_t kMaxImpactVoicesPerAlias = 8;
 constexpr std::size_t kMaxLocalImpactVoices = 2;
 constexpr unsigned long long kSpatialRepeatIntervalMs = 50;
 constexpr float kSpatialRepeatRadiusSquared = 20.0f * 20.0f;
+
+enum class HullContactKind { none, shore, hull };
+
+constexpr HullContactKind HullContactKindForAlias(std::string_view alias)
+{
+    if (alias == "coll_ship2rock") return HullContactKind::shore;
+    if (alias == "coll_ship2ship") return HullContactKind::hull;
+    return HullContactKind::none;
+}
+
+template <class Point> class HullContactEpisodes
+{
+    using Time = std::chrono::steady_clock::time_point;
+    struct Seen
+    {
+        Point point{};
+        Time time{};
+        HullContactKind kind{};
+    };
+    std::array<Seen, 16> recent_{};
+
+  public:
+    bool Extend(HullContactKind kind, const Point &point, Time now)
+    {
+        Seen *closest = nullptr;
+        float range = 18.f * 18.f;
+        for (auto &entry : recent_)
+        {
+            if (entry.kind != kind || now - entry.time >= std::chrono::milliseconds(240)) continue;
+            const float dx = entry.point.x - point.x, dy = entry.point.y - point.y, dz = entry.point.z - point.z;
+            const float distance = dx * dx + dy * dy + dz * dz;
+            if (distance <= range)
+            {
+                closest = &entry;
+                range = distance;
+            }
+        }
+        if (!closest) return false;
+        // While the solver reports continuous pressure, keep following that
+        // point without sounding another impact when the first recording ends.
+        *closest = {point, now, kind};
+        return true;
+    }
+
+    void Admit(HullContactKind kind, const Point &point, Time now)
+    {
+        auto slot = std::find_if(recent_.begin(), recent_.end(),
+                                 [](const Seen &entry) { return entry.kind == HullContactKind::none; });
+        if (slot == recent_.end())
+            slot = std::min_element(recent_.begin(), recent_.end(),
+                                    [](const Seen &a, const Seen &b) { return a.time < b.time; });
+        *slot = {point, now, kind};
+    }
+
+    void Clear() { recent_ = {}; }
+};
 
 struct SpatialVoicePolicy
 {
@@ -57,6 +115,7 @@ constexpr SpatialVoicePolicy SpatialPolicyForAlias(std::string_view lowerAlias)
 // independent from launches, so a broadside cannot consume the impact budget.
 constexpr std::string_view ClusteredVoiceKey(std::string_view alias)
 {
+    if (HullContactKindForAlias(alias) != HullContactKind::none) return "hull_contact";
     if (alias == "debris_splash") return "ball_splash";
     if (alias == "phonk_missile_heavy" || alias.starts_with("phonk_missile_launch_") ||
         alias == "phonk_missile_interceptor" || alias == "phonk_missile_interceptor_patriot")
@@ -66,6 +125,7 @@ constexpr std::string_view ClusteredVoiceKey(std::string_view alias)
 
 constexpr std::size_t MaxClusteredVoices(std::string_view key)
 {
+    if (key == "hull_contact") return 3;
     if (key == "phonk_missile_launch") return 6;
     if (key == "phonk_missile_cruise" || key == "phonk_missile_sonic") return 4;
     if (key == "phonk_missile_flyby") return 3;

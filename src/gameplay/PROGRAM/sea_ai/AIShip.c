@@ -1667,7 +1667,6 @@ void Ship_Add2Sea(int iCharacterIndex, bool bFromCoast, string sFantomType, bool
 	rCharacter.Ship.BoxSize.z = 2.0;
 	
 	rCharacter.Ship.Strand = false;
-	rCharacter.Ship.Strand.SndID = SOUND_INVALID_ID;
 	rCharacter.Ship.Stopped = false;
 	rCharacter.Ship.POS.Mode = SHIP_SAIL;
 	rCharacter.Ship.SeaAI.Init.AbordageDistance = 30.0;
@@ -4696,22 +4695,9 @@ void Ship_OnStrand()
 
 	rCharacter.Ship.Strand = bNewStrand;
 
-	float x = stf(rCharacter.Ship.Pos.x);
-	float y = stf(rCharacter.Ship.Pos.y);
-	float z = stf(rCharacter.Ship.Pos.z);
-
-	if (bPrevStrand == 0 && bNewStrand == 1)
-	{
-		// Grounding is support, not repeated impact work. TOUCH owns real
-		// inward-contact damage; sail or downhill escape must not spend HP.
-		rCharacter.Ship.Strand.SndID = Play3DSoundComplex("ship_aground", x, y, z, true, false);
-	}
-	else
-	{
-		int iSoundID = sti(rCharacter.Ship.Strand.SndID);
-		if (iSoundID != 0) { StopSound(iSoundID, 3000); }
-		rCharacter.Ship.Strand.SndID = SOUND_INVALID_ID;
-	}
+	// Ground support is not repeated impact. The contact event owns the
+	// one-shot at the point of impact; resting on the shore has no loop.
+	DeleteAttribute(rCharacter, "Ship.Strand.SndID");
 }
 
 // Small boom
