@@ -34,6 +34,10 @@ struct SpatialVoicePolicy
 
 constexpr SpatialVoicePolicy SpatialPolicyForAlias(std::string_view lowerAlias)
 {
+    // Local bow water is already backed by a continuous ocean bed. Avoid
+    // adding low-level splash voices from every neighboring ship on top.
+    if (lowerAlias == "ship_bow")
+        return {true, 1.0f, 1.0f};
     // Each burning fireplace owns a loop; keep their sum quiet and local.
     if (lowerAlias == "ship_onfire")
         return {true, 1.0f, 0.5f};
