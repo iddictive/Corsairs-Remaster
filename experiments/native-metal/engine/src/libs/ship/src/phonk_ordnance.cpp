@@ -281,6 +281,19 @@ bool airDefenseTarget(const NuclearMissile &missile)
     return missile.active && !missile.intercepted && !missile.interceptionFragment &&
         (!missile.continueVelocity || missile.coasting);
 }
+// In this game the carrier can rise almost vertically before turning toward
+// its aim point. Radial motion alone is not a useful eligibility test then.
+// Keep the local coverage, hostile-owner, and reachable-solution checks.
+bool risingCarrierThreat(const NuclearMissile &shot, const CVECTOR &defender,
+                         const CVECTOR &observedVelocity, float coverage)
+{
+    if (shot.type != missile::Type::Oreshnik || shot.manualFlight || shot.coasting ||
+        shot.continueVelocity || !std::isfinite(shot.duration) ||
+        !(shot.age > 0.f && shot.age < shot.duration * .55f) ||
+        !manual_aim::finite(observedVelocity) || !(observedVelocity.y > 0.f)) return false;
+    const float x = shot.target.x - defender.x, z = shot.target.z - defender.z;
+    return x*x + z*z <= coverage*coverage;
+}
 NuclearMissile *trackedMissile(std::vector<NuclearMissile> &shots, OrdnanceState::Interceptor &interceptor)
 {
     if (shots.empty()) return nullptr;
@@ -3140,7 +3153,8 @@ void SHIP::ExecutePhonkOrdnance(uint32_t deltaTime)
                     const auto position = nuclearPosition(shot, shot.age);
                     const auto velocity = nuclearVelocity(shot, shot.age);
                     const auto relative = position - launch;
-                    if ((~relative) > 5000.f*5000.f || (relative | velocity) >= 0.f) continue;
+                    if ((~relative) > 5000.f*5000.f ||
+                        ((relative | velocity) >= 0.f && !risingCarrierThreat(shot, launch, velocity, 5000.f))) continue;
                     const float distance = std::sqrt(~relative);
                     const float closing = distance > .001f ? std::max(1.f, -(relative | velocity) / distance) : 1.f;
                     const float limit = std::clamp(distance / closing, .05f, 60.f);
@@ -3677,7 +3691,8 @@ void SHIP::ExecutePhonkOrdnance(uint32_t deltaTime)
                 if (observeBallistic(shot.type)) observeShtorm(shot, position, shtormVelocity, shtormAcceleration, &forecastHorizon);
                 const auto currentVelocity = observeBallistic(shot.type) ? shtormVelocity : nuclearVelocity(shot, shot.age);
                 const auto relative = position - testShip->GetPos();
-                if ((~relative) > testRange*testRange || (relative | currentVelocity) >= 0.f ||
+                if ((~relative) > testRange*testRange ||
+                    ((relative | currentVelocity) >= 0.f && !risingCarrierThreat(shot, testShip->GetPos(), currentVelocity, testRange)) ||
                     !interceptorForwardSector(testShip->GetModel()->mtx.Vz(), testShip->GetPos(), position)) continue;
                 const auto launch = testShip->GetModel()->mtx * CVECTOR(0.f, std::max(4.f, testShip->State.vBoxSize.y * .35f) + 1.5f, 0.f);
                 float hi = 0.f;
@@ -3778,10 +3793,19 @@ void SHIP::ExecutePhonkOrdnance(uint32_t deltaTime)
                 const auto velocity = observeBallistic(incoming.type) ? shtormVelocity : nuclearVelocity(incoming, incoming.age);
                 const auto rel = position - GetPos();
                 const float speedSquared = velocity.x*velocity.x + velocity.z*velocity.z;
-                if ((~rel) > range*range || (rel | velocity) >= 0.f || speedSquared < 1.f) continue;
-                const float approach = std::max(0.f, -(rel.x*velocity.x + rel.z*velocity.z) / speedSquared);
-                const float missX = rel.x + velocity.x*approach, missZ = rel.z + velocity.z*approach;
-                const float threatTime = approach + std::hypot(missX, missZ) / std::max(100.f, std::sqrt(speedSquared));
+                if ((~rel) > range*range) continue;
+                float threatTime;
+                const bool needsRiseEligibility = (rel | velocity) >= 0.f || speedSquared < 1.f;
+                if (needsRiseEligibility) {
+                    if (!risingCarrierThreat(incoming, GetPos(), velocity, range)) continue;
+                    // The ordinary closest-pass value is undefined for a
+                    // vertical rise. Keep imminent contacts ahead in the queue.
+                    threatTime = incoming.duration - incoming.age;
+                } else {
+                    const float approach = std::max(0.f, -(rel.x*velocity.x + rel.z*velocity.z) / speedSquared);
+                    const float missX = rel.x + velocity.x*approach, missZ = rel.z + velocity.z*approach;
+                    threatTime = approach + std::hypot(missX, missZ) / std::max(100.f, std::sqrt(speedSquared));
+                }
                 if (!std::isfinite(threatTime) || threatTime >= bestThreatTime) continue;
                 const auto assigned = std::count_if(state.interceptors.begin(), state.interceptors.end(), [&](const auto &launched) {
                     return !launched.finished && launched.missileShip == source.id && launched.missileFort == source.fort &&
@@ -3804,7 +3828,7 @@ void SHIP::ExecutePhonkOrdnance(uint32_t deltaTime)
                     const auto observed = stale + (incoming.type == missile::Type::Kalibr ? accel*std::min(.12f, std::max(0.f, incoming.age)) : CVECTOR(0.f));
                     reachable = estimatePantsir(defenseStart, position, observed, accel, limit, state.airDefenseSerial+1u, candidateFlight, candidateTarget, observeBallistic(incoming.type), forecastHorizon, interceptorTargetSpeedLimit(incoming, observed));
                 }
-                if (!reachable && !(playerPatriot && incoming.type == missile::Type::Oreshnik)) continue;
+                if (!reachable && (needsRiseEligibility || !(playerPatriot && incoming.type == missile::Type::Oreshnik))) continue;
                 if (reachable && interceptBelowWater(pSea, candidateTarget)) continue;
                 if (reachable && islandBlocksIntercept(pIsland, incoming, candidateFlight, candidateTarget)) continue;
                 if (economical && !playerPatriot && reachable) {
