@@ -334,11 +334,17 @@ IParticleSystem *ParticleManager::CreateParticleSystemEx(const char *FileName, c
     // Classify by the actual cached system identity, not a shared atlas cell
     // or the emitter display name (both systems call their emitter Smoke).
     std::string_view effect(FileName);
+    // The runtime wrapper passes resource/particles/<system>.xps, not just
+    // the cache name. Remove either supported resource path separator.
+    const auto separator = effect.find_last_of("/\\");
+    if (separator != std::string_view::npos)
+        effect.remove_prefix(separator + 1);
     if (effect.size() >= 4 && storm::iEquals(effect.substr(effect.size() - 4), ".xps"))
         effect.remove_suffix(4);
     pSys->SetCloseSmokeDetail(ShortProjectName == "default" &&
                               storm::iEquals(TextureName, "particles_list.tga") &&
-                              (storm::iEquals(effect, "SmallSmoke") || storm::iEquals(effect, "large_smoke")));
+                              (storm::iEquals(effect, "SmallSmoke") || storm::iEquals(effect, "large_smoke") ||
+                               storm::iEquals(effect, "ship_smoke")));
 #endif
     return pSys;
 }
