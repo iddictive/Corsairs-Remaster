@@ -9,6 +9,7 @@
 #include "debug-trap.h"
 #include "math_inlines.h"
 #include "string_compare.hpp"
+#include <algorithm>
 
 #ifdef STORM_METAL_INTERFACE_BACK_SCENE
 extern "C" void StormMetalInterfaceBackScene(void *, bool);
@@ -298,7 +299,10 @@ void InterfaceBackScene::Realize(uint32_t Delta_Time)
         };
         {
             auto* device = m_pRS->GetNativeDevice();
-            MenuWindowRoomScope room{device, StormMetalSetMenuWindowRoom(device, m_menuWindowRoom)};
+            // The original night variant has its own real lantern and flare.
+            const bool daylight = m_menuWindowRoom && std::none_of(m_aLights.begin(), m_aLights.end(),
+                [](const LightParam* light) { return light->bUse; });
+            MenuWindowRoomScope room{device, StormMetalSetMenuWindowRoom(device, daylight)};
 #endif
             m_pModel->ProcessStage(Stage::realize, Delta_Time);
 #ifdef STORM_METAL_INTERFACE_BACK_SCENE
