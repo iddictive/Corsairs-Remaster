@@ -1,5 +1,5 @@
 """Read-only source/asset check. No engine, GPU, generated files, or timing."""
-from math import hypot, sqrt
+from math import hypot, sqrt, cos, sin, tan, radians
 from mmap import ACCESS_READ, mmap
 from pathlib import Path
 import re
@@ -71,6 +71,41 @@ def witness(hour, row):
     print(f"{hour}:00 FR/LF row {row}: opacity delta across eight texels {old:.2f} -> {new:.2f}/255")
 
 
+def lower_air():
+    # Camera witness: 08:50, below-horizon line of sight behind distant islands.
+    # At that hour the 08 and 09 photographic faces blend 1:5. Quantify the
+    # texture contrast fed into the angular field, not a claimed live-frame delta.
+    kernel = SHADER.split("kernel void sky_fog_environment", 1)[1].split("kernel void ", 1)[0]
+    assert "float photoTheta=max(theta,0.f)" in kernel and "point.y=abs(point.y)" not in kernel
+    assert "mix(weather.horizonFog.rgb,air,keep2*keep2*keep)" in kernel
+    old, new = [], []
+    for face in ("FR", "LF", "BK", "RT"):
+        paths = [SKIES / hour / f"sky_{face}.tga.tx" for hour in ("08", "09")]
+        with paths[0].open("rb") as a, paths[1].open("rb") as b, \
+             mmap(a.fileno(), 0, access=ACCESS_READ) as tex0, mmap(b.fileno(), 0, access=ACCESS_READ) as tex1:
+            _, w, h, _, fmt, _ = struct.unpack_from("<6I", tex0)
+            assert (w, h, fmt) == (2048, 1024, 21)
+            def photo(u, v):
+                offset = 24 + 4*(min(h-1, int(v*h))*w + min(w-1, int(u*w)))
+                return [(tex0[offset+i] + 5*tex1[offset+i])/6 for i in (2,1,0)]
+            for j in range(5, 60):
+                bearing = radians(j-32)
+                u = .5 + .5*tan(bearing)
+                edge = photo(u, 1.)
+                for depression in (10, 15, 20):
+                    angle = radians(depression)
+                    old.append(photo(u, 1.-tan(angle)/cos(bearing)))
+                    weight = (1.-sin(angle))**5
+                    # RGB of the two installed clear hourly authored fog presets.
+                    air = [(a+5*b)/6 for a,b in zip((115,134,141), (39,57,69))]
+                    new.append([f+(v-f)*weight for f,v in zip(air, edge)])
+    def spread(samples):
+        return max(max(column)-min(column) for column in zip(*samples))
+    before, after = spread(old), spread(new)
+    assert before > 130 and after < 15, (before, after)
+    print(f"08:50 at -10..-20 degrees: source RGB spread across azimuth {before:.1f} -> {after:.1f}/255; no cloud image in the lower air field")
+
+
 def horizon():
     # Mirror the actual radial fade and source-over factors. The terrain must
     # change contrast, not alternately own and lose depth in a screen grid.
@@ -102,4 +137,5 @@ assert "rgba+=(tone-fine)*skyPhotoLayers" in SHADER and "float mip=float(authore
 assert "opacity+=(broad-fine)*faceAlpha(face,storm_metal::authoredSkyToneMip());" in CPU
 witness("16", 908)
 witness("10", 253)
+lower_air()
 horizon()

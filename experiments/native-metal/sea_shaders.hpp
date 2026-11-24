@@ -925,10 +925,9 @@ float seaVisibleSurface(SeaO o,constant SeaU&u) {
     return u.fogEnabled?smoothstep(.02f,.50f,saturate(o.fog)):1.f;
 }
 float3 seaAngularFog(SeaO o,constant SeaU&u,constant SkyFogDraw&fogDraw,texture2d<float>field) {
-    // The photographic lower hemisphere is a mirrored sky backdrop, not
-    // light scattered by the air between camera and water. On visible water
-    // use the horizon in the same azimuth; keep the original backdrop ray
-    // across the terminal fade. The wave normal still owns actual reflections.
+    // Visible water receives directional grazing light. As water vanishes,
+    // converge on the very same lower-air field drawn behind it. The wave
+    // normal and reflection cube still own the actual cloud reflections.
     return skyFogColor(o.position.xy,u.fogColor.rgb,fogDraw,field,true,seaVisibleSurface(o,u));
 }
 float4 seaLocalTransport(SeaO o,constant SeaU&u,constant SkyFogDraw&fogDraw,texture3d<float>localVolume) {

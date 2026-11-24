@@ -819,19 +819,32 @@ kernel void sky_fog_environment(texture2d<float,access::write> output [[texture(
         float2 uv=(float2(pixel)+.5f)/float2(output.get_width(),output.get_height());
         float phi=6.28318530718f*(uv.x-.5f)+panorama.w,l=uv.y*2.f-1.f;
         float theta=l*l*sign(l)*1.57079632679f;
-        float3 ray=float3(cos(theta)*cos(phi),sin(theta),cos(theta)*sin(phi));
+        // These texels describe distant AIR, not specular reflection. At high
+        // altitude both the clipped sea and the terminal terrain fog expose
+        // them over much of the screen. A mirrored cloud photo here creates a
+        // second upside-down sky magnified through a 256x128 lighting cache.
+        float photoTheta=max(theta,0.f);
+        float3 ray=float3(cos(photoTheta)*cos(phi),sin(photoTheta),cos(photoTheta)*sin(phi));
         float side=1.f/max(max(abs(ray.x),abs(ray.z)),1.e-6f);
-        // SKY mirrors its cube below the camera; intersect that lower cap too.
-        float cap=abs(ray.y)>1.e-6f?((ray.y>0.f?1.f:-1.f)-cameraHeight)/ray.y:1.e10f;
+        float cap=ray.y>1.e-6f?(1.f-cameraHeight)/ray.y:1.e10f;
         float3 point=float3(0,cameraHeight,0)+ray*min(side,cap);
-        point.y=abs(point.y);
         auto weights=authoredSkyFaceWeights(point.x,point.y,point.z);
         float4 sky=skyPhotoJoin<true>(authored,point,float3(0),float3(0),weights,s,panorama.xyz);
         // The lookup ray above was rotated into the photographic cube. Lighting,
         // moon and sun stay in world coordinates when the panorama advances.
         float worldPhi=6.28318530718f*(uv.x-.5f);
-        float3 worldRay=float3(cos(theta)*cos(worldPhi),sin(theta),cos(theta)*sin(worldPhi));
-        output.write(float4(lightAuthoredPanorama(sky,worldRay,weather,panorama.z),0),pixel);return;
+        float3 worldRay=float3(cos(photoTheta)*cos(worldPhi),sin(photoTheta),cos(photoTheta)*sin(worldPhi));
+        float3 air=lightAuthoredPanorama(sky,worldRay,weather,panorama.z);
+        // Continue the exact directional grazing colour at zero. Below it,
+        // lose that bearing smoothly into the weather owner's extinction
+        // colour; at nadir all azimuths meet. Wave reflections still sample
+        // their own full sky cube, independently of this air-light field.
+        if(theta<0.f && weather.horizonFog.w>.5f) {
+            float keep=1.f+sin(theta);
+            float keep2=keep*keep;
+            air=mix(weather.horizonFog.rgb,air,keep2*keep2*keep);
+        }
+        output.write(float4(air,0),pixel);return;
     }
     if(weather.options.x<0.f){output.write(float4(weather.horizonFog.rgb,0),pixel);return;}
     float2 uv=(float2(pixel)+.5f)/float2(output.get_width(),output.get_height());
