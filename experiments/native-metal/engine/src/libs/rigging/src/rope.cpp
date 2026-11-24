@@ -9,6 +9,7 @@
 #include "shared/sail_msg.h"
 #include "ship_base.h"
 #include "rigging_lighting.hpp"
+#include "rigging_coverage.hpp"
 #include "hull_support.h"
 #include "metal_cpu_parallel.h"
 
@@ -160,38 +161,37 @@ void ROPE::Realize(uint32_t Delta_Time)
             RenderService->GetCamera(cp, ca, pr);
             pr = tanf(pr * .5f);
 
-            const auto bDraw = RenderService->TechniqueExecuteStart("ShipRope");
-
-            if (bDraw)
-            {
-                RiggingLightingScope lightingScope(RenderService->GetNativeDevice());
-                for (auto i = 0; i < groupQuantity; i++)
-                    if (!gdata[i].bDeleted && gdata[i].nt != 0 && nVert != 0)
-                        if ((~(gdata[i].pMatWorld->Pos() - cp)) * pr < fMaxRopeDist)
-                        // if the distance to the ship is not more than the maximum
-                        {
+            RiggingLightingScope lightingScope(RenderService->GetNativeDevice());
+            const storm::rigging::ScreenCoverage screen(*RenderService);
+            const auto coverage = [&](int i) -> uint32_t {
+                const auto &group = gdata[i];
+                if (group.bDeleted || !group.nt || !nVert)
+                    return 0;
+                const auto *ship = static_cast<SHIP_BASE *>(core.GetEntityPointer(group.shipEI));
+                if (!ship)
+                    return 0;
+                return screen.ForGroup(group.pMatWorld->Pos() - cp, ship->State.vBoxSize, pr, fMaxRopeDist,
+                                       std::max(ROPE_WIDTH, STAY_WIDTH));
+            };
+            const bool drew = storm::rigging::DrawCoveragePasses(
+                *RenderService, groupQuantity, "ShipRope", "ShipRope_alpha", coverage, [&](int i, uint32_t factor) {
 #ifdef STORM_METAL_AIM_VOLUME_BRIDGE
-                            struct AimRiggingScope {
-                                void*device;bool active;
-                                ~AimRiggingScope(){if(active)StormMetalEndAimModel(device);}
-                            } aimRiggingScope{RenderService->GetNativeDevice(),false};
-                            aimRiggingScope.active=StormMetalBeginAimRigging(aimRiggingScope.device,gdata[i].modelEI);
+                    struct AimRiggingScope {
+                        void*device;bool active;
+                        ~AimRiggingScope(){if(active)StormMetalEndAimModel(device);}
+                    } aimRiggingScope{RenderService->GetNativeDevice(),false};
+                    aimRiggingScope.active=StormMetalBeginAimRigging(aimRiggingScope.device,gdata[i].modelEI);
 #endif
-                            static_cast<SHIP_BASE *>(core.GetEntityPointer(gdata[i].shipEI))
-                                ->SetLightAndFog(true);
-                            RenderService->SetRenderState(storm_render::RenderTextureFactor, 0xffffffff);
-                            RenderService->SetTransform(storm_render::TransformWorld, *gdata[i].pMatWorld);
-
-                            RenderService->TextureSet(0, texl);
-                            RenderService->DrawBuffer(vBuf, sizeof(ROPEVERTEX), iBuf, gdata[i].sv, gdata[i].nv, gdata[i].st,
-                                                      gdata[i].nt);
-                            static_cast<SHIP_BASE *>(core.GetEntityPointer(gdata[i].shipEI))
-                                ->RestoreLightAndFog();
-                        }
-                while (RenderService->TechniqueExecuteNext())
-                {
-                }
-            }
+                    auto *ship = static_cast<SHIP_BASE *>(core.GetEntityPointer(gdata[i].shipEI));
+                    ship->SetLightAndFog(true);
+                    RenderService->SetRenderState(storm_render::RenderTextureFactor, factor);
+                    RenderService->SetTransform(storm_render::TransformWorld, *gdata[i].pMatWorld);
+                    RenderService->TextureSet(0, texl);
+                    RenderService->DrawBuffer(vBuf, sizeof(ROPEVERTEX), iBuf, gdata[i].sv, gdata[i].nv, gdata[i].st, gdata[i].nt);
+                    ship->RestoreLightAndFog();
+                });
+            if (drew)
+                RenderService->SetRenderState(storm_render::RenderTextureFactor, 0xffffffff);
 
             RDTSC_E(rtm);
             realize_tm = rtm;

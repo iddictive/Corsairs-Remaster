@@ -3,6 +3,7 @@
 #endif
 #include "vant.h"
 #include "rigging_lighting.hpp"
+#include "rigging_coverage.hpp"
 #include "entity.h"
 #include "core.h"
 #include "math_inlines.h"
@@ -117,20 +118,23 @@ void VANT_BASE::Realize(uint32_t Delta_Time)
 {
     if (bUse)
     {
-        // _asm rdtsc _asm mov rtm,eax
-        const auto bDraw = RenderService->TechniqueExecuteStart("ShipVant");
-        if (!bDraw)
-            return;
         RiggingLightingScope lightingScope(RenderService->GetNativeDevice());
-
-        // draw nature vants
         CVECTOR cp, ca;
         float pr;
         RenderService->GetCamera(cp, ca, pr);
         pr = tanf(pr * .5f);
-        for (auto gn = 0; gn < groupQuantity; gn++)
-            if (gdata[gn].nIndx && nVert && (~(gdata[gn].pMatWorld->Pos() - cp)) * pr < fVantMaxDist)
-            {
+        const storm::rigging::ScreenCoverage screen(*RenderService);
+        const auto coverage = [&](int i) -> uint32_t {
+            const auto &group = gdata[i];
+            if (group.bDeleted || !group.nIndx || !nVert)
+                return 0;
+            const auto *ship = static_cast<SHIP_BASE *>(core.GetEntityPointer(group.shipEI));
+            if (!ship)
+                return 0;
+            return screen.ForGroup(group.pMatWorld->Pos() - cp, ship->State.vBoxSize, pr, fVantMaxDist, ROPE_WIDTH);
+        };
+        const bool drew = storm::rigging::DrawCoveragePasses(
+            *RenderService, groupQuantity, "ShipVant", "ShipVant_alpha", coverage, [&](int gn, uint32_t factor) {
 #ifdef STORM_METAL_AIM_VOLUME_BRIDGE
                 struct AimRiggingScope {
                     void*device;bool active;
@@ -138,23 +142,19 @@ void VANT_BASE::Realize(uint32_t Delta_Time)
                 } aimRiggingScope{RenderService->GetNativeDevice(),false};
                 aimRiggingScope.active=StormMetalBeginAimRigging(aimRiggingScope.device,gdata[gn].model_id);
 #endif
-                static_cast<SHIP_BASE *>(core.GetEntityPointer(gdata[gn].shipEI))->SetLightAndFog(true);
-                static_cast<SHIP_BASE *>(core.GetEntityPointer(gdata[gn].shipEI))->SetLights();
-                RenderService->SetRenderState(storm_render::RenderTextureFactor, 0xffffffff);
+                auto *ship = static_cast<SHIP_BASE *>(core.GetEntityPointer(gdata[gn].shipEI));
+                ship->SetLightAndFog(true);
+                ship->SetLights();
+                RenderService->SetRenderState(storm_render::RenderTextureFactor, factor);
                 RenderService->TextureSet(0, texl);
-
                 RenderService->SetTransform(storm_render::TransformWorld, *gdata[gn].pMatWorld);
                 RenderService->DrawBuffer(vBuf, sizeof(VANTVERTEX), iBuf, gdata[gn].sVert, gdata[gn].nVert,
                                           gdata[gn].sIndx, gdata[gn].nIndx);
-
-                static_cast<SHIP_BASE *>(core.GetEntityPointer(gdata[gn].shipEI))->UnSetLights();
-                static_cast<SHIP_BASE *>(core.GetEntityPointer(gdata[gn].shipEI))->RestoreLightAndFog();
-                //_asm rdtsc  _asm sub eax,rtm _asm mov rtm,eax
-            }
-        while (RenderService->TechniqueExecuteNext())
-        {
-        }
-        // RenderService->Print(0,200,"Vants vert=%d, tr=%d, time=%d",nVert,nIndx,rtm);
+                ship->UnSetLights();
+                ship->RestoreLightAndFog();
+            });
+        if (drew)
+            RenderService->SetRenderState(storm_render::RenderTextureFactor, 0xffffffff);
     }
 }
 
