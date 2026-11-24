@@ -60,6 +60,15 @@ need(battle_realize is not None, "sea battle HUD realize owner is missing")
 battle_body = battle_realize.group("body")
 need(0 <= battle_body.find("FinalizeSceneEffects()") < battle_body.find("BattleNavigator.Draw()"),
      "sea battle HUD draws before its scene/HUD boundary")
+need(0 <= battle_body.find("FinalizeSceneEffects()") < battle_body.find("m_pShipInfoImages->Draw()"),
+     "depth-tested ship indicators must remain beyond the scene/HUD boundary")
+need("const bool implicitLocalFog=!mainHud&&localWeather.current" in BACKEND,
+     "depth-tested HUD indicators inherited weather despite their fog-free technique")
+need("rs[storm_render::RenderFog]||skyFogActive||implicitLocalFog" in BACKEND,
+     "fixing implicit HUD fog must preserve explicit techniques and the authored sky veil")
+need("const bool gradeActive=cinematicActive&&!presentFallback;" in BACKEND and
+     "cinematicSceneEnabled(cinematic,landShadow.locationActive,landShadow.indoor)" in BACKEND,
+     "cinematic interiors must not grade outdoor scenes through FXAA")
 
 # A consumer calling native Device::Draw*UP directly would bypass the common
 # compact bridge. Calls through DX9RENDER are expected and are covered above.

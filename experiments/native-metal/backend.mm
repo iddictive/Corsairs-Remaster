@@ -1105,7 +1105,9 @@ finish();if(!prepareLocalWeather())return;if(!command)command=[queue commandBuff
   // characters and props; keep AO for interiors and non-shadowed scenes.
   const bool aoActive=modernLighting&&depth&&sceneDepth().pixelFormat==MTLPixelFormatDepth32Float&&!(landShadow.locationActive&&!landShadow.indoor);
   const bool cinematicActive=cinematicSceneEnabled(cinematic,landShadow.locationActive,landShadow.indoor);
-  const bool gradeActive=cinematic&&!presentFallback;
+  // "Cinematic Interior" applies to the grade as well as bloom. The shared
+  // FXAA pass can be active outdoors without lifting or tinting shadows.
+  const bool gradeActive=cinematicActive&&!presentFallback;
   const float waterDepth=storm::sea_camera_medium::depth();
   const bool underwaterActive=std::isfinite(waterDepth)&&waterDepth>0.f&&sceneDepthReady&&depth&&sceneDepth().pixelFormat==MTLPixelFormatDepth32Float&&underwaterMedium.ready(sceneColor().pixelFormat);
   const bool shaftsActive=lightShaftsEnabled&&landShadow.locationActive&&landShadow.indoor&&!lightShaftMeshes.empty()&&depth&&sceneDepth().pixelFormat==MTLPixelFormatDepth32Float&&enabled[0]&&lights[0].Type==storm_render::LightKind::Directional;
@@ -1353,8 +1355,14 @@ storm_render::Result applyStateLegacy(uint64_t shaderKey,id<MTLLibrary> shaderLi
       ((aimModelScope.water&&!separateWaterReceiver()&&shaderLibrary==seaLibrary&&([pixelName isEqualToString:@"sea2_fs"]||[pixelName isEqualToString:@"sea3_fs"]||[pixelName isEqualToString:@"sea2_modern_fs"]||[pixelName isEqualToString:@"sea3_modern_fs"]))||
        (!aimModelScope.water&&materialLibrary&&([pixelName isEqualToString:@"fs"]||[pixelName isEqualToString:@"fs_landlit"]||[pixelName isEqualToString:@"bridge_advanced_fs"])));
   if(encoder&&aimDirectPass!=direct)finish();
-  // Select once here: raw, compact, cached and bridge draws share the same fog.
-  const bool skyFog=atmosphereCurrent()&&(rs[storm_render::RenderFog]||skyFogActive||(localWeather.current&&rs[storm_render::RenderDepthTest]&&(fvf&storm_render::vertexFormat::positionMask)!=storm_render::vertexFormat::xyzwTransformed&&!interfaceBackSceneActive))&&
+  // A perspective, depth-tested HUD marker is not a weather receiver. Keep
+  // legacy per-technique fog opt-in, but don't infer local fog from depth
+  // after the main scene has closed. The boundary closes scene effects even
+  // when no HUD snapshot is needed (postFX off).
+  const bool mainHud=target==back&&(shipFireSceneClosed||hudSceneSnapshotReady||metalFXSceneClosed);
+  const bool implicitLocalFog=!mainHud&&localWeather.current&&rs[storm_render::RenderDepthTest]&&
+      (fvf&storm_render::vertexFormat::positionMask)!=storm_render::vertexFormat::xyzwTransformed&&!interfaceBackSceneActive;
+  const bool skyFog=atmosphereCurrent()&&(rs[storm_render::RenderFog]||skyFogActive||implicitLocalFog)&&
       ((materialLibrary&&([pixelName isEqualToString:@"fs"]||[pixelName isEqualToString:@"fs_landlit"]||[pixelName isEqualToString:@"fs_solar"]||[pixelName isEqualToString:@"fs_solar_shape"]||[pixelName isEqualToString:@"bridge_advanced_fs"]))||
        shaderLibrary==particlesLibrary||
        (shaderLibrary==seaLibrary&&([pixelName isEqualToString:@"sea2_modern_fs"]||[pixelName isEqualToString:@"sea3_modern_fs"]||[pixelName isEqualToString:@"seafoam_modern_fs"]||[pixelName isEqualToString:@"seasun_modern_fs"])));
