@@ -17,6 +17,17 @@ struct MissileVfxSprite { simd_float4 positionSize, axisLength, params, color, b
 struct MissileVfxView { simd_float4x4 vp; simd_float4 eye, right, up, viewport; };
 static_assert(sizeof(MissileVfxSprite)==80);
 
+// Arcade art controls, driven by existing rendered speed and ignition age.
+// No trajectory, collision, audio, or physics data is changed.
+struct MissileJetLook { float length, opacity, formation; };
+inline MissileJetLook missileJetLook(float speed, float age)
+{
+    const auto ease = [](float x) { x=std::clamp(x,0.f,1.f); return x*x*(3.f-2.f*x); };
+    const float drive = ease((speed-40.f)/620.f);
+    const float rise = ease(age/.48f);
+    return {.55f+.45f*drive*rise, .68f+.32f*rise, drive*rise};
+}
+
 static const char *missileVfxMSL=R"MSL(
 #include <metal_stdlib>
 using namespace metal;
@@ -155,7 +166,8 @@ fragment float4 missile_vfx_fs(O i [[stage_in]], texture2d<float> smoke [[textur
  float core=1.-smoothstep(width*.12,width*.52,x);
  float ends=smoothstep(0.,.23,along);
  float cells=.5+.5*cos(downstream*24.+x*3.);
- float diamonds=smoothstep(.65,.97,cells)*core*(1.-smoothstep(.55,.95,downstream));
+ float build=smoothstep(downstream-.10,downstream+.10,i.params.x)*smoothstep(.10,.38,i.params.x);
+ float diamonds=smoothstep(.65,.97,cells)*core*build*(1.-smoothstep(.55,.95,downstream));
  float glow=clamp(core*(.52+.28*along)+diamonds*.33,0.,1.);
  float variation=mix(1.,.62+.55*fine,smoothstep(.04,.85,downstream));
  float alpha=body*ends*i.color.a*variation*(.6+.4*core);
@@ -183,7 +195,9 @@ class MissileTrailVfx {
     static constexpr size_t retirementCapacity=256;
     static constexpr float retirementDuration=.25f;
     std::array<RetiringPuff,retirementCapacity> retiring{}; size_t retireNext=0, retireCount=0;
-    std::array<MissileVfxSprite,maxHeads> heads{}; size_t headCount=0;
+    std::array<MissileVfxSprite,maxHeads> heads{}; size_t headCount=0, secondaryCount=0, shockCount=0;
+    static constexpr size_t maxSecondaryHeads=128, maxShockHeads=40;
+    bool canAddSecondary() const { return headCount<maxHeads && secondaryCount<maxSecondaryHeads; }
     std::array<Flash,128> flashes{}; size_t flashNext=0, flashCount=0;
     double lastEmission=-100.0;
     double clock=0, reentryClock=0; uint32_t serial=1;
@@ -239,8 +253,8 @@ public:
     bool ready(id<MTLDevice> device, MTLPixelFormat color, MTLPixelFormat depth) { return device && prepare(device,color,depth); }
     // Once per render frame, including after all missiles disappear. dt is game time.
     // Large gaps advance time but never schedule delayed emissions.
-    void beginFrame(float dt) { if(std::isfinite(dt)&&dt>0) { clock+=dt; reentryClock=std::fmod(reentryClock+dt,1024.0); if(clock-lastEmission>=8.f) { cohorts={}; count=retireNext=retireCount=flashNext=flashCount=0; } } headCount=0; }
-    void clear() { cohorts={}; count=retireNext=retireCount=headCount=flashNext=flashCount=0; clock=0; lastEmission=-100.f; }
+    void beginFrame(float dt) { if(std::isfinite(dt)&&dt>0) { clock+=dt; reentryClock=std::fmod(reentryClock+dt,1024.0); if(clock-lastEmission>=8.f) { cohorts={}; count=retireNext=retireCount=flashNext=flashCount=0; } } headCount=secondaryCount=shockCount=0; }
+    void clear() { cohorts={}; count=retireNext=retireCount=headCount=secondaryCount=shockCount=flashNext=flashCount=0; clock=0; lastEmission=-100.f; }
     size_t storedCount() const { return count; }
     bool hasVisible() const { return headCount || (count && clock-lastEmission<8.f) || (flashCount && clock-lastEmission<.45f); }
     // One-shot launch/ignition cloud. The cloud stays in world space and is
@@ -296,7 +310,7 @@ public:
     }
     // Submit current motor only while burning; type selects color and scale.
     // Direction points forwards; length is in world metres.
-    void motor(simd_float3 tail, simd_float3 direction, MissileVfxType type, float phase, float heat=1.f, unsigned style=1, uint32_t seed=0, simd_float3 bend={0,0,0}) {
+    void motor(simd_float3 tail, simd_float3 direction, MissileVfxType type, float phase, float heat=1.f, unsigned style=1, uint32_t seed=0, simd_float3 bend={0,0,0}, float jetSpeed=-1.f, float jetAge=0.f) {
         if(headCount>=maxHeads||!finite(tail)||!finite(direction)||!std::isfinite(phase)) return;
         if(type==MissileVfxType::Fragment && phase>=2.5f) return;
         float l=simd_length(direction); if(l<1e-4f||!std::isfinite(l)) return; direction/=l;
@@ -309,6 +323,7 @@ public:
             return q/(1.f+q);
         };
         if(type==MissileVfxType::ShockCone) {
+            if (!canAddSecondary() || shockCount >= maxShockHeads) return;
             // phase is physical speed in m/s. Sound speed is a fixed reference;
             // density changes the visible envelope, not the Mach angle.
             float onset=std::clamp((phase-330.f)/100.f,0.f,1.f);
@@ -323,9 +338,11 @@ public:
             const auto color=simd_make_float3(.72f,.84f,1.f)*(1.f-hot*.55f)+simd_make_float3(1.f,.62f,.34f)*(hot*.55f);
             heads[headCount++]={simd_make_float4(tail-direction*(length*.5f),width),
                 simd_make_float4(direction,length*.5f),{0,1,4,phaseTime},simd_make_float4(color,(.055f+.13f*load)*onset*(1.f-.60f*hot))};
+            ++secondaryCount; ++shockCount;
             return;
         }
         if(type==MissileVfxType::OreshnikReentry) {
+            if (!canAddSecondary()) return;
             // Stable seed owns identity; animation never samples world position.
             if(!std::isfinite(heat)) return;
             heat=std::clamp(heat,0.f,1.f); if(heat<=0.f) return;
@@ -350,6 +367,7 @@ public:
             auto tint=cold+(bright-cold)*hot;
             tint.y*=.94f+.06f*tone; tint.z*=.92f+.08f*tone;
             heads[headCount++]={simd_make_float4(tail-direction*(length*.5f),width),simd_make_float4(direction,length*.5f),{shape,hot,3,proportion*6.2831853f},simd_make_float4(tint,.98f*opacity)};
+            ++secondaryCount;
             return;
         }
         float length=type==MissileVfxType::KalibrEject?4.f:type==MissileVfxType::Fragment?1.4f:type==MissileVfxType::OreshnikCarrier?20.f:type==MissileVfxType::Patriot?11.f:type==MissileVfxType::Kinzhal?16.f:9.f;
@@ -367,20 +385,30 @@ public:
         if(type==MissileVfxType::Patriot) color={1.f,.53f,.15f,.96f};
         // One fading streak reads as a fragment. A second bright point on
         // top of every streak made the debris look like a spray of sparks.
-        if(type==MissileVfxType::Fragment)
+        if(type==MissileVfxType::Fragment) {
+            if (!canAddSecondary()) return;
             color.w *= std::clamp(1.f-phase/2.5f,0.f,1.f);
+            ++secondaryCount;
+        }
+        float formation=0.f;
+        if(std::isfinite(jetSpeed) && jetSpeed>=0.f && std::isfinite(jetAge)) {
+            const auto look=missileJetLook(jetSpeed,jetAge);
+            length*=look.length;
+            color.w*=look.opacity;
+            formation=look.formation;
+        }
         // Extend the near edge slightly into the nozzle; depth testing clips
         // the overlap against the missile body rather than leaving a seam.
         constexpr float overlap=.25f;
         if(!finite(bend)) bend={0,0,0};
-        heads[headCount++]={simd_make_float4(tail-direction*(length-overlap)*.5f,width),simd_make_float4(direction,(length+overlap)*.5f),{0,1,1,phase},color,simd_make_float4(bend,0)};
+        heads[headCount++]={simd_make_float4(tail-direction*(length-overlap)*.5f,width),simd_make_float4(direction,(length+overlap)*.5f),{formation,1,1,phase},color,simd_make_float4(bend,0)};
     }
     // Heat is accumulated and cooled by the caller, not by this renderer.
     void reentry(simd_float3 head, simd_float3 direction, float speed, float heat, unsigned style, uint32_t seed, float bodyLength, float bodyRadius) {
         (void)bodyLength; (void)bodyRadius;
         if(style>1) return;
         motor(head,direction,MissileVfxType::OreshnikReentry,speed,heat,style,seed);
-        if(headCount>=maxHeads || !finite(head) || !std::isfinite(heat)) return;
+        if(!canAddSecondary() || !finite(head) || !std::isfinite(heat)) return;
         const float hot=std::clamp((heat-.12f)/.45f,0.f,1.f);
         const float glow=hot*hot*(3.f-2.f*hot);
         if(glow<=0.f) return;
@@ -395,12 +423,13 @@ public:
         const float motion=phase+1.1f*std::sin(float(reentryClock)*(6.2831853f/1024.f)*1200.f+phase);
         heads[headCount++]={simd_make_float4(head-axis*(length*.5f),width),simd_make_float4(axis,length*.5f),
             {.4f,hot,3,motion},{1.f,.34f+.42f*glow,.12f+.33f*glow,.38f*glow}};
+        ++secondaryCount;
     }
     // One instantaneous lateral attitude-motor jet. Caller supplies the
     // actual outward exhaust direction and controls the short firing window.
     // Uses the shared head budget; no extra pass or persistent allocation.
     void divert(simd_float3 position, simd_float3 exhaustDirection, float intensity, float phase) {
-        if(headCount>=maxHeads || !finite(position) || !finite(exhaustDirection) ||
+        if(!canAddSecondary() || !finite(position) || !finite(exhaustDirection) ||
            !std::isfinite(intensity) || !std::isfinite(phase) || intensity<=0.f) return;
         float length=simd_length(exhaustDirection);
         if(!std::isfinite(length) || length<1e-4f) return;
@@ -408,14 +437,16 @@ public:
         float strength=std::clamp(intensity,0.f,1.f), jetLength=2.f+2.f*strength;
         heads[headCount++]={simd_make_float4(position+axis*jetLength*.5f,.32f+.18f*strength),
             simd_make_float4(-axis,jetLength*.5f),{0,1,1,phase},{1.f,.64f,.25f,.9f*strength}};
+        ++secondaryCount;
     }
     // Explicit launch or ignition flash: call each frame with event age in
     // seconds. The caller owns crossing detection and keeps the event position.
     void flash(simd_float3 position, float age, MissileVfxType type) {
-        if(headCount>=maxHeads||!finite(position)||!std::isfinite(age)||age<0||age>=.45f)return;
+        if(!canAddSecondary()||!finite(position)||!std::isfinite(age)||age<0||age>=.45f)return;
         float scale=type==MissileVfxType::Kinzhal?11.f:type==MissileVfxType::Kalibr?7.f:5.f;
         float size=scale*(.35f+age*2.f), alpha=.9f*(1.f-age/.45f);
         heads[headCount++]={simd_make_float4(position,size),simd_make_float4(0,1,0,size),{age,.45f,2,0},{1.f,.31f,.045f,alpha}};
+        ++secondaryCount;
     }
     // Invoke once per frame outside another encoder, after opaque color/depth.
     // Atlas is WispySmoke02_8x8, premultiplied RGBA, no mipmaps. Matrices and

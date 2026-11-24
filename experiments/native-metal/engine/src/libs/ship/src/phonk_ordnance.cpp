@@ -4659,6 +4659,14 @@ void SHIP::DrawPhonkOrdnanceForOwner(SHIP *sourceShip, entid_t fortModel, uint64
             missileVfx = StormMetalMissileVfxCapture(pRS->GetNativeDevice());
         }
     };
+    const auto submitMotor = [&](const CVECTOR &tail, const CVECTOR &direction, const CVECTOR &bend,
+                                 unsigned type, float phase, float speed, float motorAge) {
+        if (!missileVfx && vfxBootstrapAttempted) return;
+        StormMetalMissileVfxMotorBend(pRS->GetNativeDevice(), &tail.x, &direction.x, &bend.x,
+                                     type, phase, speed, motorAge);
+        if (!missileVfx) missileVfx = StormMetalMissileVfxCapture(pRS->GetNativeDevice());
+        vfxBootstrapAttempted = true;
+    };
     StormMetalClusterImpactCapture(pRS->GetNativeDevice());
 #endif
     const auto strip = [&](const CVECTOR &a, const CVECTOR &b, const CVECTOR &side, uint32_t color)
@@ -4863,7 +4871,13 @@ void SHIP::DrawPhonkOrdnanceForOwner(SHIP *sourceShip, entid_t fortModel, uint64
                 }
             }
         }
-        if (missileVfx && burning) { const auto tail=head-axis*((missile.continueVelocity&&missile.cluster?2.f:(cruise?4.f:missile.type==missile::Type::Shtorm?6.f:5.f))*modelScale); const auto bend=exhaustBend(axis,visualAge,missile.visualExhaustAxis,missile.visualExhaustAge); StormMetalMissileVfxMotorBend(pRS->GetNativeDevice(), &tail.x, &axis.x, &bend.x, missileVfxType(missile.type), visualAge); }
+        if (burning && (missileVfx || !vfxBootstrapAttempted)) {
+            const auto tail = head-axis*((missile.continueVelocity && missile.cluster ? 2.f :
+                cruise ? 4.f : missile.type == missile::Type::Shtorm ? 6.f : 5.f) * modelScale);
+            const auto bend = exhaustBend(axis,visualAge,missile.visualExhaustAxis,missile.visualExhaustAge);
+            const float motorAge = cruise ? visualAge - missile::kalibrLaunchDuration(missile.flightVariation) : renderAge;
+            submitMotor(tail, axis, bend, missileVfxType(missile.type), visualAge, std::sqrt(speedSquared), motorAge);
+        }
 #endif
         if (!missileVfx && burning) strip(head - axis * 10.f, head - axis * 4.f, trailSide * (cruise ? .8f : 1.4f), cruise ? 0xffa6d8ffu : 0xffffad37u);
         for (unsigned n = 0; !missileVfx && !missile.interceptionFragment && !isBallisticSubmunition(missile) && n < 12; ++n)
@@ -4923,6 +4937,7 @@ void SHIP::DrawPhonkOrdnanceForOwner(SHIP *sourceShip, entid_t fortModel, uint64
         // Sample the same positions and simulated time used by the flight path.
         // Between Patriot's fixed steps, retain its current simulated velocity.
         const float elapsed = interceptor.age - interceptor.frameStartAge;
+        float interceptorVisualSpeed = 0.f;
         if ((missileVfx || !vfxBootstrapAttempted) && std::isfinite(elapsed) && elapsed >= 0.f) {
             auto velocity = CVECTOR(0.f);
             if (interceptor.patriot) velocity = interceptor.velocity;
@@ -4931,7 +4946,8 @@ void SHIP::DrawPhonkOrdnanceForOwner(SHIP *sourceShip, entid_t fortModel, uint64
                 velocity = (head - from) * (1.f / elapsed);
             }
             const float speedSquared = ~velocity;
-            if (std::isfinite(speedSquared) && speedSquared > 343.f * 343.f) {
+            if (std::isfinite(speedSquared)) interceptorVisualSpeed = std::sqrt(speedSquared);
+            if (interceptorVisualSpeed > 343.f) {
                 const float speed = std::sqrt(speedSquared);
                 const auto flightAxis = velocity * (1.f / speed);
                 submitShock(head, flightAxis, speed, interceptor.visualHeat);
@@ -4953,7 +4969,13 @@ void SHIP::DrawPhonkOrdnanceForOwner(SHIP *sourceShip, entid_t fortModel, uint64
 #ifdef STORM_METAL_SCENE_HUD_BOUNDARY
         if (missileVfx && interceptor.patriot && interceptor.diverting)
             StormMetalMissileVfxDivert(pRS->GetNativeDevice(), &head.x, &interceptor.divertExhaust.x, 1.f, interceptor.age);
-        if (missileVfx && (!interceptor.patriot || patriotMotor(interceptor.age))) { const auto motorTail=head-direction*(interceptor.patriot ? 5.2f : 2.f); const auto bend=exhaustBend(direction,interceptor.age,interceptor.visualExhaustAxis,interceptor.visualExhaustAge); StormMetalMissileVfxMotorBend(pRS->GetNativeDevice(), &motorTail.x, &direction.x, &bend.x, interceptor.patriot ? 7 : 2, interceptor.age); }
+        if ((!interceptor.patriot || patriotMotor(interceptor.age)) && (missileVfx || !vfxBootstrapAttempted)) {
+            const auto motorTail = head-direction*(interceptor.patriot ? 5.2f : 2.f);
+            const auto bend = exhaustBend(direction,interceptor.age,interceptor.visualExhaustAxis,interceptor.visualExhaustAge);
+            const float motorAge = interceptor.patriot && interceptor.age >= 4.f ? interceptor.age-4.f : interceptor.age;
+            submitMotor(motorTail, direction, bend, interceptor.patriot ? 7 : 2, interceptor.age,
+                        interceptorVisualSpeed, motorAge);
+        }
 #endif
         if (!missileVfx) strip(tail, head-direction*3.f, trailSide*1.1f, 0xbbff9b46u);
     }

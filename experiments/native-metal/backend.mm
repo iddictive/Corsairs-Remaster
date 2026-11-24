@@ -2579,9 +2579,9 @@ extern "C" void StormMetalMissileVfxShock(void*pointer,const float*head,const fl
  if(!pointer||!head||!direction)return;auto*d=static_cast<Device*>(static_cast<storm_render::Device*>(pointer));
  d->missileVfx.motor({head[0],head[1],head[2]},{direction[0],direction[1],direction[2]},storm_metal::MissileVfxType::ShockCone,speed,heat);
 }
-extern "C" void StormMetalMissileVfxMotorBend(void*pointer,const float*tail,const float*direction,const float*bend,unsigned type,float phase){
+extern "C" void StormMetalMissileVfxMotorBend(void*pointer,const float*tail,const float*direction,const float*bend,unsigned type,float phase,float speed,float motorAge){
  if(!pointer||!tail||!direction||!bend||type>9)return;auto*d=static_cast<Device*>(static_cast<storm_render::Device*>(pointer));
- d->missileVfx.motor({tail[0],tail[1],tail[2]},{direction[0],direction[1],direction[2]},static_cast<storm_metal::MissileVfxType>(type),phase,1.f,1,0,{bend[0],bend[1],bend[2]});
+ d->missileVfx.motor({tail[0],tail[1],tail[2]},{direction[0],direction[1],direction[2]},static_cast<storm_metal::MissileVfxType>(type),phase,1.f,1,0,{bend[0],bend[1],bend[2]},speed,motorAge);
 }
 extern "C" void StormMetalMissileVfxReentry(void*pointer,const float*head,const float*direction,float speed,float heat,unsigned style,unsigned seed,float bodyLength,float bodyRadius){
  if(!pointer||!head||!direction)return;auto*d=static_cast<Device*>(static_cast<storm_render::Device*>(pointer));
