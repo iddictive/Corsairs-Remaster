@@ -19,6 +19,10 @@ extern "C" void StormMetalRebaseWorld(void*, const float*);
 
 #include "core.h"
 
+#ifdef STORM_METAL_RENDERER_CONSUMERS
+extern "C" bool StormMetalSetDisplayColorRamp(void *, const uint16_t *);
+#endif
+
 #ifdef __APPLE__
 extern "C" bool StormMetalCanApplyGraphicsSettings(void *, uint32_t, uint32_t);
 extern "C" bool StormMetalApplyGraphicsSettings(void *, uint32_t, uint32_t);
@@ -4624,6 +4628,13 @@ void DX9RENDER::SetColorParameters(float fGamma, float fBrightness, float fContr
                                  0.0f, 65535.0f);
         rgb[i] = static_cast<uint16_t>(fRamp);
     }
+#ifdef STORM_METAL_RENDERER_CONSUMERS
+    // A neutral setting skips the final-shader path entirely. Nonneutral
+    // Metal correction is window-local; never also program the display ramp.
+    const bool neutral = fGamma == 1.f && fBrightness == 0.f && fContrast == 1.f;
+    if (StormMetalSetDisplayColorRamp(GetNativeDevice(), neutral ? nullptr : rgb))
+        return;
+#endif
     core.GetWindow()->SetGamma(rgb, rgb, rgb);
 }
 
