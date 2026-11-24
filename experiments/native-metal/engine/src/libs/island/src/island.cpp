@@ -1,4 +1,7 @@
 #include "island.h"
+#ifdef STORM_METAL_ISLAND_GEOMETRY_BRIDGE
+#include "weather_terrain.hpp"
+#endif
 #ifdef STORM_METAL_SHIP_HULL_DAMAGE
 #include "seabed_collision.hpp"
 #endif
@@ -183,6 +186,18 @@ std::vector<entid_t> ISLAND::GetSeabedModels()
     return result;
 }
 
+#ifdef STORM_METAL_ISLAND_GEOMETRY_BRIDGE
+// The terrain atlas is captured in GM coordinates during load, before the
+// region is adopted into the shared sea chart. Publish that same ownership's
+// inverse pose; physical geometry and coast observers do not change.
+static void PlaceWeatherTerrain(entid_t id, const storm_sea_atlas::Frame &inverse)
+{
+    if (auto *model = dynamic_cast<MODEL *>(core.GetEntityPointer(id)))
+        if (const auto *node = model->GetNode(0))
+            storm_metal::weatherTerrain.place(node->geo, inverse.values);
+}
+#endif
+
 void ISLAND::TranslateRegion(float x, float z)
 {
     if (regionRotated)
@@ -259,6 +274,9 @@ bool ISLAND::PoseRegion(const storm_sea_atlas::Frame &pose)
     regionLocalCenter = localCenter; regionLocalExtent = localExtent;
     regionPose = pose;
     regionInverse = pose.Inverse();
+#ifdef STORM_METAL_ISLAND_GEOMETRY_BRIDGE
+    PlaceWeatherTerrain(model_id, regionInverse);
+#endif
     regionOffset = CVECTOR(static_cast<float>(m[4]), 0.f, static_cast<float>(m[5]));
     regionRotated = rotated;
     vBoxCenter = pose.Point(localCenter);

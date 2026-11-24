@@ -9,10 +9,18 @@ struct WeatherTerrain {
     // sample larger than several ships; 1024 keeps that spacing below 60 m.
     static constexpr unsigned side=1024;
     const void* owner=nullptr;
-    uint64_t revision=0;
+    uint64_t revision=0, placementRevision=0;
+    static constexpr std::array<float,6> identity{1.f,0.f,0.f,1.f,0.f,0.f};
+    std::array<float,6> authoredFromWorld=identity;
     std::array<float,4> bounds{}; // min X/Z, extent X/Z in authored world metres
     std::vector<float> heights;
     void clear(const void* source){if(owner==source){owner=nullptr;heights.clear();++revision;}}
+    void place(const void *source, const std::array<double,6> &placement){
+        if(owner!=source)return;
+        std::array<float,6> mapped{};
+        for(unsigned i=0;i<mapped.size();++i) mapped[i]=static_cast<float>(placement[i]);
+        if(mapped!=authoredFromWorld){authoredFromWorld=mapped;++placementRevision;}
+    }
     void capture(const void* source,const std::vector<island_geometry::Face>&faces){
         if(faces.empty())return;
         float xmin=INFINITY,zmin=INFINITY,xmax=-INFINITY,zmax=-INFINITY;
@@ -41,7 +49,7 @@ struct WeatherTerrain {
                 if(std::min({a,b,c})>=-1.e-5f)heights[z*side+x]=std::max(heights[z*side+x],a*p[0][1]+b*p[1][1]+c*p[2][1]);
             }
         }
-        owner=source;++revision;
+        owner=source;authoredFromWorld=identity;++revision;++placementRevision;
     }
 };
 inline WeatherTerrain weatherTerrain;

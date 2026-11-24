@@ -10,9 +10,10 @@ struct LocalWeatherUniform {
     simd_float4 cameraRange,terrainBounds;
     DynamicSkyUniform weather;
     simd_float4 angles;
+    simd_float4 terrainAxes{1,0,0,1},terrainOffset{};
 };
 inline const char* localWeatherMSL=R"MSL(
-struct LocalWeatherUniform {float4x4 worldFromClip;float4 cameraRange,terrainBounds;SkyWeather weather;float4 angles;};
+struct LocalWeatherUniform {float4x4 worldFromClip;float4 cameraRange,terrainBounds;SkyWeather weather;float4 angles,terrainAxes,terrainOffset;};
 float localTerrainHeight(float2 p,texture2d<float>terrain,float4 bounds){
     if(bounds.z<=0||bounds.w<=0)return 0;
     float2 uv=(p-bounds.xy)/bounds.zw;
@@ -21,13 +22,17 @@ float localTerrainHeight(float2 p,texture2d<float>terrain,float4 bounds){
     float2 size=float2(terrain.get_width(),terrain.get_height());
     return terrain.sample(s,(uv*(size-1.f)+.5f)/size,level(0)).r;
 }
+float localWeatherGround(float2 world,texture2d<float>terrain,constant LocalWeatherUniform&u){
+    float2 local=float2(dot(u.terrainAxes.xy,world),dot(u.terrainAxes.zw,world))+u.terrainOffset.xy;
+    return localTerrainHeight(local,terrain,u.terrainBounds);
+}
 float localCloudDensity(float3 p,constant LocalWeatherUniform&u,texture2d<float>terrain,texture3d<float>shape,texture3d<float>detail,texture2d<float>regional,float footprint=0.f){
-    float ground=localTerrainHeight(p.xz,terrain,u.terrainBounds);
+    float ground=localWeatherGround(p.xz,terrain,u);
     if(p.y<=ground+2.f)return 0;
     float wet=smoothstep(.36f,.86f,u.weather.wind_coverage_density.z);
     float2 wind=u.weather.wind_coverage_density.xy;
     float speed=length(wind);wind=speed>.1f?wind/speed:float2(1,0);
-    float upwind=localTerrainHeight(p.xz-wind*240.f,terrain,u.terrainBounds);
+    float upwind=localWeatherGround(p.xz-wind*240.f,terrain,u);
     float uplift=saturate((ground-upwind)/240.f)*min(speed/8.f,1.5f);
     float2 phase=u.weather.options.yz;
     float3 macro=regional.sample(ns,(p.xz+phase*.4f)*.00018f+float2(.21f,.47f),level(0)).rgb;
@@ -69,7 +74,7 @@ kernel void local_weather_segments(texture3d<float,access::write>output [[textur
     float3 sun=normalize(u.weather.sunDirection_hour.xyz);
     float shadow=localCloudDensity(p+sun*80.f,u,terrain,shape,detail,regional)*80.f;
     shadow+=localCloudDensity(p+sun*240.f,u,terrain,shape,detail,regional)*160.f;
-    float ground=localTerrainHeight((p+sun*240.f).xz,terrain,u.terrainBounds);
+    float ground=localWeatherGround((p+sun*240.f).xz,terrain,u);
     float visibility=exp(-shadow)*smoothstep(ground,ground+20.f,p.y+sun.y*240.f);
     SkyAirField air=skyAirField(ray,u.weather,atmosphere);
     float phase=henyey_greenstein(dot(ray,sun),.35f);
@@ -108,9 +113,10 @@ struct LocalWeatherVolume {
     NSUInteger computeLightingOffset=0;
     std::array<id,12> computeResources{};
     LocalWeatherUniform computeUniform{};
+    uint64_t placementRevision=~uint64_t{};
     bool matches(uint64_t frame,simd_float4x4 view,simd_float4x4 projection,simd_float3 origin)const{
         const auto vp=simd_mul(projection,view);
-        return current&&viewFrame==frame&&terrainRevision==weatherTerrain.revision&&
+        return current&&viewFrame==frame&&terrainRevision==weatherTerrain.revision&&placementRevision==weatherTerrain.placementRevision&&
             simd_all(origin==viewOrigin)&&std::memcmp(&vp,&viewProjection,sizeof(vp))==0;
     }
     static simd_float4 angularWindow(simd_float4x4 view,simd_float4x4 projection){
@@ -173,6 +179,9 @@ struct LocalWeatherVolume {
         u.angles=angles;
         cameraRange=simd_make_float4(simd_inverse(view).columns[3].xyz-origin,6000.f);
         u.cameraRange=cameraRange;u.weather=weather;
+        const auto &placement=weatherTerrain.authoredFromWorld;
+        u.terrainAxes={placement[0],placement[1],placement[2],placement[3]};
+        u.terrainOffset={placement[4],placement[5],0,0};
         if(!weatherTerrain.heights.empty())u.terrainBounds={weatherTerrain.bounds[0],weatherTerrain.bounds[1],weatherTerrain.bounds[2],weatherTerrain.bounds[3]};
         absolute.columns[3]=simd_make_float4(origin,1);clipFromWorld=simd_mul(vp,absolute);
         // Both compute kernels use world rays, not worldFromClip. A different
@@ -189,7 +198,7 @@ struct LocalWeatherVolume {
             e=[command computeCommandEncoder];if(!e)return false;e.label=@"Local weather integration";[e setComputePipelineState:integrateKernel];[e setTexture:segments atIndex:0];[e setTexture:transport atIndex:1];[e dispatchThreads:MTLSizeMake(unsigned(angles.z),height,1) threadsPerThreadgroup:MTLSizeMake(8,8,1)];[e endEncoding];
             computeCommand=command;computeResources=resources;computeUniform=computeInput;computeLightingOffset=lightingOffset;
         }
-        viewFrame=frame;viewProjection=vp;viewOrigin=origin;current=true;return true;
+        viewFrame=frame;viewProjection=vp;viewOrigin=origin;placementRevision=weatherTerrain.placementRevision;current=true;return true;
     }
     void bind(id<MTLRenderCommandEncoder>encoder,SkyFogDraw&draw,simd_float3 origin)const{
         draw.options.z=current;auto absolute=matrix_identity_float4x4;absolute.columns[3]=simd_make_float4(-origin,1);

@@ -707,7 +707,7 @@ GEOM::GEOM(const char *fname, const char *lightname, GEOM_SERVICE &_srv, int32_t
                 if(valid){faces.push_back(face);faceColourIndices.push_back(colourIndices);}
             }
         }
-        storm_metal::weatherTerrain.capture(this,faces);
+        storm_metal::weatherTerrain.capture(static_cast<GEOS *>(this),faces);
         if(refineIsland){islandAppearanceFaces=faces;islandAppearanceIndices=std::move(faceColourIndices);}
         islandDraws.resize(rhead.nobjects);
         size_t changedFaces=0,outputTriangles=0;
@@ -864,7 +864,7 @@ GEOM::~GEOM()
     ReleaseLaserFragments();
 #endif
 #ifdef STORM_METAL_ISLAND_GEOMETRY_BRIDGE
-    storm_metal::weatherTerrain.clear(this);
+    storm_metal::weatherTerrain.clear(static_cast<GEOS *>(this));
     for(const auto& objectDraws:islandDraws)for(const auto& draw:objectDraws){srv.ReleaseVertexBuffer(draw.vb);srv.ReleaseIndexBuffer(draw.ib);}
 #endif
     for (int32_t v = 0; v < rhead.nvrtbuffs; v++)
