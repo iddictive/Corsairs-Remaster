@@ -24,6 +24,29 @@
 CREATE_CLASS(TOUCH)
 
 namespace {
+class SlowContactPhase {
+    const char *name_;
+    uint64_t owner_;
+    storm_ship_damage_trace::Clock::time_point start_{};
+public:
+    SlowContactPhase(const char *name, uint64_t owner) : name_(name), owner_(owner) {
+        if (storm_ship_damage_trace::enabled()) start_ = storm_ship_damage_trace::Clock::now();
+    }
+    ~SlowContactPhase() {
+        if (start_ == storm_ship_damage_trace::Clock::time_point{}) return;
+        const double ms = std::chrono::duration<double, std::milli>(
+            storm_ship_damage_trace::Clock::now() - start_).count();
+        // Both contact owners run on the execute thread. Cap the extra rows
+        // even when an opt-in profiling session repeatedly hits a slow path.
+        static unsigned records = 0;
+        if (ms >= 4. && records < 512) {
+            ++records;
+            storm_ship_damage_trace::write(name_, "slow", 0, owner_, -1, ms);
+        }
+    }
+    SlowContactPhase(const SlowContactPhase &) = delete;
+    SlowContactPhase &operator=(const SlowContactPhase &) = delete;
+};
 // Keep ordinary contact motion and HP while the structural ram format is off.
 bool structuralContactEnabled()
 {
@@ -117,6 +140,7 @@ class TOUCH_MASTS final:public Entity {
     bool Init() override{return true;}
     void ProcessStage(Stage stage,uint32_t delta) override {
         if(stage!=Stage::execute||!delta)return;
+        SlowContactPhase timing("contact-masts-frame", uint64_t(GetId()));
         std::vector<SHIP_MAST_CONTACT_FRAME>frames;
         std::vector<HULL_CONTACT_HANDLING>handling;
         for(const auto id:core.GetEntityIds("ship"))if(auto *ship=dynamic_cast<SHIP_BASE *>(core.GetEntityPointer(id))){
@@ -127,7 +151,7 @@ class TOUCH_MASTS final:public Entity {
         struct Impact{size_t own,other,mast;CVECTOR point;double work;};
         std::vector<Impact> impacts;std::set<Key>next;
         const double seconds=double(delta)*.001;
-        for(size_t own=0;own<frames.size();++own)for(size_t other=0;other<frames.size();++other){
+        for(size_t own=0;own<frames.size();++own)for(size_t other=0;!frames[own].masts.empty()&&other<frames.size();++other){
             if(own==other)continue;const auto &a=frames[own],&b=frames[other];
             auto *model=dynamic_cast<MODEL *>(core.GetEntityPointer(b.model));if(!model)continue;
             CMatrix ownPrevious=a.previous,ownCurrent=a.current,receiverPrevious=b.previous,receiverCurrent=b.current;
@@ -143,7 +167,11 @@ class TOUCH_MASTS final:public Entity {
                 const PLANE planes[6]={{1,0,0,hi.x},{-1,0,0,-lo.x},{0,1,0,hi.y},{0,-1,0,-lo.y},{0,0,1,hi.z},{0,0,-1,-lo.z}};
                 const auto center=(lo+hi)*.5f;
                 auto *previous=activeMastSweep;activeMastSweep=&query;
-                model->Clip(planes,6,center,std::sqrt(~(hi-center)),mastSweepPolygon);activeMastSweep=previous;
+                {
+                    SlowContactPhase timing("contact-mast-geometry", uint64_t(a.ship));
+                    model->Clip(planes,6,center,std::sqrt(~(hi-center)),mastSweepPolygon);
+                }
+                activeMastSweep=previous;
                 if(!query.contact)continue;
                 const Key key{uint64_t(a.ship),uint64_t(a.model),mast.number,uint64_t(b.ship),uint64_t(b.model),mast.generation};next.insert(key);
                 if(query.previousOverlap||contacts.count(key)||!(query.closing>0.))continue;
@@ -160,6 +188,7 @@ class TOUCH_MASTS final:public Entity {
         }
         contacts=std::move(next);
         for(const auto &impact:impacts){const auto &frame=frames[impact.own];
+            SlowContactPhase timing("contact-mast-apply", uint64_t(frame.ship));
             if(auto *ship=dynamic_cast<SHIP_BASE *>(core.GetEntityPointer(frame.ship)))
                 ship->ApplyMastContact(frame,frame.masts[impact.mast],frames[impact.other].ship,impact.point,impact.work);
         }
@@ -276,8 +305,12 @@ void TOUCH::Execute(uint32_t dwCoreDeltaTime)
     }
 
     iDeltaTime = dwCoreDeltaTime;
+    SlowContactPhase timing("contact-hulls-frame", uint64_t(GetId()));
     bool shoreImpact = false;
-    for (i = 0; i < iNumShips; ++i) shoreImpact |= TouchIsland(i);
+    {
+        SlowContactPhase shoreTiming("contact-shore-pass", uint64_t(GetId()));
+        for (i = 0; i < iNumShips; ++i) shoreImpact |= TouchIsland(i);
+    }
     // A shoreline callback can change live ships. If any ran, keep the
     // original post-callback prediction for every ship (not just the hitter).
     ResolveShips(!shoreImpact);
@@ -969,6 +1002,7 @@ void TOUCH::ResolveShips(bool reuseShorePredictions)
         if (!motion.touched) continue;
         auto *ship = currentShip(n);
         if (!ship) continue;
+        SlowContactPhase timing("contact-hull-motion-apply", uint64_t(ship->GetId()));
         ship->ApplyHullContactMotion(CVECTOR(float(motion.deltaV.x), 0.f, float(motion.deltaV.z)),
             float(motion.deltaW), CVECTOR(float(motion.finalPose.position.x), 0.f, float(motion.finalPose.position.z)),
             float(motion.finalPose.yaw), uint32_t(iDeltaTime));

@@ -2584,6 +2584,10 @@ bool SHIP::GetMastContactFrame(SHIP_MAST_CONTACT_FRAME &frame)
     auto *root=model?model->GetNode(0):nullptr;
     if(!model||!root||!root->geo||mastContactModel!=GetModelEID())return false;
     frame={};frame.ship=GetId();frame.model=GetModelEID();frame.previous=mastContactPrevious;frame.current=model->mtx;frame.mass=GetHullContactMass();
+    // Arcade player masts never consume a contact witness (ApplyMastContact
+    // rejects it). Keep this frame as a receiver so other ships still test
+    // their masts against this exact hull and rigging geometry.
+    if (PhonkActive()) return frame.mass > 0. && std::isfinite(frame.mass);
     const double whole=root->geo->HullMaterialStructuralArea();
     for(const auto &mast:pMasts)if(!mast.bBroken&&mast.pNode&&mast.pNode->geo){
         const auto *geometry=mast.pNode->geo;const double area=geometry->AuthoredSurfaceArea();
