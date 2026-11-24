@@ -1,4 +1,5 @@
 #include "track.h"
+#include "ship_track_surface.hpp"
 #include "entity.h"
 #include "core.h"
 #include "math3d.h"
@@ -147,6 +148,7 @@ bool ShipTracks::ShipTrack::Update(SHIP_BASE *pShip)
         return false;
 
     fTrackDistance = pATrack->GetAttributeAsFloat("TrackDistance");
+    fTrackDistance = std::isfinite(fTrackDistance) ? std::clamp(fTrackDistance, .25f, 16.f) : 1.f;
     fUP1 = pATrack->GetAttributeAsFloat("WaveHeight1");
     fUP2 = pATrack->GetAttributeAsFloat("WaveHeight2");
 
@@ -182,8 +184,7 @@ bool ShipTracks::ShipTrack::Update(SHIP_BASE *pShip)
         iTrackTexture2 = pRS->TextureCreate(sTex2.c_str());
 
         this->vLastPos = pShip->GetPos();
-        this->vLastAng = pShip->GetAng();
-        this->fCurTV = 0.0f;
+        remainder = trailDistance = 0.;
     }
 
     aTrack1.clear();
@@ -269,14 +270,13 @@ bool ShipTracks::ShipTrack::Reserve2(uint32_t dwSize)
 
 void ShipTracks::ShipTrack::Execute(float fDeltaTime)
 {
-    if (!pShip || !pSea)
+    if (!pShip || !pSea || !std::isfinite(fDeltaTime) || fDeltaTime < 0.f)
         return;
 
     if (bFirstExecute)
     {
         vLastPos = pShip->GetPos();
-        vLastAng = pShip->GetAng();
-        fCurTV = 0.0f;
+        remainder = trailDistance = 0.;
         bFirstExecute = false;
     }
 
@@ -288,6 +288,8 @@ void ShipTracks::ShipTrack::Execute(float fDeltaTime)
 
     const auto vCurPos = pShip->GetPos();
     const auto vCurAng = pShip->GetAng();
+    if (!std::isfinite(vCurPos.x) || !std::isfinite(vCurPos.y) || !std::isfinite(vCurPos.z) || !std::isfinite(vCurAng.y))
+        return;
 
     const auto vBoxSize = pShip->GetBoxsize();
 
@@ -301,21 +303,21 @@ void ShipTracks::ShipTrack::Execute(float fDeltaTime)
         // Rebase through flight and the first contact frame; old rows keep
         // aging below, but no wake is interpolated across the airborne path.
         fCurrentDistance = 0.f;
-        vLastPos = vCurPos;
-        vLastAng = vCurAng;
-        unemittedTime = 0.f;
+        remainder = 0.;
     }
     hadWaterContact = waterContact;
-    if (fCurrentDistance > 100.0f)
+    if (!std::isfinite(fCurrentDistance) || fCurrentDistance > 100.f)
     {
-        fCurrentDistance = 0.0f;
-        vLastPos = vCurPos;
-        unemittedTime = 0.f;
+        fCurrentDistance = 0.f;
+        remainder = trailDistance = 0.;
 
         aTrack1.clear();
         aTrack2.clear();
     }
-    if (fCurrentDistance > fTrackDistance)
+    const uint64_t shipId = pShip->GetId();
+    const auto seed = static_cast<uint32_t>(shipId ^ (shipId >> 32));
+    const auto rows = ship_track_surface::stations(remainder, fCurrentDistance, fTrackDistance);
+    if (rows.count)
     {
         // Rows must span perpendicular to the actual trail. Using the hull's
         // yaw here collapses every triangle to a line during a broadside slide.
@@ -346,127 +348,130 @@ void ShipTracks::ShipTrack::Execute(float fDeltaTime)
         const float lateralSpan = std::hypot(vBoxSize.x*headingAlignment, vBoxSize.z*crossAlignment);
         const float keelAlpha = 1.f - aperture;
         const float previousSpeed = std::abs(pShip->GetCurrentSpeed());
-        const float measuredSpeed = fDeltaTime > .0001f ? fCurrentDistance / (unemittedTime + fDeltaTime) : previousSpeed;
+        const float measuredSpeed = fDeltaTime > .0001f ? fCurrentDistance / fDeltaTime : previousSpeed;
         const auto fSpeed = std::clamp(std::lerp(measuredSpeed, previousSpeed,
             std::clamp(std::abs(headingAlignment),0.f,1.f)) / 20.0f, 0.f, 1.f);
         if (!aTrack1.empty() && aTrack1.front().segment==segment &&
             vDir.z*aTrack1.front().fCos+vDir.x*aTrack1.front().fSin<.25f)
             ++segment; // never connect crossed strips after a sharp reversal
-        for (int32_t i = 0; i < static_cast<int32_t>(fCurrentDistance / fTrackDistance); i++)
+        const float persistence = ship_track_surface::lifetimeScale(measuredSpeed);
+        const auto reserveNewRows = [count=rows.count](auto &strip) {
+            const auto oldSize = strip.size();
+            strip.resize(oldSize + count);
+            std::move_backward(strip.begin(), strip.begin() + oldSize, strip.end());
+        };
+        reserveNewRows(aTrack1);
+        reserveNewRows(aTrack2);
+        for (unsigned i = 0; i < rows.count; ++i)
         {
-            const auto fDistance = (i + 1) * fTrackDistance;
+            const auto fDistance = static_cast<float>(rows.first + i * double(fTrackDistance));
+            const float birth = fDeltaTime * std::clamp(fDistance / fCurrentDistance, 0.f, 1.f);
+            trailDistance += fTrackDistance;
 
-            // ~!~ optimize?
-            aTrack1.insert(aTrack1.begin(), Track{});
-            aTrack1[0].vPos = vLastPos + vDir * (fDistance + releaseOffset(fZStart1));
-            aTrack1[0].fCos = vDir.z;
-            aTrack1[0].fSin = vDir.x;
-            aTrack1[0].fTime = 0.0f;
-            aTrack1[0].fTV = fCurTV;
-            const float foamWidth = RRnd(fWidth11, fWidth12) * beamGain;
-            aTrack1[0].fWidth = std::lerp(foamWidth, std::max(foamWidth, lateralSpan*.66f), aperture);
-            aTrack1[0].fSpeed = fSpeed * RRnd(fSpeed11, fSpeed12); // 4.5f + (FRAND(1.0f) - 0.5f);
-            aTrack1[0].fInitialAlpha = fSpeed;
-            aTrack1[0].segment = segment;
+            const auto j = rows.count - 1 - i;
+            const auto noiseSeed = seed ^ (0x96277f09u * (segment + 1u));
+            const auto range = [&](float lower, float upper, uint32_t salt) {
+                return std::lerp(lower, upper, ship_track_surface::coherent(trailDistance / 9., noiseSeed ^ salt));
+            };
+            auto &outer = aTrack1[j];
+            outer.vPos = vLastPos + vDir * (fDistance + releaseOffset(fZStart1));
+            outer.fCos = vDir.z;
+            outer.fSin = vDir.x;
+            outer.fTime = -birth;
+            outer.distance = trailDistance;
+            outer.lifetime = std::max(.1f, fLifeTime1 * persistence);
+            const float foamWidth = range(fWidth11, fWidth12, 0x52551b0du) * beamGain;
+            outer.fWidth = std::lerp(foamWidth, std::max(foamWidth, lateralSpan*.66f), aperture);
+            outer.fSpeed = fSpeed * range(fSpeed11, fSpeed12, 0xfc812f47u);
+            outer.fInitialAlpha = fSpeed;
+            outer.segment = segment;
 
-            aTrack2.insert(aTrack2.begin(), Track{});
-            aTrack2[0].vPos = vLastPos + vDir * (fDistance + releaseOffset(fZStart2));
-            aTrack2[0].fCos = vDir.z;
-            aTrack2[0].fSin = vDir.x;
-            aTrack2[0].fTime = 0.0f;
-            aTrack2[0].fTV = fCurTV;
-            aTrack2[0].fWidth = RRnd(fWidth21, fWidth22) * beamGain;          // 12.0f;
-            aTrack2[0].fSpeed = fSpeed * RRnd(fSpeed21, fSpeed22); // 1.5f + (FRAND(0.4f) - 0.2f);
-            aTrack2[0].fInitialAlpha = fSpeed * keelAlpha;
-            aTrack2[0].segment = segment;
-
-            fCurTV += 0.05f;
-        }
-        vLastPos = vCurPos;
-        vLastAng = vCurAng;
-        unemittedTime = 0.f;
-    }
-    else if (waterContact)
-        unemittedTime = std::min(4.f, unemittedTime + std::max(0.f, fDeltaTime));
-
-    for (int32_t i = 0; i < aTrack1.size(); i++)
-    {
-        auto &T = aTrack1[i];
-
-        T.fTime += fDeltaTime;
-        T.fAlpha = T.fInitialAlpha * Clamp(1.0f - T.fTime / fLifeTime1); // 22.0f);
-        T.fWidth += fDeltaTime * (T.fSpeed * (1.0f - T.fTime / fLifeTime1));
-
-        if (T.fTime >= fLifeTime1)
-        {
-            aTrack1.erase(aTrack1.begin() + i);
-            i--;
+            auto &keel = aTrack2[j];
+            keel.vPos = vLastPos + vDir * (fDistance + releaseOffset(fZStart2));
+            keel.fCos = vDir.z;
+            keel.fSin = vDir.x;
+            keel.fTime = -birth;
+            keel.distance = trailDistance;
+            keel.lifetime = std::max(.1f, fLifeTime2 * persistence);
+            keel.fWidth = range(fWidth21, fWidth22, 0xae9a713fu) * beamGain;
+            keel.fSpeed = fSpeed * range(fSpeed21, fSpeed22, 0x535c8d27u);
+            keel.fInitialAlpha = fSpeed * keelAlpha;
+            keel.segment = segment;
         }
     }
+    remainder = rows.remainder;
+    vLastPos = vCurPos;
+    constexpr double outerPeriod = 20., keelPeriod = 10./3.;
+
+    const auto ageRows = [fDeltaTime](auto &strip) {
+        for (auto &T : strip)
+        {
+            T.fTime += fDeltaTime;
+            T.fAlpha = T.fInitialAlpha * Clamp(1.f - T.fTime / T.lifetime);
+        }
+        std::erase_if(strip, [](const Track &T) { return T.fTime >= T.lifetime; });
+    };
+    ageRows(aTrack1);
+    ageRows(aTrack2);
 
     if (Reserve1(aTrack1.size()))
         if (aTrack1.size() > 1)
         {
             auto *pV = static_cast<TrackVertex *>(pRS->LockVertexBuffer(iVTmpBuffer1, storm_render::lock::discard));
+            const double wrapOrigin = std::floor(aTrack1.front().distance / outerPeriod);
             for (int32_t i = 0; i < aTrack1.size(); i++)
             {
                 auto &T = aTrack1[i];
+                const float width = ship_track_surface::evolveWidth(T.fWidth, T.fSpeed, T.fTime, T.lifetime);
+                const auto foam = ship_track_surface::foam(T.distance, outerPeriod, wrapOrigin, T.fTime / T.lifetime,
+                    seed ^ (0x9e3779b9u * (T.segment + 1u)));
                 int32_t xxx = 0;
                 for (float xx = 0; xx < fTrackStep1; xx++)
                 {
                     const auto k = xx / (fTrackStep1 - 1.0f);
-                    auto x = T.fWidth * (k - 0.5f);
+                    auto x = width * (k - 0.5f);
                     auto z = 0.0f;
                     RotateAroundY(x, z, T.fCos, T.fSin);
                     x += T.vPos.x;
                     z += T.vPos.z;
                     auto vPos = CVECTOR(x, fWaveUP * (1.4f - fabsf((k * 2.0f) - 1.0f)) + pSea->WaveXZ(x, z), z);
                     pV[i * dwTrackStep1 + xxx].vPos = vPos - vCurPos;
-                    pV[i * dwTrackStep1 + xxx].tu = xx / (fTrackStep1 - 1.0f);
-                    pV[i * dwTrackStep1 + xxx].tv = T.fTV;
-                    pV[i * dwTrackStep1 + xxx].dwColor = ARGB(T.fAlpha * 255.0f, 0, 0, 0);
+                    const auto sample = foam.at(k);
+                    pV[i * dwTrackStep1 + xxx].tu = sample.u;
+                    pV[i * dwTrackStep1 + xxx].tv = sample.v;
+                    pV[i * dwTrackStep1 + xxx].dwColor = ARGB(T.fAlpha * sample.coverage * 255.0f, 0, 0, 0);
                     xxx++;
                 }
             }
             pRS->UnLockVertexBuffer(iVTmpBuffer1);
         }
 
-    for (int32_t i = 0; i < aTrack2.size(); i++)
-    {
-        auto &T = aTrack2[i];
-
-        T.fTime += fDeltaTime;
-        T.fAlpha = T.fInitialAlpha * Clamp(1.0f - T.fTime / fLifeTime2); // 10.0f);
-        T.fWidth = std::max(.1f, T.fWidth - fDeltaTime * (T.fSpeed * (1.0f - T.fTime / fLifeTime2)));
-
-        if (T.fTime >= fLifeTime2)
-        {
-            aTrack2.erase(aTrack2.begin() + i);
-            i--;
-        }
-    }
-
     if (Reserve2(aTrack2.size()))
         if (aTrack2.size() > 1)
         {
             auto *pV = static_cast<TrackVertex *>(pRS->LockVertexBuffer(iVTmpBuffer2, storm_render::lock::discard));
+            const double wrapOrigin = std::floor(aTrack2.front().distance / keelPeriod);
             for (int32_t i = 0; i < aTrack2.size(); i++)
             {
                 auto &T = aTrack2[i];
+                const float width = ship_track_surface::evolveWidth(T.fWidth, -T.fSpeed, T.fTime, T.lifetime);
+                const auto foam = ship_track_surface::foam(T.distance, keelPeriod, wrapOrigin, T.fTime / T.lifetime,
+                    seed ^ (0x723137e9u * (T.segment + 1u)));
                 int32_t xxx = 0;
                 for (float xx = 0; xx < fTrackStep2; xx++)
                 {
                     const auto k = xx / (fTrackStep2 - 1.0f);
-                    auto x = T.fWidth * (k - 0.5f);
+                    auto x = width * (k - 0.5f);
                     auto z = 0.0f;
                     RotateAroundY(x, z, T.fCos, T.fSin);
                     x += T.vPos.x;
                     z += T.vPos.z;
                     auto vPos = CVECTOR(x, fWaveUP + pSea->WaveXZ(x, z), z);
                     pV[i * dwTrackStep2 + xxx].vPos = vPos - vCurPos;
-                    pV[i * dwTrackStep2 + xxx].tu = static_cast<float>(xx) / (fTrackStep2 - 1.0f);
-                    pV[i * dwTrackStep2 + xxx].tv = T.fTV * 6.0f;
-                    pV[i * dwTrackStep2 + xxx].dwColor = ARGB(T.fAlpha * 255.0f, 0, 0, 0);
+                    const auto sample = foam.at(k);
+                    pV[i * dwTrackStep2 + xxx].tu = sample.u;
+                    pV[i * dwTrackStep2 + xxx].tv = sample.v;
+                    pV[i * dwTrackStep2 + xxx].dwColor = ARGB(T.fAlpha * sample.coverage * 255.0f, 0, 0, 0);
                     xxx++;
                 }
             }
@@ -479,7 +484,7 @@ void ShipTracks::ShipTrack::Reset()
     bFirstExecute = true;
     hadWaterContact = true;
     segment = 0;
-    unemittedTime = 0.f;
+    remainder = trailDistance = 0.;
 
     aTrack1.clear();
     aTrack2.clear();
@@ -514,7 +519,11 @@ void ShipTracks::ShipTrack::Realize(float fDeltaTime)
         for (size_t first = 0; first < rows.size();)
         {
             size_t end = first + 1;
-            while (end < rows.size() && rows[end].segment == rows[first].segment) ++end;
+            // Fast foam can expire before older rows laid at sailing speed.
+            // Don't bridge the resulting gap with a stretched texture quad.
+            while (end < rows.size() && rows[end].segment == rows[first].segment &&
+                   rows[end - 1].distance - rows[end].distance <= 1.5 * fTrackDistance)
+                ++end;
             for (size_t row = first; row + 1 < end;)
             {
                 const auto count = std::min(end - row, size_t(maxTrackRows(step)));

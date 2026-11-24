@@ -1,0 +1,82 @@
+#pragma once
+
+#include <algorithm>
+#include <cmath>
+#include <cstdint>
+
+namespace ship_track_surface
+{
+// A moving hull leaves foam at fixed arc-length stations. Carry the remainder
+// between frames instead of restarting a one-metre grid at each frame boundary.
+struct Stations
+{
+    unsigned count = 0;
+    double first = 0.0;
+    double remainder = 0.0;
+};
+
+inline Stations stations(double remainder, double movement, double spacing)
+{
+    const double total = remainder + movement;
+    const auto count = static_cast<unsigned>(total / spacing);
+    return {count, spacing - remainder, total - count * spacing};
+}
+
+inline float lifetimeScale(float speed)
+{
+    // Ordinary sailing keeps the authored persistence. At debug speeds foam
+    // disperses faster so a bright ribbon doesn't extend for over a kilometre;
+    // this only affects foam, not the propagating displacement field.
+    return 1.f / std::sqrt(1.f + std::max(0.f, speed - 20.f) / 65.f);
+}
+
+inline float evolveWidth(float initial, float lateralSpeed, float time, float life)
+{
+    return std::max(.1f, initial + lateralSpeed * time * (1.f - .5f * time / life));
+}
+
+inline float value(uint32_t x)
+{
+    x ^= x >> 16; x *= 0x7feb352du; x ^= x >> 15; x *= 0x846ca68bu; x ^= x >> 16;
+    return static_cast<float>(x >> 8) * (1.f / 16777216.f);
+}
+
+inline float coherent(double x, uint32_t seed)
+{
+    const auto i = static_cast<uint32_t>(x);
+    const auto t = static_cast<float>(x - i);
+    return std::lerp(value(i ^ seed), value((i + 1) ^ seed), t*t*(3.f - 2.f*t));
+}
+
+struct FoamCoordinates
+{
+    float u, v, coverage;
+};
+
+struct FoamRow
+{
+    float v, port, starboard, offset, decay;
+
+    FoamCoordinates at(float across) const
+    {
+        const float side = std::lerp(port, starboard, across);
+        const float interior = 4.f * across * (1.f - across);
+        return {across + interior * offset,
+                v + .19f * (side - .5f),
+                1.f - decay * (.15f + .85f * (1.f - side) * (1.f - side))};
+    }
+};
+
+inline FoamRow foam(double distance, double period, double wrapOrigin, float age, uint32_t seed)
+{
+    // The baked texture carries the crest detail, not the repeating rhythm.
+    // A nonperiodic, bounded warp and different persistent coverage on either
+    // side break up matching tiles without moving the vertices off the wake.
+    const float longPatch = coherent(distance / (4.5 * period), seed);
+    const float port = coherent(distance / 11., seed ^ 0x68bc21ebu);
+    const float starboard = coherent(distance / 13., seed ^ 0x02e5be93u);
+    return {static_cast<float>(distance / period - wrapOrigin) + .8f*longPatch,
+            port, starboard, .11f*(port-starboard),
+            std::lerp(.38f, .91f, std::clamp(age, 0.f, 1.f))};
+}
+} // namespace ship_track_surface

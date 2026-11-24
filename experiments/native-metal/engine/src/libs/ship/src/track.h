@@ -67,7 +67,8 @@ class ShipTracks : public Entity
             CVECTOR vPos;
             float fCos, fSin;
             float fTime;
-            float fTV;
+            double distance;
+            float lifetime;
             float fAlpha, fInitialAlpha;
             float fWidth;
             float fSpeed;
@@ -85,9 +86,8 @@ class ShipTracks : public Entity
         bool hadWaterContact = true;
         uint32_t segment = 0;
 
-        float fCurTV;
-        float unemittedTime = 0.f;
-        CVECTOR vLastPos, vLastAng;
+        double remainder = 0., trailDistance = 0.;
+        CVECTOR vLastPos;
 
         std::vector<Track> aTrack1, aTrack2;
         int32_t iTrackTexture1, iTrackTexture2;
