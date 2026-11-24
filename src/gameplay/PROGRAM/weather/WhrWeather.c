@@ -188,7 +188,6 @@ void CreateWeatherEnvironment()
     WhrCreateSunGlowEnvironment();
     WhrCreateLightningEnvironment();
     WhrCreateSkyEnvironment();
-    WhrSetSeaPreset(iCurWeatherNum, WhrGetSeaPresetFromWind(Whr_GetWindSpeed()), Whr_GetWindSpeed());
     WhrCreateSeaEnvironment();
     WhrCreateAstronomyEnvironment();
     Particles.windpower=Whr_GetWindSpeed()/WIND_NORMAL_POWER;
@@ -197,7 +196,7 @@ void CreateWeatherEnvironment()
     bWeatherLoaded=true;
     if (bSeaActive && !bAbordageStarted && IsEntity(&Island)) {
         Island.LightingPath=GetLightingPath();
-        Island.FogDensity=Whr_GetFogDensity();
+        Island.FogDensity=Whr_GetIslandHaze();
     }
 
 }
@@ -304,8 +303,8 @@ void Whr_TimeUpdate()
     }
     // Calendar and asset animation only. No weather target, rain or wind writes.
     Sky.TimeUpdate=fTime;
-    WhrFillSunGlowData(iCurWeatherNum,-1);
-    SunGlow.isDone=true;
+    Whr_ApplySkyTint(fTime);
+    Whr_UpdateSunAppearance(iCurWeatherNum, -1, false);
 
 }
 
@@ -501,6 +500,20 @@ void MoveWeatherToLayers(int sExecuteLayer, int sRealizeLayer)
 }
 
 float Whr_GetFogDensity() { return Whr_NativeValue(4); }
+
+// Atlas island bodies and their mirrored models must see the same atmosphere.
+// The retired Weather.Fog.IslandDensity script attribute is not populated by
+// native weather; older saves may still carry an unrelated value.
+float Whr_GetIslandHaze()
+{
+    if (isEntity(&Weather)) return Whr_GetFogDensity();
+    int preset = iCurWeatherNum;
+    if (preset < 0 || preset >= MAX_WEATHERS) preset = FindWeatherByHour(MakeInt(GetTime()));
+    if (preset >= 0 && CheckAttribute(&Weathers[preset], "Fog.IslandDensity"))
+        return stf(Weathers[preset].Fog.IslandDensity);
+    return 0.0;
+}
+
 
 float Whr_GetWindAngle() { return Whr_NativeValue(0); }
 
@@ -746,15 +759,47 @@ void Whr_UpdateWeatherPosition()
     SendMessage(&Weather,"lff",1464336391,stf(position.x),stf(position.z));
 }
 
+// Clear tropical nights retain black silhouettes and warm local lanterns.
+// Add skylight only to fog and ambient; the sun, storms, interiors and authored
+// daytime colours are not globally exposed. Native WEATHER blends the knots.
+float Whr_NightFill(int hour)
+{
+    if (hour >= 23 || hour <= 4) return 1.0;
+    switch (hour) {
+        case 5: return 0.84; break;
+        case 6: return 0.46; break;
+        case 7: return 0.14; break;
+        case 19: return 0.08; break;
+        case 20: return 0.42; break;
+        case 21: return 0.83; break;
+        case 22: return 1.0; break;
+    }
+    return 0.0;
+}
+
+int Whr_AddSkylight(int color, float weight, int red, int green, int blue)
+{
+    if (weight <= 0.0) return color;
+    int r = and(shr(color,16),255);
+    int g = and(shr(color,8),255);
+    int b = and(color,255);
+    return argb(0, r + MakeInt((255-r) * weight * red / 255.0),
+                   g + MakeInt((255-g) * weight * green / 255.0),
+                   b + MakeInt((255-b) * weight * blue / 255.0));
+}
+
 void Whr_BindSolarPalette()
 {
     // Native WEATHER blends the shipped hourly and storm colors with one parcel.
+    bool seaNightFill = bSeaActive && !bAbordageStarted && !bCabinStarted && sunIsShine;
     for (int hour=0;hour<24;hour++) {
         int index=FindWeatherByHour(hour);
         if (index<0) index=0;
         string key="h"+hour;
-        WeatherParams.NativeState.palette.(key).fog=Whr_GetColor(&Weathers[index],"Fog.Color");
-        WeatherParams.NativeState.palette.(key).ambient=Whr_GetColor(&Weathers[index],"Sun.Ambient");
+        float fill = 0.0;
+        if (seaNightFill) fill = Whr_NightFill(hour);
+        WeatherParams.NativeState.palette.(key).fog=Whr_AddSkylight(Whr_GetColor(&Weathers[index],"Fog.Color"), fill, 11, 24, 39);
+        WeatherParams.NativeState.palette.(key).ambient=Whr_AddSkylight(Whr_GetColor(&Weathers[index],"Sun.Ambient"), fill, 8, 24, 45);
         WeatherParams.NativeState.palette.(key).sun=Whr_GetColor(&Weathers[index],"Sun.Color");
     }
     for (int stormIndex=0;stormIndex<4;stormIndex++) {

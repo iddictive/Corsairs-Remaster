@@ -54,11 +54,6 @@ void WhrSetSeaPreset(int iCurWeatherNum, string sPreset, float fWind)
 	ref Whr = &Weathers[iCurWeatherNum];
 	Sea.MaxSeaDistance= 8000.0;
     WhrFillSeaPreset(Whr, sPreset, fWind);
-    if (sPreset == "strong_breeze_land" && CheckAttribute(&WeatherParams, "Storm") && sti(WeatherParams.Storm) == 1) {
-        Sea.Fog.SeaDensity = 0.02;
-        Sea.Sea2.Reflection = 0.03;
-        Sea.Sea2.WaterColor = argb(0,0,30,30);
-    }
     SM_ModifyLightness();
     Log_TestInfo("WhrSetSeaPreset: выбран пресет " + sPreset);
 }
@@ -478,29 +473,11 @@ void WhrBindNativeSeaProfiles()
     Sea.NativeSeaProfilesReady = true;
 }
 	
-// подсветку делаем динамической, где 2 часа ночи - мин, 2 часа дня - макс. +обновляем блик под новую текстуру отражения
+// Disk radiance and the current sky tint have different owners. Do not write
+// a time-of-entry grey into the hourly panorama palette: the old sawtooth
+// reached literal black at 02:00 and poisoned subsequent hour interpolation.
 void SM_ModifyLightness()
 {
-	float lightIntencity = SM_CurrentHourToLightIntencity();
-	int r, g, b;
-		
-	r = 255;
-	g = 255;
-	b = 255;
-	
-	r = makeint(r * lightIntencity);
-	g = makeint(g * lightIntencity);
-	b = makeint(b * lightIntencity);
-	
-	aref weather = GetCurrentWeather();
-	
-	weather.Sky.Color = argb(0, r, g, b);
-	Weather.Sky.Color = weather.Sky.Color;
-	
-	weather.Sun.Reflection.Size = 100 + 500 * lightIntencity;
-	
-Log_TestInfo("SM_ModifyLightness: выбрано значение " + lightIntencity);
-}	
-
-
-
+    aref preset = GetCurrentWeather();
+    preset.Sun.Reflection.Size = 100 + 500 * SM_CurrentHourToLightIntencity();
+}

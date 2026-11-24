@@ -61,43 +61,36 @@ void WhrCreateSkyEnvironment()
 	}  //// *//////======>> Hirurg39 убрал прозрачную текстуру в небе при торнадо на суше
 
 	Sky.isDone = "";
+    Whr_ApplySkyTint(GetTime());
 }
 
 // Warship 02.06.09 - апдейт параметров неба (например, скорость ротации в зависимости от силы ветра)
 void UpdateSky()
 {
-	float windSpeed = 5.0;
-	float timeScale = 1.0 + TimeScaleCounter * 0.25; // Текущее ускорение времени
-	
-	// Вычисление делителя для ускорения, чтоб на x8 бешенно не крутились
-	if(timeScale <= 2)
-	{
-		timeScale = 1;
-	}
-	else
-	{
-		timeScale /= 2;
-	}
-	
-	if(isEntity(&Weather))
-	{
-		windSpeed = Whr_GetWindSpeed();
-		// Texture time and tint must advance together, including midnight.
-		// Reuse the original hourly colors and the existing color blend.
-		int nextWeather = FindBlendWeather(iCurWeatherNum);
-		aref currentWeather = GetCurrentWeather();
-		int skyColor = Whr_GetColor(currentWeather, "Sky.Color");
-		if (nextWeather >= 0)
-		{
-			float skyTime = GetTime();
-			skyColor = Whr_BlendColor(skyTime - MakeInt(skyTime), skyColor,
-				Whr_GetColor(&Weathers[nextWeather], "Sky.Color"));
-		}
-		Sky.Color = skyColor;
-	}
-	
-	// Sky.RotateSpeed == 0.05 - это уже много
-	Sky.RotateSpeed = windSpeed / 4000 / timeScale;
+    if (!isEntity(&Sky) || !isEntity(&Weather)) return;
+    float timeScale = 1.0 + TimeScaleCounter * 0.25;
+    if (timeScale <= 2.0) timeScale = 1.0;
+    else timeScale = timeScale * 0.5;
+
+    // The engine rotates the panorama continuously. Sub-pixel wind changes
+    // need not dispatch a script attribute notification to the native entity.
+    float speed = Whr_GetWindSpeed() / (4000.0 * timeScale);
+    if (!CheckAttribute(&Sky, "RotateSpeed") || abs(speed - stf(Sky.RotateSpeed)) > 0.000001)
+        Sky.RotateSpeed = speed;
+}
+
+// The calendar sends this very clock at five-game-minute intervals. Re-evaluating
+// the same preset and packed tint on each rendered frame gave no new colour.
+void Whr_ApplySkyTint(float clockHour)
+{
+    if (!isEntity(&Sky) || iCurWeatherNum < 0) return;
+    aref currentWeather = GetCurrentWeather();
+    int color = Whr_GetColor(currentWeather, "Sky.Color");
+    int nextWeather = FindBlendWeather(iCurWeatherNum);
+    if (nextWeather >= 0)
+        color = Whr_BlendColor(clockHour - MakeInt(clockHour), color,
+                               Whr_GetColor(&Weathers[nextWeather], "Sky.Color"));
+    Sky.Color = color;
 }
 
 void FillSkyDir(aref aSky)

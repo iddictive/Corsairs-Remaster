@@ -19,6 +19,11 @@ void WhrCreateSeaEnvironment()
 	DeleteAttribute(&Sea,"");
 
 	Sea.Clear = "";
+    // Prepare the wind material once per scene, including cabin/location-only
+    // callers. Previously the same preset and sky write ran up to three times.
+    float nativeWind = Whr_GetWindSpeed();
+    string sPreset = WhrGetSeaPresetFromWind(nativeWind);
+    WhrSetSeaPreset(iCurWeatherNum, sPreset, nativeWind);
 
 	Sea.Transparency = Whr_GetFloat(aSea,"Transparency");
 	Sea.FrenelCoefficient = Whr_GetFloat(aSea,"FrenelCoefficient");
@@ -29,11 +34,12 @@ void WhrCreateSeaEnvironment()
 
 	ref mchr = GetMainCharacter();
 	string sLocation = mchr.location;
+    int sceneLocation = FindLocation(sLocation);
 
 	float FogDensity = 10.0;
 	float FogSeaDensity = 10.0;
 
-	if (FindLocation(sLocation) != -1 && !bCabinStarted)
+	if (sceneLocation != -1 && !bCabinStarted)
 		{
 			Sea.LodScale = 0.5;
 			Sea.MaxVertices = 32000;
@@ -144,9 +150,6 @@ void WhrCreateSeaEnvironment()
 
 	Sea.Sea2.FoamEnable = true;
 
-    float nativeWind = Whr_GetWindSpeed();
-	string sPreset = WhrGetSeaPresetFromWind(nativeWind);
-    WhrSetSeaPreset(iCurWeatherNum, sPreset, nativeWind);
 	// Advanced Sea initialize
 	Sea.Sea2.WaterColor = Whr_GetColor(aSea2, "WaterColor");
 	Sea.Sea2.SkyColor = Whr_GetColor(aSea2, "SkyColor");
@@ -168,9 +171,13 @@ void WhrCreateSeaEnvironment()
 	Sea.Sea2.Attenuation = Whr_GetFloat(aSea2, "Attenuation");
 	Sea.Sea2.Frenel = Whr_GetFloat(aSea2, "Frenel");
 
-if(FindLocation(sLocation) == -1)
+if (sPreset == "strong_breeze_land" && CheckAttribute(&WeatherParams, "Storm") && sti(WeatherParams.Storm) == 1) {
+        Sea.Fog.SeaDensity = 0.02;
+        Sea.Sea2.Reflection = 0.03;
+        Sea.Sea2.WaterColor = argb(0,0,30,30);
+    }
+    if(sceneLocation == -1)
 	{
-		WhrSetSeaPreset(iCurWeatherNum, sPreset, nativeWind);
 		Sea.Sea2.FoamEnable = true;
 		if (CheckAttribute(&WeatherParams,"Rain") && sti(WeatherParams.Rain) == true){
 		Sea.Fog.SeaDensity = 0.0025;
@@ -179,13 +186,12 @@ if(FindLocation(sLocation) == -1)
 		}
 	} else {
 		ref loc;
-		loc = &Locations[FindLocation(sLocation)];
+		loc = &Locations[sceneLocation];
 		if(loc.type == "seashore" 
 			|| loc.type == "x_seashore"
 			|| loc.type == "questisland"
 			|| loc.type == "mayak"){
 		fMaxSeaHeight = 0.85;
-		WhrSetSeaPreset(iCurWeatherNum, sPreset, nativeWind);
 		Sea.Sea2.FoamEnable = true;
 		// Sea.Sea2.SkyColor = argb(0, 250, 250, 250);
 		Sea.Sea2.Reflection = 0.6;
@@ -223,7 +229,6 @@ if(FindLocation(sLocation) == -1)
 	} else {
 		if(loc.type == "fort"){
 		fMaxSeaHeight = 1.5;
-		WhrSetSeaPreset(iCurWeatherNum, sPreset, nativeWind);
 		Sea.Fog.SeaDensity = 0.001;
 		Sea.Sea2.Scale1 = 3.0;
 		Sea.Sea2.Scale2 = 3.0;
@@ -263,7 +268,6 @@ if(FindLocation(sLocation) == -1)
 	} else {
 		if(loc.type == "town"){
 		// fMaxSeaHeight = 0.5;
-		WhrSetSeaPreset(iCurWeatherNum, sPreset, nativeWind);
 		Sea.Sea2.FoamEnable = true;
 		Sea.Sea2.Reflection = 0.6;
 		Sea.Sea2.Transparency = 0.3;
@@ -292,7 +296,6 @@ if(FindLocation(sLocation) == -1)
 			Sea.Sea2.WaterColor = argb(0,0,60,70);
 		}}}}}}}
 	} else {
-		WhrSetSeaPreset(iCurWeatherNum, sPreset, nativeWind);
 		Sea.Sea2.Reflection = 0.6;
 		Sea.Sea2.Transparency = 0.3;
 		if( GetTime() >= 23.0 || GetTime() < 7.0 ) {

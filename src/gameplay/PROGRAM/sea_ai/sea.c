@@ -2300,7 +2300,8 @@ void Sea_LoadAtlasBody(int bodyIndex, int source)
     targetIsland.dynamicLightsOn = 1;
     targetIsland.ImmersionDistance = Islands[source].ImmersionDistance;
     targetIsland.ImmersionDepth = Islands[source].ImmersionDepth;
-    targetIsland.FogDensity = Weather.Fog.IslandDensity;
+    float islandFog = Whr_GetIslandHaze();
+    targetIsland.FogDensity = islandFog;
     targetIsland.SeaAtlas.id = body.id;
     targetIsland.SeaAtlas.depth_directory = body.depth_directory;
     targetIsland.SeaAtlas.depth_name = body.depth_name;
@@ -2330,7 +2331,7 @@ void Sea_LoadAtlasBody(int bodyIndex, int source)
     SendMessage(reflection, "lffffffffffff", MSG_MODEL_SET_POSITION, stf(pose.tx), 0.0, stf(pose.tz),
         stf(pose.a), 0.0, stf(pose.c), 0.0, 1.0, 0.0, stf(pose.b), 0.0, stf(pose.d));
     SendMessage(reflection, "lf", MSG_MODEL_SET_MAX_VIEW_DIST, 0.0);
-    SendMessage(reflection, "lllf", MSG_MODEL_SET_FOG, 1, 1, stf(Weather.Fog.IslandDensity));
+    SendMessage(reflection, "lllf", MSG_MODEL_SET_FOG, 1, 1, islandFog);
     LayerAddObject(SEA_REFLECTION2, reflection, -1);
     Sea_CreateRegionGrass(source, targetIsland, stf(pose.tx), stf(pose.tz));
     for (r = 0; r < sti(AISea.worldFrame.regions.count); r++)
@@ -2378,7 +2379,8 @@ void Sea_LoadIslandRegion(int iIslandIndex)
 		targetIsland.ImmersionDepth = Islands[iIslandIndex].ImmersionDepth;			// immersion depth = (Distance2Camera / (fRadius * ImmersionDistance) - 1.0) * ImmersionDepth
 		string sTexturePath = "islands\" + Islands[iIslandIndex].TexturePath + "\";
 		SetTexturePath(0, sTexturePath);
-		targetIsland.FogDensity = Weather.Fog.IslandDensity;
+		float islandFog = Whr_GetIslandHaze();
+		targetIsland.FogDensity = islandFog;
 		Sea_CreateRegionGrass(iIslandIndex, targetIsland, dx, dz);
 		/*if (MOD_BETTATESTMODE == "On")
 		{
@@ -2409,7 +2411,7 @@ void Sea_LoadIslandRegion(int iIslandIndex)
 		SendMessage(regionRefl, "ls", MSG_MODEL_LOAD_GEO, sReflModel);
 		SendMessage(regionRefl, "lffffffffffff", MSG_MODEL_SET_POSITION, dx, 0.0, dz, 1,0,0, 0,1,0, 0,0,1);
 		SendMessage(regionRefl, "lf", MSG_MODEL_SET_MAX_VIEW_DIST, 0.0);
-		SendMessage(regionRefl, "lllf", MSG_MODEL_SET_FOG, 1, 1, stf(Weather.Fog.IslandDensity));
+		SendMessage(regionRefl, "lllf", MSG_MODEL_SET_FOG, 1, 1, islandFog);
 		LayerAddObject(SEA_REFLECTION2, regionRefl, -1);
 		SendMessage(&SeaLighter, "ssi", "AddModel", Islands[iIslandIndex].refl_model, regionRefl);
 		

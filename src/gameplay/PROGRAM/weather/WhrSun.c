@@ -19,8 +19,30 @@ void WhrCreateSunGlowEnvironment()
 		CreateEntity(&SunGlow,"SunGlow");
 		LayerAddObject(SEA_SUNROAD,&SunGlow,-1);
 	}
-	WhrFillSunGlowData(iCurWeatherNum, iBlendWeatherNum);
-	SunGlow.isDone = true;
+	Whr_UpdateSunAppearance(iCurWeatherNum, iBlendWeatherNum, true);
+}
+
+// Geometry, visibility and solar direction still advance in the native renderer
+// each frame. Only regenerate the texture/flare set when one of its inputs
+// changes. Half-hour boundaries retain the authored dusk and moon handoff.
+void Whr_UpdateSunAppearance(int preset, int blend, bool force)
+{
+    if (!isEntity(&SunGlow) || preset < 0) return;
+    float t = GetTime();
+    int stamp = MakeInt(t * 2.0) + 64 * sti(Environment.date.day);
+    if (t < 4.5 || t > 23.5) stamp = stamp + 2048;
+    if (sunIsShine) stamp = stamp + 4096;
+    if (CheckAttribute(&WeatherParams,"Storm") && sti(WeatherParams.Storm)) stamp = stamp + 8192;
+    if (GreatRecipe_ShoreMoonScene()) stamp = stamp + 16384;
+    if (!force && CheckAttribute(&SunGlow, "sceneStamp") && sti(SunGlow.sceneStamp) == stamp &&
+        sti(SunGlow.scenePreset) == preset && sti(SunGlow.sceneBlend) == blend &&
+        SunGlow.sceneLocation == pchar.location) return;
+    WhrFillSunGlowData(preset, blend);
+    SunGlow.isDone = true;
+    SunGlow.sceneStamp = stamp;
+    SunGlow.scenePreset = preset;
+    SunGlow.sceneBlend = blend;
+    SunGlow.sceneLocation = pchar.location;
 }
 
 void WhrFillSunGlowData(int nw1, int nw2)
