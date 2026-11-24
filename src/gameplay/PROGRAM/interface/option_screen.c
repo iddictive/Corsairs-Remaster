@@ -44,8 +44,6 @@ void InitInterface(string iniName)
     iHUDBase = makeint(screenscaling);
     newBase = iHUDBase;
 	
-	float glowEffect;
-
 	g_nCurControlsMode = -1;
 	GameInterface.title = "titleOptions";
 	g_ControlsLngFile = LanguageOpenFile("ControlsNames.txt");
@@ -112,16 +110,7 @@ void InitInterface(string iniName)
 		SetSelectable("DIALOG_SLIDE",false);
 	}
 	
-	// Warship 07.07.09 Эффект свечения
-	if(!CheckAttribute(&InterfaceStates, "GlowEffect"))
-	{
-		InterfaceStates.GlowEffect = 50;
-	}
-	
-	glowEffect = sti(InterfaceStates.GlowEffect) / 250.0; // ≈сли делить на 250, то хер, т.к. целое, а если на 250.0 - все гуд
-	
-	GameInterface.nodes.GLOW_SLIDE.value = glowEffect;
-	SendMessage(&GameInterface, "lslf", MSG_INTERFACE_MSG_TO_NODE, "GLOW_SLIDE", 0, glowEffect);
+	RefreshGlowSlide();
 	
 	fHUDRatio = stf(Render.screen_y) / screenscaling;
 	float sl = CalcHUDSlider(fHUDRatio);
@@ -143,7 +132,7 @@ void ProcessOkExit()
 	screenscaling = newBase;
 	
 	// Warship 07.07.09 Эффект свечения
-	SetGlowParams(1.0, sti(InterfaceStates.GlowEffect), 2));
+	SetGlowParams(1.0, sti(InterfaceStates.GlowEffect), 2);
 
 	// The stock saver owns the one option_sl load/unload for this callback.
 	InterfaceStates.MetalGraphicsSaveSucceeded = false;
@@ -217,6 +206,7 @@ void IReadVariableBeforeInit()
 	GetSoundOptionsData();
 	GetMouseOptionsData();
 	GetVideoOptionsData();
+	InitGraphicsSliderDefaults();
 }
 
 void IReadVariableAfterInit()
@@ -342,6 +332,10 @@ void procBtnAction()
 		RestoreDefaultKeys();
 		return;
 	}
+	if( sNodName == "BTN_GRAPHICS_DEFAULT" ) {
+		if( iComIndex==ACTION_ACTIVATE || iComIndex==ACTION_MOUSECLICK ) RestoreGraphicsDefaults();
+		return;
+	}
 
 }
 
@@ -441,7 +435,8 @@ void procSlideChange()
 	// Warship 07.07.09 Эффект свечения
 	if(sNodeName == "GLOW_SLIDE")
 	{
-		InterfaceStates.GlowEffect = fVal*250;
+		// Slider events are queued; a reset can supersede the event's old value.
+		InterfaceStates.GlowEffect = stf(GameInterface.nodes.GLOW_SLIDE.value)*250;
 		return;
 	}
 	
@@ -646,14 +641,59 @@ void GetMouseOptionsData()
 	GameInterface.nodes.vmouse_sensitivity_slide.value = fCurYSens;
 }
 
-void GetVideoOptionsData()
+void InitGraphicsSliderDefaults()
+{
+	object defaults;
+	PrepareDefaultVideoOption(&defaults);
+	GameInterface.nodes.GAMMA_SLIDE.defaultValue = ConvertGamma(stf(defaults.video.gamma),true);
+	GameInterface.nodes.BRIGHT_SLIDE.defaultValue = ConvertBright(stf(defaults.video.brightness),true);
+	GameInterface.nodes.CONTRAST_SLIDE.defaultValue = ConvertContrast(stf(defaults.video.contrast),true);
+	GameInterface.nodes.GLOW_SLIDE.defaultValue = stf(defaults.GlowEffect) / 250.0;
+	GameInterface.nodes.SEA_DETAILS_SLIDE.defaultValue = ConvertSeaDetails(stf(defaults.seadetails),true);
+}
+
+void SetGraphicsSliderValue(string sNode, float fValue)
+{
+	if(fValue < 0.0) fValue = 0.0;
+	if(fValue > 1.0) fValue = 1.0;
+	GameInterface.nodes.(sNode).value = fValue;
+	// Programmatic refresh does not emit eSlideChange.
+	SendMessage(&GameInterface,"lslf",MSG_INTERFACE_MSG_TO_NODE,sNode,3,fValue);
+}
+
+void RefreshGlowSlide()
+{
+	if(!CheckAttribute(&InterfaceStates,"GlowEffect")) InterfaceStates.GlowEffect = 50;
+	SetGraphicsSliderValue("GLOW_SLIDE", stf(InterfaceStates.GlowEffect) / 250.0);
+}
+
+void RestoreGraphicsDefaults()
+{
+	object defaults;
+	PrepareDefaultVideoOption(&defaults);
+	PrepareDefaultMetalGraphics(&defaults);
+
+	// Reset the rendered picture; keep the user's display and sync choices.
+	SetMetalRenderingFeatures(&defaults, LegacyMetalAntialiasingMode(&defaults));
+	InterfaceStates.video.contrast = defaults.video.contrast;
+	InterfaceStates.video.gamma = defaults.video.gamma;
+	InterfaceStates.video.brightness = defaults.video.brightness;
+	InterfaceStates.GlowEffect = defaults.GlowEffect;
+	InterfaceStates.SeaDetails = defaults.seadetails;
+	iGrassQuality = sti(defaults.video.grassquantity);
+	RefreshVideoSliders();
+	RefreshGlowSlide();
+	GetHerbOptionsData();
+	GetMetalGraphicsData();
+	SetFormatedText("METAL_GRAPHICS_ERROR", "");
+}
+
+void RefreshVideoSliders()
 {
 	float fC = 1.0;
 	float fG = 1.0;
 	float fB = 0.0;
 	float fD = 1.0;
-	float fE = 0.0;
-	float fR = 0.0;
 
 	if( CheckAttribute(&InterfaceStates,"video.contrast") ) {
 		fC = stf(InterfaceStates.video.contrast);
@@ -670,66 +710,38 @@ void GetVideoOptionsData()
 	if( CheckAttribute(&InterfaceStates,"SeaDetails") ) {
 		fD = stf(InterfaceStates.SeaDetails);
 	}
-	
+	SetGraphicsSliderValue("CONTRAST_SLIDE",ConvertContrast(fC,true));
+	SetGraphicsSliderValue("GAMMA_SLIDE",ConvertGamma(fG,true));
+	SetGraphicsSliderValue("BRIGHT_SLIDE",ConvertBright(fB,true));
+	SetGraphicsSliderValue("SEA_DETAILS_SLIDE",ConvertSeaDetails(fD,true));
+	XI_SetColorCorrection(fC,fG,fB);
+}
+
+void GetVideoOptionsData()
+{
+	RefreshVideoSliders();
+	float fPerspDetails = 0.0;
+	float fRad = 0.0;
 	// Hokkins: настройки камеры -->
 	if( CheckAttribute(&InterfaceStates,"PerspDetails") ) {
-		fE = stf(InterfaceStates.PerspDetails);
+		fPerspDetails = stf(InterfaceStates.PerspDetails);
 	}
 	
 	if( CheckAttribute(&InterfaceStates,"RadDetails") ) {
-		fR = stf(InterfaceStates.RadDetails);
+		fRad = stf(InterfaceStates.RadDetails);
 	}
-	// Hokkins: настройки камеры <--
 
-	ISetColorCorrection(fC, fG, fB, fD, fE, fR);
-}
-
-void ISetColorCorrection(float fContrast, float fGamma, float fBright, float fSeaDetails, float fPerspDetails, float fRad)
-{
-	float fCurContrast = ConvertContrast(fContrast,true);
-	float fCurGamma = ConvertGamma(fGamma,true);
-	float fCurBright = ConvertBright(fBright,true);
-	float fCurSeaDetails = ConvertSeaDetails(fSeaDetails, true);
-
-	if(fCurContrast>1.0) fCurContrast = 1.0;
-	if(fCurContrast<0.0) fCurContrast = 0.0;
-	if(fCurGamma>1.0) fCurGamma = 1.0;
-	if(fCurGamma<0.0) fCurGamma = 0.0;
-	if(fCurBright>1.0) fCurBright = 1.0;
-	if(fCurBright<0.0) fCurBright = 0.0;
-	if(fCurSeaDetails<0.0) fCurSeaDetails = 0.0;
-	if(fCurSeaDetails>1.0) fCurSeaDetails = 1.0;
-	
-	//Hokkins: настройки камеры -->
 	if(fPerspDetails<0.0) fPerspDetails = 0.0;
 	if(fPerspDetails>1.0) fPerspDetails = 1.0;
 	
 	if(fRad<0.0) fRad = 0.0;
 	if(fRad>1.0) fRad = 1.0;
-	//Hokkins: настройки камеры <--
 
-	GameInterface.nodes.CONTRAST_SLIDE.value = fCurContrast;
-	GameInterface.nodes.GAMMA_SLIDE.value = fCurGamma;
-	GameInterface.nodes.BRIGHT_SLIDE.value = fCurBright;
-	GameInterface.nodes.SEA_DETAILS_SLIDE.value = fCurSeaDetails;
-	
-	//Hokkins: настройки камеры -->
 	GameInterface.nodes.SEA_CAM_PERSP_SLIDE.value = fPerspDetails;
 	GameInterface.nodes.LAND_CAM_RAD_SLIDE.value = fRad;
-	//Hokkins: настройки камеры <--
-
-	SendMessage(&GameInterface,"lslf",MSG_INTERFACE_MSG_TO_NODE,"CONTRAST_SLIDE", 0,fCurContrast);
-	SendMessage(&GameInterface,"lslf",MSG_INTERFACE_MSG_TO_NODE,"GAMMA_SLIDE", 0,fCurGamma);
-	SendMessage(&GameInterface,"lslf",MSG_INTERFACE_MSG_TO_NODE,"BRIGHT_SLIDE", 0,fCurBright);
-	SendMessage(&GameInterface,"lslf",MSG_INTERFACE_MSG_TO_NODE,"SEA_DETAILS_SLIDE", 0, fCurSeaDetails);
-	
-	//Hokkins: настройки камеры -->
 	SendMessage(&GameInterface,"lslf",MSG_INTERFACE_MSG_TO_NODE,"SEA_CAM_PERSP_SLIDE", 0, fPerspDetails);
 	SendMessage(&GameInterface,"lslf",MSG_INTERFACE_MSG_TO_NODE,"LAND_CAM_RAD_SLIDE", 0, fRad);
 	//Hokkins: настройки камеры <--
-
-	XI_SetColorCorrection(fContrast,fGamma,fBright);
-	//Set sea detail
 }
 
 float ConvertContrast(float fContrast, bool Real2Slider)
@@ -1292,6 +1304,10 @@ void ShowInfo()
 
 	switch (sNode)
 	{
+		case "BTN_GRAPHICS_DEFAULT":
+			sHeader = XI_ConvertString("Metal Restore Graphics Defaults");
+			sText1 = XI_ConvertString("Metal Restore Graphics Defaults Help");
+		break;
 		case "METAL_FULLSCREEN_CHECKBOX":
 			sHeader = XI_ConvertString("Metal Fullscreen");
 			sText1 = XI_ConvertString("Metal Fullscreen Help");
@@ -1343,29 +1359,30 @@ void ShowInfo()
 		case "GAMMA_SLIDE":
 			sHeader = XI_ConvertString("gamma");
 			sText1 = XI_ConvertString("gamma_descr");
-			sText3 = XI_ConvertString("FullScreenOnly");
+			sText2 = XI_ConvertString("Metal Slider Default Help");
 		break;
 		case "BRIGHT_SLIDE":
 			sHeader = XI_ConvertString("Brightness");
 			sText1 = XI_ConvertString("brightness_descr");
-			sText3 = XI_ConvertString("FullScreenOnly");
+			sText2 = XI_ConvertString("Metal Slider Default Help");
 		break;
 		case "CONTRAST_SLIDE":
 			sHeader = XI_ConvertString("Contrast");
 			sText1 = XI_ConvertString("Contrast_descr");
-			sText3 = XI_ConvertString("FullScreenOnly");
+			sText2 = XI_ConvertString("Metal Slider Default Help");
 		break;
 		
 		case "GLOW_SLIDE":
 			sHeader = XI_ConvertString("Glow");
 			sText1 = XI_ConvertString("Glow_descr");
-			sText2 = XI_ConvertString("PostProcessOnly");
+			sText2 = XI_ConvertString("Metal Slider Default Help");
+			sText3 = XI_ConvertString("PostProcessOnly");
 		break;
 		
 		case "SEA_DETAILS_SLIDE":
 			sHeader = XI_ConvertString("Sea Detail");
 			sText1 = XI_ConvertString("Sea Detail_descr");
-			sText2 = XI_ConvertString("ItCanRedusePerfomance");
+			sText2 = XI_ConvertString("Metal Slider Default Help");
 			sText3 = XI_ConvertString("NeedToExitFromSea");
 		break;
 		

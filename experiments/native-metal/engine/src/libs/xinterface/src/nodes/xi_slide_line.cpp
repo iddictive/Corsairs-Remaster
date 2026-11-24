@@ -50,8 +50,58 @@ void CXI_SLIDELINE::Draw(bool bSelected, uint32_t Delta_Time)
             }
 
             m_rs->SetRenderState(storm_render::RenderTextureFactor, dwOldTF);
+            if (m_defaultDetent.enabled())
+                DrawDefaultDetent();
         }
     }
+}
+
+void CXI_SLIDELINE::DrawDefaultDetent()
+{
+    const float x = DefaultCenter();
+    const float y = static_cast<float>(m_rect.bottom);
+    const float left = std::max(x - m_defaultDetent.radius, static_cast<float>(m_rect.left) + 1.f);
+    const float right = std::min(x + m_defaultDetent.radius, static_cast<float>(m_rect.right) - 1.f);
+
+    // The short rail is the clickable snap area. Its two-tone center notch
+    // stays visible below the track even when the thumb is on the default.
+    constexpr uint32_t shadow = 0xff000000;
+    constexpr uint32_t ink = 0xffffffff;
+    XI_NOTEX_VERTEX vertices[24];
+    int n = 0;
+    const auto quad = [&vertices, &n](float l, float t, float r, float b, uint32_t color) {
+        vertices[n++] = {{l, t, 1.f}, color};
+        vertices[n++] = {{l, b, 1.f}, color};
+        vertices[n++] = {{r, t, 1.f}, color};
+        vertices[n++] = {{r, t, 1.f}, color};
+        vertices[n++] = {{l, b, 1.f}, color};
+        vertices[n++] = {{r, b, 1.f}, color};
+    };
+    quad(left - 1.f, y + 1.f, right + 1.f, y + 4.f, shadow);
+    quad(x - 2.f, y, x + 2.f, y + 6.f, shadow);
+    quad(left, y + 2.f, right, y + 3.f, ink);
+    quad(x - 1.f, y + 1.f, x + 1.f, y + 5.f, ink);
+    m_rs->TextureSet(0, 0);
+    m_rs->DrawPrimitiveUP(storm_render::PrimitiveTriangleList, XI_NOTEX_FVF, 8, vertices,
+                          sizeof(XI_NOTEX_VERTEX), "iRectangle");
+}
+
+float CXI_SLIDELINE::PointerLeftAt(int32_t value) const
+{
+    const auto left = static_cast<float>(m_rect.left + m_nBaseLeft - m_nPointerLeft);
+    const auto right = static_cast<float>(m_rect.right - m_nBaseLeft + m_nPointerLeft - m_nPointerWidth);
+    return left + (right - left) / m_nGrateQuantity * value;
+}
+
+float CXI_SLIDELINE::DefaultCenter() const
+{
+    return PointerLeftAt(m_defaultDetent.index(m_nGrateQuantity)) + m_nPointerWidth * .5f;
+}
+
+bool CXI_SLIDELINE::IsDefaultMarkHit(float x, float y) const
+{
+    return m_defaultDetent.enabled() && y >= m_rect.bottom && y <= m_rect.bottom + 6 &&
+           m_defaultDetent.contains(x, DefaultCenter());
 }
 
 bool CXI_SLIDELINE::Init(INIFILE *ini1, const char *name1, INIFILE *ini2, const char *name2, VDX9RENDER *rs,
@@ -76,23 +126,22 @@ int CXI_SLIDELINE::CommandExecute(int wActCode)
     {
         switch (wActCode)
         {
+        case ACTION_ACTIVATE:
+            if (m_defaultDetent.enabled())
+                SetNewValue(m_defaultDetent.index(m_nGrateQuantity));
+            break;
         case ACTION_LEFTSTEP:
             SetNewValue(m_nCurValue - 1);
             break;
         case ACTION_SPEEDLEFT:
-            if (m_nCurValue >= m_nSpeedSlide)
-                SetNewValue(m_nCurValue - m_nSpeedSlide);
-            else
-                SetNewValue(0);
+            SetNewValue(m_defaultDetent.step(m_nCurValue, std::max(0, m_nCurValue - m_nSpeedSlide), m_nGrateQuantity));
             break;
         case ACTION_RIGHTSTEP:
             SetNewValue(m_nCurValue + 1);
             break;
         case ACTION_SPEEDRIGHT:
-            if (m_nCurValue < m_nGrateQuantity - m_nSpeedSlide)
-                SetNewValue(m_nCurValue + m_nSpeedSlide);
-            else
-                SetNewValue(m_nGrateQuantity);
+            SetNewValue(m_defaultDetent.step(m_nCurValue, std::min(m_nGrateQuantity, m_nCurValue + m_nSpeedSlide),
+                                             m_nGrateQuantity));
             break;
         }
     }
@@ -101,12 +150,8 @@ int CXI_SLIDELINE::CommandExecute(int wActCode)
 
 bool CXI_SLIDELINE::IsClick(int buttonID, int32_t xPos, int32_t yPos)
 {
-    // if( buttonID == MOUSE_RBUTTON )
-    {
-        if (xPos >= m_rect.left && xPos <= m_rect.right && yPos >= m_rect.top && yPos <= m_rect.bottom)
-            return true;
-    }
-    return false;
+    return (xPos >= m_rect.left && xPos <= m_rect.right && yPos >= m_rect.top && yPos <= m_rect.bottom) ||
+           IsDefaultMarkHit(xPos, yPos);
 }
 
 void CXI_SLIDELINE::MouseThis(float fX, float fY)
@@ -125,9 +170,7 @@ void CXI_SLIDELINE::ChangePosition(XYRECT &rNewPos)
         pv[0].pos.y = pv[2].pos.y = static_cast<float>(m_rect.top);
         pv[1].pos.y = pv[3].pos.y = static_cast<float>(m_rect.bottom);
 
-        auto left = static_cast<float>(m_rect.left + m_nBaseLeft - m_nPointerLeft);
-        const auto right = static_cast<float>(m_rect.right - m_nBaseLeft + m_nPointerLeft - m_nPointerWidth);
-        left = left + (right - left) / m_nGrateQuantity * m_nCurValue;
+        const auto left = PointerLeftAt(m_nCurValue);
 
         pv[4].pos.x = pv[5].pos.x = left;
         pv[6].pos.x = pv[7].pos.x = left + m_nPointerWidth;
@@ -169,20 +212,25 @@ void CXI_SLIDELINE::DoMouseControl()
             return;
 
         const auto ftop = (m_rect.bottom + m_rect.top - m_nPointerHeight) / 2.f;
-        if (fmp.y < ftop)
-            return;
-        if (fmp.y > ftop + m_nPointerHeight)
+        if ((fmp.y < ftop || fmp.y > ftop + m_nPointerHeight) && !IsDefaultMarkHit(fmp.x, fmp.y))
             return;
 
         m_bDoChangeSlider = true;
     }
-    if (cs.state == CST_INACTIVATED)
+    if (cs.state == CST_INACTIVATED || (m_defaultDetent.enabled() && cs.state != CST_ACTIVE && cs.state != CST_ACTIVATED))
     {
         m_bDoChangeSlider = false;
     }
 
     if (m_bDoChangeSlider)
     {
+        if (m_defaultDetent.enabled())
+        {
+            const float half = m_nPointerWidth * .5f;
+            SetNewValue(m_defaultDetent.drag(fmp.x, PointerLeftAt(0) + half, PointerLeftAt(m_nGrateQuantity) + half,
+                                             DefaultCenter(), m_nGrateQuantity));
+            return;
+        }
         if (fmp.x < m_rect.left + m_nBaseLeft)
         {    
             SetNewValue(m_nCurValue - 1);
@@ -205,7 +253,7 @@ uint32_t CXI_SLIDELINE::MessageProc(int32_t msgcode, MESSAGE &message)
     {
     case 0: // Set slide to new value
     {
-        SetNewValue(static_cast<int32_t>(message.Float() * m_nGrateQuantity));
+        SetNewValue(m_defaultDetent.quantize(message.Float(), m_nGrateQuantity));
     }
     break;
     case 1: //
@@ -229,7 +277,7 @@ uint32_t CXI_SLIDELINE::MessageProc(int32_t msgcode, MESSAGE &message)
     }
     break;
     case 3: // Refresh a control without reporting a user change.
-        SetNewValue(static_cast<int32_t>(message.Float() * m_nGrateQuantity), false);
+        SetNewValue(m_defaultDetent.quantize(message.Float(), m_nGrateQuantity), false);
         break;
     }
 
@@ -271,7 +319,11 @@ void CXI_SLIDELINE::LoadIni(INIFILE *ini1, const char *name1, INIFILE *ini2, con
     if (pA != nullptr)
         pA = pA->GetAttributeClass(m_nodeName);
     if (pA != nullptr)
-        m_nCurValue = static_cast<int32_t>(pA->GetAttributeAsFloat("value", 0.f) * m_nGrateQuantity);
+    {
+        m_defaultDetent.position = pA->GetAttributeAsFloat("defaultValue", -1.f);
+        m_defaultDetent.radius = GetIniFloat(ini1, name1, ini2, name2, "defaultSnapRadius", 0.f);
+        m_nCurValue = m_defaultDetent.quantize(pA->GetAttributeAsFloat("value", 0.f), m_nGrateQuantity);
+    }
     m_nMinValue = m_nMaxValue = -1;
     if (pA)
     {
@@ -297,9 +349,7 @@ void CXI_SLIDELINE::LoadIni(INIFILE *ini1, const char *name1, INIFILE *ini2, con
         pv[0].pos.y = pv[2].pos.y = static_cast<float>(m_rect.top);
         pv[1].pos.y = pv[3].pos.y = static_cast<float>(m_rect.bottom);
 
-        auto left = static_cast<float>(m_rect.left + m_nBaseLeft - m_nPointerLeft);
-        const float right = static_cast<float>(m_rect.right - m_nBaseLeft + m_nPointerLeft - m_nPointerWidth);
-        left = left + (right - left) / m_nGrateQuantity * m_nCurValue;
+        const auto left = PointerLeftAt(m_nCurValue);
 
         pv[4].pos.x = pv[5].pos.x = left;
         pv[6].pos.x = pv[7].pos.x = left + m_nPointerWidth;
@@ -322,9 +372,7 @@ void CXI_SLIDELINE::SetNewValue(int32_t newValue, bool notify)
         return;
     m_nCurValue = newValue;
 
-    auto left = static_cast<float>(m_rect.left + m_nBaseLeft - m_nPointerLeft);
-    const auto right = static_cast<float>(m_rect.right - m_nBaseLeft + m_nPointerLeft - m_nPointerWidth);
-    left = left + (right - left) / m_nGrateQuantity * m_nCurValue;
+    const auto left = PointerLeftAt(m_nCurValue);
 
     auto *pv = static_cast<XI_ONLYONETEX_VERTEX *>(m_rs->LockVertexBuffer(m_idVBuf));
     if (pv)

@@ -1,6 +1,7 @@
 #pragma once
 
 #include "../inode.h"
+#include "slider_default_detent.hpp"
 
 // video
 class CXI_SLIDELINE : public CINODE
@@ -23,6 +24,12 @@ class CXI_SLIDELINE : public CINODE
     void LoadIni(INIFILE *ini1, const char *name1, INIFILE *ini2, const char *name2) override;
     void SetNewValue(int32_t newValue, bool notify = true);
     void DoMouseControl();
+    void DrawDefaultDetent();
+    float PointerLeftAt(int32_t value) const;
+    float DefaultCenter() const;
+    bool IsDefaultMarkHit(float x, float y) const;
+
+    storm::ui::SliderDefaultDetent m_defaultDetent;
 
     bool m_bDoChangeSlider;
 

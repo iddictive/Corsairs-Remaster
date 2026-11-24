@@ -1076,6 +1076,57 @@ void Start_InterfaceDoExit()
 extern void OSL_WriteGameOption();
 extern void OSL_ReadGameOption();
 
+// Shared by the persistent options page and the legacy options I/O segment.
+void PrepareDefaultVideoOption(ref optref)
+{
+	optref.video.contrast = 1.0;
+	optref.video.gamma = 1.0;
+	optref.video.brightness = 0.0;
+	optref.video.grassquantity = 0;
+	optref.GlowEffect = 50;
+	optref.seadetails = 1.0;
+}
+
+void PrepareDefaultMetalGraphics(ref optref)
+{
+	optref.dynamic_lighting = true;
+	optref.shadow_quality = 1;
+	optref.modern_water = true;
+	optref.modern_lighting = true;
+	optref.cinematic = true;
+	optref.light_shafts = true;
+	optref.dynamic_sky = false;
+	optref.antialiasing = false;
+	optref.upscaling = 0;
+	optref.vsync = false;
+	optref.full_screen = true;
+	optref.resolution = 2;
+	optref.resolution_width = 1920;
+	optref.resolution_height = 1080;
+	optref.display_width = 1920;
+	optref.display_height = 1080;
+}
+
+int LegacyMetalAntialiasingMode(ref options)
+{
+	if(sti(options.antialiasing)) return 3;
+	return 0;
+}
+
+void SetMetalRenderingFeatures(ref options, int antialiasingMode)
+{
+	InterfaceStates.MetalUpscaling = sti(options.upscaling);
+	InterfaceStates.MetalDynamicLighting = sti(options.dynamic_lighting);
+	InterfaceStates.MetalShadowQuality = sti(options.shadow_quality);
+	if(sti(InterfaceStates.MetalShadowQuality)<0 || sti(InterfaceStates.MetalShadowQuality)>2) InterfaceStates.MetalShadowQuality = 1;
+	InterfaceStates.MetalModernWater = sti(options.modern_water);
+	InterfaceStates.MetalModernLighting = sti(options.modern_lighting);
+	InterfaceStates.MetalCinematic = sti(options.cinematic);
+	InterfaceStates.MetalLightShafts = sti(options.light_shafts);
+	InterfaceStates.MetalDynamicSky = sti(options.dynamic_sky);
+	InterfaceStates.MetalAntialiasingMode = antialiasingMode;
+}
+
 void LoadGameOptions()
 {
 	if( LoadSegment("interface\option_sl.c") )

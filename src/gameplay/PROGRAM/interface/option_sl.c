@@ -4,7 +4,8 @@ void OSL_WriteGameOption()
 	object gopt;
 	PrepareDefaultOption(&gopt);
 	GetRealOptions(&gopt);
-	SaveSavedOptions(&gopt);
+	InterfaceStates.MetalGraphicsSaveSucceeded = false;
+	if(!SaveSavedOptions(&gopt)) return;
 	InterfaceStates.MetalGraphicsSaveSucceeded = SaveMetalGraphicsOptions();
 }
 
@@ -15,26 +16,6 @@ void OSL_ReadGameOption()
 	ReadSavedOptions(&gopt);
 	SetCurentOptions(&gopt);
 	ReadMetalGraphicsOptions();
-}
-
-void PrepareDefaultMetalGraphics(ref optref)
-{
-	optref.dynamic_lighting = true;
-	optref.shadow_quality = 1;
-	optref.modern_water = true;
-	optref.modern_lighting = true;
-	optref.cinematic = true;
-	optref.light_shafts = true;
-	optref.dynamic_sky = false;
-	optref.antialiasing = false;
-	optref.upscaling = 0;
-	optref.vsync = false;
-	optref.full_screen = true;
-	optref.resolution = 2;
-	optref.resolution_width = 1920;
-	optref.resolution_height = 1080;
-	optref.display_width = 1920;
-	optref.display_height = 1080;
 }
 
 void ReadMetalGraphicsOptions()
@@ -82,23 +63,13 @@ void SetMetalGraphicsOptions(ref optref)
 {
 	string upscaling = optref.upscaling;
 	if(upscaling != "0" && upscaling != "1" && upscaling != "2" && upscaling != "3") return;
-	int antialiasingMode = 0;
-	if(sti(optref.antialiasing)) antialiasingMode = 3;
+	int antialiasingMode = LegacyMetalAntialiasingMode(optref);
 	if(CheckAttribute(optref,"antialiasing_mode")) {
 		string antialiasing = optref.antialiasing_mode;
 		if(antialiasing != "0" && antialiasing != "1" && antialiasing != "2" && antialiasing != "3") return;
 		antialiasingMode = sti(antialiasing);
 	}
-	InterfaceStates.MetalUpscaling = sti(upscaling);
-	InterfaceStates.MetalDynamicLighting = sti(optref.dynamic_lighting);
-	InterfaceStates.MetalShadowQuality = sti(optref.shadow_quality);
-	if(sti(InterfaceStates.MetalShadowQuality)<0 || sti(InterfaceStates.MetalShadowQuality)>2) InterfaceStates.MetalShadowQuality = 1;
-	InterfaceStates.MetalModernWater = sti(optref.modern_water);
-	InterfaceStates.MetalModernLighting = sti(optref.modern_lighting);
-	InterfaceStates.MetalCinematic = sti(optref.cinematic);
-	InterfaceStates.MetalLightShafts = sti(optref.light_shafts);
-	InterfaceStates.MetalDynamicSky = sti(optref.dynamic_sky);
-	InterfaceStates.MetalAntialiasingMode = antialiasingMode;
+	SetMetalRenderingFeatures(optref, antialiasingMode);
 	InterfaceStates.MetalVSync = sti(optref.vsync);
 	InterfaceStates.MetalFullScreen = sti(optref.full_screen);
 	InterfaceStates.MetalResolution = sti(optref.resolution);
@@ -135,8 +106,7 @@ void PrepareDefaultOption(ref optref)
 	optref.arcademode.bArcadeSailTo = true;
 	*/
 	optref.alwaysrun = true;
-	optref.video.grassquantity = 0;
-	optref.seadetails = 1.0;
+	PrepareDefaultVideoOption(optref);
 	// Hokkins: настройки камеры -->
 	optref.perspdetails = 0.0;
 	optref.raddetails = 0.0;
@@ -423,13 +393,13 @@ void ReadSavedOptions(ref gopt)
 	SendMessage(&GameInterface, "lsa", MSG_INTERFACE_LOADOPTIONS, sFileName, gopt);
 }
 
-void SaveSavedOptions(ref gopt)
+bool SaveSavedOptions(ref gopt)
 {
 	string sFileName = "options";
 	if( CheckAttribute(&PlayerProfile,"name") && PlayerProfile.name!="" ) {
 		sFileName = "save\"+PlayerProfile.name+"\options\options";
 	}
-	SendMessage(&GameInterface, "lsa", MSG_INTERFACE_SAVEOPTIONS, sFileName, gopt);
+	return SendMessage(&GameInterface, "lsa", MSG_INTERFACE_SAVEOPTIONS, sFileName, gopt);
 }
 
 void GetControlsOptions(ref optref)
