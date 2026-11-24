@@ -66,13 +66,8 @@ float4 skyLocalComposite(float4 value,float3 pixel,constant SkyFogDraw&draw,text
 }
 // Foreground haze uses the shared atmospheric field. Water may include its
 // twilight scattering; actual cloud reflections belong to the reflection cube.
-float3 skyFogColor(float2 pixel,float3 authored,constant SkyFogDraw&draw,texture2d<float> environment,bool includeGlow=false) {
+float3 skyFogDirectionColor(float3 ray,float3 authored,constant SkyFogDraw&draw,texture2d<float> environment,bool includeGlow=false) {
     if(draw.options.x<.5f)return authored;
-    float2 uv=(pixel-draw.viewport.xy)/draw.viewport.zw;
-    float farDepth=draw.depthConvention.x>.5f?0.f:1.f;
-    float4 a=draw.worldFromClip*float4(uv.x*2.f-1.f,1.f-uv.y*2.f,1.f-farDepth,1);
-    float4 b=draw.worldFromClip*float4(uv.x*2.f-1.f,1.f-uv.y*2.f,farDepth,1);
-    float3 ray=normalize(b.xyz*a.w-a.xyz*b.w);
     // Invert the environment's signed elevation lattice in both hemispheres.
     float theta=asin(clamp(ray.y,-1.f,1.f));
     float2 skyUV=float2(atan2(ray.z,ray.x)/6.28318530718f+.5f,
@@ -82,6 +77,15 @@ float3 skyFogColor(float2 pixel,float3 authored,constant SkyFogDraw&draw,texture
     float3 lit=sample.rgb+float3(1.f,.25f,.055f)*sample.a;
     if(draw.options.y>.5f||includeGlow)return lit;
     return sample.rgb;
+}
+float3 skyFogColor(float2 pixel,float3 authored,constant SkyFogDraw&draw,texture2d<float> environment,bool includeGlow=false) {
+    if(draw.options.x<.5f)return authored;
+    float2 uv=(pixel-draw.viewport.xy)/draw.viewport.zw;
+    float farDepth=draw.depthConvention.x>.5f?0.f:1.f;
+    float4 a=draw.worldFromClip*float4(uv.x*2.f-1.f,1.f-uv.y*2.f,1.f-farDepth,1);
+    float4 b=draw.worldFromClip*float4(uv.x*2.f-1.f,1.f-uv.y*2.f,farDepth,1);
+    float3 ray=normalize(b.xyz*a.w-a.xyz*b.w);
+    return skyFogDirectionColor(ray,authored,draw,environment,includeGlow);
 }
 )MSL";
 }

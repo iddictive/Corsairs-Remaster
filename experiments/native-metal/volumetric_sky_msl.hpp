@@ -774,25 +774,33 @@ fragment float4 authored_sky_fs(SkyOut in [[stage_in]],constant SkyDraw&draw [[b
     // The ordinary interior takes exactly its old texture taps. Side-face
     // V=1 is the mirrored equator, not another photographic face.
     const float margin=1.f/authoredSkyToneScale()+1.f/1024.f;
-    bool nearJoin=in.uv.x<margin||in.uv.x>1.f-margin||in.uv.y<margin||(face==4&&in.uv.y>1.f-margin);
-    float4 rgba;
-    if(draw.panoramaFace<5&&nearJoin){
+    const float nearEdge=min(min(in.uv.x,1.f-in.uv.x),min(in.uv.y,face==4?1.f-in.uv.y:1.f));
+    // The stitched samples have a small border inset even after neighbour
+    // weights reach zero. Taper that last difference rather than switching
+    // UVs at a visible straight edge on every face.
+    const float join=draw.panoramaFace<5?1.f-smoothstep(margin-4.f/1024.f,margin,nearEdge):0.f;
+    float4 rgba=0;
+    if(join>0.f){
         auto w=authoredSkyFaceWeights(p.x,p.y,p.z);
         rgba=skyPhotoJoin<false>(faces,p,dx,dy,w,skySampler,blends);
-    }else
-        rgba=skyPhotoLayers(faces,face,in.uv,skySampler,blends,gradient2d(du,dv),draw.hasCurrentTexture!=0);
+    }
+    if(join<1.f){
+        float4 photo=skyPhotoLayers(faces,face,in.uv,skySampler,blends,gradient2d(du,dv),draw.hasCurrentTexture!=0);
+        rgba=mix(photo,rgba,join);
+    }
     // Preserve texture alpha: inverse-alpha redraw masks stars and the disc.
     rgba.rgb=lightAuthoredPanorama(rgba,in.direction,weather,draw.authored.z)*in.tint.rgb;
     // The finite sea is clipped before the angular horizon when viewed from
     // above. Fill only its uncovered background with the same fog field used
     // by distant water; actual sea and scene geometry still render over it.
     if(draw.authored.w>.5f && weather.horizonFog.w>.5f) {
-        if(in.direction.y<0.f)rgba.rgb=skyFogColor(in.position.xy,weather.horizonFog.rgb,fogDraw,fogEnvironment,true);
-        else if(weather.panoramaLight.w>.5f && fogDraw.options.x<.5f){
-            // With local volumes off, distant water uses WEATHER's flat
-            // extinction color. Join it at the same horizon, not a hard edge.
-            float rise=in.direction.y*rsqrt(max(dot(in.direction,in.direction),1.e-10f));
-            rgba.rgb=mix(weather.horizonFog.rgb,rgba.rgb,smoothstep(0.f,.045f,rise));
+        // Use the same translation-free ray that shades the photograph.
+        // The environment may differ in resolution, blend, or tint from the
+        // authored pass; bound and fallback fog both need the angular join.
+        float3 ray=normalize(in.direction);
+        if(ray.y<0.f||((weather.panoramaLight.w>.5f||fogDraw.options.x>.5f)&&ray.y<.045f)){
+            float3 horizon=skyFogDirectionColor(ray,weather.horizonFog.rgb,fogDraw,fogEnvironment,true);
+            rgba.rgb=mix(horizon,rgba.rgb,smoothstep(0.f,.045f,ray.y));
         }
     }
     // Original panorama owns the sky all the way to its horizon. The terrain
