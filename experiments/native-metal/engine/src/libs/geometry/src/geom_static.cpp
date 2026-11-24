@@ -440,6 +440,11 @@ GEOM::GEOM(const char *fname, const char *lightname, GEOM_SERVICE &_srv, int32_t
     atriangles = static_cast<int32_t *>(srv.malloc(sizeof(int32_t) * rhead.nobjects));
     srv.ReadFile(file, obj, sizeof(RDF_OBJECT) * rhead.nobjects);
     object = static_cast<OBJECT *>(srv.malloc(sizeof(OBJECT) * rhead.nobjects));
+    // The stock tavern room includes a solid yellow checker utility box in
+    // its furniture group. It is not a room material or a light source.
+    const bool mainMenuRoom = fname &&
+        (storm::iEquals(fname, "resource\\models\\MainMenu\\MainMenu.gm") ||
+         storm::iEquals(fname, "resource/models/MainMenu/MainMenu.gm"));
     for (int32_t o = 0; o < rhead.nobjects; o++)
     {
         object[o].flags = obj[o].flags;
@@ -452,6 +457,17 @@ GEOM::GEOM(const char *fname, const char *lightname, GEOM_SERVICE &_srv, int32_t
         object[o].striangle = obj[o].striangle;
         object[o].name = &globname[obj[o].name];
         object[o].group_name = &globname[obj[o].group_name];
+        if (mainMenuRoom && storm::iEquals(object[o].group_name, "root") &&
+            storm::iEquals(object[o].name, "furniture") && obj[o].material >= 0 &&
+            obj[o].material < rhead.nmaterials)
+        {
+            const auto& surface = rmat[obj[o].material];
+            const int32_t baseTexture = surface.texture[0];
+            if (surface.texture_type[0] == RDF_TEXTURE_TYPE::TEXTURE_BASE &&
+                baseTexture >= 0 && baseTexture < rhead.ntextures &&
+                storm::iEquals(&globname[tname[baseTexture]], "checker.tga"))
+                object[o].flags &= ~VISIBLE;
+        }
         object[o].vertex_buff = obj[o].vertex_buff;
         object[o].start_vertex = obj[o].svertex;
         object[o].num_vertices = obj[o].nvertices;
