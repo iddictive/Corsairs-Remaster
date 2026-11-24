@@ -2506,7 +2506,17 @@ void SHIP::Execute(uint32_t DeltaTime)
             auto y = pAWaterID->GetAttributeAsFloat("y", 0.0f);
             auto z = pAWaterID->GetAttributeAsFloat("z", 0.0f);
             auto vPos = State.vPos + (mRotate * CVECTOR(vBoxSize.x * x, vBoxSize.y * y, vBoxSize.z * z));
-            auto fWaterSoundVolume = Min(KNOTS2METERS(fabsf(State.vSpeed.z)), fWaterSpeed) / fWaterSpeed;
+            float fWaterSoundVolume = bLandContact ? 0.f :
+                Min(KNOTS2METERS(fabsf(State.vSpeed.z)), fWaterSpeed) / fWaterSpeed;
+            // A fast flying hull does not have water flowing along it. Use
+            // the same 3-unit clearance as HasWaterContact and soften its edge.
+            // Normal sailing keeps the cheap velocity-only path.
+            if (fWaterSoundVolume > 0.f && pSea && (phonkJet.active || phonkFlight.airborne))
+            {
+                const float surface = pSea->WaveXZ(State.vPos.x + fXOffset, State.vPos.z + fZOffset);
+                const float wet = std::clamp((surface + 3.f - State.vPos.y) * .5f, 0.f, 1.f);
+                fWaterSoundVolume *= wet * wet * (3.f - 2.f * wet);
+            }
             core.Send_Message(FirePlace::eidSound, "llf", MSG_SOUND_SET_VOLUME, iWaterSound, fWaterSoundVolume);
             core.Send_Message(FirePlace::eidSound, "lllfff", MSG_SOUND_SET_3D_PARAM, iWaterSound, SOUND_PARAM_POSITION,
                               vPos.x + fXOffset, vPos.y, vPos.z + fZOffset);
