@@ -10,6 +10,7 @@
 #include "controls.h"
 #include "logging.hpp"
 #include "math_inlines.h"
+#include "shared/sea_ai/script_defines.h"
 #include <bit>
 #include <unordered_set>
 
@@ -579,6 +580,8 @@ bool SHIP::AdvancePhonkJet(uint32_t milliseconds, bool prediction)
         neighbors.push_back({uint64_t(id), other});
         ships.push_back(ship); beforeVelocity.push_back(other.velocity); beforeAngular.push_back(other.angularVelocity);
     }
+    const bool wasDry = phonkJet.active && !phonkJet.wet;
+    const float incomingNormalSpeed = body.velocity | fluid.normal;
     if (!phonkJet.world->Step(body, phonkJet.forces, fluid, seconds, &neighbors, drive))
         return holdFlight("rigid step rejected", phonkJet.world->UpdateError());
     // Only a successful authoritative handoff consumes the outgoing overlay.
@@ -599,6 +602,12 @@ bool SHIP::AdvancePhonkJet(uint32_t milliseconds, bool prediction)
     State.vRotate = body.angularVelocity;
     if (!prediction)
     {
+        // The rigid owner bypasses the old crest-flight splash signal.
+        // Publish only a resolved, descending dry-to-wet transition.
+        if (wasDry && phonkJet.wet && incomingNormalSpeed < -1.5f)
+            if (const auto foam = core.GetEntityId("seafoam"))
+                core.Send_Message(foam, "lfff", MSG_SEAFOAM_HULL_CONTACT_RIPPLE,
+                                  body.pose.Pos().x, body.pose.Pos().z, State.vBoxSize.x);
         CVECTOR consumedSpeed(0.f), consumedRotation(0.f);
         angularImpulse = linearImpulse = 0.f;
         GatherStrengthImpulses(consumedSpeed, consumedRotation, angularImpulse, linearImpulse, true);

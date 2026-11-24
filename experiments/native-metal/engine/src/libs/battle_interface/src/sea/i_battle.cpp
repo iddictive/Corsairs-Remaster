@@ -6,6 +6,7 @@
 #include "vma.hpp"
 
 #include "ship_pointer.h"
+#include "ship_base.h"
 #include "battle_ship_sign.h"
 #include "island_descr.h"
 #include "math_inlines.h"
@@ -110,7 +111,23 @@ void BATTLE_INTERFACE::Execute(uint32_t delta_time)
         {
             core.Controls->GetControlState(MINIMAP_ZOOM_IN, cs);
             if (cs.state == CST_ACTIVE)
-                BattleNavigator.DecrementScale();
+            {
+                const auto *player = g_ShipList.GetMainCharacterShip();
+                bool banking = false;
+                const auto *ship = player ? dynamic_cast<const SHIP_BASE *>(player->pShip) : nullptr;
+                if (ship && ship->HasRigidFlight() &&
+                    (core.Controls->GetAsyncKeyState('E') < 0 ||
+                     core.Controls->GetDebugAsyncKeyState('E') < 0))
+                {
+                    CONTROL_STATE jet{};
+                    core.Controls->GetControlState("Phonk_Jet", jet);
+                    constexpr int controlKey = 0x11;
+                    banking = jet.state == CST_ACTIVE || jet.state == CST_ACTIVATED ||
+                              core.Controls->GetAsyncKeyState(controlKey) < 0 ||
+                              core.Controls->GetDebugAsyncKeyState(controlKey) < 0;
+                }
+                if (!banking) BattleNavigator.DecrementScale();
+            }
             core.Controls->GetControlState(MINIMAP_ZOOM_OUT, cs);
             if (cs.state == CST_ACTIVE)
                 BattleNavigator.IncrementScale();
