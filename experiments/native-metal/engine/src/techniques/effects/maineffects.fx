@@ -241,3 +241,23 @@ technique PhonkLaser
         AlphaOp[1] = disable;
     }
 }
+
+technique PhonkTowCable
+{
+    pass p0
+    {
+        Lighting = false;
+        FogEnable = true;
+        ZEnable = true;
+        ZWriteEnable = true;
+        CullMode = none;
+        AlphaTestEnable = false;
+        AlphaBlendEnable = false;
+        ColorOp[0] = SelectArg1;
+        ColorArg1[0] = diffuse;
+        AlphaOp[0] = SelectArg1;
+        AlphaArg1[0] = diffuse;
+        ColorOp[1] = disable;
+        AlphaOp[1] = disable;
+    }
+}

@@ -4009,6 +4009,20 @@ void SHIP::ExecutePhonkOrdnance(uint32_t deltaTime)
         }
         const bool winching = held("Phonk_HarpoonWinch");
         auto *myModel = GetModel();
+        const auto towVelocity = [](SHIP &ship)
+        {
+            // Phonk drift stores true world velocity; State reports its unsigned speed.
+            if (ship.PhonkMotionAllowed() && ship.phonkDrift.initialized)
+                return CVECTOR(KNOTS2METERS(ship.phonkDrift.worldX), 0.f,
+                               KNOTS2METERS(ship.phonkDrift.worldZ));
+            return ShipWorldVelocity(ship.State);
+        };
+        const auto towMass = [](const SHIP &ship)
+        {
+            const float weight = ship.State.fWeight;
+            return std::isfinite(weight) ? std::max(1.f, weight) : 1.f;
+        };
+        CVECTOR towReaction(0.f, 0.f, 0.f);
         for (auto &cable : state.harpoonCables)
         {
             if (!cable.active) continue;
@@ -4019,56 +4033,39 @@ void SHIP::ExecutePhonkOrdnance(uint32_t deltaTime)
                 cable.active = false;
                 continue;
             }
-            CVECTOR p1 = ShipLocalToWorld(*this, cable.playerLocalAnchor);
-            CVECTOR p2 = ShipLocalToWorld(*targetShip, cable.targetLocalAnchor);
-            CVECTOR delta = p2 - p1;
-            float curDist = std::sqrt(~delta);
-            if (!std::isfinite(curDist) || curDist < 0.1f) continue;
+            const auto p1 = ShipLocalToWorld(*this, cable.playerLocalAnchor);
+            const auto p2 = ShipLocalToWorld(*targetShip, cable.targetLocalAnchor);
+            const CVECTOR delta(p2.x - p1.x, 0.f, p2.z - p1.z);
+            const float distance = std::sqrt(~delta);
+            if (!std::isfinite(distance) || distance < 0.1f) continue;
             if (winching)
-            {
-                cable.restingLength = std::max(45.0f, cable.restingLength - 30.0f * seconds);
-            }
-            if (curDist > cable.restingLength)
-            {
-                float stretch = curDist - cable.restingLength;
-                CVECTOR dir = delta / curDist;
-                // Stiff heavy steel tow cable: stable towing, no slingshot catapulting into player
-                const float maxStretch = std::max(12.0f, cable.restingLength * 0.25f);
-                float stiffness = 85.0f;
-                float forceMag = stretch * stiffness + (stretch * stretch) * 0.8f;
-                CVECTOR myV = ShipWorldVelocity(State);
-                CVECTOR tgtV = ShipWorldVelocity(targetShip->State);
-                float relV = (tgtV - myV) | dir;
-                forceMag += relV * 25.0f;
-                if (forceMag > 0.0f)
-                {
-                    float pullForce = std::min(forceMag, 1200.0f);
-                    CVECTOR pullImpulse = dir * (pullForce * seconds);
-                    CVECTOR horizPull(pullImpulse.x, 0.0f, pullImpulse.z);
-                    ApplyHullContactMotion(horizPull * 0.25f, 0.0f, State.vPos, State.vAng.y, 0);
-                    targetShip->ApplyHullContactMotion(horizPull * -1.5f, 0.0f, targetShip->State.vPos, targetShip->State.vAng.y, 0);
+                cable.restingLength = std::max(25.f, cable.restingLength - 30.f * seconds);
+            if (distance <= cable.restingLength) continue;
 
-                    // Airborne lifting: smoothly lift target ship into the air without vertical rocket acceleration
-                    if (p1.y > p2.y + 1.5f)
-                    {
-                        const float heightDiff = p1.y - p2.y;
-                        const float liftStrength = std::min(35.0f, 15.0f + heightDiff * 1.2f);
-                        targetShip->State.vSpeed.y = std::clamp(targetShip->State.vSpeed.y + liftStrength * seconds, -15.0f, 25.0f);
-                        targetShip->State.vPos.y += targetShip->State.vSpeed.y * seconds;
-                        // Gentle physical cable trim
-                        float cablePitch = std::clamp(-dir.y * dir.z * 0.15f, -0.25f, 0.25f);
-                        targetShip->State.vAng.x += (cablePitch - targetShip->State.vAng.x) * std::min(1.0f, seconds * 1.5f);
-                        State.vSpeed.y -= liftStrength * 0.20f * seconds;
-                    }
-                }
-                // Inextensible cable constraint: strictly prevent infinite stretching
-                if (stretch > maxStretch)
-                {
-                    float excess = stretch - maxStretch;
-                    targetShip->State.vPos -= dir * (excess * 0.65f);
-                }
-            }
+            // A tow only opposes horizontal separation. Both ships retain their
+            // native heave, pitch and flotation, even when deck heights differ.
+            const CVECTOR dir = delta / distance;
+            const float stretch = distance - cable.restingLength;
+            const float separatingSpeed = (towVelocity(*targetShip) - towVelocity(*this)) | dir;
+            const float acceleration = std::clamp(stretch * 2.4f + separatingSpeed * 3.1f, 0.f, 45.f);
+            const float massRatio = towMass(*targetShip) / towMass(*this);
+            const float targetAccel = acceleration / (1.f + massRatio);
+            targetShip->ApplyHullContactMotion(dir * (-targetAccel * seconds), 0.f,
+                                               targetShip->State.vPos, targetShip->State.vAng.y, 0);
+            towReaction += dir * (std::min(targetAccel * massRatio, 3.f * std::min(1.f, massRatio)) * seconds);
+
+            // The native NPC drive limits its speed. Keep excess payout bounded
+            // without a frame-discontinuous snap or a vertical pose override.
+            const float allowedStretch = std::max(12.f, cable.restingLength * 0.25f);
+            const float excess = std::max(0.f, stretch - allowedStretch);
+            const float correction = std::min(excess * (1.f - std::exp(-4.f * seconds)), 55.f * seconds);
+            targetShip->State.vPos.x -= dir.x * correction;
+            targetShip->State.vPos.z -= dir.z * correction;
         }
+        const float reaction = std::sqrt(~towReaction);
+        if (std::isfinite(reaction) && reaction > 0.f)
+            ApplyHullContactMotion(towReaction * std::min(1.f, 3.f * seconds / reaction),
+                                   0.f, State.vPos, State.vAng.y, 0);
         std::erase_if(state.harpoonCables, [](const auto &c) { return !c.active; });
 
         // Advance flying harpoon projectiles
@@ -4965,12 +4962,29 @@ void SHIP::DrawPhonkOrdnanceForOwner(SHIP *sourceShip, entid_t fortModel, uint64
             if (!cable.active) continue;
             auto *targetShip = static_cast<SHIP *>(core.GetEntityPointer(cable.targetShip));
             if (!targetShip || !targetShip->GetModel()) continue;
-            CVECTOR p1 = ShipLocalToWorld(*sourceShip, cable.playerLocalAnchor);
-            CVECTOR p2 = ShipLocalToWorld(*targetShip, cable.targetLocalAnchor);
-            CVECTOR mid = (p1 + p2) * 0.5f;
-            mid.y -= 1.5f; // Slight catenary sag
-            drawThickLine(p1, mid, 0.55f, 0xffdcdcdcu); // Steel cable color
-            drawThickLine(mid, p2, 0.55f, 0xffdcdcdcu);
+            const CVECTOR p1 = myModel->mtx * cable.playerLocalAnchor;
+            const CVECTOR p2 = targetShip->GetModel()->mtx * cable.targetLocalAnchor;
+            const float distance = std::sqrt(~(p2 - p1));
+            if (!std::isfinite(distance) || distance < 0.1f) continue;
+            const float slack = std::max(0.f, cable.restingLength - distance);
+            const float sag = std::min({0.3f + slack * 0.20f, distance * 0.06f, 3.5f});
+            constexpr int segments = 8;
+            CVECTOR last = p1;
+            for (int segment = 1; segment <= segments; ++segment)
+            {
+                const float t = static_cast<float>(segment) / segments;
+                CVECTOR next = p1 + (p2 - p1) * t;
+                next.y -= 4.f * sag * t * (1.f - t);
+                drawThickLine(last, next, 0.16f, 0xff777267u);
+                last = next;
+            }
+        }
+        if (!cableVerts.empty())
+        {
+            pRS->DrawPrimitiveUP(storm_render::PrimitiveTriangleList,
+                storm_render::vertexFormat::xyz | storm_render::vertexFormat::diffuse,
+                uint32_t(cableVerts.size() / 3), cableVerts.data(), sizeof(Vertex), "PhonkTowCable");
+            cableVerts.clear();
         }
 
         for (const auto &proj : phonkOrdnance.harpoonProjectiles)
