@@ -119,6 +119,7 @@ import gameplay_sources
 changes = {}
 gameplay = {}
 assets = {}
+native = {}
 state = DeliveryState(app / "Contents/Resources", app)
 runtime_state = DeliveryState(root / ".cache/runtime")
 if sys.argv[6] == "1":
@@ -130,10 +131,11 @@ if sys.argv[6] == "1":
     manifest = json.loads(manifest_bytes)
     base_keys = {"version", "candidate_sha256", "predecessor_sha256", "resources"}
     if (not isinstance(manifest, dict) or type(manifest.get("version")) is not int
-            or manifest["version"] not in (1, 2, 3)
+            or manifest["version"] not in (1, 2, 3, 4)
             or set(manifest) != (base_keys if manifest["version"] == 1 else
                                  base_keys | {"gameplay"} if manifest["version"] == 2 else
-                                 base_keys | {"gameplay", "assets"})
+                                 base_keys | {"gameplay", "assets"} if manifest["version"] == 3 else
+                                 base_keys | {"gameplay", "assets", "native"})
             or manifest["candidate_sha256"] != digest(candidate.read_bytes())
             or manifest["predecessor_sha256"] != sys.argv[7] or not isinstance(manifest["resources"], dict)
             or not manifest["resources"]):
@@ -158,9 +160,9 @@ if sys.argv[6] == "1":
                     or any(not isinstance(value, str) or not re.fullmatch(r"[0-9a-f]{64}", value)
                            for value in expected.values())):
                 raise RuntimeError("Invalid verified gameplay identity; no files changed.")
-    if manifest["version"] == 3:
+    if manifest["version"] >= 3:
         assets = manifest["assets"]
-        if not isinstance(assets, dict) or not assets:
+        if not isinstance(assets, dict) or (manifest["version"] == 3 and not assets):
             raise RuntimeError("Invalid verified asset selection; no files changed.")
         for name, expected in assets.items():
             if (not isinstance(name, str) or not isinstance(expected, dict)
@@ -168,6 +170,33 @@ if sys.argv[6] == "1":
                     or any(not isinstance(value, str) or not re.fullmatch(r"[0-9a-f]{64}", value)
                            for value in expected.values())):
                 raise RuntimeError("Invalid verified asset identity; no files changed.")
+    if manifest["version"] == 4:
+        native = manifest["native"]
+        eligible = {"resource/shared/" + name for name in LEGACY_SHARED_HEADERS} | {
+            "RESOURCE/techniques/" + name for name in LEGACY_TECHNIQUES}
+        if not isinstance(native, dict) or not native or not native.keys() <= eligible:
+            raise RuntimeError("Invalid verified native resource selection; no files changed.")
+        for name, expected in native.items():
+            if (not isinstance(expected, dict) or set(expected) != {"before", "after"}
+                    or any(not isinstance(value, str) or not re.fullmatch(r"[0-9a-f]{64}", value)
+                           for value in expected.values())
+                    or manifest["resources"].get(name) != expected["before"]):
+                raise RuntimeError("Invalid verified native resource identity; no files changed.")
+
+native_targets = set()
+
+def add_native(relative, source, target, before, after):
+    if relative in native:
+        expected = native[relative]
+        if (digest(before), digest(after)) != (expected["before"], expected["after"]):
+            raise RuntimeError(f"Verified native resource changed: {relative}; no files changed.")
+        changes[source] = (after, after)
+        native_targets.add(target)
+    if before != after:
+        if target in changes and changes[target] != (before, before):
+            raise RuntimeError(f"Conflicting native resource input: {relative}; no files changed.")
+        changes[target] = (before, after)
+
 # Shared messages are compiled by the script VM as well as the engine. Deliver
 # the built header to both consumers; stale commands abort startup compilation.
 for name, known in LEGACY_SHARED_HEADERS.items():
@@ -183,8 +212,7 @@ for name, known in LEGACY_SHARED_HEADERS.items():
         owner = state if target.is_relative_to(app) else runtime_state
         owner.admit(relative, before, header_after, known)
         owner.track(relative, header_after)
-        if before != header_after:
-            changes[target] = (before, header_after)
+        add_native(relative, header_source, target, before, header_after)
 for name, known in LEGACY_TECHNIQUES.items():
     source = root / "engine/src/techniques" / name
     target = app / "Contents/Resources/RESOURCE/techniques" / name
@@ -194,8 +222,7 @@ for name, known in LEGACY_TECHNIQUES.items():
     relative = "RESOURCE/techniques/" + name
     state.admit(relative, before, after, known)
     state.track(relative, after)
-    if before != after:
-        changes[target] = (before, after)
+    add_native(relative, source, target, before, after)
 # The public launcher imports the graphics adapter on each normal app start.
 # Deliver both through the same transaction, retaining reviewed bootstrap
 # bytes and source snapshots rather than relying on a fresh public export.
@@ -272,7 +299,7 @@ if assets:
 changes[state.receipt] = state.change()
 changes[runtime_state.receipt] = runtime_state.change()
 if sys.argv[6] == "1":
-    permitted = {engine, state.receipt, runtime_state.receipt} | gameplay_targets
+    permitted = {engine, state.receipt, runtime_state.receipt} | gameplay_targets | native_targets
     permitted.update(path for path in changes if path.is_relative_to(gameplay_sources.BACKUPS))
     unexpected = [str(path) for path, (old, new) in changes.items() if old != new and path not in permitted]
     if unexpected:
