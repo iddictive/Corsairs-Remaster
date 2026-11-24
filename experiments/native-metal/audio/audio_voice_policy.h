@@ -104,7 +104,10 @@ constexpr SpatialVoicePolicy SpatialPolicyForAlias(std::string_view lowerAlias)
         return {true, 1.0f, 1.0f, true};
     // Water fragments may use either alias; missile impacts also layer bomb2bort.
     // The authored maximum is a silence boundary for these positional effects.
-    if (lowerAlias == "debris_splash" || lowerAlias == "mast_fall")
+    if (lowerAlias == "debris_splash" || lowerAlias == "mast_fall" ||
+        lowerAlias == "ball_land_hit" || lowerAlias == "phonk_missile_impact" ||
+        lowerAlias == "phonk_missile_heavy" || lowerAlias.starts_with("phonk_missile_launch_") ||
+        lowerAlias == "phonk_missile_interceptor" || lowerAlias == "phonk_missile_interceptor_patriot")
         return {true, 1.0f, 1.0f, true};
     if (lowerAlias == "ball_splash" ||
         lowerAlias.starts_with("phonk_missile_"))
@@ -148,7 +151,7 @@ constexpr float MissileEventGain(std::uint32_t sequence)
 
 constexpr bool IsClusteredImpactAlias(std::string_view lowerAlias)
 {
-    return lowerAlias.starts_with("phonk_missile_") || lowerAlias == "ball_splash" || lowerAlias == "debris_splash" || lowerAlias == "fly_ball" || lowerAlias == "fly_ball_misc" ||
+    return lowerAlias.starts_with("phonk_missile_") || lowerAlias == "ball_splash" || lowerAlias == "ball_land_hit" || lowerAlias == "debris_splash" || lowerAlias == "fly_ball" || lowerAlias == "fly_ball_misc" ||
            lowerAlias == "ball2bort" || lowerAlias == "bomb2bort" || lowerAlias == "grapes2bort" ||
            lowerAlias == "ball2sail" || lowerAlias == "knippel2sail" || lowerAlias == "grapes2sail" ||
            lowerAlias == "mast_fall" || lowerAlias == "coll_ship2rock" || lowerAlias == "coll_ship2ship" ||

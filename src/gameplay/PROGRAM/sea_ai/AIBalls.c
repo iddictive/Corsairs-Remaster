@@ -376,6 +376,7 @@ void Ball_FortHit()
 	{
 		Ball_CreateNavalEffect("blast_inv", x, y, z, 0.0, 0.0, 0.0, 0, 10);
 	}
+	Play3DSound("ball_land_hit", x, y, z);
 	SendMessage(&AIFort, "llfff", AI_MESSAGE_FORT_HIT, iCharacterIndex, x, y, z);
 }
 
@@ -390,6 +391,7 @@ void Ball_IslandHit()
 	z = GetEventData();
 
 	Ball_CreateNavalEffect("blast_inv", x, y, z, 0.0, 0.0, 0.0, 0, 10);
+	Play3DSound("ball_land_hit", x, y, z);
 }
 
 void Ball_OnFlyUpdate()

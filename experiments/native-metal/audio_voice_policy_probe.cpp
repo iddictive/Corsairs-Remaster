@@ -48,6 +48,16 @@ int main()
             "one quiet cannon retains its authored level");
     require(std::fabs(CannonMixGain(10) - std::pow(10.0f, -0.4f)) < 0.0001f,
             "a broadside keeps controlled energy growth across spatial voices");
+    using storm::metal::audio::SpatialPolicyForAlias;
+    using storm::metal::audio::IsClusteredImpactAlias;
+    require(IsClusteredImpactAlias("ball_land_hit") &&
+            SpatialPolicyForAlias("ball_land_hit").preferNearby,
+            "shore hit is a bounded positional transient, not a contact loop");
+    require(SpatialPolicyForAlias("phonk_missile_launch_kinzhal").preferNearby &&
+            SpatialPolicyForAlias("phonk_missile_impact").preferNearby &&
+            !SpatialPolicyForAlias("phonk_missile_flyby").preferNearby &&
+            !SpatialPolicyForAlias("ball_splash").preferNearby,
+            "nearby launches and impacts can displace quiet ones without changing splash or flyby");
     const auto tail = [](float distance, float pick) {
         return storm::metal::audio::CinematicTailAt(distance, 900.f, 38000.f, .14f, pick, 1400.f);
     };

@@ -92,16 +92,21 @@ void SoundService::RunStart()
     const bool mediumChanged = oldBlend != underwaterBlend_;
     if (auto *rs = static_cast<VDX9RENDER *>(core.GetService("dx9render")))
     {
-        CMatrix view;
-        rs->GetTransform(storm_render::TransformView, (storm_render::Matrix *)&view);
-        view.Transposition();
-        const CVECTOR nose = view.Vz();
-        const CVECTOR head = view.Vy();
-        const CVECTOR pos = view.Pos();
+        // Positional sound events carry world coordinates. Render passes may
+        // temporarily replace the view matrix or shift its origin; use the
+        // renderer's published world camera, not a render-pass matrix.
+        CVECTOR pos{}, angles{};
+        float perspective{};
+        rs->GetCamera(pos, angles, perspective);
         if (std::isfinite(pos.x) && std::isfinite(pos.y) && std::isfinite(pos.z))
         {
             SetCameraPosition(pos);
-            SetCameraOrientation(nose, head);
+            if (std::isfinite(angles.x) && std::isfinite(angles.y) && std::isfinite(angles.z))
+            {
+                CMatrix camera;
+                camera.BuildMatrix(angles);
+                SetCameraOrientation(camera.Vz(), camera.Vy());
+            }
         }
     }
     AdvanceCinematicTails();
