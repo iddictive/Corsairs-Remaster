@@ -12,6 +12,9 @@ bool PhonkMissileSettings = false;
 bool DebugWeatherManual = false;
 int DebugWeatherStrength = 75;
 int DebugStormWind = 75;
+bool DebugWeatherOpenedManual = false;
+int DebugWeatherOpenedStrength = 75;
+int DebugWeatherOpenedWind = 75;
 
 void DebugWeather_Restore()
 {
@@ -26,6 +29,9 @@ void DebugWeather_Restore()
 	DebugStormWind = DebugWeatherStrength;
 	if (CheckAttribute(&InterfaceStates,"DebugWeather.Wind"))
 		DebugStormWind = makeint(Clampf(stf(InterfaceStates.DebugWeather.Wind) * 0.01) * 100.0 + 0.5);
+	DebugWeatherOpenedManual = DebugWeatherManual;
+	DebugWeatherOpenedStrength = DebugWeatherStrength;
+	DebugWeatherOpenedWind = DebugStormWind;
 	// Seed both controls before the interface creates its native nodes.
 	GameInterface.nodes.WEATHER_STRENGTH.value = DebugWeatherStrength * 0.01 + 0.000001;
 	GameInterface.nodes.WEATHER_WIND.value = DebugStormWind * 0.01 + 0.000001;
@@ -93,6 +99,24 @@ void DebugWeather_Slide()
 		DebugWeather_RememberWind(value);
 		SetFormatedText("WEATHER_WIND_VALUE","Ветер " + DebugStormWind + "%");
 	}
+}
+
+// This is the ordinary return to sailing. Starting another named effect
+// owns its own request and must not accidentally start a storm as well.
+void DebugWeather_ApplyOnReturn()
+{
+	if (PhonkMissileSettings || !DebugWeatherManual || !bSeaActive ||
+		bAbordageStarted || IsEntity(&worldMap) || !IsEntity(&Sea) ||
+		!IsEntity(&Weather) || GreatRecipe_Locked()) return;
+	// Click/Return can beat the posted slide event. Read both native positions.
+	float strength = DebugWeather_SelectedStrength();
+	float wind = DebugWeather_SelectedWind();
+	if (DebugWeatherOpenedManual && DebugWeatherOpenedStrength == DebugWeatherStrength &&
+		DebugWeatherOpenedWind == DebugStormWind) return;
+	Whr_RequestWeather(strength, strength, 30.0 * wind, 600.0, false, false);
+	DebugWeatherOpenedManual = true;
+	DebugWeatherOpenedStrength = DebugWeatherStrength;
+	DebugWeatherOpenedWind = DebugStormWind;
 }
 
 bool DebugWeather_Tsunami(int shape)
@@ -663,7 +687,7 @@ void DebugMenu_SelectGroup(int group)
 	string hint;
 	switch (group)
 	{
-		case 0: hint = "Выберите авто или ручную силу. Двойной щелчок или Enter запускает выбранный эффект."; break;
+		case 0: hint = "В море ручные настройки погоды применятся при возврате. Двойной щелчок или Enter запускает выбранный эффект."; break;
 		case 1: hint = "Деньги, навыки, репутация и режим бессмертия."; break;
 		case 2: hint = "Наборы заменяют корабль, навыки, снаряжение и запасы героя. Кнопки классов заменяют корабль с экипажем и грузом."; break;
 		case 3: hint = "Погода, время, встречи и отношения наций. Для точного перехода введите: локация, группа, локатор."; break;
@@ -917,6 +941,7 @@ void InitInterface(string iniName)
 
 void ProcessCancelExit()
 {
+	DebugWeather_ApplyOnReturn();
 	IDoExit( RC_INTERFACE_QUICK_SAVE );
 }
 
