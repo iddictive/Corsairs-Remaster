@@ -338,6 +338,11 @@ uint64_t InterfaceBackScene::ProcessMessage(MESSAGE &message)
         // set camera
         const std::string &param = message.String();
         SetCameraPosition(param.c_str());
+        // Preserve the locator and default lens for scenes without an optional FOV.
+        constexpr float defaultFov = 1.287f;
+        const float sceneFov = AttributesPointer ? AttributesPointer->GetAttributeAsFloat("cameraFov", defaultFov)
+                                                : defaultFov;
+        m_fCamPerspective = sceneFov >= 0.75f && sceneFov <= 1.55f ? sceneFov : defaultFov;
         break;
     }
 
