@@ -43,26 +43,15 @@ void FirePlace::DeleteParticle()
 {
     if (const auto eidParticle = core.GetEntityId("particles"))
     {
+        // The K2 pause flag only suspends emission. Fireplaces relinquish
+        // these handles permanently, so stop the emitter and let its already
+        // born particles expire before the manager retires the system.
         if (pParticleSmoke && core.Send_Message(eidParticle, "lp", PS_VALIDATE_PARTICLE, pParticleSmoke))
-        {
-            pParticleSmoke->Pause(true); //>StopEmitter();
-        }
+            pParticleSmoke->StopEmitter();
         if (pParticleFire && core.Send_Message(eidParticle, "lp", PS_VALIDATE_PARTICLE, pParticleFire))
-        {
-            pParticleFire->Pause(true);
-        }
-        /*if(pParticleSmoke)
-        {
-          pParticleSmoke->Pause(true);//>StopEmitter();
-        }
-        if(pParticleFire)
-        {
-          pParticleFire->Pause(true);
-        }*/
+            pParticleFire->StopEmitter();
     }
 
-    // STORM_DELETE(pParticleSmoke);
-    // STORM_DELETE(pParticleFire);
     pParticleSmoke = nullptr;
     pParticleFire = nullptr;
 }
