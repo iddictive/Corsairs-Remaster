@@ -1329,7 +1329,7 @@ storm_render::Result applyStateLegacy(uint64_t shaderKey,id<MTLLibrary> shaderLi
   }
   // Ship::Realize admits only its hull. Keep the normal FFP variants and
   // uploads for every other material, shadows, UI, cloth and unlit passes.
-  if(modernLighting&&shipDeck.active()&&target==back&&zbuffer==depth&&
+  if(shipDeck.active()&&target==back&&zbuffer==depth&&
      !landShadow.prepass.inPass&&!offscreenPointCasterDepth&&!interfaceBackSceneActive&&
      materialLibrary&&[pixelName isEqualToString:@"fs_landlit"]&&
      ([vertexName isEqualToString:@"vs_landraw"]||[vertexName isEqualToString:@"vs_landlit"])&&
@@ -2547,7 +2547,8 @@ extern "C" bool StormMetalBeginAimModel(void*pointer,uint64_t modelId){return po
 extern "C" bool StormMetalBeginRainBody(void*pointer,float film,float absorbed) {
  if(!pointer||!storm_metal::shipDeckSurfaceEnabled())return false;
  auto*d=static_cast<Device*>(static_cast<storm_render::Device*>(pointer));
- if(!d->modernLighting||d->target!=d->back||d->zbuffer!=d->depth||d->landShadow.prepass.inPass||
+ // Absorption belongs to the actor, not the selected lighting profile.
+ if(d->target!=d->back||d->zbuffer!=d->depth||d->landShadow.prepass.inPass||
     d->offscreenPointCasterDepth||d->interfaceBackSceneActive||d->rainBody.x||d->rainBody.y)return false;
  d->rainBody={film,absorbed,0,0};return true;
 }
@@ -2558,8 +2559,11 @@ extern "C" bool StormMetalBeginShipDeckSurface(void*pointer,const float*world,co
                                             const storm::ship::deck_wetness::RainSurface*rain){
  if(!pointer)return false;
  auto*d=static_cast<Device*>(static_cast<storm_render::Device*>(pointer));
- return storm_metal::shipDeckSurfaceEnabled()&&d->modernLighting&&d->target==d->back&&d->zbuffer==d->depth&&
-        d->shipDeck.begin(world,model,patches,count,rain);
+ const bool rainActive=rain&&rain->invX>0.f&&rain->invZ>0.f&&(rain->liquid>0.f||rain->damp>0.f);
+ // Legacy lighting keeps its original dry deck and only admits a real
+ // surface film or retained moisture. Modern lighting keeps its grain/spray.
+ return storm_metal::shipDeckSurfaceEnabled()&&(d->modernLighting||rainActive)&&d->target==d->back&&d->zbuffer==d->depth&&
+        d->shipDeck.begin(world,model,d->modernLighting?patches:nullptr,d->modernLighting?count:0,rain);
 }
 extern "C" void StormMetalEndShipDeckSurface(void*pointer){
  if(pointer)static_cast<Device*>(static_cast<storm_render::Device*>(pointer))->shipDeck.end();
