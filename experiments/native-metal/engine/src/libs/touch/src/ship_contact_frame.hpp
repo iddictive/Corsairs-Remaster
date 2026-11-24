@@ -302,6 +302,9 @@ inline Event nextPair(const FrameBody &fa, const FrameBody &fb, const Proxy &a, 
                       double elapsed, double remaining, double seconds, const FrameLimits &limits)
 {
     const auto envelope = [&] { return nextConvexPair(fa, fb, a, b, elapsed, remaining, seconds, limits); };
+    // The ordinary envelope already runs these same broadphase checks.
+    // Repeat them here only when deciding whether to visit material pieces.
+    if (!a.material && !b.material) return envelope();
     double verticalLo, verticalHi;
     if ((a.blocked && b.blocked) || a.hull.points.empty() || b.hull.points.empty() ||
         !(a.sweep.mass>0)||!(b.sweep.mass>0)||
@@ -309,7 +312,6 @@ inline Event nextPair(const FrameBody &fa, const FrameBody &fb, const Proxy &a, 
         !detail::sweptRadiusOverlap(b.sweep.start.position - a.sweep.start.position,
             (b.sweep.end.position - b.sweep.start.position) - (a.sweep.end.position - a.sweep.start.position),
             a.hull.radius, b.hull.radius)) return {};
-    if (!a.material && !b.material) return envelope();
     const auto *rootA = a.material ? &materialRoot(*a.material) : nullptr;
     const auto *rootB = b.material ? &materialRoot(*b.material) : nullptr;
     if ((rootA && rootA->pieces.empty()) || (rootB && rootB->pieces.empty())) return {};
