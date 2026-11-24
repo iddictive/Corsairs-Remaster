@@ -17,14 +17,13 @@ class SHIP_CAMERA : public COMMON_CAMERA
   private:
     float fMinHeightOnSea, fMaxHeightOnShip;
     float fDistance, fMaxDistance, fMinDistance;
-    float fDistanceDlt, fDistanceInertia;
+    // Transient wheel destination, never another saved camera pose.
+    float zoomTarget = -1.f;
     float fMinAngleX, fMaxAngleX;
-    float fAngleXDlt, fAngleXInertia;
-    float fAngleYDlt, fAngleYInertia;
     float fSensivityDistance, fSensivityAzimuthAngle, fSensivityHeightAngle;
     float fSensivityHeightAngleOnShip;
     float fInvertMouseX, fInvertMouseY;
-    CVECTOR vCenter, vAng = {};
+    CVECTOR vCenter, vAng;
     float fModelAy;
 
     // camera ellipsoid parameters

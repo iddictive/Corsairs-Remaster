@@ -10,8 +10,8 @@
 #define SCMR_BOXSCALE_Z 1.4f
 
 SHIP_CAMERA::SHIP_CAMERA()
-    : fDistanceDlt(0.0f), fDistanceInertia(15.0f), fAngleXDlt(0.0f), fAngleXInertia(12.0f), fAngleYDlt(0.0f),
-      fAngleYInertia(10.0f), fModelAy(0.0f), pSea(nullptr), pIsland(nullptr), lIlsInitCnt(0), pRS(nullptr)
+    // A fresh voyage looks ahead from above the aft quarter. Load restores both angles.
+    : vAng(-0.53f, PI + 0.23f, 0.f), fModelAy(0.0f), pSea(nullptr), pIsland(nullptr), lIlsInitCnt(0), pRS(nullptr)
 {
     SetOn(false);
     SetActive(false);
@@ -41,7 +41,8 @@ void SHIP_CAMERA::Execute(uint32_t dwDeltaTime)
 
     SetPerspective(AttributesPointer->GetAttributeAsFloat("Perspective"));
 
-    const auto fDeltaTime = 0.001f * static_cast<float>(core.GetDeltaTime());
+    // Camera interaction is in the player's time, not the ship simulation's.
+    const auto fDeltaTime = core.GetTimeScale() > 0.f ? 0.001f * static_cast<float>(core.GetRDeltaTime()) : 0.f;
 
     const auto *pModel = GetModelPointer();
     Assert(pModel);
@@ -66,62 +67,43 @@ void SHIP_CAMERA::Move(float fDeltaTime)
     if (!isActive())
         return;
 
-    const auto fSpeed = fDeltaTime;
+    fDistance = std::clamp(fDistance, 0.f, 1.f);
+    if (zoomTarget < 0.f || fDeltaTime <= 0.f)
+        zoomTarget = fDistance;
 
-    CONTROL_STATE cs;
+    if (fDeltaTime > 0.f)
+    {
+        CONTROL_STATE cs{};
+        const auto dt = std::min(fDeltaTime, .1f);
+        const auto zoomAmount = [&](const char *control) {
+            core.Controls->GetControlState(control, cs);
+            if (cs.state != CST_ACTIVE && cs.state != CST_ACTIVATED)
+                return 0.f;
+            // PCS publishes 12 units per accumulated wheel notch (120 * .1),
+            // but 1 for a remapped held key. Count every notch in long frames.
+            return cs.fValue >= 12.f ? cs.fValue / 12.f * .125f : dt * 1.25f;
+        };
+        const float zoomIn = zoomAmount("ShipCamera_Forward");
+        const float zoomOut = zoomAmount("ShipCamera_Backward");
+        zoomTarget = std::clamp(zoomTarget + (zoomOut - zoomIn) * (fSensivityDistance / 30.f), 0.f, 1.f);
+        if (fDistance != zoomTarget)
+        {
+            // Land on the wheel stop without overshoot; the same elapsed real
+            // time gives the same easing at 30 or 120 Hz.
+            fDistance += (zoomTarget - fDistance) * -std::expm1(-24.f * dt);
+            if (std::abs(zoomTarget - fDistance) < .0001f)
+                fDistance = zoomTarget;
+        }
 
-    // Distance
-    auto fSensivityDistanceDlt = 0.0f;
-    core.Controls->GetControlState("ShipCamera_Forward", cs);
-    if (cs.state == CST_ACTIVE || cs.state == CST_ACTIVATED)
-        fSensivityDistanceDlt -= fSensivityDistance;
-    core.Controls->GetControlState("ShipCamera_Backward", cs);
-    if (cs.state == CST_ACTIVE || cs.state == CST_ACTIVATED)
-        fSensivityDistanceDlt += fSensivityDistance;
-
-    auto fKInert = fDistanceInertia * fSpeed;
-    if (fKInert < 0.0f)
-        fKInert = 0.0f;
-    if (fKInert > 1.0f)
-        fKInert = 1.0f;
-    fDistanceDlt += (fSensivityDistanceDlt - fDistanceDlt) * fKInert;
-    fDistance += fSpeed * fDistanceDlt;
-    if (fDistance > 1.0f)
-        fDistance = 1.0f;
-    if (fDistance < 0.0f)
-        fDistance = 0.0f;
-
-    // Rotate
-    core.Controls->GetControlState("ShipCamera_Turn_H", cs);
-
-    auto fValue = fInvertMouseX * 2.0f * (cs.fValue) * fSensivityAzimuthAngle;
-    fKInert = fAngleYInertia * fSpeed;
-    if (fKInert < 0.0f)
-        fKInert = 0.0f;
-    if (fKInert > 1.0f)
-        fKInert = 1.0f;
-    fAngleYDlt += (fValue - fAngleYDlt) * fKInert;
-    vAng.y += fSpeed * fAngleYDlt;
-
-    core.Controls->GetControlState("ShipCamera_Turn_V", cs);
-
-    fValue = fInvertMouseY * 3.0f * (cs.fValue) * fSensivityHeightAngle;
-    fKInert = fAngleXInertia * fSpeed;
-    if (fKInert < 0.0f)
-        fKInert = 0.0f;
-    if (fKInert > 1.0f)
-        fKInert = 1.0f;
-    fAngleXDlt += (fValue - fAngleXDlt) * fKInert;
-    vAng.x += fSpeed * fAngleXDlt;
-
-    if (vAng.x < -2.0f * PI)
-        vAng.x += 2.0f * PI;
-    if (vAng.x > 2.0f * PI)
-        vAng.x -= 2.0f * PI;
-    if (vAng.x < fMinAngleX)
-        vAng.x = fMinAngleX;
-    if (vAng.x > fMaxAngleX)
-        vAng.x = fMaxAngleX;
+        // These are accumulated relative mouse *displacements*, already scaled
+        // by the user's sensitivity. Multiplying by dt again ties a gesture to
+        // framerate and leaves the camera rotating after the hand stops.
+        core.Controls->GetControlState("ShipCamera_Turn_H", cs);
+        vAng.y += fInvertMouseX * cs.fValue * fSensivityAzimuthAngle * .075f;
+        core.Controls->GetControlState("ShipCamera_Turn_V", cs);
+        vAng.x = std::clamp(vAng.x + fInvertMouseY * cs.fValue * fSensivityHeightAngle * .1f,
+                            fMinAngleX, fMaxAngleX);
+    }
 
     const auto *modelMtx = GetAIObj()->GetMatrix();
     auto boxSize = GetAIObj()->GetBoxsize();
@@ -191,6 +173,9 @@ void SHIP_CAMERA::Move(float fDeltaTime)
 
 void SHIP_CAMERA::SetCharacter(ATTRIBUTES *_pACharacter)
 {
+    // Deck/exterior hand-offs and save restores resume the visible zoom, not
+    // an unseen wheel destination from before the switch.
+    zoomTarget = -1.f;
     const auto previousModel = GetEID();
     pACharacter = _pACharacter;
     auto *const currentSea = static_cast<SEA_BASE *>(core.GetEntityPointer(core.GetEntityId("sea")));
@@ -225,7 +210,10 @@ uint32_t SHIP_CAMERA::AttributeChanged(ATTRIBUTES *pAttr)
     if (*pAttr == "MinDistance")
         fMinDistance = pAttr->GetAttributeAsFloat();
     if (*pAttr == "Distance")
-        fDistance = pAttr->GetAttributeAsFloat();
+    {
+        fDistance = std::clamp(pAttr->GetAttributeAsFloat(), 0.f, 1.f);
+        zoomTarget = -1.f;
+    }
     if (*pAttr == "InvertMouseX")
         fInvertMouseX = pAttr->GetAttributeAsFloat();
     if (*pAttr == "InvertMouseY")
@@ -356,14 +344,16 @@ void SHIP_CAMERA::Save(CSaveLoad *pSL)
     pSL->SaveFloat(fDistance);
     pSL->SaveFloat(fMaxDistance);
     pSL->SaveFloat(fMinDistance);
-    pSL->SaveFloat(fDistanceDlt);
-    pSL->SaveFloat(fDistanceInertia);
+    // Retired velocity/inertia pairs retain their original binary slots, with
+    // no latent input for an older executable reopening a newly written save.
+    pSL->SaveFloat(0.f);
+    pSL->SaveFloat(15.f);
     pSL->SaveFloat(fMinAngleX);
     pSL->SaveFloat(fMaxAngleX);
-    pSL->SaveFloat(fAngleXDlt);
-    pSL->SaveFloat(fAngleXInertia);
-    pSL->SaveFloat(fAngleYDlt);
-    pSL->SaveFloat(fAngleYInertia);
+    pSL->SaveFloat(0.f);
+    pSL->SaveFloat(12.f);
+    pSL->SaveFloat(0.f);
+    pSL->SaveFloat(10.f);
     pSL->SaveFloat(fSensivityDistance);
     pSL->SaveFloat(fSensivityAzimuthAngle);
     pSL->SaveFloat(fSensivityHeightAngle);
@@ -392,14 +382,14 @@ void SHIP_CAMERA::Load(CSaveLoad *pSL)
     fDistance = pSL->LoadFloat();
     fMaxDistance = pSL->LoadFloat();
     fMinDistance = pSL->LoadFloat();
-    fDistanceDlt = pSL->LoadFloat();
-    fDistanceInertia = pSL->LoadFloat();
+    pSL->LoadFloat(); // legacy zoom velocity and inertia
+    pSL->LoadFloat();
     fMinAngleX = pSL->LoadFloat();
     fMaxAngleX = pSL->LoadFloat();
-    fAngleXDlt = pSL->LoadFloat();
-    fAngleXInertia = pSL->LoadFloat();
-    fAngleYDlt = pSL->LoadFloat();
-    fAngleYInertia = pSL->LoadFloat();
+    pSL->LoadFloat(); // legacy pitch and yaw velocity/inertia pairs
+    pSL->LoadFloat();
+    pSL->LoadFloat();
+    pSL->LoadFloat();
     fSensivityDistance = pSL->LoadFloat();
     fSensivityAzimuthAngle = pSL->LoadFloat();
     fSensivityHeightAngle = pSL->LoadFloat();

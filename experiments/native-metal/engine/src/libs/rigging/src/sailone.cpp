@@ -11,6 +11,9 @@
 #include "sail.h"
 #include "v_data.h"
 #include "texture_material_compat.hpp"
+#include "rigging_lighting.hpp"
+#include <algorithm>
+#include <array>
 #include <atomic>
 #include <cmath>
 
@@ -29,7 +32,6 @@ SAILONE::SAILONE()
 
     WindUp = false;
     wind_incr = 1; // increment in the array after each sail calculation
-    wind_add = 1;  // winds by 1
     VertIdx = 0;
     SumWind = 0;
     sroll = nullptr;
@@ -84,19 +86,28 @@ SAILONE::~SAILONE()
     RELEASE(m_pGeraldTex);
 }
 
+float SAILONE::WindSample(int spatialOffset) const
+{
+    const int count = pp->WINDVECTOR_QUANTITY;
+    const int here = (HorzIdx + spatialOffset) % count;
+    const int next = here + 1 == count ? 0 : here + 1;
+    return pp->WindVect[here] + (pp->WindVect[next] - pp->WindVect[here]) * (float(windRemainder) / 50.f);
+}
+
 void SAILONE::goWave(SAILVERTEX *pv, uint32_t Delta_Time)
 {
-    auto trigger = false;
-
+    // The INI authors phase in entries per 50 ms, not entries per rendered
+    // frame. At 120 Hz truncating each frame separately can nearly stop a jib.
+    const bool triangle = ss.eSailType == SAIL_TREANGLE;
+    const int count = pp->WINDVECTOR_QUANTITY;
+    const int advance = triangle ? pp->WINDVECTOR_TADD : pp->WINDVECTOR_SADD;
+    const uint64_t ticks = windRemainder + uint64_t(Delta_Time) * std::max(0, advance);
+    HorzIdx = (HorzIdx + int((ticks / 50u) % count)) % count;
+    windRemainder = unsigned(ticks % 50u);
+    VertIdx = HorzIdx;
+    wind_incr = std::max(0, triangle ? pp->WINDVECTOR_TINCR : pp->WINDVECTOR_SINCR) % count;
     if (ss.eSailType == SAIL_TREANGLE)
     {
-        wind_incr = pp->WINDVECTOR_TINCR;
-        wind_add = static_cast<int>(static_cast<float>(pp->WINDVECTOR_TADD) * static_cast<float>(Delta_Time) * .02f);
-        while (wind_incr >= pp->WINDVECTOR_QUANTITY)
-            wind_incr -= pp->WINDVECTOR_QUANTITY;
-        while (wind_add >= pp->WINDVECTOR_QUANTITY)
-            wind_add -= pp->WINDVECTOR_QUANTITY;
-
         // triangular sails rolled on the yard
         if (bRolling)
             DoTRollSail(pv);
@@ -108,13 +119,6 @@ void SAILONE::goWave(SAILVERTEX *pv, uint32_t Delta_Time)
     }
     else
     {
-        wind_incr = pp->WINDVECTOR_SINCR;
-        wind_add = static_cast<int>(static_cast<float>(pp->WINDVECTOR_SADD) * static_cast<float>(Delta_Time) * .02f);
-        while (wind_incr >= pp->WINDVECTOR_QUANTITY)
-            wind_incr -= pp->WINDVECTOR_QUANTITY;
-        while (wind_add >= pp->WINDVECTOR_QUANTITY)
-            wind_add -= pp->WINDVECTOR_QUANTITY;
-
         // rectangular sails rolled on the yard
         if (bRolling)
             DoSRollSail(pv);
@@ -129,9 +133,6 @@ void SAILONE::goWave(SAILVERTEX *pv, uint32_t Delta_Time)
             // sway sails
             GoVWave(pv);
 
-            if ((HorzIdx += wind_add) >= pp->WINDVECTOR_QUANTITY)
-                HorzIdx -= pp->WINDVECTOR_QUANTITY;
-            VertIdx = HorzIdx;
             if (!sroll)
             {
                 const auto delta = static_cast<float>(Delta_Time) * pp->FLEXSPEED;
@@ -772,6 +773,31 @@ void SAILONE::releaseAll()
 {
 }
 
+// Use only emitted grid lines: distant cloth skips columns/triangle bands.
+// Reading yesterday's omitted vertices would make light flicker at an LOD
+// transition. This is the existing normal stream, not another material pass.
+template<bool Triangle>
+static void ClothNormals(SAILVERTEX *vertices, const int *lines, int n, const CVECTOR &base)
+{
+    auto at = [&](int i, int j) -> SAILVERTEX & {
+        if constexpr (Triangle) return vertices[i * (i + 1) / 2 + std::min(j, i)];
+        return vertices[i * SAIL_ROW_MAX + j];
+    };
+    for (int k = 0; k < n; ++k)
+    {
+        const int i = lines[k], left = lines[std::max(0, k - 1)], right = lines[std::min(n - 1, k + 1)];
+        const int end = Triangle ? i : SAIL_ROW_MAX - 1;
+        if (!end) continue;
+        for (int j = 0; j <= end; ++j)
+        {
+            const CVECTOR along = at(i, std::min(j + 1, end)).pos - at(i, std::max(0, j - 1)).pos;
+            const CVECTOR across = at(right, j).pos - at(left, j).pos;
+            at(i,j).norm = riggingUnitNormal(along ^ across, base);
+        }
+    }
+    if constexpr (Triangle) { if (n > 1) vertices[0].norm = at(lines[1],0).norm; }
+}
+
 // sway a triangular sail
 void SAILONE::GoTWave(SAILVERTEX *pv)
 {
@@ -797,18 +823,21 @@ void SAILONE::GoTWave(SAILVERTEX *pv)
     // Set rope point
     if (sailtrope.pnttie[0])
     {
-        pStart += WindAmplitude * sgeo.cv.normL * pp->WindVect[VertIdx] * static_cast<float>(SAIL_ROW_MAX);
+        pStart += WindAmplitude * sgeo.cv.normL * WindSample() * static_cast<float>(SAIL_ROW_MAX);
         *sailtrope.pPos[0] = pStart;
     }
 
     auto svNum = 0;
+    std::array<int, SAIL_ROW_MAX> lines;
+    int lineCount = 0;
 
     CVECTOR WindAdd, pcur, dV, ddV;
     for (ix = 0; ix < SAIL_ROW_MAX;)
     {
         pcur = pStart;
         dV = sgeo.cv.dVv + static_cast<float>(ix) * (sgeo.cv.dVh + static_cast<float>(ix + 1) * 0.5f * sgeo.cv.ddVh);
-        WindAdd = (pp->WindVect[VertIdx] * WindAmplitude * static_cast<float>(ix)) * sgeo.cv.normL + CenterFlex;
+        lines[lineCount++] = ix;
+        WindAdd = (WindSample(ix * wind_incr) * WindAmplitude * static_cast<float>(ix)) * sgeo.cv.normL + CenterFlex;
         dV += WindAdd;
         if (sailtrope.pnttie[2])
             ddV = -WindAdd * 1.8f / static_cast<float>((SAIL_ROW_MAX));
@@ -838,9 +867,6 @@ void SAILONE::GoTWave(SAILVERTEX *pv)
             pcur += dV;
         }
 
-        if ((VertIdx += wind_incr) >= pp->WINDVECTOR_QUANTITY)
-            VertIdx -= pp->WINDVECTOR_QUANTITY;
-
         switch (m_dwRow)
         {
         case 17:
@@ -866,7 +892,7 @@ void SAILONE::GoTWave(SAILVERTEX *pv)
             break;
         case 3:
             ix += 8;
-            pStart += 4.f * pStartDelta;
+            pStart += 8.f * pStartDelta;
             break;
         }
     }
@@ -875,9 +901,7 @@ void SAILONE::GoTWave(SAILVERTEX *pv)
     if (sailtrope.pnttie[2])
         *sailtrope.pPos[2] = pcur - dV;
 
-    if ((HorzIdx += wind_add) >= pp->WINDVECTOR_QUANTITY)
-        HorzIdx -= pp->WINDVECTOR_QUANTITY;
-    VertIdx = HorzIdx;
+    ClothNormals<true>(pv, lines.data(), lineCount, sgeo.cv.normL);
 }
 
 void SAILONE::GoVWave(SAILVERTEX *pv)
@@ -885,7 +909,6 @@ void SAILONE::GoVWave(SAILVERTEX *pv)
     uint16_t iy, ix, idx;
     CVECTOR pcur, dV, ddV, dddV;
     float k;
-    auto trigger = false;
 
     auto fWindBase = pp->globalWind.base;
     if (fWindBase > 1.f)
@@ -947,6 +970,14 @@ void SAILONE::GoVWave(SAILVERTEX *pv)
         *sailtrope.pPos[0] = StartPoint;
 
     auto svNum = 0;
+    std::array<int, SAIL_COL_MAX> lines;
+    int lineCount = 0;
+    const float exposure = std::clamp(sailWind | sgeo.cv.normL, -1.f, 1.f);
+    // Wind loads the middle of the bolted cloth; the limit locator, where
+    // present, remains the maximum envelope rather than being pushed through.
+    const float span = std::min(sailHeight, sailWidth);
+    const float billow = ss.bYesLimitPoint ? 0.f : span * fWindBase *
+        std::max(0.f, 1.f - ss.holeCount * pp->fSHoleFlexDepend) * (4.f / float(SAIL_ROW_MAX - 1));
 
     for (ix = 0; ix < SAIL_COL_MAX;)
     {
@@ -957,7 +988,13 @@ void SAILONE::GoVWave(SAILVERTEX *pv)
         if (sailtrope.pnttie[2])
             k += .2f;
 
-        auto WindAdd = (pp->WindVect[VertIdx] * WindAmplitude * (k + 1.f / static_cast<float>(SAIL_COL_MAX))) * wind;
+        lines[lineCount++] = ix;
+        const float gust = WindSample(ix * wind_incr / 2);
+        const float u = float(ix) / float(SAIL_COL_MAX - 1);
+        const float centre = 4.f * u * (1.f - u);
+        auto WindAdd = (gust * WindAmplitude * (k + 1.f / static_cast<float>(SAIL_COL_MAX))) * wind;
+        WindAdd += sgeo.cv.normL * (billow * centre *
+            (.09f * exposure + (.025f + .03f * (1.f - std::abs(exposure))) * gust));
 
         // set the coordinates of the starting point and their increments at each step
         pcur = StartPoint;
@@ -989,14 +1026,6 @@ void SAILONE::GoVWave(SAILVERTEX *pv)
         if (ix == 0 && sailtrope.pnttie[2])
             *sailtrope.pPos[2] = pcur - dV;
 
-        if (trigger)
-        {
-            // VertIdx
-            if ((VertIdx += wind_incr) >= pp->WINDVECTOR_QUANTITY)
-                VertIdx -= pp->WINDVECTOR_QUANTITY;
-        }
-        trigger = !trigger;
-
         StartPoint += StartDelta;
 
         switch (m_dwCol)
@@ -1024,6 +1053,7 @@ void SAILONE::GoVWave(SAILVERTEX *pv)
     // Set the anchor point of the rope
     if (sailtrope.pnttie[3])
         *sailtrope.pPos[3] = pcur - dV;
+    ClothNormals<false>(pv, lines.data(), lineCount, sgeo.cv.normL);
 }
 
 void SAILONE::SetGeometry()

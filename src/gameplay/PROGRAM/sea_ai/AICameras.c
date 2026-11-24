@@ -81,7 +81,7 @@ void CreateSeaCamerasEnvironment()
 	SeaShipCamera.SensivityAzimuthAngle = 0.04;
 	SeaShipCamera.MaxAngleX = 0.07;
 	SeaShipCamera.MinAngleX = -1.4;
-	SeaShipCamera.Distance = 70.0; //69.0
+	SeaShipCamera.Distance = 0.55; // normalized chase distance; existing sea saves restore their pose
 	SeaShipCamera.MinDistance = 25.0;
 	SeaShipCamera.MaxDistance = 1500.0; //90.0
 	SeaShipCamera.MinHeightOnSea = 1.0;

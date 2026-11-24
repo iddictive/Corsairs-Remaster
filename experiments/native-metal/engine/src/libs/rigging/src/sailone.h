@@ -290,7 +290,9 @@ class SAILONE : public SAILONE_BASE
     CVECTOR sailWind{};
     void CalculateSailWind();
 
-    int wind_incr, wind_add;
+    int wind_incr;
+    unsigned windRemainder = 0; // 1/50th of an authored wind-table entry
+    float WindSample(int spatialOffset = 0) const;
 
     int HostNum; // sail group number of the ship
     bool bDeleted;
