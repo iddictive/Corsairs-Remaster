@@ -223,9 +223,26 @@ constexpr VoiceClass ClassifyAlias(std::string_view lowerAlias)
     return VoiceClass::ordinary;
 }
 
-constexpr bool AdmitCannonVoice(std::size_t activeVoices)
+constexpr bool IsPlayerCannonCue(std::string_view alias)
 {
-    return activeVoices < kMaxCannonVoices;
+    return alias == "player_cannon_fire" || alias.starts_with("player_cannon_fire_");
+}
+
+constexpr bool AdmitCannonVoice(std::size_t activeVoices, std::size_t worldVoices, bool ownShip)
+{
+    constexpr std::size_t playerReserve = 2;
+    return activeVoices < kMaxCannonVoices &&
+           (ownShip || worldVoices < kMaxCannonVoices - playerReserve);
+}
+
+constexpr float CannonReferenceDistance(float authored, bool ownShip)
+{
+    return ownShip ? std::max(authored, 60.f) : authored;
+}
+
+constexpr bool CanReplaceCannonVoice(bool incomingOwnShip, bool activeOwnShip)
+{
+    return incomingOwnShip || !activeOwnShip;
 }
 
 inline float CannonAudibleLoad(float listenerGain)

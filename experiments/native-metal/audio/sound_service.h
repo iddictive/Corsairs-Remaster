@@ -79,6 +79,7 @@ class SoundService final : public VSoundService
         bool volumeSuspended{};
         bool underwaterAmbience{};
         bool cinematicTail{};
+        bool ownShipCannon{};
     };
 
     static constexpr size_t kSlots = 4095;
@@ -145,7 +146,6 @@ class SoundService final : public VSoundService
     void RetireCannonVoice(Slot &);
     void RebalanceCannonVoices();
     void RebalanceImpactVoices(const Slot *excluded = nullptr);
-    size_t ActiveVoiceCount(storm::metal::audio::VoiceClass) const;
     std::string ResolvePath(const char *) const;
     void InitAliases();
     void AddAlias(INIFILE &, const char *);

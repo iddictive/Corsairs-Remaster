@@ -201,13 +201,6 @@ float SoundService::EffectiveVolume(const Slot &slot) const
     return enabled_ ? slot.volume * slot.mixGain * slot.loopMixGain * group * mediumGain * slot.distanceGain : 0.0f;
 }
 
-size_t SoundService::ActiveVoiceCount(storm::metal::audio::VoiceClass voiceClass) const
-{
-    return static_cast<size_t>(std::count_if(slots_.begin(), slots_.end(), [voiceClass](const Slot &slot) {
-        return slot.initialized && !slot.terminalStopping && slot.voiceClass == voiceClass;
-    }));
-}
-
 void SoundService::RebalanceCannonVoices()
 {
     const auto listener = ma_engine_listener_get_position(&engine_, 0);
@@ -457,7 +450,14 @@ TSD_ID SoundService::Play(const char *name, eSoundType type, eVolumeType volumeT
         }) >= 4)
         return SOUND_INVALID_ID;
     std::string selected = name ? name : "";
-    const std::string aliasKey = Lower(selected);
+    std::string aliasKey = Lower(selected);
+    const bool ownShipCannon = storm::metal::audio::IsPlayerCannonCue(aliasKey);
+    if (ownShipCannon) {
+        // Same authored recording as the matching calibre; only the mix
+        // budget and the close camera-to-ship range belong to the player.
+        aliasKey.erase(0, 7);
+        selected = aliasKey;
+    }
     const auto voiceClass = storm::metal::audio::ClassifyAlias(aliasKey);
     const bool spatial = type == PCM_3D || type == MP3_3D;
     storm::metal::audio::EnvironmentCueProfile environmentProfile{};
@@ -474,6 +474,8 @@ TSD_ID SoundService::Play(const char *name, eSoundType type, eVolumeType volumeT
             environmentProfile = found->second.environmentProfile;
         }
     }
+    if (ownShipCannon)
+        minDistance = storm::metal::audio::CannonReferenceDistance(minDistance, true);
     const bool variation = authoredAlias && authoredAlias->variation && active_ && enabled_ && fxVolume_ > 0.f &&
         spatial && position && !looped && !simpleCache && volumeType == VOLUME_FX;
     const auto spatialPolicy = storm::metal::audio::SpatialPolicyForAlias(aliasKey);
@@ -612,8 +614,16 @@ TSD_ID SoundService::Play(const char *name, eSoundType type, eVolumeType volumeT
     }
     Slot *cannonToReplace = nullptr;
     const auto cannonStarted = std::chrono::steady_clock::now();
+    size_t activeCannons = 0, worldCannons = 0;
+    if (voiceClass == storm::metal::audio::VoiceClass::cannon)
+        for (const auto &slot : slots_)
+            if (slot.initialized && !slot.terminalStopping && slot.voiceClass == voiceClass &&
+                !ma_sound_at_end(&slot.sound)) {
+                ++activeCannons;
+                if (!slot.ownShipCannon) ++worldCannons;
+            }
     if (voiceClass == storm::metal::audio::VoiceClass::cannon &&
-        !storm::metal::audio::AdmitCannonVoice(ActiveVoiceCount(voiceClass)))
+        !storm::metal::audio::AdmitCannonVoice(activeCannons, worldCannons, ownShipCannon))
     {
         if (!spatial || !position || simpleCache || looped) return SOUND_INVALID_ID;
         // A broadside on the other side of the island must not retire the
@@ -627,8 +637,9 @@ TSD_ID SoundService::Play(const char *name, eSoundType type, eVolumeType volumeT
         {
             if (!slot.initialized || slot.terminalStopping || slot.paused || slot.focusSuspended || slot.looped ||
                 slot.voiceClass != storm::metal::audio::VoiceClass::cannon ||
+                !storm::metal::audio::CanReplaceCannonVoice(ownShipCannon, slot.ownShipCannon) ||
                 (slot.type != PCM_3D && slot.type != MP3_3D)) continue;
-            if (slot.type == type && slot.cannonAlias == aliasKey && cannonStarted - slot.cannonStarted <
+            if (slot.ownShipCannon == ownShipCannon && slot.type == type && slot.cannonAlias == aliasKey && cannonStarted - slot.cannonStarted <
                 std::chrono::milliseconds(storm::metal::audio::kSpatialRepeatIntervalMs))
             {
                 const auto p = storm::metal::audio::ReflectAudioZ(ma_sound_get_position(&slot.sound));
@@ -642,14 +653,18 @@ TSD_ID SoundService::Play(const char *name, eSoundType type, eVolumeType volumeT
                 std::sqrt(ListenerDistanceSquared(CVECTOR(p.x, p.y, p.z), ear)),
                 fades ? slot.fadeNear : ma_sound_get_min_distance(&slot.sound),
                 slot.fadeFar, slot.volume, fades);
-            if (!cannonToReplace || score < weakest || (score == weakest && slot.cannonStarted < cannonToReplace->cannonStarted)) {
+            if (!cannonToReplace || (cannonToReplace->ownShipCannon && !slot.ownShipCannon) ||
+                (slot.ownShipCannon == cannonToReplace->ownShipCannon &&
+                 (score < weakest || (score == weakest && slot.cannonStarted < cannonToReplace->cannonStarted)))) {
                 cannonToReplace = &slot;
                 weakest = score;
             }
         }
         // At similar levels a new attack may replace a tail; a cue over
         // 3 dB below every audible voice is dropped when the bus is full.
-        if (!cannonToReplace || incoming * 1.414214f < weakest) return SOUND_INVALID_ID;
+        if (!cannonToReplace ||
+            (!(ownShipCannon && !cannonToReplace->ownShipCannon) && incoming * 1.414214f < weakest))
+            return SOUND_INVALID_ID;
     }
     if (voiceClass == storm::metal::audio::VoiceClass::chargeSelection)
         PrepareChargeReplacement();
@@ -700,6 +715,7 @@ TSD_ID SoundService::Play(const char *name, eSoundType type, eVolumeType volumeT
     {
         it->cannonAlias = aliasKey;
         it->cannonStarted = cannonStarted;
+        it->ownShipCannon = ownShipCannon;
     }
     it->stamp = id.stamp();
     it->initialized = true;

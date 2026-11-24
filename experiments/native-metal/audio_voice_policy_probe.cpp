@@ -6,6 +6,9 @@
 #include <cstdlib>
 
 using storm::metal::audio::AdmitCannonVoice;
+using storm::metal::audio::IsPlayerCannonCue;
+using storm::metal::audio::CanReplaceCannonVoice;
+using storm::metal::audio::CannonReferenceDistance;
 using storm::metal::audio::CannonMixGain;
 using storm::metal::audio::ClassifyAlias;
 using storm::metal::audio::VoiceClass;
@@ -29,8 +32,18 @@ int main()
             "charge announcements use replacement semantics");
     require(ClassifyAlias("ball_splash") == VoiceClass::ordinary,
             "impacts remain independent ordinary effects");
-    require(AdmitCannonVoice(0) && AdmitCannonVoice(11) && !AdmitCannonVoice(12),
-            "cannon concurrency has a hard bound");
+    require(AdmitCannonVoice(0, 0, false) && AdmitCannonVoice(9, 9, false) &&
+            !AdmitCannonVoice(10, 10, false) && AdmitCannonVoice(10, 10, true) &&
+            AdmitCannonVoice(11, 10, true) && !AdmitCannonVoice(12, 10, true),
+            "world reports leave two slots for the player within the same hard cap");
+    require(!CanReplaceCannonVoice(false, true) && CanReplaceCannonVoice(true, false),
+            "an incoming world report cannot retire a player attack");
+    require(IsPlayerCannonCue("player_cannon_fire_cannon_24") &&
+            IsPlayerCannonCue("player_cannon_fire") && !IsPlayerCannonCue("fort_cannon_fire"),
+            "personal calibre routes do not reinterpret the fort");
+    require(CannonReferenceDistance(15.f, true) == 60.f &&
+            CannonReferenceDistance(15.f, false) == 15.f,
+            "near-camera placement is specific to the player's ship");
     require(std::fabs(CannonMixGain(1) - 1.0f) < 0.0001f,
             "one quiet cannon retains its authored level");
     require(std::fabs(CannonMixGain(10) - std::pow(10.0f, -0.4f)) < 0.0001f,

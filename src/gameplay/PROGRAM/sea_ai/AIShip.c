@@ -5348,12 +5348,14 @@ void Ship_UpdateParameters()
 			}
 		}
 	}
-	//  to_do <--
-	// start random sounds :: SAILS
-	if (rand(40) <= fSailState * 5.0) { Ship_PlaySound3DComplex(rCharacter, "sails_ambient", fSailState * 0.5, 0.0, 0.0, 0.5 + frnd() * 0.0); }
-
-	// start random sounds :: SHIPS
-	if (rand(2) == 1) { Ship_PlaySound3DComplex(rCharacter, "squeak_sea"+sSeaSoundPostfix, 0.9, frnd() * 1.2 - 0.6, 0.0, frnd() * 1.6 - 0.8); }
+	// The local sailing mix already owns the player's spaced deck details.
+	// Keep the legacy fallback if the mix could not initialize; neighboring
+	// ships contribute occasional, quiet details instead of a wall of loops.
+	if (iCharacterIndex == nMainCharacterIndex && Sound_IsVoice(SoundSailingWindID)) return;
+	if (fSailState > 0.25 && rand(95) <= fSailState * 5.0)
+		Ship_PlaySound3DComplex(rCharacter, "sails_ambient", fSailState * 0.23, 0.0, 0.0, 0.5);
+	if (rand(10) == 1)
+		Ship_PlaySound3DComplex(rCharacter, "squeak_sea"+sSeaSoundPostfix, 0.30, frnd() * 1.2 - 0.6, 0.0, frnd() * 1.6 - 0.8);
 }
 
 void Ship_SailsMoveSound()
