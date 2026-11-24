@@ -451,9 +451,9 @@ bool SHIP::AdvancePhonkJet(uint32_t milliseconds, bool prediction)
     fluid.normal = CMatrix(surfaceAngle, CVECTOR(0.f)).Vy();
     fluid.buoyancy = phonkJet.buoyancy;
     const auto tide = pSea->GetTsunamiSample(body.pose.Pos().x, body.pose.Pos().z);
-    // A travelling height field h(x - c*t) rises at -c dot grad(h).
+    // The front travels opposite its stored direction (launchDistance - speed*age).
     // body.velocity dot normal already removes motion across the slope.
-    const float surfaceRise = -(tide.slopeX * tide.directionX + tide.slopeZ * tide.directionZ) * tide.speed;
+    const float surfaceRise = (tide.slopeX * tide.directionX + tide.slopeZ * tide.directionZ) * tide.speed;
     roundhouse::ReactiveDrive drive;
     drive.nativeHorizontal = true;
     drive.referenceSubmerged = 1.f / fluid.buoyancy;
