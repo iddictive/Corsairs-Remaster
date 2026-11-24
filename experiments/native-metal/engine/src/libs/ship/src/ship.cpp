@@ -740,9 +740,11 @@ BOOL SHIP::TouchMove(uint32_t DeltaTime, TOUCH_PARAMS *pTPOld, TOUCH_PARAMS *pTP
     const bool old_groundSupported = bGroundSupported, old_groundFalling = bGroundFalling;
     const bool old_groundBlocked = bGroundMoveBlocked;
     const bool old_groundRestore = bGroundRestorePending;
+    const bool old_ship2Strand = bShip2Strand;
     const float old_groundWaterY = groundWaterVelocityY;
     const float old_phonkYawLanding = phonkYawLanding;
     const float old_collisionYaw = collisionYaw;
+    const float old_speedAccelZ = vSpeedAccel.z;
     // Near-ground ordinary prediction now samples the same buoyancy as Move.
     const auto old_points = ShipPoints;
     const auto eventSpeed = phonkFlight.airborne ? CVECTOR(0.f) :
@@ -803,9 +805,11 @@ BOOL SHIP::TouchMove(uint32_t DeltaTime, TOUCH_PARAMS *pTPOld, TOUCH_PARAMS *pTP
     bGroundFalling = old_groundFalling;
     bGroundMoveBlocked = old_groundBlocked;
     bGroundRestorePending = old_groundRestore;
+    bShip2Strand = old_ship2Strand;
     groundWaterVelocityY = old_groundWaterY;
     phonkYawLanding = old_phonkYawLanding;
     collisionYaw = old_collisionYaw;
+    vSpeedAccel.z = old_speedAccelZ;
     ShipPoints = old_points;
 
     return true;

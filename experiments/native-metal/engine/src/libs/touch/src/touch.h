@@ -19,6 +19,7 @@ struct TOUCH_SHIP
     entid_t eID;                  // ship id
     CVECTOR vContourTemp[2][128]; // temporary storage / must be deleted
     TOUCH_PARAMS TP[2];           // touch params    for collision
+    bool shorePredictionValid = false; // successful native prediction in this shoreline pass
     SHIP_BASE *pShip;             // ship pointer
     CVECTOR vKickPoint;           // temp
     CVECTOR vKickAngle;           // temp
@@ -50,8 +51,8 @@ class TOUCH : public Entity
 
     BOOL BuildContour(int32_t ship_idx);
 
-    void TouchIsland(int32_t idx);
-    void ResolveShips();
+    bool TouchIsland(int32_t idx);
+    void ResolveShips(bool reuseShorePredictions);
     struct IslandContact
     {
         CVECTOR point, normal; // world normal points into solid ground

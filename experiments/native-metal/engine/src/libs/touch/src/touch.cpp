@@ -276,8 +276,11 @@ void TOUCH::Execute(uint32_t dwCoreDeltaTime)
     }
 
     iDeltaTime = dwCoreDeltaTime;
-    for (i = 0; i < iNumShips; ++i) TouchIsland(i);
-    ResolveShips();
+    bool shoreImpact = false;
+    for (i = 0; i < iNumShips; ++i) shoreImpact |= TouchIsland(i);
+    // A shoreline callback can change live ships. If any ran, keep the
+    // original post-callback prediction for every ship (not just the hitter).
+    ResolveShips(!shoreImpact);
 
     // if (core.Controls->GetAsyncKeyState('5')) fScale -= 0.1f;
     // if (core.Controls->GetAsyncKeyState('6')) fScale += 0.1f;
@@ -412,6 +415,7 @@ BOOL TOUCH::IsIntersectIsland(int32_t idx, IslandContact &contact)
     if (iDeltaTime <= 0 || !pIslandBase || !ship->pShip ||
         !ship->pShip->TouchMove(iDeltaTime, &ship->TP[0], &ship->TP[1]))
         return false;
+    ship->shorePredictionValid = true;
     const bool wet = ship->pShip->HasWaterContact();
     std::vector<CVECTOR> contour;
     float lower = 0.f, upper = 0.f;
@@ -603,12 +607,13 @@ int32_t TOUCH::GetTouchPoint(int32_t iIdx, const CVECTOR &vPos)
     return 1;
 }
 
-void TOUCH::TouchIsland(int32_t idx)
+bool TOUCH::TouchIsland(int32_t idx)
 {
+    pShips[idx]->shorePredictionValid = false;
     auto *ship = pShips[idx]->pShip;
-    if (!ship || ship->isDead()) return;
+    if (!ship || ship->isDead()) return false;
     IslandContact contact;
-    if (!IsIntersectIsland(idx, contact)) return;
+    if (!IsIntersectIsland(idx, contact)) return false;
     const auto impact = contact;
     auto localPoint = impact.point - pShips[idx]->TP[0].vPos;
     auto localNormal = impact.normal;
@@ -624,7 +629,7 @@ void TOUCH::TouchIsland(int32_t idx)
     const float fraction = accepted && std::isfinite(accepted->GetFloat()) ?
         std::clamp(accepted->GetFloat(), 0.f, 1.f) : 0.f;
     ship = static_cast<SHIP_BASE *>(core.GetEntityPointer(pShips[idx]->eID));
-    if (!ship || ship->isDead()) return;
+    if (!ship || ship->isDead()) return true;
 
     // Reuse the hull impulse owner with an immovable shore: weak restitution,
     // signed r x J / I, friction and nonincreasing kinetic energy.
@@ -634,7 +639,7 @@ void TOUCH::TouchIsland(int32_t idx)
     float lower, upper;
     if (ship->HasWaterContact())
         contour.assign(pShips[idx]->vCoastContour, pShips[idx]->vCoastContour + pShips[idx]->iNumCoastContour);
-    else if (!ship->GetHullContactContour(contour, lower, upper)) return;
+    else if (!ship->GetHullContactContour(contour, lower, upper)) return true;
     for (const auto &point : contour) body.hull.push_back({point.x, point.z});
     body.mass = ship->GetHullContactMass();
     for (int iteration = 0; iteration < 4; ++iteration)
@@ -713,9 +718,10 @@ void TOUCH::TouchIsland(int32_t idx)
         }
         ship->ApplyHullImpact(impact.point, impact.normal, float(work), -1);
     }
+    return true;
 }
 
-void TOUCH::ResolveShips()
+void TOUCH::ResolveShips(bool reuseShorePredictions)
 {
     using namespace storm::ship::contact;
     const bool structuralContact = structuralContactEnabled();
@@ -727,7 +733,8 @@ void TOUCH::ResolveShips()
     for (int i = 0; i < iNumShips; ++i)
     {
         auto *entry = pShips[i];
-        if (!entry->pShip || !entry->pShip->TouchMove(iDeltaTime, &entry->TP[0], &entry->TP[1])) continue;
+        if (!entry->pShip || (!(reuseShorePredictions && entry->shorePredictionValid) &&
+            !entry->pShip->TouchMove(iDeltaTime, &entry->TP[0], &entry->TP[1]))) continue;
         FrameBody frame;
         if (entry->pShip->isDead() || entry->pShip->GetHullContourRevision())
         {
