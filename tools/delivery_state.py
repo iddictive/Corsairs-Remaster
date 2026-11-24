@@ -19,6 +19,7 @@ from runtime_script_patch import atomic_write
 from prepare_native_movies import movie_paths
 from prepare_puerto_rico_city import paths as city_paths
 from prepare_legacy_sea_geometry import paths as legacy_sea_paths
+from prepare_vant_mips import PATHS as VANT_MIP_PATHS
 from prepare_port_rowboat import paths as rowboat_paths
 from prepare_roundhouse import paths as roundhouse_paths
 from prepare_unarmed import paths as unarmed_paths
@@ -116,7 +117,7 @@ NATIVE_RESOURCES = tuple("RESOURCE/techniques/" + name for name in TECHNIQUES) +
     "RESOURCE/MODELS/locations/decks/hold/great_recipe_items.gm",
     "RESOURCE/MODELS/locations/decks/deck2/great_recipe_items.gm",
     "RESOURCE/MODELS/locations/decks/camp_deck/great_recipe_items.gm",
-) + audio_paths() + cluster_vfx_paths() + phonk_flag_paths() + movie_paths() + city_paths() + rowboat_paths() + roundhouse_paths() + unarmed_paths() + legacy_sea_paths()
+) + audio_paths() + cluster_vfx_paths() + phonk_flag_paths() + movie_paths() + city_paths() + rowboat_paths() + roundhouse_paths() + unarmed_paths() + legacy_sea_paths() + VANT_MIP_PATHS
 
 
 def digest(data: bytes) -> str:

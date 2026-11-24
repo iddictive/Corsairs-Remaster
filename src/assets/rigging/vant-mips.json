@@ -1,0 +1,17 @@
+{
+  "version": 1,
+  "files": {
+    "RESOURCE/Textures/vant.tga.tx": {
+      "source_sha256": "6f8ac5b5ebc3b801dd4475376fd5fac6f9a7ade0014c32ac6e89f8c217cd1f29",
+      "sha256": "585b798c504dedf01f9d8f3e68045e1d45c4238745d6ccdb1903616b442495fb"
+    },
+    "RESOURCE/Textures/vanx.tga.tx": {
+      "source_sha256": "25ac588ce7dd96e52a9f7b661f49a31fa88292cc89627fbcb4df5e8d2b61e292",
+      "sha256": "24c6683f84014763fdfc1c29536af4f19550e904f40c0e2f16089284244a47ba"
+    },
+    "RESOURCE/Textures/vanz.tga.tx": {
+      "source_sha256": "3b0c6fc495c9268f828775110ed92792a04a3478cb5a3c0b2e786b007ae8487b",
+      "sha256": "ebd9049a0025571c10baea21f4180a6c27600b4990eaaa470ea4a19a45c51f16"
+    }
+  }
+}

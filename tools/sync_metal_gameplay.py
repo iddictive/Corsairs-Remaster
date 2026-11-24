@@ -15,6 +15,7 @@ import prepare_puerto_rico_city
 import prepare_legacy_sea_geometry
 import prepare_roundhouse
 import prepare_unarmed
+import prepare_vant_mips
 from delivery_state import DeliveryState, RECEIPT, player_guard, require_idle, transact
 
 PROJECT = Path(__file__).resolve().parents[1]
@@ -104,6 +105,37 @@ def asset_changes(asset_root, state, managed=None, inputs=None, claimed=None, se
     return changes
 
 
+def vant_mip_changes(state, selected, managed, inputs, expected=None):
+    if not selected:
+        return {}
+    manifest = prepare_vant_mips.MANIFEST
+    raw = manifest.read_bytes()
+    specs = prepare_vant_mips.specs(raw)
+    owner = manifest.relative_to(PROJECT).as_posix()
+    if inputs is not None:
+        recipe = Path(prepare_vant_mips.__file__)
+        for path, data in ((manifest, raw), (recipe, recipe.read_bytes())):
+            snapshot = (data, data)
+            if path in inputs and inputs[path] != snapshot:
+                raise RuntimeError("Concurrent rigging mip input; no files changed")
+            inputs[path] = snapshot
+    changes = {}
+    for name in sorted(selected):
+        spec = specs[name]
+        if expected is not None and spec != expected[name]:
+            raise RuntimeError(f"Verified asset changed: {name}; no files changed.")
+        target = state.path(name)
+        before = target.read_bytes() if target.is_file() else None
+        incoming = prepare_vant_mips.repair(name, before, spec)
+        state.admit(name, before, incoming, legacy=(spec["source_sha256"],))
+        state.track(name, incoming, source=owner)
+        if managed is not None:
+            managed[name] = (before, incoming)
+        if before != incoming:
+            changes[name] = (before, incoming)
+    return changes
+
+
 def verified_asset_changes(state, expected, managed, inputs):
     claimed = set()
     for asset_root in (MUSIC_ASSETS, CLUSTER_VFX_ASSETS):
@@ -115,6 +147,11 @@ def verified_asset_changes(state, expected, managed, inputs):
             if name in expected and any(row.get(key) != value for key, value in expected[name].items()):
                 raise RuntimeError(f"Verified asset changed: {name}; no files changed.")
         asset_changes(asset_root, state, managed, inputs, claimed, selected=set(expected))
+    rigging = set(prepare_vant_mips.PATHS)
+    if rigging & claimed:
+        raise RuntimeError("Asset manifests overlap; no files changed")
+    vant_mip_changes(state, rigging & expected.keys(), managed, inputs, expected)
+    claimed.update(rigging)
     if set(expected) - claimed:
         raise RuntimeError("Unknown verified asset; no files changed.")
 
@@ -159,6 +196,11 @@ def plan(target_root=None, paths=None, source_set=None, state=None, managed=None
     asset_targets = set()
     for asset_root in (UI_ASSETS, CHARACTER_ASSETS, PHONK_CHARACTER_ASSETS, RECIPE_ASSETS, MUSIC_ASSETS, CLUSTER_VFX_ASSETS, PHONK_FLAG_ASSETS):
         changes.update(asset_changes(asset_root, state, managed, inputs, asset_targets, assets))
+    rigging = set(prepare_vant_mips.PATHS)
+    if rigging & asset_targets:
+        raise RuntimeError("Asset manifests overlap; no files changed")
+    changes.update(vant_mip_changes(state, rigging if assets is None else rigging & assets, managed, inputs))
+    asset_targets.update(rigging)
     city = prepare_puerto_rico_city
     kick = prepare_roundhouse
     for module, recipe_paths in (

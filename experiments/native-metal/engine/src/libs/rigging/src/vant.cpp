@@ -124,14 +124,22 @@ void VANT_BASE::Realize(uint32_t Delta_Time)
         RenderService->GetCamera(cp, ca, pr);
         pr = tanf(pr * .5f);
         const storm::rigging::ScreenCoverage screen(*RenderService);
-        const auto coverage = [&](int i) -> uint32_t {
+        const bool stockRungs = TextureName && (!strcmp(TextureName, "vant.tga") || !strcmp(TextureName, "vanx.tga") ||
+                                                !strcmp(TextureName, "vanz.tga"));
+        const auto coverage = [&](int i) -> storm::rigging::DrawCoverage {
             const auto &group = gdata[i];
             if (group.bDeleted || !group.nIndx || !nVert)
-                return 0;
+                return {};
             const auto *ship = static_cast<SHIP_BASE *>(core.GetEntityPointer(group.shipEI));
             if (!ship)
-                return 0;
-            return screen.ForGroup(group.pMatWorld->Pos() - cp, ship->State.vBoxSize, pr, fVantMaxDist, ROPE_WIDTH);
+                return {};
+            const CVECTOR offset = group.pMatWorld->Pos() - cp;
+            const auto &box = ship->State.vBoxSize;
+            const uint32_t alpha = screen.ForGroup(offset, box, pr, fVantMaxDist, ROPE_WIDTH);
+            // The stock ladder planes tile a full 256-row alpha strip along V.
+            // Once this strip minifies, preserve filtered coverage on the
+            // blended pass; the cutout's inherited 0xa0 would drop it.
+            return {alpha, alpha < 255 || (stockRungs && screen.Minifies(offset, box, hRopeHeight, 256.f))};
         };
         const bool drew = storm::rigging::DrawCoveragePasses(
             *RenderService, groupQuantity, "ShipVant", "ShipVant_alpha", coverage, [&](int gn, uint32_t factor) {

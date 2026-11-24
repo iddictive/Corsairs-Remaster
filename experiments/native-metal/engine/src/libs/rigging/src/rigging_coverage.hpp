@@ -31,6 +31,14 @@ inline uint32_t CoverageByte(float viewDepth, float hullReach, float width, floa
     return static_cast<uint32_t>(255.f * detail * range + 0.5f);
 }
 
+inline bool TextureMinifies(float viewDepth, float hullReach, float tileLength, float pixelScale, float sourceTexels)
+{
+    const float nearest = viewDepth - hullReach;
+    return std::isfinite(nearest) && std::isfinite(tileLength) && std::isfinite(pixelScale) &&
+           nearest > 0.f && tileLength > 0.f && pixelScale > 0.f &&
+           tileLength * pixelScale < sourceTexels * nearest;
+}
+
 struct ScreenCoverage
 {
     CVECTOR forward{0.f};
@@ -60,9 +68,28 @@ struct ScreenCoverage
         const float hullReach = 0.55f * std::sqrt(~boxSize);
         return CoverageByte(offset | forward, hullReach, width, pixelScale, metric / maxRange);
     }
+
+    bool Minifies(const CVECTOR &offset, const CVECTOR &boxSize, float tileLength, float texels) const
+    {
+        return TextureMinifies(offset | forward, 0.55f * std::sqrt(~boxSize), tileLength, pixelScale, texels);
+    }
 };
 
-// Move each unresolved group into the stock blended, read-only depth pass.
+struct DrawCoverage
+{
+    uint32_t opacity = 0;
+    bool blend = false;
+};
+
+inline DrawCoverage GroupDraw(uint32_t opacity)
+{
+    return {opacity, opacity < 255};
+}
+
+inline DrawCoverage GroupDraw(DrawCoverage coverage) { return coverage; }
+
+// Move each unresolved group or minified rung texture into the stock blended,
+// read-only depth pass. A minified texture can blend at full group opacity.
 // Keep opaque draws first and submit no group twice.
 template <typename Render, typename Coverage, typename Draw>
 bool DrawCoveragePasses(Render &render, int groups, const char *solid, const char *blended,
@@ -71,19 +98,19 @@ bool DrawCoveragePasses(Render &render, int groups, const char *solid, const cha
     bool hasSolid = false, hasBlended = false, submitted = false;
     for (int i = 0; i < groups && !(hasSolid && hasBlended); ++i)
     {
-        const uint32_t alpha = coverage(i);
-        hasSolid |= alpha == 255;
-        hasBlended |= alpha && alpha < 255;
+        const auto [alpha, blend] = GroupDraw(coverage(i));
+        hasSolid |= alpha && !blend;
+        hasBlended |= alpha && blend;
     }
-    const auto pass = [&](const char *technique, bool far, bool fallback) {
+    const auto pass = [&](const char *technique, bool blendedGroup, bool fallback) {
         if (!render.TechniqueExecuteStart(technique))
             return false;
         do
         {
             for (int i = 0; i < groups; ++i)
             {
-                const uint32_t alpha = coverage(i);
-                if (alpha && (alpha < 255) == far)
+                const auto [alpha, blend] = GroupDraw(coverage(i));
+                if (alpha && blend == blendedGroup)
                 {
                     draw(i, ((fallback ? 255u : alpha) << 24) | 0xffffffu);
                     submitted = true;
