@@ -22,9 +22,10 @@ struct MenuWheelGesture
         const int sign = delta > 0.f ? 1 : -1;
         if (direction != sign) { points = 0.f; stepped = false; }
         direction = sign;
-        constexpr float rowPoints = 32.f;
+        constexpr float rowPoints = 42.f;
+        constexpr uint32_t rowIntervalMs = 120;
         points = std::min(rowPoints, points + delta * sign);
-        if (points < rowPoints || (stepped && now - lastRow < 55)) return 0;
+        if (points < rowPoints || (stepped && now - lastRow < rowIntervalMs)) return 0;
         points = 0.f;
         lastRow = now;
         stepped = true;

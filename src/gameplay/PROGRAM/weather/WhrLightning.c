@@ -1,10 +1,12 @@
 object Lightning;
+int LightningSoundGeneration = 0;
 #define WHR_LIGHTNING "whr_lightn"
 #define WHR_LIGHTNING_SOUND "whr_lightn_snd"
 #define WHR_LIGHTNING_DOIT "whr_lightn_doit"
 
 void WhrDeleteLightningEnvironment()
 {
+    LightningSoundGeneration++;
     if (isEntity(&Lightning)) DeleteClass(&Lightning);
     DeleteAttribute(&Lightning,"");
     DelEventHandler(WHR_LIGHTNING_SOUND,"Lightning_Sound");
@@ -35,13 +37,16 @@ void Lightning_DoIt()
     if (!isEntity(&Lightning)) return;
     // Native WEATHER supplies the time, position and atlas tile. This is only an effect adapter.
     SendMessage(&Lightning,"llsflffffffsff",MSG_WHR_LIGHTNING_ADD,tile,"lightning",0.16,32,600.0,0.7,1.0,x,y,z,"flash_lightning",1500.0,0.08);
-    float dx=x-stf(Camera.Pos.x); float dz=z-stf(Camera.Pos.z);
-    float distance=sqrt(dx*dx+dz*dz);
-    PostEvent(WHR_LIGHTNING_SOUND,MakeInt(distance/333.0*1000.0),"fff",x,y,z);
+    float dx=x-stf(Camera.Pos.x); float dy=y-stf(Camera.Pos.y); float dz=z-stf(Camera.Pos.z);
+    // Use the same elevated source as the 3D sound, not its horizontal projection.
+    float distance=sqrt(dx*dx+dy*dy+dz*dz);
+    PostEvent(WHR_LIGHTNING_SOUND,MakeInt(distance/333.0*1000.0),"fffl",x,y,z,LightningSoundGeneration);
     Event(WHR_LIGHTNING,"fff",x,y,z);
 }
 void Lightning_Sound()
 {
     float x=GetEventData(); float y=GetEventData(); float z=GetEventData();
+    int generation=GetEventData();
+    if (generation != LightningSoundGeneration || !isEntity(&Lightning)) return;
     Play3DSound("thunder",x,y,z);
 }
