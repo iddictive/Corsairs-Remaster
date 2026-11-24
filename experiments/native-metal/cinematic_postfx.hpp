@@ -11,13 +11,15 @@ struct CinematicExposure {
 
   float update(float sceneLuminance, float seconds) {
     const float luminance = std::clamp(sceneLuminance, 0.02f, 4.0f);
-    const float target = std::clamp(0.42f / luminance, 0.72f, 1.18f);
+    // The legacy scene already has authored exposure. Adapt down for a
+    // bright view, but do not turn shade into another light source.
+    const float target = std::clamp(0.42f / luminance, 0.72f, 1.0f);
     const float dt = std::clamp(seconds, 0.0f, 0.1f);
     // The eye settles more quickly after looking at a lamp than after returning
     // to darkness.  Exponential smoothing is frame-rate independent.
     const float rate = target < value ? 3.2f : 1.35f;
     value += (target - value) * (1.0f - std::exp(-rate * dt));
-    value = std::clamp(value, 0.72f, 1.18f);
+    value = std::clamp(value, 0.72f, 1.0f);
     return value;
   }
 };
@@ -49,16 +51,13 @@ inline CinematicPostFXUniforms cinematicSceneTuning(bool indoor) {
   CinematicPostFXUniforms tuning;
   if (!indoor) return tuning;
 
-  // Interior lamps occupy only a small part of the frame.  Keep their authored
-  // local lighting, but stop those highlights from making the rest of the room
-  // look crushed: lift dark midtones around a fixed pivot and extract less glow.
-  tuning.exposure = 1.03f;
+  // The authored lamps determine local illumination. Keep bloom and streaks
+  // on bright emitters, without an exposure gain or pedestal in unlit areas.
   tuning.bloomStrength = 0.13f;
   tuning.bloomThreshold = 0.90f;
   tuning.bloomKnee = 0.06f;
   tuning.streakStrength = 0.025f;
   tuning.streakThreshold = 0.90f;
-  tuning.contrast = 0.95f;
   return tuning;
 }
 

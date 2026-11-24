@@ -35,7 +35,11 @@ int main() {
     float current=exposure.update(.10f,1.0f/60.0f);
     need(current>=previous,"dark view recovers monotonically"); previous=current;
   }
-  need(exposure.value<1.18f && exposure.value>1.02f,"dark recovery is gradual and bounded");
+  need(exposure.value<=1.0f && exposure.value>.94f,"dark recovery returns toward authored levels");
+  CinematicExposure initiallyDark;
+  for (int i=0;i<120;i++)
+    need(initiallyDark.update(.07f,1.0f/60.0f)==1.f,
+         "a dark room must not accumulate exposure gain");
 
   CinematicExposure hitchA, hitchB;
   hitchA.update(2.0f,5.0f); hitchB.update(2.0f,.1f);
@@ -79,18 +83,19 @@ int main() {
   need(outdoor.exposure==1.f && outdoor.contrast==1.f &&
        outdoor.bloomStrength==CinematicPostFXUniforms{}.bloomStrength,
        "outdoor postfx remains exactly at the authored default");
-  need(indoor.exposure>1.f && indoor.contrast<1.f,
-       "interior grade lifts dark midtones and lowers contrast");
+  need(indoor.exposure==1.f && indoor.contrast==1.f,
+       "interior composite preserves black and the authored local contrast");
   need(indoor.bloomStrength<outdoor.bloomStrength &&
        indoor.bloomThreshold>outdoor.bloomThreshold &&
        indoor.streakStrength<outdoor.streakStrength,
        "interior lamps receive less bloom and streak energy");
-  need(((.10f*indoor.exposure-indoor.contrastPivot)*indoor.contrast+
-        indoor.contrastPivot)>.10f,
-       "interior grade visibly lifts a dark surface");
-  need(((.95f*indoor.exposure-indoor.contrastPivot)*indoor.contrast+
-        indoor.contrastPivot)<.95f*1.03f,
-       "interior grade compresses highlights instead of clipping them harder");
+  auto compositeDiffuse = [&indoor](float channel) {
+    return (channel*indoor.exposure-indoor.contrastPivot)*indoor.contrast+
+           indoor.contrastPivot;
+  };
+  for (float channel : {0.f, .10f, .25f, .50f, .95f, 1.f})
+    need(std::abs(compositeDiffuse(channel)-channel)<1e-6f,
+         "neutral interior composite must not lift unlit or diffuse pixels");
   need(cinematicStreakSampleCount==7,
        "anamorphic composite cost stays bounded to seven half-resolution samples");
   std::puts("PASS: indoor-only bloom/exposure, authored outdoor/sea passthrough, scene edge AA, bounded streak cost");

@@ -23,11 +23,11 @@ inline id<MTLTexture> makeSceneColorLUT(id<MTLDevice> device) {
                 const simd_float3 c = simd_make_float3(r, g, b) / float(size - 1);
                 const float luma = simd_dot(c, simd_make_float3(.2126f, .7152f, .0722f));
                 // This is an already display-referred image, not linear HDR.
-                // Open the photographic toe without raising black or reapplying
-                // a display transform. Keep a soft shoulder for cloud texture,
-                // white sails and lantern cores.
+                // Keep only a small, black-anchored toe for shadow separation.
+                // A broad lift here flattens shaded brick and cloth after the
+                // interior composite. Keep the soft shoulder on lamp cores.
                 const float rest = 1.f-luma;
-                const float toe = .115f * (1.f-std::exp(-15.f*luma)) * rest*rest*rest;
+                const float toe = .018f * (1.f-std::exp(-15.f*luma)) * rest*rest*rest;
                 const float shoulder = .11f * smooth(.62f,.94f,luma) * rest;
                 const float value = luma+toe-shoulder;
                 const float shade = 1.f-smooth(.12f,.50f,luma);
