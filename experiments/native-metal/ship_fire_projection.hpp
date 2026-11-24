@@ -14,7 +14,10 @@ inline bool volumeClipRect(const std::array<std::array<float,4>,8>& corners,
                            bool reverseZ, std::array<float,4>& rect) {
     rect={1.f,1.f,-1.f,-1.f};
     bool visible=false;
-    const auto distance=[&](const auto& p){return reverseZ?p[3]-p[2]:p[2];};
+    // Metal's homogeneous depth slab is 0 <= z <= w in both modes.
+    // Reverse Z swaps which boundary is near, not the valid slab itself.
+    const auto depthDistance=[](const auto& p,unsigned plane) { return plane ? p[3]-p[2] : p[2]; };
+    const unsigned near=reverseZ ? 1u : 0u;
     const auto append=[&](const auto& p){
         if (p[3]<=0.f) return;
         const float x=p[0]/p[3],y=p[1]/p[3];
@@ -23,18 +26,28 @@ inline bool volumeClipRect(const std::array<std::array<float,4>,8>& corners,
     };
     for (const auto& p:corners) {
         for(float v:p) if(!std::isfinite(v)) return false;
-        if(distance(p)>=0.f) append(p);
+        if(depthDistance(p,near)>=0.f && depthDistance(p,1u-near)>=0.f) append(p);
     }
     for(unsigned i=0;i<8;++i) for(unsigned axis=0;axis<3;++axis) {
         const unsigned bit=1u<<axis;
         if(i&bit)continue;
         const auto& a=corners[i];const auto& b=corners[i|bit];
-        const float da=distance(a),db=distance(b);
-        if((da<0.f)==(db<0.f))continue;
-        const float t=da/(da-db);
-        std::array<float,4> cut{};
-        for(unsigned c=0;c<4;++c)cut[c]=a[c]+(b[c]-a[c])*t;
-        append(cut);
+        float first=0.f,last=1.f;
+        for(unsigned plane:{near,1u-near}) {
+            const float da=depthDistance(a,plane),db=depthDistance(b,plane);
+            if(da<0.f && db<0.f) { first=1.f;last=0.f;break; }
+            if((da<0.f)==(db<0.f)) continue;
+            const float t=da/(da-db);
+            if(da<0.f) first=std::max(first,t); else last=std::min(last,t);
+        }
+        if(first>last) continue;
+        const auto appendCut=[&](float t) {
+            std::array<float,4> cut{};
+            for(unsigned c=0;c<4;++c)cut[c]=a[c]+(b[c]-a[c])*t;
+            append(cut);
+        };
+        if(first>0.f) appendCut(first);
+        if(last<1.f && last!=first) appendCut(last);
     }
     rect[0]=std::max(-1.f,rect[0]);rect[1]=std::max(-1.f,rect[1]);
     rect[2]=std::min(1.f,rect[2]);rect[3]=std::min(1.f,rect[3]);
