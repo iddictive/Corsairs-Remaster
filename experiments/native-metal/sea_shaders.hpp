@@ -117,10 +117,13 @@ float3 seaSwellBody(float3 deep,SeaInput v,constant SeaU& u,float3 viewToEye) {
     // turned toward the viewer. Overcast/no direct light retains sky fill.
     float lee=saturate(.5f-1.7f*dot(n.xz,light.xz));
     float daylight=saturate(u.pc[31].w);
-    // A high *fraction* of a small wave isn't a tall transmitting crest.
-    // Keep short chop reflective without painting each crest emerald.
+    // The calm preset reaches 4.65 units of combined ordinary range, so a
+    // low range threshold still lit its repeated short crests turquoise.
+    // Require both a real swell and a thick, high crest. Keep the ordinary
+    // normal, reflected sky and weak broad body scatter at every sea state.
     float high=smoothstep(.48f,.69f,v.ordinaryHeight/range)*saturate(v.ordinaryActive);
-    float crest=high*smoothstep(1.4f,6.5f,range);
+    float opticalCrest=min(smoothstep(4.7f,9.5f,range),smoothstep(3.4f,6.5f,v.ordinaryHeight));
+    float crest=high*opticalCrest;
     float weight=crest*(.15f+daylight*(.16f+.80f*back*back)*lee);
     return deep*float3(.73f,.83f,.92f)+incident*(float3(.003f,.034f,.070f)+
            float3(.009f,.225f,.215f)*weight);
@@ -359,10 +362,13 @@ float seaOrdinaryFoamAlpha(SeaO o,constant SeaU& u,float pattern,texture3d<float
             // Break only high ridges of *ordinary* swells; amplitude is the
             // actual permitted sea state (not unclamped offshore storm wind).
             float rough=smoothstep(2.f,10.f,o.t3.w);
-            // Keep actual whitecaps on the upper ridge. Storm energy widens
-            // their coverage without turning all above-mean faces into foam.
-            float peak=smoothstep(mix(.65f,.55f,rough),mix(.74f,.64f,rough),height/o.t3.w);
-            coverage=max(coverage,peak*(.44f+.39f*rough)*smoothstep(2.2f,6.5f,o.t3.w));
+            // The procedural peak used to reach .83 at only .64 of a storm
+            // swell, masking the authored threshold/gain (especially at
+            // night). Supplement only the upper ridge and let the actual
+            // weather's gain govern how much white coverage it can add.
+            float peak=smoothstep(mix(.65f,.62f,rough),mix(.74f,.78f,rough),height/o.t3.w);
+            float gain=mix(1.f,.42f+.58f*smoothstep(.02f,.10f,u.vc[3].y),rough);
+            coverage=max(coverage,peak*(.44f+.24f*rough)*gain*smoothstep(2.2f,6.5f,o.t3.w));
         }
     }
     float width=clamp(fwidth(coverage),.015f,.08f);
