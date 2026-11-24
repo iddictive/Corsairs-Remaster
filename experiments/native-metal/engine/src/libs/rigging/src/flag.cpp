@@ -10,6 +10,8 @@
 #include "string_compare.hpp"
 #include "v_file_service.h"
 #include "weather_base.h"
+#include <algorithm>
+#include <cmath>
 
 static const char *RIGGING_INI_FILE = "resource\\ini\\rigging.ini";
 
@@ -141,7 +143,7 @@ void FLAG::Execute(uint32_t Delta_Time)
             globalWind.ang.x = wb->GetFloat(whf_wind_angle);
             globalWind.ang.z = cosf(globalWind.ang.x);
             globalWind.ang.x = sinf(globalWind.ang.x);
-            globalWind.base = wb->GetFloat(whf_wind_speed) / fWindMaxValue;
+            globalWind.base = fWindMaxValue > 0.f ? wb->GetFloat(whf_wind_speed) / fWindMaxValue : 0.f;
         }
 
         // calculation of the shape of the flag
@@ -461,6 +463,17 @@ void FLAG::DoMove(FLAGDATA *pr, float delta_time) const
 
     auto xMul = globalWind.ang.x;
     auto zMul = globalWind.ang.z;
+    float horizontal = FLAGVECTORLEN, sag = DOWNVAL, flutter = fWindAm, twist = fRotAm;
+#ifdef STORM_METAL_WEATHER_VISUAL_STATE
+    // Flag wind speed used to be read but never reached the cloth. Keep a
+    // small calm ripple; load stretches the leech and drives flutter.
+    const float airflow = std::isfinite(globalWind.base) ? std::clamp(globalWind.base,0.f,1.f) : 0.f;
+    horizontal *= .32f + .68f * airflow;
+    sag *= 1.65f - .85f * airflow;
+    flutter *= .27f + .83f * airflow;
+    twist *= .48f + .52f * airflow;
+    delta_time *= .55f + .70f * airflow;
+#endif
 
     if ((pr->Alfa +=
          (ALFA_DEPEND + ALFA_RAND * static_cast<float>(rand()) / static_cast<float>(RAND_MAX)) * delta_time) > PIm2)
@@ -481,9 +494,9 @@ void FLAG::DoMove(FLAGDATA *pr, float delta_time) const
     int32_t sIdx = pr->sv;
     CVECTOR dopVect;
     CVECTOR incrVect;
-    incrVect.x = FLAGVECTORLEN * xMul;
-    incrVect.z = FLAGVECTORLEN * zMul;
-    incrVect.y = -DOWNVAL;
+    incrVect.x = horizontal * xMul;
+    incrVect.z = horizontal * zMul;
+    incrVect.y = -sag;
 
     auto oldSa = sAlfa;
     auto oldCa = cAlfa;
@@ -500,8 +513,8 @@ void FLAG::DoMove(FLAGDATA *pr, float delta_time) const
 
     for (auto i = 0; i <= pr->vectQuant; i++)
     {
-        tmp = fWindAm * (sAlfa - oldSa);
-        dopVect.y = fWindAm * (cAlfa - oldCa);
+        tmp = flutter * (sAlfa - oldSa);
+        dopVect.y = flutter * (cAlfa - oldCa);
         dopVect.x = tmp * zMul;
         dopVect.z = tmp * xMul;
 
@@ -521,7 +534,7 @@ void FLAG::DoMove(FLAGDATA *pr, float delta_time) const
         cBeta = cBeta * cb - tmp * sb;
 
         hIncr -= pr->ddhv.y;
-        tmp = hIncr * (sBeta - oldSb) * fRotAm;
+        tmp = hIncr * (sBeta - oldSb) * twist;
         if (tmp > hIncr || tmp < -hIncr)
         {
             dhVect.y = 0.f;
@@ -544,10 +557,10 @@ void FLAG::DoMove(FLAGDATA *pr, float delta_time) const
 
     if (pr->triangle)
     {
-        dopVect.x = fWindAm * (sAlfa - oldSa);
+        dopVect.x = flutter * (sAlfa - oldSa);
         dopVect.z = dopVect.x * xMul;
         dopVect.x *= zMul;
-        dopVect.y = -fWindAm * (cAlfa - oldCa);
+        dopVect.y = -flutter * (cAlfa - oldCa);
         vertBuf[sIdx].pos = cPos + dopVect;
     }
 
