@@ -474,10 +474,16 @@ bool SHIP::AdvancePhonkJet(uint32_t milliseconds, bool prediction)
                 input < 0.f ? std::clamp(requested, -8.f, 0.f) : 0.f;
             drive.airForce = body.mass * acceleration * CVECTOR(sY, 0.f, cY);
             drive.waterForce = CVECTOR(0.f);
-            const float yawTarget = (Held("Ship_TurnRight") ? 1.6f : 0.f) -
-                                    (Held("Ship_TurnLeft") ? 1.6f : 0.f);
-            body.angularVelocity.y += (yawTarget - body.angularVelocity.y) *
-                                      (1.f - std::exp(-2.5f * seconds));
+            if (thrust)
+            {
+                const float yawTarget = (Held("Ship_TurnRight") ? 1.6f : 0.f) -
+                                        (Held("Ship_TurnLeft") ? 1.6f : 0.f);
+                // Turn about the rotated hull's up axis, not the horizon.
+                // With thrust released, free fall retains its angular rates.
+                const auto axis = body.pose.Vy();
+                const float yawRate = body.angularVelocity | axis;
+                body.angularVelocity += axis * ((yawTarget - yawRate) * (1.f - std::exp(-2.5f * seconds)));
+            }
         }
         else
         {

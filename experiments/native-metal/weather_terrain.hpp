@@ -18,7 +18,16 @@ struct WeatherTerrain {
         float xmin=INFINITY,zmin=INFINITY,xmax=-INFINITY,zmax=-INFINITY;
         for(const auto&f:faces)for(const auto&v:f.v){xmin=std::min(xmin,v.p[0]);xmax=std::max(xmax,v.p[0]);zmin=std::min(zmin,v.p[2]);zmax=std::max(zmax,v.p[2]);}
         if(!std::isfinite(xmin)||xmax-xmin<1||zmax-zmin<1)return;
-        bounds={xmin,zmin,xmax-xmin,zmax-zmin};heights.assign(side*side,0.f);
+        // The weather sampler returns sea level beyond this texture. Leave
+        // two water texels around the authored extrema so bilinear filtering
+        // reaches that same level before the boundary, even on a raised
+        // coastline that ends exactly at an authored min/max.
+        constexpr float borderTexels = 2.f;
+        constexpr float innerIntervals = float(side - 1) - 2.f*borderTexels;
+        const float padX = (xmax-xmin)*borderTexels/innerIntervals;
+        const float padZ = (zmax-zmin)*borderTexels/innerIntervals;
+        bounds={xmin-padX,zmin-padZ,(xmax-xmin)+2.f*padX,(zmax-zmin)+2.f*padZ};
+        heights.assign(side*side,0.f);
         for(const auto&f:faces){
             std::array<std::array<float,3>,3> p;
             for(unsigned j=0;j<3;j++)p[j]={(f.v[j].p[0]-xmin)/bounds[2]*(side-1),f.v[j].p[1],(f.v[j].p[2]-zmin)/bounds[3]*(side-1)};

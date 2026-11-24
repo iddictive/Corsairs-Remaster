@@ -468,13 +468,19 @@ class SHIP : public SHIP_BASE
     MODEL *GetModel() const override;
     entid_t GetModelEID() const override;
     CVECTOR GetPos() const override;
-    bool HasWaterContact() const override { return !pSea || (State.vPos.y <= pSea->WaveXZ(State.vPos.x, State.vPos.z) + 3.0f && !bLandContact); }
+    bool HasWaterContact() const override
+    {
+        return !pSea || (!bLandContact &&
+            State.vPos.y <= pSea->WaveXZ(State.vPos.x + fXOffset, State.vPos.z + fZOffset) + 3.f);
+    }
     bool HasRigidFlight() const override { return phonkJet.active; }
 #ifdef STORM_METAL_RENDERER_CONSUMERS
     float GetWaterHaloStrength() override
     {
-        if (!bVisible || !pSea || !PhonkActive() || !HasWaterContact()) return 0.f;
-        const float gap = State.vPos.y - pSea->WaveXZ(State.vPos.x, State.vPos.z);
+        if (!bVisible || !pSea || !PhonkActive() || bLandContact) return 0.f;
+        // The projected halo is in world XZ, so its water contact must use
+        // the same coordinates, including after floating-origin recentering.
+        const float gap = State.vPos.y - pSea->WaveXZ(State.vPos.x + fXOffset, State.vPos.z + fZOffset);
         // Fade before the existing three-metre contact cutoff instead of
         // popping from a fully lit ring to nothing at the top of a crest.
         const float wet = std::clamp((3.f-gap)/1.25f, 0.f, 1.f);
