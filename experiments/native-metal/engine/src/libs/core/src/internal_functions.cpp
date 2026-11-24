@@ -1,3 +1,12 @@
+#ifdef __APPLE__
+#include <CommonCrypto/CommonDigest.h>
+#include <array>
+#include <cstdint>
+#include <fstream>
+// dyld.h declares TRUE/FALSE, which collide with the engine's Win32 shim.
+extern "C" int _NSGetExecutablePath(char *buffer, uint32_t *size);
+#endif
+
 #include "compiler.h"
 #include "core_impl.h"
 #include "debug-trap.h"
@@ -10,6 +19,44 @@
 #define MISSING_PARAMETER "Missing function parameter(s)"
 
 extern bool bSteam;
+
+static const std::string &InstalledBuildId()
+{
+    static const std::string id = []() -> std::string {
+#ifdef __APPLE__
+        // Identify the executable actually running, not a checkout or a
+        // constant that can be left behind when an app is updated in place.
+        std::array<char, 4096> path{};
+        auto length = static_cast<uint32_t>(path.size());
+        if (_NSGetExecutablePath(path.data(), &length) != 0)
+            return {};
+        std::ifstream executable(path.data(), std::ios::binary);
+        if (!executable)
+            return {};
+        std::array<char, 65536> bytes{};
+        std::array<unsigned char, CC_SHA256_DIGEST_LENGTH> digest{};
+        CC_SHA256_CTX sha{};
+        CC_SHA256_Init(&sha);
+        while (executable.read(bytes.data(), bytes.size()) || executable.gcount() > 0)
+            CC_SHA256_Update(&sha, bytes.data(), static_cast<CC_LONG>(executable.gcount()));
+        if (executable.bad() || !executable.eof())
+            return {};
+        CC_SHA256_Final(digest.data(), &sha);
+        constexpr auto hex = "0123456789abcdef";
+        std::string result;
+        result.reserve(12);
+        for (size_t i = 0; i < 6; ++i)
+        {
+            result.push_back(hex[digest[i] >> 4]);
+            result.push_back(hex[digest[i] & 15]);
+        }
+        return result;
+#else
+        return {};
+#endif
+    }();
+    return id;
+}
 
 //#define _TOFF
 
@@ -115,6 +162,7 @@ enum FUNCTION_CODE
     FUNC_GETENGINEVERSION,
     FUNC_SORT,
     FUNC_OPEN_EXTERNAL_URL,
+    FUNC_GET_INSTALLED_BUILD_ID,
 };
 
 INTFUNCDESC IntFuncTable[] = {
@@ -147,7 +195,7 @@ INTFUNCDESC IntFuncTable[] = {
     VAR_INTEGER, 1, "FindEntityNext", VAR_INTEGER, 2, "GetSymbol", VAR_STRING, 2, "IsDigit", VAR_INTEGER, 2,
     "SaveVariable", VAR_INTEGER, 2, "LoadVariable", VAR_INTEGER, 2, "SetControlTreshold", TVOID, 2, "LockControl",
     TVOID, 1, "TestRef", VAR_INTEGER, 1, "SetTimeScale", TVOID, 1, "CheckFunction", VAR_INTEGER, 0, "GetEngineVersion",
-    VAR_INTEGER, 1, "sort", TVOID, 1, "OpenExternalURL", VAR_INTEGER};
+    VAR_INTEGER, 1, "sort", TVOID, 1, "OpenExternalURL", VAR_INTEGER, 0, "GetInstalledBuildId", VAR_STRING};
 
 /*
 char * FuncNameTable[]=
@@ -2604,6 +2652,11 @@ DATA *COMPILER::BC_CallIntFunction(uint32_t func_code, DATA *&pVResult, uint32_t
         }
         pV = SStack.Push();
         pV->Set(TempLong1);
+        pVResult = pV;
+        return pV;
+    case FUNC_GET_INSTALLED_BUILD_ID:
+        pV = SStack.Push();
+        pV->Set(InstalledBuildId().c_str());
         pVResult = pV;
         return pV;
     }

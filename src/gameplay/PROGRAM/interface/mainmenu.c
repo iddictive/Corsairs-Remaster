@@ -15,9 +15,12 @@ void InitInterface(string iniName)
 
     SendMessage(&GameInterface,"ls",MSG_INTERFACE_INIT,iniName);
 	
-	SetFormatedText("VERSION", "Iddictive Remaster · GPK 1.3.2 AT + ReConstruction 1.4.1");
+	string buildId = GetInstalledBuildId();
+	string versionLabel = "Iddictive Remaster";
+	if (buildId != "") versionLabel = versionLabel + " · " + buildId;
+	SetFormatedText("VERSION", versionLabel);
 	
-	SendMessage(&GameInterface, "lsls", MSG_INTERFACE_MSG_TO_NODE, "BTN_BEHANCE", 0, "#Behance");
+	SendMessage(&GameInterface, "lsls", MSG_INTERFACE_MSG_TO_NODE, "BTN_WEBSITE", 0, "#iddictive.us");
 	
 	SetEventHandler("NewGamePress","NewGamePress",0);
 	SetEventHandler("LoadPress","LoadPress",0);
@@ -27,8 +30,7 @@ void InitInterface(string iniName)
 	
 	SetEventHandler("ShowChangesWindow","ShowChangesWindow",0);
 	SetEventHandler("HideChangesWindow","HideChangesWindow",0);
-	SetEventHandler("OpenBehanceURL","OpenBehanceURL",0);
-	SetEventHandler("OpenBannerURL","OpenBannerURL",0);
+	SetEventHandler("OpenPortfolioURL","OpenPortfolioURL",0);
 	SetEventHandler("VolumeFader","VolumeFadeIn",0);
 
 	// evganat - двигаем
@@ -129,8 +131,7 @@ void IDoExit(int exitCode, bool bClear)
 	
 	DelEventHandler("ShowChangesWindow","ShowChangesWindow");
 	DelEventHandler("HideChangesWindow","HideChangesWindow");
-	DelEventHandler("OpenBehanceURL","OpenBehanceURL");
-	DelEventHandler("OpenBannerURL","OpenBannerURL");
+	DelEventHandler("OpenPortfolioURL","OpenPortfolioURL");
 	DelEventHandler("VolumeFader","VolumeFadeIn");
 
 	// evganat - двигаем
@@ -198,14 +199,9 @@ void MoveFinished()
 	}
 }
 
-void OpenBehanceURL()
+void OpenPortfolioURL()
 {
-	OpenExternalURL("https://www.behance.net/drozdovmn7123");
-}
-
-void OpenBannerURL()
-{
-	OpenExternalURL("https://iddictive.us/cases/corsairs-native-metal/");
+	OpenExternalURL("https://iddictive.us/");
 }
 
 int iChar;
