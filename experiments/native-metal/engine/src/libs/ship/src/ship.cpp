@@ -696,16 +696,21 @@ BOOL SHIP::TouchMove(uint32_t DeltaTime, TOUCH_PARAMS *pTPOld, TOUCH_PARAMS *pTP
         return false;
     if (phonkJet.active)
     {
-        const auto before = State;
-        const auto jet = phonkJet;
         const auto write = [&](TOUCH_PARAMS *out) {
             if (!out) return;
             out->vPos = State.vPos + CVECTOR(fXOffset, 0.f, fZOffset);
             out->vAng = State.vAng; out->vSpeed = State.vSpeed; out->vRotate = State.vRotate;
         };
         write(pTPOld);
-        if (pTPNew) { AdvancePhonkJet(DeltaTime, true); write(pTPNew); }
-        State = before; phonkJet = jet;
+        if (pTPNew)
+        {
+            // Active flight prediction only advances the pose. The Jolt world,
+            // neighbor shape cache and forces are never stepped by this query.
+            const auto before = State;
+            AdvancePhonkJet(DeltaTime, true);
+            write(pTPNew);
+            State = before;
+        }
         return true;
     }
     // Wreck prediction uses the same passive motion as Execute, without

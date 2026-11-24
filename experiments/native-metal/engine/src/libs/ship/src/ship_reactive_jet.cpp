@@ -188,6 +188,18 @@ CVECTOR WorldSpeed(const SHIP_STATE &state)
 
 uint64_t HashWord(uint64_t hash, uint64_t word) { return (hash ^ word) * 1099511628211ULL; }
 #ifdef STORM_METAL_SHIP_HULL_DAMAGE
+// PublishedRetainedHull clips only root.geo through root.loc_mtx. A moving
+// child such as a mast must not invalidate/re-cook that unchanged Jolt hull.
+uint64_t PublishedRetainedHullStamp(const NODE &root)
+{
+    uint64_t hash = HashWord(1469598103934665603ULL, reinterpret_cast<uintptr_t>(root.geo));
+    hash = HashWord(hash, root.geo->GeometryGeneration());
+    hash = HashWord(hash, root.geo->CollisionRevision());
+    hash = HashWord(hash, root.geo->HullMaterialRevision());
+    for (float v : root.loc_mtx.matrix) hash = HashWord(hash, std::bit_cast<uint32_t>(v));
+    return hash | 1;
+}
+
 uint64_t SeabedFlagsStamp(uint64_t hash, NODE *node)
 {
     if(!node)return hash;
@@ -252,12 +264,7 @@ const char *SHIP::PreparePhonkJetWorld()
         // authored mesh instead of its current physical surface.
         if (!root->geo->HullMaterialReady())
             return root->geo->HasPendingHullRebuild() ? "retained hull restore pending" : "retained hull restore did not publish";
-        uint64_t nativeStamp = HashWord(1469598103934665603ULL, reinterpret_cast<uintptr_t>(root->geo));
-        nativeStamp = HashWord(nativeStamp, root->geo->GeometryGeneration());
-        nativeStamp = HashWord(nativeStamp, root->geo->CollisionRevision());
-        nativeStamp = HashWord(nativeStamp, root->geo->HullMaterialRevision());
-        for (float v : root->loc_mtx.matrix) nativeStamp = HashWord(nativeStamp, std::bit_cast<uint32_t>(v));
-        nativeStamp |= 1;
+        const auto nativeStamp = PublishedRetainedHullStamp(*root);
         if (phonkJet.nativeHullStamp != nativeStamp)
         {
             const auto native = PublishedRetainedHull(*root);
@@ -335,7 +342,9 @@ const char *SHIP::PreparePhonkJetWorld()
 
 bool SHIP::AdvancePhonkJet(uint32_t milliseconds, bool prediction)
 {
-    const bool thrust = PhonkMotionAllowed() && Held("Phonk_Jet");
+    // An already active contact prediction projects current motion regardless
+    // of thrust. Do not walk controls, masts or character state to answer it.
+    const bool thrust = (!prediction || !phonkJet.active) && PhonkMotionAllowed() && Held("Phonk_Jet");
     if (!phonkJet.active && !thrust)
     {
         if (!prediction) phonkJet.preparationReported = false;
@@ -559,8 +568,7 @@ bool SHIP::AdvancePhonkJet(uint32_t milliseconds, bool prediction)
             auto *root = model ? model->GetNode(0) : nullptr;
             if (root && root->geo && root->geo->HullMaterialReady())
             {
-                auto stamp = SurfaceStamp(1469598103934665603ULL, root);
-                stamp = HashWord(stamp, root->geo->HullMaterialRevision()) | 1;
+                const auto stamp = PublishedRetainedHullStamp(*root);
                 admitted = cached.nativeStamp == stamp;
                 if (!admitted)
                 {
