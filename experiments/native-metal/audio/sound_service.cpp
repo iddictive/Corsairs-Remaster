@@ -663,7 +663,7 @@ TSD_ID SoundService::Play(const char *name, eSoundType type, eVolumeType volumeT
     it->type = type;
     it->volumeType = volumeType;
     it->volume = volume;
-    if (spatial && looped && volumeType == VOLUME_FX && authoredAlias) it->loopMixGain = authoredAlias->loopMixGain;
+    if (looped && volumeType == VOLUME_FX && authoredAlias) it->loopMixGain = authoredAlias->loopMixGain;
     if (authoredFade) {
         it->fadeNear = minDistance;
         it->fadeFar = maxDistance;

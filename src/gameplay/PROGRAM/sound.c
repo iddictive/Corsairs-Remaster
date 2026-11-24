@@ -278,7 +278,9 @@ void Sound_UpdateSailingMix()
 	SoundSailingLastWind = wind;
 	float windTarget = (0.32 + 0.44 * wind + 0.12 * gust) * (1.0 - 0.30 * rain);
 	if (Whr_IsNight()) windTarget *= 0.86;
-	float waterTarget = (0.32 + 0.17 * speed + 0.13 * storm + 0.04 * wind) * (1.0 - 0.22 * rain);
+	// This recording contains breaking waves. Keep its peaks behind nearby detail;
+	// speed already drives the world-space hull wash, not the ocean bed.
+	float waterTarget = (0.09 + 0.085 * storm + 0.015 * wind) * (1.0 - 0.22 * rain);
 	SoundSailingWind = Sound_SetSailingGain(SoundSailingWindID, SoundSailingWind, windTarget);
 	SoundSailingWater = Sound_SetSailingGain(SoundSailingWaterID, SoundSailingWater, waterTarget);
 	SoundSailingRain = Sound_SetSailingGain(SoundSailingRainID, SoundSailingRain, 0.72 * rain);

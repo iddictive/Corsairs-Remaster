@@ -453,6 +453,11 @@ void SEAFOAM::RealizeShipFoam_Particles(tShipFoamInfo &_shipFoamInfo, uint32_t _
 {
     if (!_shipFoamInfo.ship->HasWaterContact())
     {
+        if (soundService && soundService->SoundIsPlaying(_shipFoamInfo.sound))
+        {
+            soundService->SoundStop(_shipFoamInfo.sound, 140);
+            _shipFoamInfo.sound = 0;
+        }
 #ifdef STORM_METAL_RENDERER_CONSUMERS
         _shipFoamInfo.bowSpray.reset();
         AdvanceDeckWetness(_shipFoamInfo, _dTime, 0.f, 0.f, false);
@@ -635,27 +640,22 @@ void SEAFOAM::RealizeShipFoam_Particles(tShipFoamInfo &_shipFoamInfo, uint32_t _
         _shipFoamInfo.frontEmitter[2]->Realize(_dTime);
     }
 
-    // Vortex/entry motion is flowing water, not a repeated bow impact.
-    // The ordinary storm producer and real collision/cannon aliases stay owned.
-    if (soundService && _shipFoamInfo.doSplash && (impactSplash || (vortex.serial == 0 && !emerging)))
+    // A hard entry has its own one-shot at the contact point, not one
+    // of the repeating bow voices that follow the hull.
+    if (soundService && newImpact)
+    {
+        auto pos = impact.position;
+        pos.y = sea->WaveXZ(pos.x, pos.z) + .5f;
+        soundService->SoundPlay("ship_water_entry", PCM_3D, VOLUME_FX, false, false, true, 0, &pos);
+    }
+    else if (soundService && !impactSplash && _shipFoamInfo.doSplash && vortex.serial == 0 && !emerging)
     {
         auto pos = _shipFoamInfo.shipModel->mtx * CVECTOR(0.f, 0.f, _shipFoamInfo.hullInfo.boxsize.z / 2.f);
         pos.y = sea->WaveXZ(pos.x, pos.z);
-        if (impactSplash)
-        {
-            pos = impact.position;
-            pos.y = sea->WaveXZ(pos.x, pos.z) + .5f;
-        }
-
-        if ((impactSplash && newImpact) || (!impactSplash &&
-            (!_shipFoamInfo.sound || !soundService->SoundIsPlaying(_shipFoamInfo.sound))))
-        {
+        if (!soundService->SoundIsPlaying(_shipFoamInfo.sound))
             _shipFoamInfo.sound = soundService->SoundPlay("ship_bow", PCM_3D, VOLUME_FX, false, false, true, 0, &pos);
-        }
-        else if (_shipFoamInfo.sound)
-        {
+        else
             soundService->SoundSet3DParam(_shipFoamInfo.sound, SM_POSITION, &pos);
-        }
     }
 
     RDTSC_E(ticks)
