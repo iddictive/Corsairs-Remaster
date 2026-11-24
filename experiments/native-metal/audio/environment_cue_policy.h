@@ -32,6 +32,11 @@ constexpr std::array<float, 4> kEnvironmentLowPassHz{14000.f, 8600.f, 4800.f, 25
 constexpr uint16_t kMaxEnvironmentDelayMs = 360;
 constexpr size_t kMaxPendingEnvironmentCues = 16;
 
+constexpr bool CanQueueEnvironmentCue(EnvironmentCueProcessing cue, size_t pending, bool sceneRunning)
+{
+    return !cue.delayMs || (sceneRunning && pending < kMaxPendingEnvironmentCues);
+}
+
 constexpr EnvironmentCueProcessing EnvironmentCueAtDistance(EnvironmentCueProfile profile, float distance,
                                                             float nearDistance, float farDistance)
 {

@@ -346,8 +346,8 @@ bool SoundService::AttachEnvironmentFilter(ma_sound &sound, uint8_t band)
 
 void SoundService::ApplyEnvironmentCue(Slot &slot, storm::metal::audio::EnvironmentCueProcessing cue)
 {
-    if (cue.delayMs && pendingEnvironmentCues_ >= storm::metal::audio::kMaxPendingEnvironmentCues) return;
-    if (cue.lowPassBand && !AttachEnvironmentFilter(slot.sound, cue.lowPassBand)) return;
+    // Filtering may fail without invalidating the authored arrival time.
+    if (cue.lowPassBand) AttachEnvironmentFilter(slot.sound, cue.lowPassBand);
     if (!cue.delayMs) return;
 
     const auto frames = storm::metal::audio::EnvironmentDelayFrames(cue.delayMs, ma_engine_get_sample_rate(&engine_));
@@ -394,7 +394,12 @@ TSD_ID SoundService::SoundPlay(const char *name, eSoundType type, eVolumeType vo
     const auto environmentProcessing = environmentCue ? storm::metal::audio::EnvironmentCueAtDistance(
         environmentProfile, std::sqrt(distanceSquared), minDistance, maxDistance) :
         storm::metal::audio::EnvironmentCueProcessing{};
-    if (environmentProcessing.delayMs && !(core.GetTimeScale() > 0.0f)) return SOUND_INVALID_ID;
+    // Saturation must not turn a distant queued cue into an immediate near
+    // cue; reject it before taking a decoder slot or a collision voice.
+    if (environmentProcessing.delayMs &&
+        !storm::metal::audio::CanQueueEnvironmentCue(environmentProcessing, pendingEnvironmentCues_,
+                                                     core.GetTimeScale() > 0.0f))
+        return SOUND_INVALID_ID;
     const bool clusteredImpact = spatial && position && !looped && !simpleCache && volumeType == VOLUME_FX &&
         storm::metal::audio::IsClusteredImpactAlias(aliasKey);
     const auto impactKey = storm::metal::audio::ClusteredVoiceKey(aliasKey);
