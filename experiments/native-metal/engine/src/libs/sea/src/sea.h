@@ -161,7 +161,7 @@ class SEA : public SEA_BASE
     bool bSimpleSea;
 
     // Sun-road cube target persists across frames with an independent bounded cadence.
-    uint32_t sunRoadFace = 0;
+    uint32_t sunRoadFace = 0, reflectionLowerColor = 0;
     bool sunRoadPrimed = false, reflectionUnderSea = false;
 
     SeaVertex *pVSea;

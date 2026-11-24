@@ -78,13 +78,16 @@ float3 skyFogDirectionColor(float3 ray,float3 authored,constant SkyFogDraw&draw,
     if(draw.options.y>.5f||includeGlow)return lit;
     return sample.rgb;
 }
-float3 skyFogColor(float2 pixel,float3 authored,constant SkyFogDraw&draw,texture2d<float> environment,bool includeGlow=false) {
+float3 skyFogColor(float2 pixel,float3 authored,constant SkyFogDraw&draw,texture2d<float> environment,bool includeGlow=false,float lowerToHorizon=0.f) {
     if(draw.options.x<.5f)return authored;
     float2 uv=(pixel-draw.viewport.xy)/draw.viewport.zw;
     float farDepth=draw.depthConvention.x>.5f?0.f:1.f;
     float4 a=draw.worldFromClip*float4(uv.x*2.f-1.f,1.f-uv.y*2.f,1.f-farDepth,1);
     float4 b=draw.worldFromClip*float4(uv.x*2.f-1.f,1.f-uv.y*2.f,farDepth,1);
     float3 ray=normalize(b.xyz*a.w-a.xyz*b.w);
+    // Direction lookup uses Y (sine elevation) and XZ azimuth separately.
+    // Do not renormalize: even a steep downward ray retains its bearing.
+    ray.y-=min(ray.y,0.f)*lowerToHorizon;
     return skyFogDirectionColor(ray,authored,draw,environment,includeGlow);
 }
 )MSL";

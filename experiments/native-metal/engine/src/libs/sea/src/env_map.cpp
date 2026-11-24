@@ -14,6 +14,27 @@ extern "C" void StormMetalCaptureSeaReflectionBackground(void*,void*,uint32_t);
 extern "C" void StormMetalCaptureSeaReflectionDepth(void*,void*,uint32_t);
 #endif
 
+namespace
+{
+// The lower hemisphere is not rendered above the surface, but steep local
+// facets and cube-edge filtering still address it. Initialize the color only;
+// never submit sky, islands or ships for this face. Bind the surface explicitly:
+// the legacy cube overload returns its temporary surface's reference count.
+bool clearSeaCubeFace(VDX9RENDER *renderer, storm_render::CubeTexture *cube, uint32_t face,
+                      storm_render::Surface *depth, uint32_t color)
+{
+    storm_render::Surface *surface = nullptr;
+    if (!cube || cube->GetCubeMapSurface(static_cast<storm_render::CubeFace>(face), 0, &surface) != storm_render::result::ok)
+        return false;
+    renderer->BeginScene();
+    const bool cleared = renderer->SetRenderTarget(surface, depth) == storm_render::result::ok &&
+                         renderer->Clear(storm_render::clear::color, color, 1.f) == storm_render::result::ok;
+    surface->Release();
+    renderer->EndScene();
+    return cleared;
+}
+}
+
 void SEA::EnvMap_GetSideMatrix(storm_render::CubeFace Face, CMatrix &mView)
 {
     CVECTOR vLookTo, vUp;
@@ -74,7 +95,6 @@ bool SEA::SunRoad_Render2()
 
     rs->SetView(mViewNew);
 
-    uint32_t Colors[6] = {0xd934c8, 0x2FFF1F, 0x0000FF, 0xFF00, 0xb28e11, 0x0};
     // for (uint32_t i=0; i<6; i++)
     {
         // if (i == D3DCUBEMAP_FACE_NEGATIVE_Y) continue;
@@ -153,7 +173,6 @@ bool SEA::EnvMap_Render2()
     // rs->SetEffect("FlatSeaReverseCull");
     // Event("SeaReflection");
 
-    uint32_t Colors[6] = {0xd934c8, 0x2FFF1F, 0x0000FF, 0xFF00, 0xb28e11, 0x0};
     // for (uint32_t i=0; i<6; i++)
     {
         // if (i == D3DCUBEMAP_FACE_NEGATIVE_Y) continue;
@@ -229,13 +248,17 @@ bool SEA::SunRoad_Render()
 
     rs->SetProjection(CMatrix().BuildProjectionMatrix(PI / 2.0f, 256.0f, 256.0f, 1.0f, 4000.0f));
 
-    uint32_t Colors[6] = {0xd934c8, 0x2FFF1F, 0x0000FF, 0xFF00, 0xb28e11, 0x0};
+    bool lowerReady = true;
     const uint32_t firstFace = sunRoadPrimed ? sunRoadFace : 0;
     const uint32_t endFace = sunRoadPrimed ? sunRoadFace + 1 : 6;
     for (uint32_t i = firstFace; i < endFace; i++)
     {
         if (!bUnderSea && i == uint32_t(storm_render::CubeFace::NegativeY))
+        {
+            if (!sunRoadPrimed)
+                lowerReady = clearSeaCubeFace(rs, pSunRoadMap, i, pZStencil, 0u);
             continue;
+        }
 
         rs->BeginScene();
         bool bCool = rs->SetRenderTarget(pSunRoadMap, i, 0, pZStencil);
@@ -267,8 +290,7 @@ bool SEA::SunRoad_Render()
         rs->EndScene();
     }
 
-    if (!sunRoadPrimed)
-        sunRoadPrimed = true;
+    sunRoadPrimed = lowerReady;
     do
     {
         sunRoadFace = (sunRoadFace + 1) % 6;
@@ -299,16 +321,24 @@ bool SEA::EnvMap_Render()
     StormMetalBeginSeaReflectionCube(rs->GetNativeDevice(), pEnvMap, bUnderSea ? 0x3fu : 0x37u, captureOrigin);
 #endif
 
-    uint32_t Colors[6] = {0xd934c8, 0x2FFF1F, 0x0000FF, 0xFF00, 0xb28e11, 0x0};
+    // If the reflected scene has no authored pixel, it recedes into the
+    // current sea atmosphere, not a face-dependent debug swatch.
+    uint32_t horizonColor = 0;
+    rs->GetRenderState(storm_render::RenderFogColor, &horizonColor);
+    horizonColor = 0xff000000u | (horizonColor & 0x00ffffffu);
     for (uint32_t i = 0; i < 6; i++)
     {
         if (!bUnderSea && i == uint32_t(storm_render::CubeFace::NegativeY))
+        {
+            if (!sunRoadPrimed || reflectionLowerColor != horizonColor)
+                reflectionLowerColor = clearSeaCubeFace(rs, pEnvMap, i, pZStencil, horizonColor) ? horizonColor : 0u;
             continue;
+        }
         // if (i != D3DCUBEMAP_FACE_NEGATIVE_Z) continue;
 
         rs->BeginScene();
         bool bCool = rs->SetRenderTarget(pEnvMap, i, 0, pZStencil);
-        bCool = storm_render::result::ok != rs->Clear(storm_render::clear::depth | storm_render::clear::color, Colors[i] /*0x0*/, 1.0f);
+        bCool = storm_render::result::ok != rs->Clear(storm_render::clear::depth | storm_render::clear::color, horizonColor, 1.0f);
 
         CMatrix mView;
         EnvMap_GetSideMatrix(static_cast<storm_render::CubeFace>(i), mView);
