@@ -912,8 +912,19 @@ BOOL SHIP::Move(uint32_t DeltaTime, BOOL bCollision, GroundMotion *groundMotion)
         // recovery, without treating it as a second takeoff on the next tick.
         const bool keepWaterEntry = waveHull && previousWaveSupport == WaveSupport::Water &&
             entryRecovery > 0.f && clearance <= afloatRange && State.vSpeed.y <= 3.5f;
+        namespace hydro = storm::ship::physics;
+        const float incomingFast = waveHull && PhonkActive() ? hydro::FastWaterBlend(KNOTS2METERS(
+            phonkDrift.initialized ? phonkDrift.magnitude() : std::hypot(State.vSpeed.x, State.vSpeed.z))) : 0.f;
+        // The special waves and a true departure keep their existing path.
+        // Hysteresis here only prevents an already afloat keel from leaving
+        // ordinary swell across a small dip in the averaged waterplane.
+        const bool fastOpenWater = incomingFast > 0.f &&
+            !SeaTsunamiAtHull(pSea->GetTsunamiSample(State.vPos.x + fXOffset, State.vPos.z + fZOffset)) &&
+            !pSea->GetWhirlpoolSample(State.vPos.x + fXOffset, State.vPos.z + fZOffset).serial;
+        const bool keepPlaning = fastOpenWater && hydro::KeepFastWaterSupport(previousWaveSupport == WaveSupport::Water,
+            clearance, afloatRange, State.vSpeed.y, incomingFast);
         // Apply native propulsion, steering, phonk drift and mass inertia
-        ApplyStrength(dtime, bCollision, clearance > .35f && !bGroundSupported && !keepWaterEntry);
+        ApplyStrength(dtime, bCollision, clearance > .35f && !bGroundSupported && !keepWaterEntry && !keepPlaning);
         // Horizontal translational displacement along heading
         const SHIP_STATE beforeTranslation = State;
         const bool drifting = phonkDrift.initialized && PhonkMotionAllowed();
@@ -942,7 +953,7 @@ BOOL SHIP::Move(uint32_t DeltaTime, BOOL bCollision, GroundMotion *groundMotion)
                 !seaSample.terrainValid && !bLandContact && !bGroundSupported && clearance <= afloatRange &&
                 !SeaTsunamiAtHull(pSea->GetTsunamiSample(State.vPos.x + fXOffset, State.vPos.z + fZOffset)) &&
                 !pSea->GetWhirlpoolSample(State.vPos.x + fXOffset, State.vPos.z + fZOffset).serial;
-            const bool wet = supportedBySwell || clearance <= .35f || keepWaterEntry;
+            const bool wet = supportedBySwell || clearance <= .35f || keepWaterEntry || (drifting && keepPlaning);
             // A real fall must keep its carried attitude across water entry
             // even without speed/planing. Ignore small crest threshold flips.
             const bool fallingEntry = waveHull && wet && previousWaveSupport == WaveSupport::Air &&
@@ -951,13 +962,19 @@ BOOL SHIP::Move(uint32_t DeltaTime, BOOL bCollision, GroundMotion *groundMotion)
             // Crossing the water threshold changes support, not angular
             // momentum. At speed the sampled height jumps between crests;
             // treating that as vertical impact repeatedly kicked the bow.
-            storm::ship::physics::PlaningAttitude planing;
+            hydro::PlaningAttitude planing;
             if (waveHull && wet)
             {
                 const auto drift = drifting ? phonkDrift.projection(State.vAng.y, 0.f, 0.f) :
                     storm::ship::phonk::Velocity{State.vSpeed.x, State.vSpeed.z};
-                planing = storm::ship::physics::SailingPlaningAttitude(
-                    KNOTS2METERS(drift.x), KNOTS2METERS(drift.z));
+                const float lateral = KNOTS2METERS(drift.x), forward = KNOTS2METERS(drift.z);
+                planing = hydro::SailingPlaningAttitude(lateral, forward);
+                if (drifting && fastOpenWater)
+                {
+                    const float speed = std::hypot(lateral, forward);
+                    planing = hydro::FastSailingPlaningAttitude(planing, lateral, speed,
+                        State.vRotate.y, hydro::FastWaterBlend(speed));
+                }
             }
             if (!bCollision && waveHull)
             {
@@ -995,16 +1012,29 @@ BOOL SHIP::Move(uint32_t DeltaTime, BOOL bCollision, GroundMotion *groundMotion)
             }
             else
             {
-                // Natural hydrodynamic suspension on water: aerodynamic downforce at speed slices crests smoothly
-                const float speedKnots = PhonkActive() && phonkDrift.initialized ? phonkDrift.magnitude() : std::hypot(State.vSpeed.x, State.vSpeed.z);
-                const float downforce = PhonkActive() ? std::clamp((speedKnots - 25.0f) * 0.12f, 0.0f, 18.0f) : 0.0f;
-                const float depthDiff = waterSurfaceY - State.vPos.y;
-                const float springK = PhonkActive() ? 6.0f : 16.0f;
-                const float dampingK = PhonkActive() ? 7.5f : 5.5f;
-                const float buoyantAccel = depthDiff * springK - State.vSpeed.y * dampingK - downforce;
-                State.vSpeed.y += buoyantAccel * dtime;
-                State.vPos.y += State.vSpeed.y * dtime;
-                const auto rock = ShipRocking(recovery > 0.f ? 0.f : dtime);
+                auto rock = seaSample.surfaceAngle;
+                const float beforeY = State.vPos.y, beforeHeave = State.vSpeed.y;
+                if (planing.fast < 1.f)
+                {
+                    // Preserve ordinary heave/buoyancy at low speed and in
+                    // special water. Blend its output out as the hull planes.
+                    const float speedKnots = PhonkActive() && phonkDrift.initialized ? phonkDrift.magnitude() : std::hypot(State.vSpeed.x, State.vSpeed.z);
+                    const float downforce = PhonkActive() ? std::clamp((speedKnots - 25.0f) * 0.12f, 0.0f, 18.0f) : 0.0f;
+                    const float depthDiff = waterSurfaceY - State.vPos.y;
+                    const float springK = PhonkActive() ? 6.0f : 16.0f;
+                    const float dampingK = PhonkActive() ? 7.5f : 5.5f;
+                    const float buoyantAccel = depthDiff * springK - State.vSpeed.y * dampingK - downforce;
+                    State.vSpeed.y += buoyantAccel * dtime;
+                    State.vPos.y += State.vSpeed.y * dtime;
+                    rock = ShipRocking(recovery > 0.f ? 0.f : dtime);
+                }
+                if (planing.fast > 0.f)
+                {
+                    float height = beforeY, heave = beforeHeave;
+                    hydro::FollowFastSailingWater(height, heave, waterSurfaceY, hull.draft, dtime);
+                    State.vPos.y = std::lerp(State.vPos.y, height, planing.fast);
+                    State.vSpeed.y = std::lerp(State.vSpeed.y, heave, planing.fast);
+                }
                 // Phonk sailing used to assign the exact wave tilt in a
                 // single frame when the recovery timer ran out at low speed.
                 // Keep the same damped follower after handing over.
@@ -2241,6 +2271,8 @@ void SHIP::Execute(uint32_t DeltaTime)
         const float stability = std::clamp(State.vBoxSize.x / 10.0f, 0.8f, 1.8f);
         targetHeel = -crossWind * (windSpeed / 18.0f) * fSailState * (0.16f / stability);
         targetHeel = std::clamp(targetHeel, -0.20f, 0.20f);
+        if (!phonkJet.active && waveSupport == WaveSupport::Water && phonkDrift.initialized)
+            targetHeel *= 1.f - .78f * storm::ship::physics::FastWaterBlend(KNOTS2METERS(phonkDrift.magnitude()));
     }
     windHeelAngle += (targetHeel - windHeelAngle) * (1.0f - expf(-2.5f * fDeltaTime));
 

@@ -45,6 +45,7 @@ struct PlaningAttitude
 {
     float load = 0.f;
     float heel = 0.f;
+    float fast = 0.f;
 };
 
 inline PlaningAttitude SailingPlaningAttitude(float lateralMS, float forwardMS)
@@ -59,15 +60,54 @@ inline PlaningAttitude SailingPlaningAttitude(float lateralMS, float forwardMS)
     return {load, -std::copysign(.105f * load * std::min(slip / 9.f, 1.f), lateralMS)};
 }
 
+inline float FastWaterBlend(float speedMS)
+{
+    const float t = std::clamp((speedMS - 32.f) / 46.f, 0.f, 1.f);
+    return t * t * (3.f - 2.f * t);
+}
+
+inline PlaningAttitude FastSailingPlaningAttitude(PlaningAttitude normal, float lateralMS,
+                                                float speedMS, float yawRate, float fast)
+{
+    if (!(fast > 0.f)) return normal;
+    // The same small slip angle shouldn't peg the bank simply because the
+    // arcade speed went up. A real broadside load still leans into the slide.
+    const float slip = std::clamp((std::abs(lateralMS) / std::max(1.f, speedMS) - .045f) / .55f, 0.f, 1.f);
+    const float slideHeel = -std::copysign(.044f * slip * slip * (3.f - 2.f * slip), lateralMS);
+    // Use the hull's actual signed turn rate, not steering input (which can
+    // flip before the hull swings) or the slowly changing drift vector.
+    const float turn = std::clamp(yawRate / .85f, -1.f, 1.f);
+    const float fastHeel = .077f * turn + (1.f - .65f * std::abs(turn)) * slideHeel;
+    return {normal.load, std::lerp(normal.heel, fastHeel, fast), fast};
+}
+
+inline bool KeepFastWaterSupport(bool wasWet, float clearance, float afloatRange,
+                                 float heave, float fast)
+{
+    // Small averaged troughs aren't takeoff. A known dry hull or a real
+    // upward departure must still go through ballistics and water entry.
+    return wasWet && fast > 0.f && clearance <= std::lerp(.35f, afloatRange, fast) && heave <= 3.5f;
+}
+
+inline void FollowFastSailingWater(float &height, float &heave, float surface, float draft, float dt)
+{
+    // Integrate pose and heave together. The old post-step rocking lerp
+    // moved the position without transferring the resulting rate.
+    const float frequency = std::clamp(7.4f / std::sqrt(std::max(.9f, draft)), 2.9f, 5.1f);
+    FollowWaterplane(height, heave, surface - .06f, frequency, dt);
+}
+
 constexpr float waveEntryRecovery = .55f;
 
 inline void FollowWaterEntry(CVECTOR &angles, CVECTOR &rates, const CVECTOR &surface,
                              const HullProperties &hull, PlaningAttitude planing, float dt)
 {
     const float pitchFrequency = std::clamp(4.8f * std::sqrt(9.81f / std::max(4.f, hull.dimensions.z)), 1.3f, 3.6f);
-    const float rollFrequency = std::clamp(4.8f * std::sqrt(9.81f / std::max(2.f, hull.dimensions.x)), 1.8f, 4.8f);
+    const float baseRollFrequency = std::clamp(4.8f * std::sqrt(9.81f / std::max(2.f, hull.dimensions.x)), 1.8f, 4.8f);
+    const float rollFrequency = std::lerp(baseRollFrequency, 6.f, planing.fast);
     FollowWaterplane(angles.x, rates.x, std::clamp(surface.x, -.55f, .55f) * (1.f - .9f * planing.load), pitchFrequency, dt);
-    FollowWaterplane(angles.z, rates.z, std::clamp(surface.z + planing.heel, -.65f, .65f), rollFrequency, dt);
+    const float waveRoll = surface.z * (1.f - .48f * planing.fast);
+    FollowWaterplane(angles.z, rates.z, std::clamp(waveRoll + planing.heel, -.65f, .65f), rollFrequency, dt);
 }
 
 inline void StepSailingSwell(float &height, float &heaveRate, CVECTOR &angle, CVECTOR &waveRate,
