@@ -10,6 +10,11 @@ namespace storm_metal {
 // Storm materials. The reflected lower sky is scenery, not a light emitter.
 struct AuthoredSeaFill {
     float sh[4][3]{};
+    // A rough, low-pass sky mirror for rainwater on timber. Each of the
+    // existing 576 photographic samples contributes to exactly one cell.
+    static constexpr unsigned around=12, high=3, bins=around*high;
+    float radiance[bins][3]{};
+    float yaw=0.f;
     float ambientRemainder=1.f;
     bool valid = false;
 };
@@ -33,6 +38,8 @@ template<class Sample> AuthoredSeaFill projectSeaFill(Sample sample) {
             for (int k=0; k<3; ++k) {
                 const float L=float((pixel>>(16-8*k))&255u)/(255.f*rows*columns);
                 for (int b=0; b<4; ++b) result.sh[b][k]+=L*moment[b];
+                const unsigned bin=(row*result.high/rows)*result.around+col*result.around/columns;
+                result.radiance[bin][k]+=L*result.bins;
             }
         }
     }
@@ -50,6 +57,8 @@ inline AuthoredSeaFill seaFillSnapshot(const std::array<AuthoredSeaFill,4>& sets
         if (!sets[i].valid) return {};
         for (int b=0; b<4; ++b) for (int k=0; k<3; ++k)
             out.sh[b][k]+=sets[i].sh[b][k]*weights[i];
+        for (unsigned b=0; b<out.bins; ++b) for (int k=0; k<3; ++k)
+            out.radiance[b][k]+=sets[i].radiance[b][k]*weights[i];
     }
     const float c=std::cos(yaw), s=std::sin(yaw);
     constexpr float Y[]={.2126f,.7152f,.0722f};
@@ -75,6 +84,10 @@ inline AuthoredSeaFill seaFillSnapshot(const std::array<AuthoredSeaFill,4>& sets
     for (int k=0;k<3;++k) allocated+=Y[k]*(out.sh[0][k]+out.sh[2][k]);
     if (allocated<=0.f) return {};
     out.ambientRemainder=std::round(std::clamp(1.f-allocated/budget,.20f,1.f)*2048.f)/2048.f;
+    out.yaw=yaw;
+    // Keep the photographic contrast without allowing a daylight plate to
+    // turn into a self-lit night reflection under a dark weather tint.
+    for (auto &bin:out.radiance) for(float &v:bin) v*=std::min(1.f,budget/skyY);
     out.valid=true;
     return out;
 }

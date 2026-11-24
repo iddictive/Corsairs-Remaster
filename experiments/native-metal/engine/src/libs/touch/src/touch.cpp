@@ -701,16 +701,7 @@ void TOUCH::TouchIsland(int32_t idx)
     // reaches the same finite material-fracture owner as ship/ship impacts.
     ship = static_cast<SHIP_BASE *>(core.GetEntityPointer(pShips[idx]->eID));
     if (ship && ship->GetHullContactHandling().arcade)
-    {
-        // Shore contact braking: absorb excess kinetic energy on land contact
-        const float spd = std::hypot(ship->State.vSpeed.x, ship->State.vSpeed.z);
-        if (spd > 35.0f)
-        {
-            const float damp = 35.0f / spd;
-            ship->State.vSpeed.x *= damp;
-            ship->State.vSpeed.z *= damp;
-        }
-    }
+        ship->LimitShoreSpeed(35.f);
     if (structuralContactEnabled() && ship && fraction > 0.f && impact.closing > 0.f && !ship->GetHullContactHandling().arcade && impact.closing < 25.0f)
     {
         double work = .5 * double(impact.closing) * impact.closing;

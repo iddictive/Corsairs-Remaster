@@ -119,6 +119,13 @@ SEA_CAMERAS::~SEA_CAMERAS()
 {
     ClearMissileControl();
     RestoreDartView();
+#ifdef STORM_METAL_RENDERER_CONSUMERS
+    if (extendedSeaFar && render) {
+        float nearClip, farClip;
+        render->GetNearFarPlane(nearClip, farClip);
+        if (farClip == sailingFar) render->SetNearFarPlane(nearClip, shippedFar);
+    }
+#endif
     //    ShowCursor(true);
 }
 
@@ -126,6 +133,16 @@ bool SEA_CAMERAS::Init()
 {
     storm_map_resources::Ensure();
     render = static_cast<VDX9RENDER *>(core.GetService("dx9render"));
+#ifdef STORM_METAL_RENDERER_CONSUMERS
+    if (render) {
+        float nearClip, farClip;
+        render->GetNearFarPlane(nearClip, farClip);
+        if (farClip == shippedFar) {
+            render->SetNearFarPlane(nearClip, sailingFar);
+            extendedSeaFar = true;
+        }
+    }
+#endif
     // Restore before gameplay/cameras execute; cut once before any sea drawing.
     // Normal camera mode, input, walking and aim-zoom state keep their owners.
     core.AddToLayer(SEA_EXECUTE, GetId(), 0);

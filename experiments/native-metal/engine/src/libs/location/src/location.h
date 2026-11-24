@@ -130,6 +130,9 @@ class Location : public Entity
     bool IsExDebugView();
 
     bool IsPaused() const;
+#if defined(STORM_METAL_RENDERER_CONSUMERS) && defined(STORM_METAL_WEATHER_VISUAL_STATE)
+    float RainRate() const { return rainRate; }
+#endif
 
     bool IsSwimming() const;
 
@@ -147,6 +150,9 @@ class Location : public Entity
     // --------------------------------------------------------------------------------------------
   private:
     void Update(uint32_t delta_time);
+#if defined(STORM_METAL_RENDERER_CONSUMERS) && defined(STORM_METAL_WEATHER_VISUAL_STATE)
+    float rainRate = 0.f;
+#endif
     int32_t LoadStaticModel(const char *modelName, const char *tech, int32_t level, bool useDynamicLights);
     bool LoadCharacterPatch(const char *ptcName);
     void LoadCaustic() const;

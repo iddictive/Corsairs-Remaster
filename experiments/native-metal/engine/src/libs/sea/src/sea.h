@@ -129,8 +129,11 @@ class SEA : public SEA_BASE
     void AdvanceNuclearWaves(float seconds);
     void ResetNuclearWaves() { nuclearWaves.clear(); nuclearWavesActive = false; }
     bool tsunamiPlayerPassed = false;
-    struct TsunamiShipContact { entid_t ship; SeaTsunamiContact contact; bool capsizeReported = false; };
+    struct TsunamiShipContact { entid_t ship; SeaTsunamiContact contact; };
     std::vector<TsunamiShipContact> tsunamiContacts;
+    struct HeelContact { entid_t ship; uint32_t generation; SeaWaveHeel heel; bool seen = false; };
+    std::vector<HeelContact> waveHeels;
+    void AdvanceWaveHeels(float seconds);
     void ApplyTsunami(float x, float z, float &height, CVECTOR *normal, float *eventMaterial = nullptr);
     void PublishTsunamiActive();
     void ResetTsunami() { tsunami.Cancel(); tsunamiContacts.clear(); tsunamiPlayerPassed = false; PublishTsunamiActive(); }
@@ -297,6 +300,7 @@ class SEA : public SEA_BASE
                 AdvanceWhirlpool(static_cast<float>(delta) * 0.001f);
                 AdvanceNuclearWaves(static_cast<float>(delta) * 0.001f);
                 impactWaves.Advance(static_cast<float>(delta) * 0.001f);
+                AdvanceWaveHeels(static_cast<float>(delta) * 0.001f);
                 AdvanceShipWake(static_cast<float>(delta) * 0.001f);
             }
             PublishWhirlpool();

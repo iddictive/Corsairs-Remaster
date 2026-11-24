@@ -139,7 +139,9 @@ void SEAFOAM::AddShip(entid_t pShipEID)
     const char *rootName=foamInfo->shipModel->GetNode(0)->GetName();
     foamInfo->deckSurface=storm_metal::shipDeckSurfaceEnabled() && rootName &&
         !storm_metal::shipDeckTextureForModel(rootName).empty();
-    if (foamInfo->deckSurface) TraceDeckWetness(*foamInfo);
+    // Unknown hull atlases stay on their authored material, but a crewman
+    // standing on one still has a real roof/exposure query.
+    if (storm_metal::shipDeckSurfaceEnabled() && rootName) TraceDeckWetness(*foamInfo);
     ship->SetDeckWetPatches(foamInfo->deckWetPatches);
 #endif
     const auto wideK = sqrtf(foamInfo->hullInfo.boxsize.y / 17.f);
@@ -299,15 +301,13 @@ void SEAFOAM::InterpolateLeftParticle(tShipFoamInfo &_shipFoamInfo, int z, uint3
     int curY;
     CVECTOR lowPoint, highPoint, lastTestPoint;
     int testY, lastTestY;
-    float lowSeaY, highSeaY, seaK;
+    float lowSeaY, highSeaY;
 
     lowPoint = _shipFoamInfo.shipModel->mtx * (_shipFoamInfo.hull[0][z].center[TRACE_STEPS_Y - 1]);
     highPoint = _shipFoamInfo.shipModel->mtx * (_shipFoamInfo.hull[0][z].center[0]);
     lowSeaY = sea->WaveXZ(lowPoint.x, lowPoint.z);
     highSeaY = sea->WaveXZ(highPoint.x, highPoint.z);
 
-    seaK = (highSeaY - lowSeaY) /
-           (_shipFoamInfo.hull[0][z].center[0].y - _shipFoamInfo.hull[0][z].center[TRACE_STEPS_Y - 1].y); // k < 0
     if ((lowSeaY > lowPoint.y) && (highSeaY > highPoint.y))
     {
         // above sea
@@ -347,7 +347,16 @@ void SEAFOAM::InterpolateLeftParticle(tShipFoamInfo &_shipFoamInfo, int z, uint3
         testY = curY;
     }
 
-    if (curY < TRACE_STEPS_Y)
+    if (curY == 0)
+    {
+        // The averaged wave can already cross above the first station.
+        // Use the same upper-end projection as the fully covered case.
+        CVECTOR upper{};
+        _shipFoamInfo.shipModel->mtx.MulToInv(CVECTOR(testPoint.x, seaY, testPoint.z), upper);
+        _shipFoamInfo.levelStarts[0][z] = _shipFoamInfo.hull[0][z].center[0];
+        _shipFoamInfo.levelStarts[0][z].y = upper.y;
+    }
+    else if (curY < TRACE_STEPS_Y)
     {
         // successful search
         interpK = (seaY - lastTestPoint.y) / (testPoint.y - lastTestPoint.y);
@@ -367,19 +376,17 @@ void SEAFOAM::InterpolateRightParticle(tShipFoamInfo &_shipFoamInfo, int z, uint
 {
     float interpK;
     CVECTOR lowPoint, highPoint;
-    float lowSeaY, highSeaY, seaK;
+    float lowSeaY, highSeaY;
 
     lowPoint = _shipFoamInfo.shipModel->mtx * (_shipFoamInfo.hull[1][z].center[TRACE_STEPS_Y - 1]);
-    highPoint = _shipFoamInfo.shipModel->mtx * (_shipFoamInfo.hull[1][z].center[1]);
+    highPoint = _shipFoamInfo.shipModel->mtx * (_shipFoamInfo.hull[1][z].center[0]);
     lowSeaY = sea->WaveXZ(lowPoint.x, lowPoint.z);
     highSeaY = sea->WaveXZ(highPoint.x, highPoint.z);
 
-    seaK = (highSeaY - lowSeaY) /
-           (_shipFoamInfo.hull[1][z].center[1].y - _shipFoamInfo.hull[1][z].center[TRACE_STEPS_Y - 1].y); // k < 0
     if ((lowSeaY > lowPoint.y) && (highSeaY > highPoint.y))
     {
         // above sea
-        _shipFoamInfo.levelStarts[1][z] = _shipFoamInfo.hull[1][z].center[1];
+        _shipFoamInfo.levelStarts[1][z] = _shipFoamInfo.hull[1][z].center[0];
         CVECTOR tempVector;
         _shipFoamInfo.shipModel->mtx.MulToInv(CVECTOR(highPoint.x, (lowSeaY + highSeaY) * 0.5f, highPoint.z),
                                               tempVector);
@@ -415,7 +422,14 @@ void SEAFOAM::InterpolateRightParticle(tShipFoamInfo &_shipFoamInfo, int z, uint
         testY = curY;
     }
 
-    if (curY > 0 && curY < TRACE_STEPS_Y) //~!~
+    if (curY == 0)
+    {
+        CVECTOR upper{};
+        _shipFoamInfo.shipModel->mtx.MulToInv(CVECTOR(testPoint.x, seaY, testPoint.z), upper);
+        _shipFoamInfo.levelStarts[1][z] = _shipFoamInfo.hull[1][z].center[0];
+        _shipFoamInfo.levelStarts[1][z].y = upper.y;
+    }
+    else if (curY < TRACE_STEPS_Y)
     {
         // successful search
         interpK = (seaY - lastTestPoint.y) / (testPoint.y - lastTestPoint.y);
@@ -562,11 +576,18 @@ void SEAFOAM::RealizeShipFoam_Particles(tShipFoamInfo &_shipFoamInfo, uint32_t _
     if (!impactSplash && _shipFoamInfo.waterImpactOwned &&
         !_shipFoamInfo.frontEmitter[2]->HasLivingParticles())
         _shipFoamInfo.waterImpactOwned = false;
-    _shipFoamInfo.doSplash = stormSplash || waveSplash || emergenceSplash || impactSplash;
+    const bool specialSplash = waveSplash || emergenceSplash || impactSplash;
+    _shipFoamInfo.doSplash = stormSplash || specialSplash; // sound keeps the original crest
+    bool stockWeatherSpray = isStorm;
+#ifdef STORM_METAL_RENDERER_CONSUMERS
+    // Modern water already sheds spray from both *actual* hull intersections.
+    // Do not stack the 4.5 m stock cloud at the forward offset on each crest.
+    stockWeatherSpray = stockWeatherSpray && !modernBowSpray;
+#endif
     _shipFoamInfo.frontEmitter[2]->SetSplashScale(impactSplash ? 1.f + 2.f * impact.strength :
         emergenceSplash ? 1.f + 2.f * entrySplash : 1.f);
-    _shipFoamInfo.frontEmitter[2]->EnableEmit(_shipFoamInfo.doSplash);
-    if (isStorm || wave.serial != 0 || _shipFoamInfo.emergenceSplashOwned ||
+    _shipFoamInfo.frontEmitter[2]->EnableEmit((stockWeatherSpray && stormSplash) || specialSplash);
+    if (stockWeatherSpray || wave.serial != 0 || _shipFoamInfo.emergenceSplashOwned ||
         impactSplash || _shipFoamInfo.waterImpactOwned)
     {
         auto mtx2 = _shipFoamInfo.shipModel->mtx;
@@ -761,21 +782,10 @@ void SEAFOAM::TraceDeckWetness(tShipFoamInfo &ship)
     // uniform wet flag: a cabin over a lower deck shields the latter.
     // Smaller child rigging/sails are not represented by this root-hull map.
     auto &rain = ship.ship->DeckRain();
-    rain = {};
-    if (bounds.boxsize.x > .01f && bounds.boxsize.z > .01f)
-    {
-        const float dx=.90f*bounds.boxsize.x/(rain.width-1), dz=.94f*bounds.boxsize.z/(rain.depth-1);
-        rain.x0=bounds.boxcenter.x-.45f*bounds.boxsize.x; rain.z0=bounds.boxcenter.z-.47f*bounds.boxsize.z;
-        rain.invX=1.f/dx; rain.invZ=1.f/dz;
-        rain.roof.fill(1.e4f); // A missing receiver must not admit a covered deck.
-        const float bottom=bounds.boxcenter.y-bounds.boxsize.y*.5f-.02f;
-        for (unsigned z=0; z<rain.depth; ++z) for (unsigned x=0; x<rain.width; ++x)
-        {
-            GEOS::VERTEX from{rain.x0+x*dx,upper,rain.z0+z*dz}, to{from.x,bottom,from.z};
-            const float hit=geo->Trace(from,to);
-            if (hit>=0.f && hit<=1.f) rain.roof[z*rain.width+x]=upper+(bottom-upper)*hit;
-        }
-    }
+    rain.sampleRoof(bounds.boxcenter.x,bounds.boxcenter.z,bounds.boxsize.x,bounds.boxsize.z,upper,
+        bounds.boxcenter.y-bounds.boxsize.y*.5f-.02f,
+        [geo](float x,float z,float top,float bottom){GEOS::VERTEX a{x,top,z},b{x,bottom,z};return geo->Trace(a,b);});
+    if (!ship.deckSurface) return;
     for (unsigned row = 0; row < wetStations.size(); ++row)
     {
         const int station = wetStations[row];
@@ -796,7 +806,7 @@ void SEAFOAM::AdvanceDeckWetness(tShipFoamInfo &ship, uint32_t delta, float spee
                                float waveSplash, bool waterContact)
 {
     // Reflections and other zero-delta replays read state, never advance it.
-    if (!delta || !ship.deckSurface) return;
+    if (!delta || (!ship.deckSurface && !(ship.ship->DeckRain().invX>0.f))) return;
     const auto &world = ship.shipModel->mtx;
     const float dt = float(delta) * .001f;
     const float resetDistance = std::max(25.f, ship.hullInfo.boxsize.z);
@@ -808,6 +818,7 @@ void SEAFOAM::AdvanceDeckWetness(tShipFoamInfo &ship, uint32_t delta, float spee
     // Positive simulation time only. Weather is sampled once for the entire
     // sailing scene, independent of view distance, spray quota or wave hits.
     ship.ship->DeckRain().advance(dt, deckRainRate, world.Vx().y, world.Vz().y);
+    if (!ship.deckSurface) return;
 
     for (unsigned row = 0; row < wetStations.size(); ++row)
         for (unsigned side = 0; side < 2; ++side)
@@ -862,7 +873,7 @@ void SEAFOAM::CollectBowSpray(tShipFoamInfo &ship, uint32_t dt, float speed)
     if (n < .01f) { ship.bowSpray.reset(); return; }
     fore *= 1.f/std::sqrt(n);
     const CVECTOR right(fore.z,0.f,-fore.x);
-    bow_spray::simulate(ship.bowSpray, dt, edge, level, right, fore, beam, speed, visibility);
+    bow_spray::simulate(ship.bowSpray, dt, edge, level, right, fore, beam, speed, visibility, isStorm);
     if (!ship.bowSpray.active.empty())
         bow_spray::append(ship.bowSpray, visibility, bow_spray::lightTints(sprayAmbient,spraySun,waterToEye),
                          sprayBatch);
@@ -880,8 +891,15 @@ void SEAFOAM::DrawBowSpray()
         renderer->TextureSet(0,bowTextures[i]);
         if (renderer->TechniqueExecuteStart("particles"))
             do {
+                // The sprites contain a baked gray/green sky in RGB. Keep
+                // their authored alpha but use the actual sky-lit spray tint
+                // once; multiplying the two makes faded water read as dirt.
+                uint32_t oldColorOp=storm_render::TextureOpModulate;
+                renderer->GetTextureStageState(0,storm_render::StageColorOp,&oldColorOp);
+                renderer->SetTextureStageState(0,storm_render::StageColorOp,storm_render::TextureOpSelectArg2);
                 StormMetalDrawBillboards(renderer->GetNativeDevice(),batch.data(),uint32_t(batch.size()),
-                                         "particles",1,1,1.f,i ? 1.f : .74f);
+                                         "particles",1,1,1.f,i ? 1.f : .56f);
+                renderer->SetTextureStageState(0,storm_render::StageColorOp,oldColorOp);
             } while (renderer->TechniqueExecuteNext());
     }
 }

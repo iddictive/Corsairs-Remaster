@@ -23,14 +23,40 @@ using Patches = std::array<Patch, 4>;
 // the broad, highest exposed timber aft and amidships. No per-frame rays.
 struct RainSurface
 {
-    static constexpr unsigned width = 5, depth = 12, samples = width * depth;
+    // A 5x12 hull map lets a sparse cabin/mast or a missed edge mask a
+    // whole stretch of walkable boards. Sample once; fragments still use four taps.
+    static constexpr unsigned width = 9, depth = 24, samples = width * depth;
     float x0 = 0.f, z0 = 0.f, invX = 0.f, invZ = 0.f;
     std::array<float,samples> roof{};
-    float liquid = 0.f, damp = 0.f;
+    float liquid = 0.f, damp = 0.f, rate = 0.f, phase = 0.f;
+    template<class Trace>
+    void sampleRoof(float cx,float cz,float spanX,float spanZ,float upper,float bottom,Trace trace) {
+        *this={};
+        if (!(spanX>.01f && spanZ>.01f && upper>bottom)) return;
+        const float dx=.90f*spanX/(width-1), dz=.94f*spanZ/(depth-1);
+        x0=cx-.45f*spanX; z0=cz-.47f*spanZ; invX=1.f/dx; invZ=1.f/dz;
+        roof.fill(1.e4f);
+        for (unsigned z=0; z<depth; ++z) for (unsigned x=0; x<width; ++x) {
+            const float hit=trace(x0+x*dx,z0+z*dz,upper,bottom);
+            if (hit>=0.f && hit<=1.f) roof[z*width+x]=upper+(bottom-upper)*hit;
+        }
+    }
+    // Head-level rain deposition on the moving crew. The nearest four
+    // recorded roofs supply partial exposure at the edge of an overhang.
+    float exposure(float x,float y,float z) const {
+        if (!(invX>0.f && invZ>0.f) || !std::isfinite(x+y+z)) return 0.f;
+        const float u=std::clamp((x-x0)*invX,0.f,float(width-1)), v=std::clamp((z-z0)*invZ,0.f,float(depth-1));
+        const unsigned i=std::min(unsigned(u),width-2), j=std::min(unsigned(v),depth-2), k=j*width+i;
+        auto open=[&](unsigned cell){return y>=roof[cell]-.10f ? 1.f : 0.f;};
+        const float a=open(k)+(open(k+1)-open(k))*(u-i),b=open(k+width)+(open(k+width+1)-open(k+width))*(u-i);
+        return a+(b-a)*(v-j);
+    }
     void advance(float dt, float rain, float slopeX, float slopeZ)
     {
         if (!(dt > 0.f) || !(invX > 0.f) || !(invZ > 0.f)) return;
         rain = std::isfinite(rain) ? std::clamp(rain,0.f,1.f) : 0.f;
+        rate=rain;
+        if (rain>0.f) phase=std::fmod(phase+dt,128.f);
         if (!rain && !liquid && !damp) return;
         const float slope = std::hypot(slopeX,slopeZ);
         const float drain = .19f + .64f*(std::isfinite(slope) ? std::min(slope,1.f) : 0.f);

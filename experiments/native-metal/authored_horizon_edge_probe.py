@@ -1,0 +1,98 @@
+"""Read-only source/asset check. No engine, GPU, generated files, or timing."""
+from math import hypot, sqrt
+from mmap import ACCESS_READ, mmap
+from pathlib import Path
+import re
+import struct
+import sys
+
+HERE = Path(__file__).resolve().parent
+SKIES = Path(sys.argv[1]) if len(sys.argv) > 1 else Path(
+    "/Applications/Corsairs Iddictive Remaster.app/Contents/Resources/RESOURCE/Textures/weather/skies")
+COORD = (HERE / "authored_sky.hpp").read_text()
+SHADER = (HERE / "volumetric_sky_msl.hpp").read_text()
+CPU = (HERE / "engine/src/libs/weather/src/sky.cpp").read_text()
+TONE = float(re.search(r"authoredSkyToneScale\(\)\{return (\d+)\.f", COORD)[1])
+MIP = int(re.search(r"authoredSkyToneMip\(\)\{return (\d+)u", COORD)[1])
+
+
+def smooth(t):
+    t = min(1., max(0., t))
+    return t*t*(3.-2.*t)
+
+
+def weights(x, z, scale):
+    largest = max(x, z)
+    a = smooth(1. - (largest-z)*scale/largest)
+    b = smooth(1. - (largest-x)*scale/largest)
+    return a/(a+b), b/(a+b)
+
+
+def alpha(image, uv, mip):
+    _, w, h, n, fmt, _ = struct.unpack_from("<6I", image)
+    assert (w, h, fmt) == (2048, 1024, 21) and mip < n
+    offset = 24
+    for _ in range(mip):
+        offset += w*h*4
+        w, h = max(1, w//2), max(1, h//2)
+    i = 1./1024.
+    u, v = uv
+    x = min(w-1, max(0., (i+min(1., max(0., u))*(1.-2.*i))*w-.5))
+    y = min(h-1, max(0., (i+min(1., max(0., v))*(1.-i))*h-.5))
+    def pixel(a, b):
+        return image[offset+4*(w*min(h-1, b)+min(w-1, a))+3]
+    def lerp(a, b, f):
+        return a + (b-a)*f
+    a, b = int(x), int(y)
+    return lerp(lerp(pixel(a, b), pixel(a+1, b), x-a),
+                lerp(pixel(a, b+1), pixel(a+1, b+1), x-a), y-b)
+
+
+def witness(hour, row):
+    # Across +X/-Z, not independent face samples at the mathematical edge.
+    # Keep a cloud feature at fixed elevation, straddle the join in real texels.
+    faces = [SKIES/hour/("sky_"+face+".tga.tx") for face in ("FR", "LF")]
+    y = 1.-((row+.5)/1024.-1./1024.)/(1.-1./1024.)
+    def scan(a, b, t):
+        x, z = 1.+t/2048., 1.-t/2048.
+        ca, cb = (.5+.5*x/z, 1.-y/z), (.5-.5*z/x, 1.-y/x)
+        wa, wb = weights(x, z, 256.)
+        ua, ub = weights(x, z, TONE)
+        old = wa*alpha(a, ca, 0)+wb*alpha(b, cb, 0)
+        new = old+(ua-wa)*alpha(a, ca, MIP)+(ub-wb)*alpha(b, cb, MIP)
+        return old, min(255., max(0., new))
+    with faces[0].open("rb") as fa, faces[1].open("rb") as fb, \
+         mmap(fa.fileno(), 0, access=ACCESS_READ) as a, mmap(fb.fileno(), 0, access=ACCESS_READ) as b:
+        samples = [scan(a, b, t) for t in range(-80, 81)]
+    for t in (-80, -72, 0, 72, 80):
+        assert samples[t+80][0] == samples[t+80][1], (hour, t)
+    old, new = (abs(samples[76][k]-samples[84][k]) for k in (0, 1))
+    assert old > 150. and new < 20., (hour, row, old, new)
+    print(f"{hour}:00 FR/LF row {row}: opacity delta across eight texels {old:.2f} -> {new:.2f}/255")
+
+
+def horizon():
+    # Mirrors the ordered coverage used by the actual fixed/land color path,
+    # including the final clip plane and the same fragment at a different yaw.
+    backend = (HERE/"backend.mm").read_text()
+    assert "coverage=1.f-smoothstep(.75f,.985f,sqrt(d2))" in backend
+    assert "sailing && !bDrawReflections ? farClip : 0.f" in (HERE/"engine/src/libs/island/src/island.cpp").read_text()
+    ranks = set()
+    for y in range(8):
+        for x in range(8):
+            p = x ^ y
+            ranks.add(((p&1)*2+(y&1))*16+((p&2)*2+(y&2))*2+((p&4)*2+(y&4))//4)
+    assert ranks == set(range(64))
+    def kept(distance):
+        c = 1.-smooth((distance/40000.-.75)/(.985-.75))
+        return sum(c >= (r+.5)/64. for r in ranks)
+    assert [kept(d) for d in (30000, 34700, 39400, 40000)] == [64, 32, 0, 0]
+    assert kept(hypot(32000., 12000.)) == kept(32000.*sqrt(1.+(.375)**2))
+    print("sailing terrain at 30 / 34.7 / 39.4 km: 64 / 32 / 0 of 64 coverage samples")
+
+
+assert "rgba+=(tone-fine)*skyPhotoLayers" in SHADER and "float mip=float(authoredSkyToneMip());" in SHADER
+assert "opacity+=(broad-fine)*faceAlpha(face,storm_metal::authoredSkyToneMip());" in CPU
+witness("16", 908)
+witness("10", 253)
+horizon()

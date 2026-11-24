@@ -112,6 +112,7 @@ class SHIP_BASE : public VAI_OBJBASE
 {
   protected:
     ATTRIBUTES *pAShip;
+    uint32_t wavePoseGeneration = 0; // warp/load invalidate a pending sea query for the old pose
 
   public:
     SHIP_STATE State;
@@ -149,6 +150,11 @@ class SHIP_BASE : public VAI_OBJBASE
     }
 
     virtual HULL_CONTACT_HANDLING GetHullContactHandling() { return {}; }
+    virtual void LimitShoreSpeed(float knots)
+    {
+        const float speed = std::hypot(State.vSpeed.x, State.vSpeed.z);
+        if (speed > knots) { State.vSpeed.x *= knots / speed; State.vSpeed.z *= knots / speed; }
+    }
     virtual BOOL BuildContour(CVECTOR *vContour, int32_t &iNumVContour, float widthScale = 1.1f) = 0;
     virtual unsigned GetHullContourRevision() const { return 0; }
     // Retained physical hull, independent of the waterplane used for support.
@@ -208,6 +214,8 @@ class SHIP_BASE : public VAI_OBJBASE
 
     virtual void SetFixedSpeed(bool bSetFixed, float fFixedSpeed) = 0;
     virtual bool CanNavigate() const { return false; }
+    uint32_t GetWavePoseGeneration() const { return wavePoseGeneration; }
+    virtual bool IsSupportedByWaves() const { return false; }
     // Physical water support, not a script/save flag. Other ship kinds retain
     // their established water effects unless they explicitly leave the water.
     virtual bool HasWaterContact() const { return true; }
@@ -233,4 +241,9 @@ class SHIP_BASE : public VAI_OBJBASE
                                   entid_t other,const CVECTOR &point,double specificWork) {}
     // Read-only live thermal state; only SHIP advances or persists it.
     virtual const storm_ship_fire::Model *GetCrewFireModel() const { return nullptr; }
+#ifdef STORM_METAL_RENDERER_CONSUMERS
+    // Water receives this optional cosmetic light. No mesh or actor outside
+    // the actual sea surface should cast or receive a second copy.
+    virtual float GetWaterHaloStrength() { return 0.f; }
+#endif
 };

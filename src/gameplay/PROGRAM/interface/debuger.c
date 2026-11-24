@@ -513,7 +513,9 @@ void DebugMenu_Refresh()
 {
 	DeleteAttribute(&DebugMenu,"slots");
 	int selected = 1;
+	int top = 0;
 	if (CheckAttribute(&GameInterface,"DEBUG_ACTIONS.select")) selected = sti(GameInterface.DEBUG_ACTIONS.select);
+	if (CheckAttribute(&GameInterface,"DEBUG_ACTIONS.top")) top = sti(GameInterface.DEBUG_ACTIONS.top);
 	DeleteAttribute(&GameInterface,"DEBUG_ACTIONS");
 	int slot = 0;
 	for (int i = 0; i < DebugMenuCount; i++)
@@ -528,6 +530,8 @@ void DebugMenu_Refresh()
 		if (!DebugMenu_Enabled(action)) GameInterface.DEBUG_ACTIONS.(node).td1.color = argb(255,128,128,128);
 	}
 	if (selected < 1 || selected > slot) selected = 1;
+	if (top < 0 || top >= selected) top = 0;
+	GameInterface.DEBUG_ACTIONS.top = top;
 	GameInterface.DEBUG_ACTIONS.select = selected;
 	Table_UpdateWindow("DEBUG_ACTIONS");
 }
@@ -551,6 +555,7 @@ void DebugMenu_SelectGroup(int group)
 {
 	DebugMenuGroup = group;
 	GameInterface.DEBUG_ACTIONS.select = 1;
+	GameInterface.DEBUG_ACTIONS.top = 0;
 	for (int i = 0; i < 8; i++) SetNodeUsing("SELECTED" + i,i == group);
 	DebugMenu_Refresh();
 	string title = DebugMenu_GroupName(group);
@@ -779,6 +784,7 @@ void InitInterface(string iniName)
 
 	DebugMenu_SelectGroup(0);
 
+	SetEventHandler("evMenuWheelCorrection","DebugMenu_AdjustWheel",0);
 	SetEventHandler("InterfaceBreak","ProcessCancelExit",0); 
 	SetEventHandler("exitCancel","ProcessCancelExit",0); 
 	SetEventHandler("evntDoPostExit","DoPostExit",0); 
@@ -794,6 +800,12 @@ void ProcessCancelExit()
 	IDoExit( RC_INTERFACE_QUICK_SAVE );
 }
 
+void DebugMenu_AdjustWheel()
+{
+	// The ordinary wheel event still feeds every other screen and camera.
+	nWeelStep += GetEventData();
+}
+
 void IDoExit(int exitCode)
 {
     if (PhonkMissileSettings && IsEntity(&Sea)) DeleteAttribute(&Sea,"Phonk.MissileSettings");
@@ -803,6 +815,7 @@ void IDoExit(int exitCode)
 	DelEventHandler("exitCancel","ProcessCancelExit");
 	DelEventHandler("evntDoPostExit","DoPostExit");
 	DelEventHandler("ievnt_command","ProcCommand");
+	DelEventHandler("evMenuWheelCorrection","DebugMenu_AdjustWheel");
 	if (PhonkMissileSettings) {
 		DelEventHandler("eSlideChange","PhonkMissile_Slide");
 		DelEventHandler("OnTableClick","PhonkMissile_TableClick");
@@ -996,12 +1009,23 @@ void ProcCommand()
 	for (int category = 0; category < 7; category++)
 	{
 		if (nodName != "CATEGORY" + category) continue;
-		if (comName == "activate" || comName == "click") DebugMenu_SelectGroup(category);
-		if (comName == "rightstep") { DebugMenu_SelectGroup(category); DebugMenu_FirstAction(); }
+		if (comName == "activate" || comName == "click" || comName == "rightstep")
+		{
+			DebugMenu_SelectGroup(category);
+			DebugMenu_FirstAction();
+		}
 		return;
 	}
 	if (nodName == "CLOSE" && (comName == "activate" || comName == "click")) { ProcessCancelExit(); return; }
 	if ((nodName == "DEBUGER_INFO" || nodName == "DEBUGER_INFO_2") && comName == "leftstep") { SetCurrentNode("CATEGORY" + DebugMenuGroup); return; }
+	// A wheel operates the hovered node, not necessarily the one that has
+	// keyboard focus. Return must follow the row the player just selected.
+	if ((nodName == "DEBUG_ACTIONS" || nodName == "DEBUG_ACTIONS_SCROLL") &&
+		(comName == "upstep" || comName == "downstep" || comName == "speedup" || comName == "speeddown"))
+	{
+		DebugMenu_FirstAction();
+		return;
+	}
 	if (nodName == "DEBUG_ACTIONS")
 	{
 		if (comName == "leftstep") { SetCurrentNode("CATEGORY" + DebugMenuGroup); return; }
@@ -1010,6 +1034,7 @@ void ProcCommand()
 		if (!CheckAttribute(&DebugMenu,"slots." + row)) return;
 		nodName = DebugMenu.slots.(row);
 		if (!DebugMenu_Enabled(nodName)) return;
+		comName = "activate"; // Enter and a double-click activate the same legacy handlers.
 		SetNodeUsing("DEBUGER_INFO",true);
 		SetNodeUsing("DEBUGER_SCROLL",true);
 		SetNodeUsing("DEBUGER_INFO_2",false);

@@ -119,6 +119,24 @@ HULL_CONTACT_HANDLING SHIP::GetHullContactHandling()
     return result;
 }
 
+void SHIP::LimitShoreSpeed(float knots)
+{
+    if (!phonkDrift.initialized) { SHIP_BASE::LimitShoreSpeed(knots); return; }
+    // In arcade sailing State.z is the *magnitude*, not the forward
+    // component. A scalar-only brake is interpreted next frame as an aft
+    // impulse along the bow and can throw a broadside slide away from shore.
+    const float c = std::cos(State.vAng.y), s = std::sin(State.vAng.y);
+    const float dz = State.vSpeed.z - phonkDrift.lastForward;
+    const float x = phonkDrift.worldX + State.vSpeed.x * c + dz * s;
+    const float z = phonkDrift.worldZ + dz * c - State.vSpeed.x * s;
+    const float speed = std::hypot(x, z);
+    if (!(speed > knots)) return;
+    phonkDrift.worldX = x * (knots / speed);
+    phonkDrift.worldZ = z * (knots / speed);
+    phonkDrift.lastForward = State.vSpeed.z = phonkDrift.magnitude();
+    State.vSpeed.x = 0.f;
+}
+
 void SHIP::ApplyHullContactMotion(const CVECTOR &deltaWorldVelocity, float deltaYawVelocity,
                                   const CVECTOR &endWorldPosition, float endYaw, uint32_t milliseconds)
 {

@@ -1,6 +1,7 @@
 #pragma once
 #include <cstddef>
 #include <cstdlib>
+#include <initializer_list>
 #include <cstring>
 #include <string_view>
 
@@ -29,13 +30,37 @@ inline bool shipDeckCaseEqual(std::string_view a, std::string_view b) {
     return true;
 }
 
+// Walkable boarding/deck locations have their own static GM; the ship's
+// hull atlas never appears in that render scope. Only real primary meshes,
+// not cabins, apparatus, day/night props, cloth or arbitrary city models.
+inline std::string_view locationDeckTexture(std::string_view modelPath) {
+    bool inDecks=false;
+    while(true) {
+        auto slash=modelPath.find_first_of("/\\");
+        if(slash==std::string_view::npos)break;
+        if(shipDeckCaseEqual(modelPath.substr(0,slash),"decks"))inDecks=true;
+        modelPath.remove_prefix(slash+1);
+    }
+    if(!inDecks)return {};
+    if(modelPath.size()>3 && shipDeckCaseEqual(modelPath.substr(modelPath.size()-3),".gm"))modelPath.remove_suffix(3);
+    for(auto name:{"decklow","deckmedium","deckbig","decklowvsmedium","decklowvsbig","deckmediumvsbig"})
+        if(shipDeckCaseEqual(modelPath,name))return "deckplanksu1.tga";
+    for(auto name:{"deck2","gdeck","oldeck"})
+        if(shipDeckCaseEqual(modelPath,name))return "deckplanksu2.tga";
+    return {};
+}
+
 inline std::string_view shipDeckTextureForModel(std::string_view modelPath) {
+    if(auto deck=locationDeckTexture(modelPath); !deck.empty())return deck;
     auto model = shipDeckLeaf(modelPath);
     if (model.size() > 3 && shipDeckCaseEqual(model.substr(model.size()-3), ".gm")) model.remove_suffix(3);
     struct Deck { std::string_view model, texture; };
     static constexpr Deck decks[] = {
         {"arabellaship1", "deck.tga"},
         {"barkas1", "deck.tga"},
+        {"barkentine1", "deck.tga"},
+        {"barque_w1", "deck.tga"},
+        {"frigate_h1", "deck_new01.tga"},
         {"barque1", "deckplankst3.tga"},
         {"battleship1", "deck.tga"},
         {"bilancetta1", "deck.tga"},

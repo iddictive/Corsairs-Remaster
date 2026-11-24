@@ -105,6 +105,8 @@ struct InputEvent
 
     //! Event type
     Type type;
+    // Only for MouseWheel: correction to raw Y for opt-in discrete menus.
+    int menuWheelCorrection = 0;
     //! Data associated with event
     std::variant<std::string, KeyboardKey, MousePos, MouseKey, ControllerAxisState, ControllerButton> data;
 };

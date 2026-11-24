@@ -6,6 +6,11 @@
 
 class Lights;
 
+#if defined(STORM_METAL_RENDERER_CONSUMERS) && defined(STORM_METAL_WEATHER_VISUAL_STATE)
+#include "ship_deck_wetness.hpp"
+#include <memory>
+#endif
+
 class LocModelRealizer : public Entity
 {
     entid_t eid_model;
@@ -32,7 +37,13 @@ class LocModelRealizer : public Entity
     bool Init() override;
     // Execution
     void Execute(uint32_t delta_time);
-    void Realize(uint32_t delta_time) const;
+    void Realize(uint32_t delta_time);
+#if defined(STORM_METAL_RENDERER_CONSUMERS) && defined(STORM_METAL_WEATHER_VISUAL_STATE)
+  private:
+    bool checkedRainDeck=false;
+    std::unique_ptr<storm::ship::deck_wetness::RainSurface> rainDeck;
+  public:
+#endif
 
     void ProcessStage(Stage stage, uint32_t delta) override
     {

@@ -63,7 +63,7 @@ struct IslandForestState
     unsigned surface=0;
     uint32_t identity=2166136261u;
     bool extracted=false;
-    float seconds=0;
+    float seconds=0, revealAge=-1.f;
     int bark=-1,leaf=-1;
     struct Visible { float distance; unsigned index; };
     std::vector<Visible> candidates;
@@ -129,10 +129,15 @@ struct IslandForestState
         auto*model=dynamic_cast<MODEL*>(core.GetEntityPointer(current));if(!model)return;
         auto frameSurfaces=island.GetWorldSurfaces();
         const auto primary=std::find_if(frameSurfaces.begin(),frameSurfaces.end(),[&](const auto&s){return s.model==current;});if(primary==frameSurfaces.end())return;
-        if(modelId&&modelId!=current){placement=Placement{};node=object=triangle=surface=0;surfaces.clear();extracted=false;}
+        if(modelId&&modelId!=current){placement=Placement{};node=object=triangle=surface=0;surfaces.clear();extracted=false;revealAge=-1.f;}
         if(surfaces.empty()){surfaces=frameSurfaces;primaryAuthored=primary->authored;}modelId=current;seconds+=float(delta)*.001f;
         prepare();if(!placement.ready()||meshCursor<VariantCount*LodCount)return;
         if(bark<0)bark=renderer->TextureCreate("WoodBark1.tga");if(leaf<0)leaf=renderer->TextureCreate("leafPalms.tga");if(bark<0||leaf<0)return;
+        // Budgeted extraction can finish while the region is already in
+        // view. Do not turn on the entire canopy on that single frame.
+        // A first time-frozen redraw presents the already prepared stand.
+        if(revealAge<0.f)revealAge=delta?0.f:1.2f;
+        else revealAge=std::min(1.2f,revealAge+std::min(float(delta)*.001f,.1f));
         CVECTOR camera,angles;float perspective;renderer->GetCamera(camera,angles,perspective);PLANE*planes=renderer->GetPlanes();
         candidates.clear();
         for(unsigned i=0;i<placement.roots.size();i++){
@@ -147,7 +152,17 @@ struct IslandForestState
         if(candidates.size()>MaximumVisible){std::nth_element(candidates.begin(),candidates.begin()+MaximumVisible,candidates.end(),nearer);candidates.resize(MaximumVisible);}
         std::sort(candidates.begin(),candidates.end(),nearer);
         for(auto&variant:visible)for(auto&group:variant)group.clear();
-        for(const auto&c:candidates){auto r=placement.roots[c.index];r.alpha=1.f-smooth(VisibleRange*.85f,VisibleRange,c.distance);const unsigned variant=hash(identity^c.index)%VariantCount,lod=c.distance<NearRange?0u:1u;visible[variant][lod].push_back(r);}
+        for(const auto&c:candidates){
+            auto r=placement.roots[c.index];r.alpha=1.f-smooth(VisibleRange*.85f,VisibleRange,c.distance);
+            const auto seed=hash(identity^c.index);
+            if(revealAge<1.2f){
+                const float start=.55f*float(seed>>24)/255.f;
+                r.alpha*=smooth(start,start+.65f,revealAge);
+            }
+            if(r.alpha<=0.f)continue;
+            const unsigned variant=seed%VariantCount,lod=c.distance<NearRange?0u:1u;
+            visible[variant][lod].push_back(r);
+        }
         const float wind[]={windX,windZ,force};
         for(unsigned v=0;v<VariantCount;v++)for(unsigned l=0;l<LodCount;l++){
             const auto&instances=visible[v][l];if(instances.empty())continue;
@@ -569,7 +584,8 @@ void Grass::Realize(uint32_t delta_time)
             if (!island->IsWithinRange(camera, storm_island_forest::VisibleRange)) return;
             uint32_t density;rs->GetRenderState(storm_render::RenderFogDensity,&density);
             auto*attributes=island->AttributesPointer;
-            if(attributes)rs->SetRenderState(storm_render::RenderFogDensity,F2DW(attributes->GetAttributeAsFloat("FogDensity",0.f)));
+            if(attributes && !core.GetEntityId("Weather"))
+                rs->SetRenderState(storm_render::RenderFogDensity,F2DW(attributes->GetAttributeAsFloat("FogDensity",0.f)));
             islandForest->render(*island,delta_time,winDir.x,winDir.z,winForce);
             rs->SetRenderState(storm_render::RenderFogDensity,density);
         }
@@ -598,13 +614,15 @@ void Grass::Realize(uint32_t delta_time)
     // their authored near range and density.
     constexpr float kSeaIslandVegetationDistance = 3000.0f;
     m_fFrameVisibleDist = eidIsland ? std::max(m_fMaxVisibleDist, kSeaIslandVegetationDistance) : m_fMaxVisibleDist;
-    if (eidIsland)
+    if (eidIsland
+#ifdef STORM_METAL_GRASS_BRIDGE
+        && !(core.GetEntityId("SEA_CAMERAS") && core.GetEntityId("Weather"))
+#endif
+       )
     {
-        auto fIslandFogDensity = static_cast<float>(dwOldFogDensity);
         ATTRIBUTES *pA = core.Entity_GetAttributePointer(eidIsland);
         if (pA)
-            fIslandFogDensity = pA->GetAttributeAsFloat("FogDensity", 0.0f);
-        rs->SetRenderState(storm_render::RenderFogDensity, F2DW(fIslandFogDensity));
+            rs->SetRenderState(storm_render::RenderFogDensity, F2DW(pA->GetAttributeAsFloat("FogDensity", 0.0f)));
     }
     // Set up the stages
     uint32_t cop, carg1, cop1, aop, aarg1;

@@ -27,7 +27,7 @@ RAIN::RAIN()
     bRainbowEnable = false;
     bShow = true;
 
-    fDropsDeltaTime = 0.0f;
+    nearDropRemainder=farDropRemainder=0.;
 
     dwDropsNearNum = 0;
     dwDropsFarNum = 0;
@@ -233,7 +233,7 @@ void RAIN::GenerateRain()
     fieldReady = useField;
 #endif
 
-    fDropsDeltaTime = 0.0f;
+    nearDropRemainder=farDropRemainder=0.;
 }
 
 bool RAIN::Init()
@@ -267,7 +267,7 @@ void RAIN::Execute(uint32_t Delta_Time)
     // Dry/hidden transitions must not resurrect old impacts at the next shower.
     if (!bShow || !pWeather || pWeather->GetVisualRainDrops() < 1.f)
     {
-        aDrops.clear(); aSeaDrops.clear(); aShips.clear(); fDropsDeltaTime = 0.f;
+        aDrops.clear(); aSeaDrops.clear(); aShips.clear(); nearDropRemainder=farDropRemainder=0.;
     }
 #ifdef STORM_METAL_RENDERER_CONSUMERS
     else if (useField && fieldReady && Delta_Time) {
@@ -317,15 +317,25 @@ void RAIN::RealizeDrops(uint32_t Delta_Time)
 #ifdef STORM_METAL_WEATHER_VISUAL_STATE
     fDeltaTime *= std::clamp(pWeather->GetVisualRainDrops()/5000.f,0.f,1.f);
 #endif
-    if (dwDropsNearNum + dwDropsFarNum == 0 || !(fDropsLifeTime > 0.f)) return;
-    fDropsDeltaTime += fDeltaTime;
-
-    auto iNumNewDrops1 = static_cast<int32_t>(fDropsDeltaTime * static_cast<float>(dwDropsNearNum));
-    auto iNumNewDrops2 = static_cast<int32_t>(fDropsDeltaTime * static_cast<float>(dwDropsFarNum));
-    fDropsDeltaTime -= static_cast<float>(static_cast<double>(iNumNewDrops1 + iNumNewDrops2) /
-                                          static_cast<double>(dwDropsNearNum + dwDropsFarNum));
-    if (fDropsDeltaTime < 0.0f)
-        fDropsDeltaTime = 0.0f;
+    if ((!dwDropsNearNum && !dwDropsFarNum) || !(fDropsLifeTime>0.f)) return;
+    // One common remainder let the high-rate far ring consume every near
+    // fraction at normal frame rates. Round each rate only after accumulating
+    // its own share. A long frame drops overflow, it never replays a backlog.
+    auto countDrops=[fDeltaTime](double &remainder,uint32_t perSecond) {
+        const double total=remainder+double(fDeltaTime)*perSecond;
+        if(!std::isfinite(total) || total<0.){remainder=0.;return 0.;}
+        const double whole=std::floor(total);
+        remainder=total-whole;
+        return whole;
+    };
+    double nearCount=countDrops(nearDropRemainder,dwDropsNearNum);
+    double farCount=countDrops(farDropRemainder,dwDropsFarNum);
+    if (nearCount+farCount>NUM_SEA_DROPS) {
+        nearCount=std::round(NUM_SEA_DROPS*nearCount/(nearCount+farCount));
+        farCount=NUM_SEA_DROPS-nearCount;
+    }
+    const auto iNumNewDrops1=static_cast<int32_t>(nearCount);
+    const auto iNumNewDrops2=static_cast<int32_t>(farCount);
 
     // Open sea needs no collision receivers; roofs still win the existing trace.
     if (auto && entities = core.GetEntityIds(RAIN_DROPS); !entities.empty() || pSea)
@@ -392,6 +402,7 @@ void RAIN::RealizeDrops(uint32_t Delta_Time)
                 drop.vPos = vSrc + fTest * (vDst - vSrc);
                 drop.fLifeTime = fDropsLifeTime + lifetimeDeltaTime;
                 drop.iShip = -1;
+                drop.solid = fTest1<=1.f && fTest1<fTest2;
                 if (pShip)
                 {
                     int32_t k;
@@ -419,6 +430,15 @@ void RAIN::RealizeDrops(uint32_t Delta_Time)
     rs->GetRenderState(storm_render::RenderAmbient, &ambient);
     const float illumination = static_cast<float>(std::max({(ambient >> 16) & 255u,
                                                              (ambient >> 8) & 255u, ambient & 255u})) / 255.f;
+    float crownLight=illumination;
+#if defined(STORM_METAL_RENDERER_CONSUMERS) && defined(STORM_METAL_WEATHER_VISUAL_STATE)
+    if(litImpacts) {
+        const auto haze=pWeather->GetVisualColor(whc_fog_color), sky=pWeather->GetVisualColor(whc_sun_ambient);
+        auto brightest=[](uint32_t c){return float(std::max({(c>>16)&255u,(c>>8)&255u,c&255u}))/255.f;};
+        const float daylight=.68f*brightest(sky)+.32f*brightest(haze);
+        crownLight=std::sqrt(std::max(illumination,daylight));
+    }
+#endif
 
     for (int32_t i = 0; i < aShips.size(); i++)
     {
@@ -452,10 +472,14 @@ void RAIN::RealizeDrops(uint32_t Delta_Time)
         float fDistance = sqrtf(SQR(r.vPos.x - vCamPos.x) + SQR(r.vPos.z - vCamPos.z));
         float fK = Bring2Range(0.4f, 2.0f, 0.0f, 30.0f, fDistance);
 
-        r.vPos.y += fK * fDropsSize;
         r.fAngle = 0.0f;
-        r.fSize = fK * fDropsSize;
-        const uint32_t litAlpha=static_cast<uint32_t>(float(dwDropsColor>>24)*illumination);
+        // Authored 6 cm base splashes used to shrink to 2.4 cm close to the
+        // camera. On a confirmed solid hit show the crown grounded at the
+        // contact, not an additive billboard hovering over a railing.
+        r.fSize = (litImpacts && drop.solid ? std::clamp(fK+.50f,.9f,1.8f) : fK)*fDropsSize;
+        r.vPos.y += r.fSize;
+        const float light=drop.solid ? crownLight : illumination;
+        const uint32_t litAlpha=static_cast<uint32_t>(float(dwDropsColor>>24)*light);
         r.dwColor=litImpacts ? (dwDropsColor & 0x00ffffffu) | (litAlpha<<24) : dwDropsColor;
         // youngest visible frame is 7, not out-of-range atlas cell 8
         r.dwSubTexture = std::min(7u,static_cast<uint32_t>(8.0f * drop.fLifeTime / fDropsLifeTime));
@@ -721,7 +745,7 @@ uint32_t RAIN::AttributeChanged(ATTRIBUTES *pAttribute)
         Release();
         bRainbowEnable = false;
         dwNumDrops = 0;
-        fDropsDeltaTime = 0.0f;
+        nearDropRemainder=farDropRemainder=0.;
         return 0;
     }
 

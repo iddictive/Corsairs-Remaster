@@ -1807,6 +1807,34 @@ void SEA::Realize(uint32_t dwDeltaTime)
         const CVECTOR4 rainSurface(rainIntensity, fTmp, 0.f, 1.f);
         rs->SetVertexShaderConstantF(244, (const float *)&rainSurface, 1);
 #endif
+#ifdef STORM_METAL_RENDERER_CONSUMERS
+        // Free native water registers after the seven height profiles. Zero
+        // them on every draw, including mode exit, missing/hidden ship and air.
+        // Project the *actual* rolled/pitched hull ellipse onto the visible
+        // XZ plane. The shader evaluates it on the displaced sea triangles.
+        float halo[2][4]{};
+        const auto *mode = AttributesPointer ? AttributesPointer->FindAClass(AttributesPointer, "Phonk.Active") : nullptr;
+        if (mode && mode->GetAttributeAsDword() != 0) {
+            for (const auto id : core.GetEntityIds("ship")) {
+                auto *ship = static_cast<SHIP_BASE *>(core.GetEntityPointer(id));
+                const float strength = ship ? ship->GetWaterHaloStrength() : 0.f;
+                if (!(strength > 0.f)) continue;
+                auto *world = ship->GetMatrix();
+                const auto box = ship->GetBoxsize();
+                if (!world || !(box.x > 0.f && box.z > 0.f)) continue;
+                const auto side = world->Vx()*(box.x*.85f), fore = world->Vz()*(box.z*.65f);
+                const float det = side.x*fore.z-side.z*fore.x;
+                // A capsized/edge-on projected ellipse has no receiver area.
+                if (!(std::abs(det) > box.x*box.z*.005f) || !std::isfinite(det)) continue;
+                halo[0][0]=world->Pos().x-vCamPos.x; halo[0][1]=world->Pos().z-vCamPos.z;
+                halo[0][2]=strength; halo[0][3]=1.f;
+                halo[1][0]=fore.z/det; halo[1][1]=-fore.x/det;
+                halo[1][2]=-side.z/det; halo[1][3]=side.x/det;
+                break;
+            }
+        }
+        rs->SetVertexShaderConstantF(233, halo[0], 2);
+#endif
         const auto vec6 = CVECTOR4(1.0f, 0.0f, 0.0f, 1.0f);
         const auto vec7 = CVECTOR4(fFrenel, 1.0f, 0.5f, 1.0f);
         const auto vec8 = CVECTOR4(1.0f, 0.0f, 0.0f, 1.0f);
@@ -2270,6 +2298,64 @@ void SEA::PublishTsunamiActive()
         state->SetAttributeUseDword("PlayerPassed", playerPassed);
 }
 
+void SEA::AdvanceWaveHeels(float seconds)
+{
+    if (!(seconds > 0.f) || !std::isfinite(seconds)) return;
+    const bool watch = tsunami.Frame().active || nuclearWavesActive;
+    if (!watch && waveHeels.empty()) return;
+    for (auto &entry : waveHeels) entry.seen = false;
+    if (watch) for (const auto id : core.GetEntityIds("ship"))
+    {
+        auto *ship = static_cast<SHIP_BASE *>(core.GetEntityPointer(id));
+        if (!ship || !ship->CanNavigate() || !ship->IsSupportedByWaves()) continue;
+        auto *model = ship->GetModel();
+        if (!model) continue;
+        // Roll about the keel, not just "up.y": a steep bow-up launch is
+        // not a broadside capsize. At a vertical bow roll is indeterminate.
+        const float sideY = model->mtx.Vx().y, upY = model->mtx.Vy().y;
+        if (upY > .423f || std::hypot(sideY, upY) < .01f) continue;
+        const float roll = std::atan2(sideY, upY);
+        if (!std::isfinite(roll) || std::abs(roll) < SeaWaveHeel::recover) continue;
+        const auto pos = ship->GetPos();
+        const auto yaw = ship->GetAng().y;
+        const float c = std::cos(yaw), s = std::sin(yaw);
+        const auto tide = GetTsunamiSample(pos.x, pos.z);
+        bool broadside = tide.height > 0.f && tide.severity >= .5f &&
+            std::abs(tide.directionX * c - tide.directionZ * s) >= SeaTsunamiParameters::capsizeBeamThreshold;
+        if (!broadside && nuclearWavesActive)
+        {
+            // Other extreme game waves have no travelling-tide serial. Use
+            // the actual local surface gradient, not the event's origin.
+            const auto ring = NuclearWaveSample(pos.x, pos.z);
+            const float slope = std::hypot(ring.slopeX, ring.slopeZ);
+            broadside = slope > .05f && std::abs(ring.slopeX*c - ring.slopeZ*s) >=
+                SeaTsunamiParameters::capsizeBeamThreshold * slope;
+        }
+        if (!broadside) continue;
+        const auto generation = ship->GetWavePoseGeneration();
+        auto it = std::find_if(waveHeels.begin(), waveHeels.end(), [=](const auto &e){
+            return e.ship == id && e.generation == generation;
+        });
+        if (it == waveHeels.end())
+        {
+            if (std::abs(roll) < SeaWaveHeel::enter) continue;
+            waveHeels.push_back({id, generation, {}});
+            it = waveHeels.end() - 1;
+        }
+        it->seen = it->heel.held >= SeaWaveHeel::holdSeconds || it->heel.Observe(roll, broadside, seconds);
+    }
+    // A bow/stern turn, real recovery, departure from the water, despawn or
+    // event exit clears an unfinished interval; disjoint spikes do not add.
+    std::erase_if(waveHeels, [](const auto &entry){
+        if (entry.seen) return false;
+        if (entry.heel.reported || entry.heel.held < SeaWaveHeel::holdSeconds) return true;
+        // A completed interval survives until the normal game-rule poll.
+        // Do not deliver it to a dead, unmounted, replaced or teleported hull.
+        auto *ship = static_cast<SHIP_BASE *>(core.GetEntityPointer(entry.ship));
+        return !ship || ship->isDead() || !ship->GetModel() || ship->GetWavePoseGeneration() != entry.generation;
+    });
+}
+
 uint64_t SEA::ProcessMessage(MESSAGE &message)
 {
     const auto code=message.Long();
@@ -2312,7 +2398,21 @@ uint64_t SEA::ProcessMessage(MESSAGE &message)
     damage->Set(0.f);
     capsize->Set(int32_t(0));
     beamResult->Set(0.f);
-    if (!character || bStop || !tsunami.Frame().active || tsunami.Frame().envelope <= 0.f) return 0;
+    if (!character || bStop) return 0;
+    float sinkSide = 0.f;
+    for (auto &entry : waveHeels)
+    {
+        if (entry.heel.reported || entry.heel.held < SeaWaveHeel::holdSeconds) continue;
+        auto *ship = static_cast<SHIP_BASE *>(core.GetEntityPointer(entry.ship));
+        if (!ship || ship->isDead() || !ship->GetModel() || ship->GetWavePoseGeneration() != entry.generation ||
+            ship->GetACharacter() != character) continue;
+        entry.heel.reported = true;
+        sinkSide = entry.heel.side;
+        capsize->Set(int32_t(1));
+        beamResult->Set(sinkSide);
+        break;
+    }
+    if (!tsunami.Frame().active || tsunami.Frame().envelope <= 0.f) return 0;
     const bool player = character->GetAttributeAsDword("MainCharacter", 0) != 0;
     if (player) tsunamiPlayerPassed = false;
     for (const auto shipID : core.GetEntityIds("ship"))
@@ -2344,14 +2444,7 @@ uint64_t SEA::ProcessMessage(MESSAGE &message)
         const auto angle = ship->GetAng();
         const float beam = tsunami.Frame().directionX * std::cos(angle.y) -
                            tsunami.Frame().directionZ * std::sin(angle.y);
-        beamResult->Set(beam);
-        const auto sample = GetTsunamiSample(pos.x, pos.z);
-        if (!entry->capsizeReported && entry->contact.peak > 0.f &&
-            SeaTsunamiCanCapsize(sample, beam, ship->GetMatrix()->Vy().y))
-        {
-            entry->capsizeReported = true;
-            capsize->Set(int32_t(1));
-        }
+        if (!sinkSide) beamResult->Set(beam);
         break;
     }
     if (player) PublishTsunamiActive();

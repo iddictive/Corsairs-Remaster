@@ -726,24 +726,45 @@ float4 skyPhotoLayers(array<texture2d<float>,20> faces,uint face,float2 uv,sampl
     return rgba;
 }
 template<bool baseMip>
-float4 skyPhotoFace(array<texture2d<float>,20> faces,int face,float3 p,float3 dx,float3 dy,sampler state,float3 blends) {
+float4 skyPhotoFace(array<texture2d<float>,20> faces,int face,float3 p,float3 dx,float3 dy,
+                    sampler state,float3 blends,float fine,float tone) {
     auto c=authoredSkyFaceCoordinate(face,p.x,p.y,p.z);
     auto inset=authoredSkyInset(c);float2 uv=float2(inset.u,inset.v);
-    if(baseMip)return skyPhotoLayers(faces,uint(face),uv,state,blends,level(0.f));
     // Project the pixel footprint onto THIS face before clamping the sample
     // to its clean border. Never differentiate a face ID or a clamped UV.
-    auto cx=authoredSkyFaceCoordinate(face,p.x+dx.x,p.y+dx.y,p.z+dx.z);
-    auto cy=authoredSkyFaceCoordinate(face,p.x+dy.x,p.y+dy.y,p.z+dy.z);
-    float2 scale=float2(1.f-2.f/1024.f,1.f-(face==4?2.f:1.f)/1024.f);
-    return skyPhotoLayers(faces,uint(face),uv,state,blends,gradient2d(float2(cx.u-c.u,cx.v-c.v)*scale,float2(cy.u-c.u,cy.v-c.v)*scale));
+    float2 du=0,dv=0;
+    if(!baseMip){
+        auto cx=authoredSkyFaceCoordinate(face,p.x+dx.x,p.y+dx.y,p.z+dx.z);
+        auto cy=authoredSkyFaceCoordinate(face,p.x+dy.x,p.y+dy.y,p.z+dy.z);
+        float2 scale=float2(1.f-2.f/1024.f,1.f-(face==4?2.f:1.f)/1024.f);
+        du=float2(cx.u-c.u,cx.v-c.v)*scale;dv=float2(cy.u-c.u,cy.v-c.v)*scale;
+    }
+    float4 rgba=0;
+    if(fine>0.f)rgba=fine*(baseMip?skyPhotoLayers(faces,uint(face),uv,state,blends,level(0.f)):
+                                    skyPhotoLayers(faces,uint(face),uv,state,blends,gradient2d(du,dv)));
+    if(tone!=fine){
+        // Add only the blurred difference. The high-frequency cloud stays on
+        // its own face; extending a clamped neighbour's full-res border here
+        // would stretch cloud features into perpendicular streaks.
+        constexpr sampler lowPass(coord::normalized,address::clamp_to_edge,filter::linear,mip_filter::linear);
+        float mip=float(authoredSkyToneMip());
+        if(!baseMip){
+            float2 size=float2(faces[face].get_width(),faces[face].get_height());
+            float footprint=max(length(du*size),length(dv*size));
+            mip=log2(max(exp2(mip),footprint));
+        }
+        rgba+=(tone-fine)*skyPhotoLayers(faces,uint(face),uv,lowPass,blends,level(mip));
+    }
+    return rgba;
 }
 template<bool baseMip>
 float4 skyPhotoJoin(array<texture2d<float>,20> faces,float3 p,float3 dx,float3 dy,AuthoredSkyFaceWeights w,sampler state,float3 blends) {
+    auto tone=authoredSkyFaceWeights(p.x,p.y,p.z,authoredSkyToneScale());
     float4 rgba=0;
-    if(w.x>0.f)rgba+=w.x*skyPhotoFace<baseMip>(faces,p.x>0.f?1:3,p,dx,dy,state,blends);
-    if(w.y>0.f)rgba+=w.y*skyPhotoFace<baseMip>(faces,4,p,dx,dy,state,blends);
-    if(w.z>0.f)rgba+=w.z*skyPhotoFace<baseMip>(faces,p.z<0.f?0:2,p,dx,dy,state,blends);
-    return rgba;
+    if(tone.x>0.f)rgba+=skyPhotoFace<baseMip>(faces,p.x>0.f?1:3,p,dx,dy,state,blends,w.x,tone.x);
+    if(tone.y>0.f)rgba+=skyPhotoFace<baseMip>(faces,4,p,dx,dy,state,blends,w.y,tone.y);
+    if(tone.z>0.f)rgba+=skyPhotoFace<baseMip>(faces,p.z<0.f?0:2,p,dx,dy,state,blends,w.z,tone.z);
+    return saturate(rgba);
 }
 fragment float4 authored_sky_fs(SkyOut in [[stage_in]],constant SkyDraw&draw [[buffer(1)]],constant SkyWeather&weather [[buffer(2)]],array<texture2d<float>,20> faces [[texture(0)]],sampler skySampler [[sampler(0)]],constant SkyFogDraw&fogDraw [[buffer(9)]],texture2d<float>fogEnvironment [[texture(26)]],texture3d<float>localVolume [[texture(27)]]) {
     const uint face=draw.panoramaFace<5?draw.panoramaFace:0;
@@ -752,7 +773,7 @@ fragment float4 authored_sky_fs(SkyOut in [[stage_in]],constant SkyDraw&draw [[b
     float3 dx=dfdx(p),dy=dfdy(p);float2 du=dfdx(in.uv),dv=dfdy(in.uv);
     // The ordinary interior takes exactly its old texture taps. Side-face
     // V=1 is the mirrored equator, not another photographic face.
-    constexpr float margin=5.f/1024.f;
+    const float margin=1.f/authoredSkyToneScale()+1.f/1024.f;
     bool nearJoin=in.uv.x<margin||in.uv.x>1.f-margin||in.uv.y<margin||(face==4&&in.uv.y>1.f-margin);
     float4 rgba;
     if(draw.panoramaFace<5&&nearJoin){

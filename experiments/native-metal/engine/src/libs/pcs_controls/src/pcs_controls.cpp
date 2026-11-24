@@ -715,6 +715,10 @@ bool PCS_CONTROLS::IsKeyPressed(int vk)
     {
         pressed = input_->KeyboardKeyState(VK_LSHIFT) || input_->KeyboardKeyState(VK_RSHIFT);
     }
+    else if (vk == VK_CONTROL)
+    {
+        pressed = input_->KeyboardKeyState(VK_LCONTROL) || input_->KeyboardKeyState(VK_RCONTROL);
+    }
     else if (vk == VK_RETURN)
     {
         pressed = input_->KeyboardSDLKeyState(SDL_SCANCODE_RETURN) ||
@@ -771,6 +775,7 @@ void PCS_CONTROLS::HandleEvent(const InputEvent &evt)
     {
         const auto &dxdy = std::get<MousePos>(evt.data);
         nMouseWheel += dxdy.y * input_->GetWheelFactor();
-        core.Event("evMouseWeel", "l", static_cast<short>(dxdy.y));
+        if (dxdy.y) core.Event("evMouseWeel", "l", dxdy.y);
+        if (evt.menuWheelCorrection) core.Event("evMenuWheelCorrection", "l", evt.menuWheelCorrection);
     }
 }

@@ -114,6 +114,7 @@ class MODELR : public MODEL
     float aniPos[ANI_MAX_ACTIONS];
 
     bool bSetupFog;
+    bool inheritWeatherFog = false;
     bool bFogEnable;
     float fFogDensity;
 

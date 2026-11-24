@@ -97,31 +97,30 @@ multiplies damage by 0.7; `DontHitInStorm` prevents it. Natural tsunami starts
 ordinary sea weather, avoiding generic hurricane/tornado damage on top.
 
 Native SHIP adds damped pitch/roll after ordinary buoyancy, before model placement.
-The original extra tilt was driven by height: even a flat crest could demand a
-117-degree roll. The correction instead drives the response from the signed slope
-of the same profile used by rendering and `WaveXZ`. Bow impact is bounded by
-0.20 radians (about 11.5 degrees) beyond surface following; maximum additional
-roll remains 2.05 radians, scaled by `s²`, actual flank and protection. Opposing
-flanks reverse the forcing and a flat crest supplies no torque. During this
-response buoyancy samples the tilted hull footprint, and rendering uses the
-current post-Move position/angles rather than the preceding frame. Ordinary sea
-retains its existing path. The storm perk reduces motion too. Script `Ship.Impulse.Rotate.z`
-is an invalid substitute: `SHIP::Move` integrates yaw, while `ShipRocking` owns
-the other axes. The native final pose is the authoritative response owner.
-Exact native ShipRocking/response/CMatrix checks pass current waterline placement,
-the tilted footprint and 400-step ordinary-sea equality. Actual-profile probes
-still permit unprotected beam capsize at strength 0.9 and 1, while ordinary strengths,
-bow/stern headings and protected response pass the nearest negatives. These are
-component checks; they do not accept the installed hull appearance in the player save.
+Event torque follows the signed slope used by rendering and `WaveXZ`. Opposing
+flanks reverse the forcing; a flat crest adds no torque. The storm perk reduces
+motion. Ordinary, supported sailing retains its waterplane spring.
 
-Fatal capsize requires live contact, heading **50–130°** to wave travel on either
-side (90° ±40°), and actual model up-vector at or below zero. Strength must also
-permit a 90° roll: `2.05s² ≥ π/2`, hence `s ≥ 0.87535256`, near **45.0%** nominal
-damage. This eligible tail is about **6.4%** of samples; actual deaths also depend
-on heading, exposure, defenses and prior pose. Bow/stern approaches are excluded.
-Death uses normal `ShipDead` hooks. A synchronous `Ship.TsunamiCapsizeBeam` marker
-chooses the continuing sink direction and is immediately removed. Native
-`SetDead` transfers tilt into the existing death pose; no ship save fields added.
+**24 Nov source candidate, not yet played:** a wave-launched hull keeps its
+current pitch, roll and angular rates. In free flight only angular velocity
+decays. The natural tsunami's additional attitude follows the same handoff;
+if the event ends aloft, water support recovers that remaining tilt on landing.
+Switching to powered jet flight transfers the wave tilt and rates once into the
+rigid pose. Ground contact keeps its own motion.
+
+On the played `53ff303`, a broadside natural tsunami at severity ≥0.8 could
+signal a fatal capsize on one script query regardless of actual heel. The
+candidate instead watches the model's **roll about its keel**, not bow pitch,
+while the simulation is applying water support. A local broadside natural
+tsunami (severity ≥0.5) or radial game-wave flank and about 70° heel start a
+two-second grace period. Leaving the water, turning out of the broadside, or
+righting below 65° drops an unfinished interval. One delayed frame cannot count
+for two seconds. A completed interval is reported once at the next normal
+ship-parameter query, even if the wave ends just before it; a replaced, reloaded
+or teleported hull does not inherit it. `ShipDead` still owns immunity and the
+sink; the existing marker now uses the side the model actually heeled toward.
+No ship save fields added. Both sides, brief spikes, free flight, landing and
+sustained heel still require an installed player check.
 
 ## Horizontal transport and shore collision
 

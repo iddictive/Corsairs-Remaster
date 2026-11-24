@@ -295,7 +295,8 @@ void MODELR::Realize(uint32_t Delta_Time, float distanceBlend)
         rs->GetRenderState(storm_render::RenderFogDensity, (uint32_t *)&fOldFogDensity);
 
         rs->SetRenderState(storm_render::RenderFog, (bFogEnable) ? true : false);
-        rs->SetRenderState(storm_render::RenderFogDensity, F2DW(fFogDensity));
+        if (!inheritWeatherFog || !core.GetEntityId("Weather"))
+            rs->SetRenderState(storm_render::RenderFogDensity, F2DW(fFogDensity));
     }
 
     if (renderTuner)
@@ -344,6 +345,15 @@ void MODELR::Realize(uint32_t Delta_Time, float distanceBlend)
     // if have animation - special render
     if (ani)
     {
+#ifdef STORM_METAL_RENDERER_CONSUMERS
+        struct BodyScope {
+            void *device;
+            bool active;
+            ~BodyScope() { if (active) storm::rain::StormMetalEndRainBody(device); }
+        } bodyScope{rs->GetNativeDevice(), false};
+        if (rainBody.absorbed>0.f || rainBody.film>0.f)
+            bodyScope.active=storm::rain::StormMetalBeginRainBody(bodyScope.device,rainBody.film,rainBody.absorbed);
+#endif
         const uint32_t boneCount = static_cast<uint32_t>(ani->GetNumBones());
         GEOS::INFO skinInfo;
         root->geo->GetInfo(skinInfo);
@@ -571,11 +581,16 @@ uint64_t MODELR::ProcessMessage(MESSAGE &message)
         return 0;
     }
     break;
-    case MSG_MODEL_SET_FOG:
-        bSetupFog = message.Long() != 0;
+    case MSG_MODEL_SET_FOG: {
+        const auto setup = message.Long();
+        bSetupFog = setup != 0;
+        // Mirrored island models keep their scene-entry fallback only while
+        // there is no WEATHER. Ordinary explicit model fog stays unchanged.
+        inheritWeatherFog = setup == 2;
         bFogEnable = message.Long() != 0;
         fFogDensity = message.Float();
         break;
+    }
     case MSG_MODEL_SET_LIGHT_PATH:
         // GUARD(MSG_MODEL_SET_LIGHT_PATH)
         str = message.String();

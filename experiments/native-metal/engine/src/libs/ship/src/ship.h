@@ -92,6 +92,8 @@ class SHIP : public SHIP_BASE
     CMatrix mRoot;
     CVECTOR vSpeed, vSpeedsA;
     CVECTOR sailingWaveRate = CVECTOR(0.f); // transient pitch/roll response, never saved as steering
+    enum class WaveSupport { None, Water, Air };
+    WaveSupport waveSupport = WaveSupport::None; // source of the last consumed motion, not a prediction
     float fMinusVolume;
     float fXOffset, fZOffset;
 
@@ -160,6 +162,13 @@ class SHIP : public SHIP_BASE
     CVECTOR floodAngles = CVECTOR(0.f); // derived from saved ingress; death captures the presented pose
     float windHeelAngle = 0.0f;
     SeaTsunamiMotion tsunamiMotion; // transient; the existing sink pose owns death/save continuation
+    void ResetWavePose()
+    {
+        ++wavePoseGeneration;
+        sailingWaveRate = CVECTOR(0.f);
+        waveSupport = WaveSupport::None;
+        tsunamiMotion.Reset();
+    }
     SeaTsunamiDrift tsunamiDrift; // transient budget; no owned velocity in saved State
     storm::ship::phonk::Drift phonkDrift; // transient; never serialized into ship velocity
     storm::ship::phonk::Flight phonkFlight; // crest launch/landing; no save layout fields
@@ -321,6 +330,10 @@ class SHIP : public SHIP_BASE
     {
         return bMounted && !bSetFixed && !bGroundMoveBlocked && !bDead;
     }
+    bool IsSupportedByWaves() const override
+    {
+        return waveSupport == WaveSupport::Water && !bGroundFalling && !bGroundSupported && !bLandContact;
+    }
 
     bool isVisible()
     {
@@ -381,6 +394,7 @@ class SHIP : public SHIP_BASE
                                   int32_t sourceOwner, HullProjectileProfile profile,
                                   float kineticEnergy) override;
     HULL_CONTACT_HANDLING GetHullContactHandling() override;
+    void LimitShoreSpeed(float knots) override;
     void ApplyHullContactMotion(const CVECTOR &deltaWorldVelocity, float deltaYawVelocity,
                                 const CVECTOR &endWorldPosition, float endYaw, uint32_t milliseconds) override;
     bool BuildMasts();
@@ -451,6 +465,17 @@ class SHIP : public SHIP_BASE
     CVECTOR GetPos() const override;
     bool HasWaterContact() const override { return !pSea || (State.vPos.y <= pSea->WaveXZ(State.vPos.x, State.vPos.z) + 3.0f && !bLandContact); }
     bool HasRigidFlight() const override { return phonkJet.active; }
+#ifdef STORM_METAL_RENDERER_CONSUMERS
+    float GetWaterHaloStrength() override
+    {
+        if (!bVisible || !pSea || !PhonkActive() || !HasWaterContact()) return 0.f;
+        const float gap = State.vPos.y - pSea->WaveXZ(State.vPos.x, State.vPos.z);
+        // Fade before the existing three-metre contact cutoff instead of
+        // popping from a fully lit ring to nothing at the top of a crest.
+        const float wet = std::clamp((3.f-gap)/1.25f, 0.f, 1.f);
+        return storm::ship::phonk::haloOpacity(.65f, phonkSeconds)*wet*wet*(3.f-2.f*wet);
+    }
+#endif
     bool IsAuxiliaryDetailVisible() override;
     SHIP_WATER_IMPACT GetWaterImpact() const override
     {

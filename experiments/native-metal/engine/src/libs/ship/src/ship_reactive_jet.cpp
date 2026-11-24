@@ -240,6 +240,16 @@ bool SHIP::AdvancePhonkJet(uint32_t milliseconds, bool prediction)
 {
     const bool thrust = PhonkMotionAllowed() && Held("Phonk_Jet");
     if (!phonkJet.active && !thrust) return false;
+    CVECTOR initialAngles = State.vAng, releaseRates(0.f);
+    if (!phonkJet.active && !bGroundSupported && !bLandContact)
+    {
+        // Fold the published wave tilt into the new owner exactly once.
+        // Flood and wind still apply after Move, so do not copy those twice.
+        initialAngles.x += tsunamiMotion.pitch;
+        initialAngles.z += tsunamiMotion.roll;
+        releaseRates.x = sailingWaveRate.x + tsunamiMotion.pitchSpeed;
+        releaseRates.z = sailingWaveRate.z + tsunamiMotion.rollSpeed;
+    }
     if (prediction)
     {
         // Lightweight kinematic prediction: prevents recursive Jolt CCD execution in TouchIsland (0 FPS lag fix)
@@ -251,7 +261,7 @@ bool SHIP::AdvancePhonkJet(uint32_t milliseconds, bool prediction)
             velocity.z = KNOTS2METERS(phonkDrift.worldZ);
         }
         State.vPos += velocity * dt;
-        State.vAng += State.vRotate * dt;
+        State.vAng = initialAngles + (State.vRotate + releaseRates) * dt;
         return true;
     }
     if (!pSea || bSetFixed || !milliseconds) return phonkJet.active;
@@ -265,12 +275,16 @@ bool SHIP::AdvancePhonkJet(uint32_t milliseconds, bool prediction)
     const float seconds = DELTA_TIME(milliseconds);
     const float draft = State.fShipImmersion + SP.fWaterLine;
     roundhouse::ReactiveBody body;
-    body.pose = CMatrix(State.vAng, State.vPos + CVECTOR(fXOffset, -draft, fZOffset));
+    body.pose = CMatrix(initialAngles, State.vPos + CVECTOR(fXOffset, -draft, fZOffset));
     body.velocity = WorldSpeed(State);
     body.angularVelocity = State.vRotate;
     body.mass = float(GetHullContactMass() * 50.);
     if (!phonkJet.active)
     {
+        // CMatrix rotates rz * rx * ry. Pitch is about the yawed right
+        // axis; roll is about the pitched keel. The rigid body expects world rates.
+        const CVECTOR pitchAxis(std::cos(initialAngles.y), 0.f, -std::sin(initialAngles.y));
+        body.angularVelocity += pitchAxis * releaseRates.x + body.pose.Vz() * releaseRates.z;
         if (phonkDrift.initialized)
         {
             body.velocity.x = KNOTS2METERS(phonkDrift.worldX);
@@ -411,6 +425,9 @@ bool SHIP::AdvancePhonkJet(uint32_t milliseconds, bool prediction)
         phonkJet.preparationReported = true;
         return true;
     }
+    // Only a successful authoritative handoff consumes the outgoing overlay.
+    // A speculative or failed rigid step must leave the water pose available.
+    if (!phonkJet.active) tsunamiMotion.Reset();
     phonkJet.preparationReported = false;
     phonkJet.active = true;
     phonkJet.wet = phonkJet.world->Wet();

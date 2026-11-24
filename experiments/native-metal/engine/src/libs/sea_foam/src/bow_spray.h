@@ -41,8 +41,9 @@ inline Tints lightTints(uint32_t ambient, const storm_render::Light &light, CVEC
         const unsigned shift = (2-i)*8;
         const float sky = float((ambient>>shift)&255u)/255.f;
         const float sun = std::max(0.f, i==0 ? light.Diffuse.r : i==1 ? light.Diffuse.g : light.Diffuse.b);
-        result.water |= uint32_t(255.f*unit(.095f+1.01f*sky+(.53f+.17f*rim)*sun))<<shift;
-        result.mist |= uint32_t(255.f*unit(.075f+.88f*sky+(.39f+.64f*rim)*sun))<<shift;
+        const float fill=smooth((sky+sun)/.30f);
+        result.water |= uint32_t(255.f*unit(.095f*fill+1.01f*sky+(.53f+.17f*rim)*sun))<<shift;
+        result.mist |= uint32_t(255.f*unit(.075f*fill+.88f*sky+(.39f+.64f*rim)*sun))<<shift;
     }
     const float luminance = unit(.2126f*light.Diffuse.r+.7152f*light.Diffuse.g+.0722f*light.Diffuse.b);
     result.fringeScale = 1.f+luminance*(.21f*rim-.11f);
@@ -77,7 +78,7 @@ inline float reach(float beam) { return std::clamp(beam*16.f, 110.f, 290.f); }
 // calls or wave/collision queries. A shared quality budget falls continuously
 // with apparent distance; no old drops are resurrected after a cut/teleport.
 inline void simulate(State &s, uint32_t ms, const Edges &edge, float level,
-                     CVECTOR side, CVECTOR fore, float beam, float speed, float visibility)
+                     CVECTOR side, CVECTOR fore, float beam, float speed, float visibility, bool roughWater=false)
 {
     // A zero-delta redraw can have a different viewer. Its visibility must
     // not clear the live packet cloud or reset the next frame's water sample.
@@ -99,7 +100,10 @@ inline void simulate(State &s, uint32_t ms, const Edges &edge, float level,
     const float pressure=unit((level-s.lastLevel)/(dt*2.2f));
     s.compression+=(pressure-s.compression)*(1.f-std::exp(-7.f*dt));
     s.lastLevel=level;
-    const float loading = smooth((speed-.55f)/7.2f);
+    const float drive = smooth((speed-.55f)/7.2f);
+    // A stationary hull can still meet a rising storm crest. Give it a small
+    // waterline response here, not a second full-size particle cloud.
+    const float loading = std::max(drive,roughWater ? .32f*smooth((s.compression-.27f)/.63f) : 0.f);
     if (loading < .004f) { s.carry=0.f; s.prior=edge; return; }
 
     const float scale = std::clamp(std::sqrt(std::max(1.f,beam)/10.f), .72f, 1.65f);
@@ -157,16 +161,16 @@ inline void append(const State &s, float visibility, Tints tint, std::vector<RS_
         body.vPos.y += p.rise*arch*.37f;
         body.fSize=p.size*(.68f+.68f*u);
         body.fAngle=p.rotation+p.spin*p.age;
-        body.dwColor=tint.water|(uint32_t(231.f*fade)<<24); body.dwSubTexture=0;
+        body.dwColor=tint.water|(uint32_t(150.f*fade)<<24); body.dwSubTexture=0;
 
         const float fringe=fade*smooth(u/.21f)*(.70f+.30f*p.texturePhase)*tint.fringeScale;
         if (fringe < .015f) continue;
         auto &mist=out[1].emplace_back();
         mist.vPos=p.origin+travel*(1.12f+.32f*p.texturePhase);
         mist.vPos.y+=p.rise*arch*(1.1f+.29f*p.texturePhase);
-        mist.fSize=p.size*(.65f+.85f*u);
+        mist.fSize=p.size*(.52f+.69f*u);
         mist.fAngle=-p.rotation+.35f*p.spin*p.age;
-        mist.dwColor=tint.mist|(uint32_t(208.f*fringe)<<24); mist.dwSubTexture=0;
+        mist.dwColor=tint.mist|(uint32_t(123.f*fringe)<<24); mist.dwSubTexture=0;
     }
 }
 }

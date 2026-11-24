@@ -55,12 +55,13 @@ class RAIN : public Entity
         CVECTOR vPos;
         float fLifeTime;
         int32_t iShip;
-        // SHIP_BASE * pShip;
+        bool solid;
     };
 
   private:
     int32_t iRainDropsTexture;
-    float fDropsDeltaTime;
+    // Fractional drop counts in each authored zone (not one shared clock).
+    double nearDropRemainder=0., farDropRemainder=0.;
     std::vector<RS_RECT> aRects;
     std::vector<drop_t> aDrops;
     std::vector<seadrop_t> aSeaDrops;

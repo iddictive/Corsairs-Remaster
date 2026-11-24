@@ -11,10 +11,9 @@ inline AuthoredSkyFrame authoredSkyFrame(float cameraY, float /*skyHalfExtent*/,
 // SKY's five authored faces share this mapping for astronomy opacity and the
 // atmospheric field. The same tokens compile as C++ and shader source, so the
 // GPU cannot grow a second face/UV convention. Inputs are local to SKY.
-// Shipped side faces are 2048 x 1024. A 1/256 major-axis overlap is four
-// source texels at an edge. Keep the authored inset (some outer texels are
-// damaged); both sides of each edge, and all three faces at a corner, must
-// resolve to the same RGBA before the hourly/storm and lighting operations.
+// The five photographs do not all agree in exposure or cloud opacity. Keep
+// the four-texel detail join, but ease the low-frequency mismatch over 64
+// texels on either side. Do not smear edge texels over the cloud detail.
 #define STORM_AUTHORED_SKY_COORDINATES \
 struct AuthoredSkyCoordinate {int face;float u,v;}; \
 inline AuthoredSkyCoordinate authoredSkyFaceCoordinate(int face,float x,float y,float z) { \
@@ -38,11 +37,13 @@ inline AuthoredSkyCoordinate authoredSkyInset(AuthoredSkyCoordinate c){ \
 } \
 struct AuthoredSkyFaceWeights {float x,y,z;}; \
 inline float authoredSkyJoinRamp(float t){t=authoredSkyUnit(t);return t*t*(3.f-2.f*t);} \
-inline AuthoredSkyFaceWeights authoredSkyFaceWeights(float x,float y,float z){ \
+inline float authoredSkyToneScale(){return 16.f;} \
+inline unsigned authoredSkyToneMip(){return 4u;} \
+inline AuthoredSkyFaceWeights authoredSkyFaceWeights(float x,float y,float z,float inverseBand=256.f){ \
     const float a=x<0.f?-x:x,b=y<0.f?-y:y,c=z<0.f?-z:z; \
     const float m=a>b?(a>c?a:c):(b>c?b:c); \
     if(!(m>0.f))return {0,0,0}; \
-    const float scale=256.f/m; \
+    const float scale=inverseBand/m; \
     const float wx=authoredSkyJoinRamp(1.f-(m-a)*scale),wy=authoredSkyJoinRamp(1.f-(m-b)*scale),wz=authoredSkyJoinRamp(1.f-(m-c)*scale); \
     const float sum=wx+wy+wz;return {wx/sum,wy/sum,wz/sum}; \
 }

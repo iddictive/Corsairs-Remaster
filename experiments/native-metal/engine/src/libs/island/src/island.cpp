@@ -37,6 +37,7 @@ CREATE_CLASS(CoastFoam)
 #define DMAP_SIZE 2048
 
 #ifdef STORM_METAL_RENDERER_CONSUMERS
+extern "C" float StormMetalSetIslandHorizon(void *device, float range);
 // Opt-in, bounded traversal diagnostics. A traversal is not necessarily a
 // presented frame: reflection passes can invoke the island separately.
 namespace {
@@ -448,8 +449,8 @@ void ISLAND::Realize(uint32_t Delta_Time)
         return;
     }
 #ifdef STORM_METAL_RENDERER_CONSUMERS
-    // Terrain, forts and seabed share full visibility; the model frustum and
-    // scene projection still reject geometry outside the view and far plane.
+    // Never fade or hide a whole regional GM. Geometry can straddle a long
+    // coastline; only far fragments are eased out in the main sailing view.
     const float distanceBlend = 0.f;
 #else
     if (!RegionVisible()) return;
@@ -517,18 +518,30 @@ void ISLAND::Realize(uint32_t Delta_Time)
     }
 #endif
 
-    float fOldFogDensity;
-    float fIslandFogDensity;
-
-    fIslandFogDensity = AttributesPointer->GetAttributeAsFloat("FogDensity", 0.0f);
-
     if (aForts.size() && !AIFortEID) //~!@
     {
         AIFortEID = core.GetEntityId("AIFort");
     }
 
-    pRS->GetRenderState(storm_render::RenderFogDensity, (uint32_t *)&fOldFogDensity);
-    pRS->SetRenderState(storm_render::RenderFogDensity, F2DW(fIslandFogDensity));
+    uint32_t oldFogDensity;
+    pRS->GetRenderState(storm_render::RenderFogDensity, &oldFogDensity);
+#ifdef STORM_METAL_RENDERER_CONSUMERS
+    {
+        // WEATHER already publishes the current smoothed density every frame.
+        // The region attribute is a scene-entry snapshot, not a later storm.
+        const bool sailing = core.GetEntityId("SEA_CAMERAS") != 0;
+        const bool liveHaze = sailing && core.GetEntityId("Weather") != 0;
+        float nearClip, farClip;
+        pRS->GetNearFarPlane(nearClip, farClip);
+        struct HorizonScope {
+            void *device; float previous;
+            ~HorizonScope(){ StormMetalSetIslandHorizon(device, previous); }
+        } horizon{pRS->GetNativeDevice(), StormMetalSetIslandHorizon(pRS->GetNativeDevice(),
+                    sailing && !bDrawReflections ? farClip : 0.f)};
+        if (!liveHaze)
+#endif
+            pRS->SetRenderState(storm_render::RenderFogDensity,
+                                F2DW(AttributesPointer->GetAttributeAsFloat("FogDensity", 0.0f)));
 #ifndef STORM_METAL_RENDERER_CONSUMERS
     int32_t j;
     for (j = static_cast<int32_t>(fMaxDistance / fOldFar); j >= 0; j--)
@@ -589,7 +602,7 @@ void ISLAND::Realize(uint32_t Delta_Time)
         pRS->SetRenderState(storm_render::RenderLighting, dynamicLightsOn);
         pRS->SetRenderState(storm_render::RenderDepthWrite, true);
     }
-    pRS->SetRenderState(storm_render::RenderFogDensity, F2DW(fOldFogDensity));
+    pRS->SetRenderState(storm_render::RenderFogDensity, oldFogDensity);
 
 #ifndef STORM_METAL_RENDERER_CONSUMERS
     pRS->SetNearFarPlane(fOldNear, fOldFar / 2.0f);
@@ -620,6 +633,8 @@ void ISLAND::Realize(uint32_t Delta_Time)
 
 #ifndef STORM_METAL_RENDERER_CONSUMERS
     pRS->SetNearFarPlane(fOldNear, fOldFar);
+#else
+    } // restore horizon scope before non-terrain debug drawing
 #endif
 
     pRS->SetRenderState(storm_render::RenderLighting, false);

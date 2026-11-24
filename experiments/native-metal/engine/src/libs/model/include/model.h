@@ -3,6 +3,9 @@
 #include "matrix.h"
 #include "geos.h"
 #include "object.h"
+#ifdef STORM_METAL_RENDERER_CONSUMERS
+#include "shared/rain_receiver.hpp"
+#endif
 
 class Animation;
 class NODER;
@@ -61,6 +64,9 @@ class VDX9RENDER;
 class MODEL : public COLLISION_OBJECT
 {
   public:
+#ifdef STORM_METAL_RENDERER_CONSUMERS
+    storm::rain::Body rainBody{};
+#endif
     class RenderTuner
     {
         friend MODEL;

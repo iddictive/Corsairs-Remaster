@@ -974,16 +974,19 @@ float SKY::CalculateAlphaForSun(const CVECTOR &vSunPos, float fSunSize)
         const auto &p=vLocalSunPos;
         const auto w=storm_metal::authoredSkyFaceWeights(p.x,p.y,p.z);
         if(w.x+w.y+w.z==0.f)return 1.f;
+        const auto tone=storm_metal::authoredSkyFaceWeights(p.x,p.y,p.z,storm_metal::authoredSkyToneScale());
         const float clearBlend=aSkyDirArray.size()>1?std::round(std::clamp(fTimeFactor-std::floor(fTimeFactor),0.f,1.f)*255.f)/255.f:0.f;
-        const auto faceAlpha=[&](int face) {
+        const auto faceAlpha=[&](int face,unsigned mip) {
             const auto c=storm_metal::authoredSkyInset(storm_metal::authoredSkyFaceCoordinate(face,p.x,p.y,p.z));
             auto alpha=[&](int id) {
                 auto *texture=static_cast<storm_render::Texture *>(pRS->GetTextureFromID(id));
                 storm_render::SurfaceDesc d{};
-                if(!texture || pRS->GetLevelDesc(texture,0,&d)!=storm_render::result::ok ||
+                if(!texture || !texture->GetLevelCount())return 1.f;
+                const auto level=std::min(mip,texture->GetLevelCount()-1u);
+                if(pRS->GetLevelDesc(texture,level,&d)!=storm_render::result::ok ||
                    d.Format!=storm_render::AssetFormat::A8R8G8B8 || !d.Width || !d.Height)return 1.f;
                 storm_render::LockedRect lock{};
-                if(pRS->LockRect(texture,0,&lock,nullptr,storm_render::lock::readOnly)!=storm_render::result::ok)return 1.f;
+                if(pRS->LockRect(texture,level,&lock,nullptr,storm_render::lock::readOnly)!=storm_render::result::ok)return 1.f;
                 // These authored images retain their CPU bytes. One read-only
                 // lock covers all four taps; no texture readback or duplication.
                 const float x=std::clamp(c.u*d.Width-.5f,0.f,float(d.Width-1));
@@ -993,7 +996,7 @@ float SKY::CalculateAlphaForSun(const CVECTOR &vSunPos, float fSunSize)
                     static_cast<const uint8_t *>(lock.pBits)+yy*lock.Pitch);};
                 const float a=std::lerp(float(row(y0)[x0]>>24),float(row(y0)[x1]>>24),x-x0);
                 const float b=std::lerp(float(row(y1)[x0]>>24),float(row(y1)[x1]>>24),x-x0);
-                pRS->UnlockRect(texture,0);
+                pRS->UnlockRect(texture,level);
                 return std::lerp(a,b,y-y0)/255.f;
             };
             float clear=alpha(TexturesID[face]);
@@ -1002,10 +1005,12 @@ float SKY::CalculateAlphaForSun(const CVECTOR &vSunPos, float fSunSize)
             return std::lerp(clear,std::lerp(alpha(StormTexturesID[face]),alpha(StormTexturesNextID[face]),stormTextureBlend),stormAmount);
         };
         float opacity=0.f;
-        if(w.x>0.f)opacity+=w.x*faceAlpha(p.x>0.f?1:3);
-        if(w.y>0.f)opacity+=w.y*faceAlpha(4);
-        if(w.z>0.f)opacity+=w.z*faceAlpha(p.z<0.f?0:2);
-        return opacity;
+        const auto add=[&](int face,float fine,float broad){
+            if(fine>0.f)opacity+=fine*faceAlpha(face,0u);
+            if(broad!=fine)opacity+=(broad-fine)*faceAlpha(face,storm_metal::authoredSkyToneMip());
+        };
+        add(p.x>0.f?1:3,w.x,tone.x);add(4,w.y,tone.y);add(p.z<0.f?0:2,w.z,tone.z);
+        return std::clamp(opacity,0.f,1.f);
 #else
         const auto coordinate=storm_metal::authoredSkyCoordinate(vLocalSunPos.x,vLocalSunPos.y,vLocalSunPos.z);
         const int32_t nTexNum=coordinate.face;

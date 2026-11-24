@@ -337,7 +337,11 @@ void SDLInput::ProcessEvent(const SDL_Event &event)
         const int y = static_cast<int>(wheelRemainderY_);
         wheelRemainderX_ -= x;
         wheelRemainderY_ -= y;
-        if (x == 0 && y == 0)
+#ifdef __APPLE__
+        out.menuWheelCorrection = CocoaMenuWheelRows(menuWheelGesture_, y, event.wheel.preciseY,
+                                                    event.wheel.timestamp) - y;
+#endif
+        if (x == 0 && y == 0 && out.menuWheelCorrection == 0)
             return;
         out.data = MousePos{x, y};
 #else

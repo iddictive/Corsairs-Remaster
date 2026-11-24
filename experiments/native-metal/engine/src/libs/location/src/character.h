@@ -39,6 +39,11 @@ class Character : public Entity
 {
     float hScale;
     float wScale;
+#if defined(STORM_METAL_RENDERER_CONSUMERS) && defined(STORM_METAL_WEATHER_VISUAL_STATE)
+    float rainRoofAge = -1.f;
+    CVECTOR rainRoofHead{};
+    bool rainRoofOpen = false;
+#endif
 
     friend Supervisor;
 

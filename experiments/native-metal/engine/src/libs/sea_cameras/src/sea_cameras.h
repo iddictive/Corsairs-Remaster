@@ -16,6 +16,12 @@ class SEA_CAMERAS : public Entity
     std::vector<COMMON_CAMERA *> CamerasArray;
     bool bActive;
     VDX9RENDER *render = nullptr;
+#ifdef STORM_METAL_RENDERER_CONSUMERS
+    // Ordinary sailing owns its view depth. Restore the renderer's previous
+    // policy for shore/map scenes; retain explicit non-shipped clip settings.
+    static constexpr float shippedFar = 32000.f, sailingFar = 40000.f;
+    bool extendedSeaFar = false;
+#endif
     bool dartViewPending = false, dartViewActive = false, dartViewApplied = false;
     uint32_t dartSequence = 0, dartHits = 0, dartCancel = 0;
     uint64_t dartPauseRevision = 0;

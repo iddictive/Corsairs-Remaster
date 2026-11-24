@@ -70,16 +70,37 @@ void SeaPhonk_DeckCameraControl(string name, string keyName, bool reevaluate)
     CI_CreateAndSetControls("Sailing1Pers", name, key, flags, true);
 }
 
+void SeaPhonk_FlightControl(bool restore)
+{
+    string path = "keygroups.Sailing3Pers.Phonk_Jet";
+    bool hasMain = CheckAttribute(&objControlsState, path);
+    if (restore || !hasMain)
+    {
+        if (!hasMain) path = "keygroups.Sailing1Pers.Phonk_Jet";
+        if (!CheckAttribute(&objControlsState, path)) path = "keygroups.BattleInterfaceControls.Phonk_Jet";
+        int key = CI_GetKeyCode("VK_CONTROL");
+        int flags = 0;
+        if (CheckAttribute(&objControlsState, path))
+        {
+            string name = objControlsState.(path);
+            key = -1; // Preserve deliberate unbinding as well as a custom key.
+            if (name != "") key = CI_GetKeyCode(name);
+            if (CheckAttribute(&objControlsState, path + ".state")) flags = sti(objControlsState.(path).state);
+            if (key < 0 && flags == 0) flags = -1;
+        }
+        CI_CreateAndSetControls("Sailing3Pers", "Phonk_Jet", key, flags, true);
+    }
+    if (!CheckAttribute(&objControlsState, "keygroups.Sailing1Pers.Phonk_Jet"))
+        MapControlToGroup("Phonk_Jet", "Sailing1Pers");
+    if (!CheckAttribute(&objControlsState, "keygroups.BattleInterfaceControls.Phonk_Jet"))
+        MapControlToGroup("Phonk_Jet", "BattleInterfaceControls");
+}
+
 void SeaPhonk_InitControls()
 {
     SeaPhonk_DeckCameraControl("Phonk_DeckCameraUp", "KEY_Z", false);
     SeaPhonk_DeckCameraControl("Phonk_DeckCameraDown", "KEY_X", false);
-    if (!CheckAttribute(&objControlsState, "keygroups.Sailing3Pers.Phonk_Jet"))
-    {
-        CI_CreateAndSetControls("Sailing3Pers", "Phonk_Jet", CI_GetKeyCode("VK_CONTROL"), 0, true);
-        MapControlToGroup("Phonk_Jet", "Sailing1Pers");
-        MapControlToGroup("Phonk_Jet", "BattleInterfaceControls");
-    }
+    SeaPhonk_FlightControl(false);
     if (!CheckAttribute(&objControlsState, "keygroups.Sailing3Pers.Phonk_Laser") ||
         objControlsState.keygroups.Sailing3Pers.Phonk_Laser == "KEY_6")
     {

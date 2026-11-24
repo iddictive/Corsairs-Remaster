@@ -1800,9 +1800,22 @@ void Sailors::Realize(uint32_t dltTime)
                 man.UpdatePos(dltTime, walk->sailorsPoints, walk->shipState);
             man.SetPos(walk->shipModel, walk->ship, dltTime, walk->shipState);
 
+            // The body owns drying even if this crewman is briefly hidden.
+            auto *model=static_cast<MODEL *>(core.GetEntityPointer(man.modelID));
+#if defined(STORM_METAL_RENDERER_CONSUMERS) && defined(STORM_METAL_WEATHER_VISUAL_STATE)
+            if (model && walk->ship && dltTime) {
+                const auto &rain=walk->ship->DeckRain();
+                float exposure=0.f;
+                if (rain.rate>0.f && !man.inWater && man.heelFall.phase!=deck_fall::Phase::falling) {
+                    const CVECTOR foot=man.pos+man.spos+man.heelOffset;
+                    exposure=rain.exposure(foot.x,foot.y+1.72f,foot.z);
+                }
+                model->rainBody.advance(float(dltTime)*.001f,man.inWater ? 1.f : rain.rate*exposure);
+            }
+#endif
             if (!walk->bHide)
             {
-                if (const auto model = static_cast<MODEL *>(core.GetEntityPointer(man.modelID)))
+                if (model)
                 {
                     man.detailVisible = preserveDetail || (shipDetailVisible &&
                         CrewDetailVisible(*model, viewProjection, viewport, man.detailVisible));

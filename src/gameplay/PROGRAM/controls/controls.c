@@ -253,6 +253,9 @@ void RestoreKeysFromOptions(aref arControlsRoot)
 		if (peeKey < 0) peeState = -1;
 		CI_CreateAndSetControls("PrimaryLand", "ChrPee", peeKey, peeState, true);
 	}
+	// A SAVE can contain the flight key even if its options file predates it.
+	// Rebuilding the native registry gives a name an ID, not a key mapping.
+	SeaPhonk_FlightControl(true);
 	// Older profiles have no deck-camera entries; reconsider defaults after
 	// restoring their other bindings, but never replace a saved assignment.
 	if (!CheckAttribute(arControlsRoot, "Sailing1Pers.Phonk_DeckCameraUp"))

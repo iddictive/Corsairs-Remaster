@@ -3,6 +3,11 @@
 #include "core.h"
 #include "c_vector4.h"
 #include "lights.h"
+#if defined(STORM_METAL_RENDERER_CONSUMERS) && defined(STORM_METAL_WEATHER_VISUAL_STATE)
+#include "ship_deck_catalog.hpp"
+#include "weather_base.h"
+#include "model.h"
+#endif
 #ifdef STORM_METAL_DYNAMIC_LIGHTING_BRIDGE
 extern "C" unsigned StormMetalBeginLandModel(void*, unsigned);
 extern "C" void StormMetalEndLandModel(void*, unsigned);
@@ -43,7 +48,7 @@ void LocModelRealizer::Execute(uint32_t delta_time)
 {
 }
 
-void LocModelRealizer::Realize(uint32_t delta_time) const
+void LocModelRealizer::Realize(uint32_t delta_time)
 {
     Lights* activeLights = lights;
     // The scene catalog supplies dynamic lamps. A shadow pass must not turn an
@@ -78,7 +83,41 @@ void LocModelRealizer::Realize(uint32_t delta_time) const
         } emitter{rs->GetNativeDevice(), StormMetalSetGeometryEmitter(rs->GetNativeDevice(), geometryEmitter)};
         const unsigned previousLandScope = StormMetalBeginLandModel(rs->GetNativeDevice(), 1);
 #endif
-        pE->ProcessStage(Stage::realize, delta_time);
+        {
+#if defined(STORM_METAL_RENDERER_CONSUMERS) && defined(STORM_METAL_WEATHER_VISUAL_STATE)
+            struct RainDeckScope {
+                void *device; bool active;
+                ~RainDeckScope(){if(active)StormMetalEndShipDeckSurface(device);}
+            } scope{rs->GetNativeDevice(),false};
+            if (!checkedRainDeck || rainDeck) {
+                auto *model=static_cast<MODEL*>(pE);
+                auto *node=model->GetNode(0);
+                const char *name=node ? node->GetName() : nullptr;
+                if (!checkedRainDeck && node && node->geo && name) {
+                    checkedRainDeck=true;
+                    if (storm_metal::shipDeckSurfaceEnabled() && !storm_metal::locationDeckTexture(name).empty()) {
+                        GEOS::INFO box{}; node->geo->GetInfo(box);
+                        rainDeck=std::make_unique<storm::ship::deck_wetness::RainSurface>();
+                        rainDeck->sampleRoof(box.boxcenter.x,box.boxcenter.z,box.boxsize.x,box.boxsize.z,
+                            box.boxcenter.y+.5f*box.boxsize.y+.02f,box.boxcenter.y-.5f*box.boxsize.y-.02f,
+                            [node](float x,float z,float top,float bottom){
+                                GEOS::VERTEX a{x,top,z},b{x,bottom,z}; return node->geo->Trace(a,b);
+                            });
+                    }
+                }
+                if (rainDeck && name) {
+                    if (delta_time) {
+                        auto *weather=static_cast<WEATHER_BASE*>(core.GetEntityPointer(core.GetEntityId("weather")));
+                        rainDeck->advance(float(delta_time)*.001f,
+                            weather ? storm::rain::rate(weather->GetVisualRainDrops()) : 0.f,0.f,0.f);
+                    }
+                    if(rainDeck->liquid>0.f || rainDeck->damp>0.f)
+                        scope.active=StormMetalBeginShipDeckSurface(scope.device,&model->mtx.m[0][0],name,nullptr,0,rainDeck.get());
+                }
+            }
+#endif
+            pE->ProcessStage(Stage::realize, delta_time);
+        }
 #ifdef STORM_METAL_DYNAMIC_LIGHTING_BRIDGE
         StormMetalEndLandModel(rs->GetNativeDevice(), previousLandScope);
 #endif

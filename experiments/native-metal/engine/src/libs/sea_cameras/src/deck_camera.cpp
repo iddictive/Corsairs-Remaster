@@ -2,6 +2,9 @@
 #include "shared/sea_ai/deck_collision.hpp"
 #include "shared/sea_ai/sea_character_collision.hpp"
 #include "sea_base.h"
+#if defined(STORM_METAL_RENDERER_CONSUMERS) && defined(STORM_METAL_WEATHER_VISUAL_STATE)
+#include "ship_base.h"
+#endif
 
 #include "core.h"
 #include "animation.h"
@@ -789,6 +792,19 @@ void DECK_CAMERA::Move(uint32_t DeltaTime)
     {
         const bool moved = ~(camera_pos - prev_pos) > 0.000001f;
         UpdateWalker(moved && (deckForward != 0.f || deckRight != 0.f), running);
+#if defined(STORM_METAL_RENDERER_CONSUMERS) && defined(STORM_METAL_WEATHER_VISUAL_STATE)
+        // This is a separate model from both location characters and Sailors.
+        // Step even in first person so switching to third person reveals the
+        // existing wet coat. The actual rendered feet can differ from the path.
+        if (auto *body=static_cast<MODEL*>(core.GetEntityPointer(walkerId)); body && pModel) {
+            if (auto *ship=dynamic_cast<SHIP_BASE*>(GetAIObj())) {
+                const auto &rain=ship->DeckRain(); CVECTOR foot;
+                pModel->mtx.MulToInv(body->mtx.Pos(),foot);
+                body->rainBody.advance(float(DeltaTime)*.001f,rain.rate>0.f ?
+                    rain.rate*rain.exposure(foot.x,foot.y+1.72f,foot.z) : 0.f);
+            }
+        }
+#endif
         if (thirdPerson && walkerId)
         {
             const CVECTOR direction(sinf(s_ang.y) * cosf(s_ang.x), -sinf(s_ang.x),

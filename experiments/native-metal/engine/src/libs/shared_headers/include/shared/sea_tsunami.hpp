@@ -12,7 +12,7 @@ struct SeaTsunamiParameters
     static constexpr float minContinuationDistance = 2500.f, maxContinuationDistance = 5000.f;
     static constexpr float maxPitch = .20f, maxRoll = 2.05f, responseFrequency = 2.6f;
     // Broadside means 90 degrees +/- 40 degrees to propagation, on either side.
-    static constexpr float capsizeBeamThreshold = .76604444f, overturnAngle = 1.57079633f;
+    static constexpr float capsizeBeamThreshold = .76604444f;
     static constexpr float minDriftDistance = 60.f, maxDriftDistance = 300.f;
     static constexpr float profileArea = 4.f / 3.f;
 };
@@ -161,16 +161,39 @@ struct SeaTsunamiContact
     }
 };
 
+// With no water supporting the hull, damp angular velocity, not attitude.
+// Integrate exactly for the interval so a late frame cannot force zero heel.
+inline void CoastWaveAttitude(float &angle, float &rate, float seconds)
+{
+    if (!(seconds > 0.f) || !std::isfinite(seconds)) return;
+    constexpr float drag = .7f;
+    const float travel = -std::expm1(-drag * seconds) / drag;
+    angle += rate * travel;
+    rate *= std::exp(-drag * seconds);
+}
+
 struct SeaTsunamiMotion
 {
     float pitch = 0.f, roll = 0.f, pitchSpeed = 0.f, rollSpeed = 0.f;
     unsigned serial = 0;
     void Reset() { *this = {}; }
 
+    void Coast(float seconds)
+    {
+        if (!serial) return;
+        CoastWaveAttitude(pitch, pitchSpeed, seconds);
+        CoastWaveAttitude(roll, rollSpeed, seconds);
+    }
+
     void Update(const SeaTsunamiSample &sample, float head, float beam, float protection, float seconds)
     {
-        if (sample.serial == 0 || protection <= 0.f) { Reset(); return; }
-        if (serial != sample.serial) { Reset(); serial = sample.serial; }
+        if (protection <= 0.f) { Reset(); return; }
+        if (sample.serial) serial = sample.serial;
+        if (!serial) return;
+        // If the event ended during the jump, the same water spring now
+        // recovers from the *current* pose instead of erasing it on landing.
+        if (!sample.serial && std::abs(pitch) + std::abs(roll) +
+            std::abs(pitchSpeed) + std::abs(rollSpeed) < .0001f) { Reset(); return; }
         if (!(seconds > 0.f) || !std::isfinite(seconds)) return;
         // Ordinary buoyancy follows the surface; event torque follows its signed
         // flank, never its height on a flat crest. Bow impact stays below 12 degrees.
@@ -195,14 +218,31 @@ struct SeaTsunamiMotion
     }
 };
 
-inline bool SeaTsunamiCanCapsize(const SeaTsunamiSample &sample, float signedBeam, float modelUpY)
+// Sinking is a gameplay decision on observed, sustained roll. Enter near
+// 70 degrees, allow small jitter, and give a recovering hull another chance.
+// The script still owns ShipDead, immunity and continuation of the sink pose.
+struct SeaWaveHeel
 {
-    // Waves over 50% power hitting broadside can capsize and sink ships
-    return sample.serial != 0 && sample.height > 0.f &&
-           std::abs(signedBeam) >= 0.65f &&
-           sample.severity >= 0.5f &&
-           (modelUpY < 0.60f || sample.severity >= 0.80f);
-}
+    static constexpr float enter = 1.22173048f, recover = 1.13446401f; // 70, 65 degrees
+    static constexpr float holdSeconds = 2.f;
+    float held = 0.f, side = 0.f, previousRoll = 0.f;
+    bool reported = false;
+
+    bool Observe(float roll, bool broadsideOnWave, float seconds)
+    {
+        // A sampled switch from +75 to -75 went through upright. A switch
+        // from +179 to -179 went through inverted, not through a recovery.
+        if (side && roll * previousRoll < 0.f && std::abs(roll - previousRoll) < 3.14159265f)
+            *this = {};
+        if (!broadsideOnWave || !std::isfinite(roll) || std::abs(roll) < (side ? recover : enter))
+        { *this = {}; return false; }
+        previousRoll = roll;
+        if (!side) { side = std::copysign(1.f, roll); return true; }
+        if (seconds > 0.f && std::isfinite(seconds))
+            held = std::min(holdSeconds, held + std::min(seconds, .1f));
+        return true;
+    }
+};
 
 // Current velocity is temporary in Move; only its finite travel budget lives here.
 // Prediction reads the same budget without mutating it, including event changes.

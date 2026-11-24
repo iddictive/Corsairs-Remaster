@@ -8,6 +8,7 @@
 #include <string_view>
 #include "engine/src/libs/ship/include/ship_deck_wetness.hpp"
 #include "engine/src/libs/ship/include/ship_deck_catalog.hpp"
+#include "authored_sea_fill.hpp"
 
 namespace storm_metal {
 
@@ -19,11 +20,15 @@ struct ShipDeckSurfaceUniform {
     simd_uint4 counts; // patch count, admitted timber role, reserved, reserved
     simd_float4 rainGrid, rainWater, skyLight;
     float roof[storm::ship::deck_wetness::RainSurface::samples];
+    simd_float4 xWorld; // W = sky yaw; Y axis is upWorld.
+    uint32_t skyBins[AuthoredSeaFill::bins];
 };
 static_assert(offsetof(ShipDeckSurfaceUniform, patch) == 112);
 static_assert(offsetof(ShipDeckSurfaceUniform, rainGrid) == 256);
 static_assert(offsetof(ShipDeckSurfaceUniform, roof) == 304);
-static_assert(sizeof(ShipDeckSurfaceUniform) == 544);
+static_assert(storm::ship::deck_wetness::RainSurface::samples==216);
+static_assert(offsetof(ShipDeckSurfaceUniform,xWorld)==1168 && offsetof(ShipDeckSurfaceUniform,skyBins)==1184);
+static_assert(AuthoredSeaFill::around==12 && AuthoredSeaFill::high==3 && sizeof(ShipDeckSurfaceUniform)==1328);
 
 class ShipDeckDrawScope {
     simd_float4x4 absoluteToRoot{};
@@ -68,6 +73,7 @@ public:
 
         material = {};
         material.upWorld = up;
+        material.xWorld = unitDirection(root.columns[0]);
         material.counts.y = 1;
         for (uint32_t i = 0; i < std::min(count,4u); ++i) {
             const auto &p=patches[i];
@@ -82,7 +88,7 @@ public:
         if (rain && rain->invX>0.f && rain->invZ>0.f && (rain->liquid>0.f || rain->damp>0.f)) {
             material.rainGrid={rain->x0,rain->z0,rain->invX,rain->invZ};
             material.rainWater={std::clamp(.60f*rain->liquid+.53f*rain->damp,0.f,1.f),
-                                std::clamp(rain->liquid,0.f,1.f),0.f,0.f};
+                                std::clamp(rain->liquid,0.f,1.f),rain->rate,rain->phase};
             std::copy(rain->roof.begin(),rain->roof.end(),material.roof);
         }
         absoluteToRoot = inverse;
@@ -120,17 +126,19 @@ struct ShipDeckSurface {
     float4 patch[8];
     uint4 counts;
     float4 rainGrid, rainWater, skyLight;
-    float roof[60];
+    float roof[216];
+    float4 xWorld;
+    uint skyBins[36];
 };
 
 float deckRainExposure(float3 root, constant ShipDeckSurface &s) {
     if (s.rainWater.x<=0.f) return 0.f;
-    float2 uv=clamp((root.xz-s.rainGrid.xy)*s.rainGrid.zw,float2(0.f),float2(4.f,11.f));
-    uint2 ij=min(uint2(uv),uint2(3,10)); float2 f=uv-float2(ij);
-    uint k=ij.y*5u+ij.x;
+    float2 uv=clamp((root.xz-s.rainGrid.xy)*s.rainGrid.zw,float2(0.f),float2(8.f,23.f));
+    uint2 ij=min(uint2(uv),uint2(7,22)); float2 f=uv-float2(ij);
+    uint k=ij.y*9u+ij.x;
     // Interpolate four exposure tests, not four heights: averaging a tall
     // cabin with its low neighbor would invent a diagonal roof between them.
-    float4 roof=float4(s.roof[k],s.roof[k+1],s.roof[k+5],s.roof[k+6]);
+    float4 roof=float4(s.roof[k],s.roof[k+1],s.roof[k+9],s.roof[k+10]);
     float4 open=smoothstep(-.64f,-.18f,float4(root.y)-roof);
     return mix(mix(open.x,open.y,f.x),mix(open.z,open.w,f.x),f.y);
 }
@@ -168,6 +176,41 @@ float shipDeckGlint(float3 halfVector, float3 surfaceNormal, float2 spread) {
     return exp2(-dot(spreadTangent,spreadTangent));
 }
 
+float deckDropHash(float2 v) {
+    float3 p=fract(v.xyx*float3(.1031f,.11369f,.13787f));
+    p+=dot(p,p.yxz+19.19f);
+    return fract((p.x+p.y)*p.z);
+}
+float2 deckDropSlope(float2 root,float footprint,float clock,float rate,float exposure) {
+    float2 tile=root*1.5f, cell=floor(tile);
+    float seed=deckDropHash(cell), cycle=clock*1.25f+seed;
+    float n=fmod(floor(cycle),160.f), t=fract(cycle);
+    float2 center=.28f+.44f*float2(deckDropHash(cell+float2(n,6)),deckDropHash(cell+float2(7,n)));
+    float2 p=(fract(tile)-center)/1.5f;
+    float r=length(p), radius=.019f+.165f*t;
+    float width=.018f+.018f*t+min(footprint,.035f);
+    float flank=(r-radius)/width;
+    // Slope on both flanks, not a white decal. Fade unresolved rings; their
+    // mean slope is zero. Only rain falling now can make another impact.
+    float pulse=flank*exp2(-2.4f*flank*flank)*sin(3.14159f*t);
+    return p/max(r,.001f)*(.62f*pulse*rate*exposure*(1.f-smoothstep(.035f,.12f,footprint)));
+}
+float3 deckSkyBin(uint k,constant ShipDeckSurface&s) {
+    uint c=s.skyBins[k];return float3((c>>16)&255u,(c>>8)&255u,c&255u)/255.f;
+}
+float3 deckReflectedSky(float3 reflectedRoot,constant ShipDeckSurface &s) {
+    if(s.skyLight.w<.5f)return s.skyLight.rgb;
+    float3 zAxis=cross(s.xWorld.xyz,s.upWorld.xyz);
+    float3 d=reflectedRoot.x*s.xWorld.xyz+reflectedRoot.y*s.upWorld.xyz+reflectedRoot.z*zAxis;
+    float angle=(atan2(d.z,d.x)+s.xWorld.w)*(.5f/3.14159265f);
+    float u=fract(angle)*12.f-.5f;int i=int(floor(u));float fx=fract(u);
+    uint a=uint((i+12)%12), b=(a+1u)%12u;
+    float v=clamp(d.y*3.f-.5f,0.f,2.f);uint lo=min(uint(v),1u)*12u;
+    float3 low=mix(deckSkyBin(lo+a,s),deckSkyBin(lo+b,s),fx);
+    float3 high=mix(deckSkyBin(lo+12u+a,s),deckSkyBin(lo+12u+b,s),fx);
+    return mix(low,high,v-float(lo/12u));
+}
+
 float3 shipDeckShade(float3 rgb, float3 localPosition, float3 worldNormal,
                      float3 directSun, float sunVisibility, constant ShipDeckSurface &surface) {
     if (surface.counts.y != 1u) return rgb;
@@ -184,19 +227,26 @@ float3 shipDeckShade(float3 rgb, float3 localPosition, float3 worldNormal,
     float porePhase = root.x*153.f + bend*2.3f + root.z*2.4f;
     float bandFade = shipDeckFrequency(bandPhase), poreFade = shipDeckFrequency(porePhase);
     float band = sin(bandPhase)*bandFade, pores = sin(porePhase)*poreFade;
+    float footprint=max(fwidth(root.x),fwidth(root.z));
     if (facing <= 0.f) return rgb;
 
     float2 wave = shipDeckWetness(root,surface);
-    float2 rain = surface.rainWater.xy * deckRainExposure(root,surface);
+    float open=deckRainExposure(root,surface);
+    float2 rain = surface.rainWater.xy * open;
+    float2 ripple=(surface.rainWater.z>0.f && open>0.f && footprint<.12f) ?
+        deckDropSlope(root.xz,footprint,surface.rainWater.w,surface.rainWater.z,open) : float2(0.f);
     float2 wetAndFilm = (1.f-(1.f-wave)*(1.f-rain))*facing;
     // Moisture retained in timber and a separate surface film are intentionally
     // different. Low parts of the grain hold a stronger sheen, but neither
     // detail nor Fresnel can add a film where splash and exposed rain are absent.
     float moisture = wetAndFilm.x;
     float film = wetAndFilm.y;
-    float channel = film * saturate(.76f-.20f*band-.04f*pores);
+    // Wet pores spread broadly, while clearer films collect in elongated,
+    // hull-anchored hollows large enough to survive a normal gameplay view.
+    float hollow=.5f+.28f*sin(root.x*2.9f+sin(root.z*.65f))+.22f*sin(root.x*6.4f+root.z*.27f);
+    float channel=film*saturate(.44f+.51f*hollow-.10f*band-.035f*pores);
     float wood = 1.f + facing*((.044f + .024f*moisture)*band + .022f*pores);
-    float3 result = rgb * wood * mix(float3(1.f),float3(.60f,.65f,.69f),moisture);
+    float3 result = rgb * wood * mix(float3(1.f),float3(.45f,.50f,.55f),moisture);
 
     // Only the existing visible directional sun is allowed to add a glint.
     // Dry fibers broaden the reflection across the grain; the film forms a
@@ -206,10 +256,15 @@ float3 shipDeckShade(float3 rgb, float3 localPosition, float3 worldNormal,
     // A water film also reflects the broad outdoor sky on an overcast day.
     // Fresnel grows at grazing incidence. No sky/emissive floor at night;
     // absorbed water stays dark after the specular film drains.
-    float grazing=1.f-saturate(eye.y);
-    float fresnelSky=(.024f+.37f*grazing*grazing*grazing*grazing*grazing)*
-                     channel*smoothstep(0.f,.05f,eye.y);
-    result=mix(result,surface.skyLight.rgb,fresnelSky);
+    float3 wetNormal=normalize(float3(.030f*cos(bandPhase)*bandFade+ripple.x,1.f,ripple.y));
+    if(channel>0.f && eye.y>0.f) {
+        float grazing=1.f-saturate(dot(eye,wetNormal));
+        float fresnel=(.022f+.978f*grazing*grazing*grazing*grazing*grazing)*channel*smoothstep(0.f,.035f,eye.y);
+        float3 reflected=deckReflectedSky(reflect(-eye,wetNormal),surface);
+        // Storm uses encoded UNORM color. Blend approximately in light, not
+        // between two gamma-coded values: a sky glint must survive dark wood.
+        result=sqrt(mix(result*result,reflected*reflected,saturate(fresnel)));
+    }
     float sunUp = surface.sunRoot.y;
     float daylight = min(saturate(sunUp*13.f),saturate(eye.y*18.f)) * saturate(sunVisibility);
     if (daylight <= 0.f) return result;
@@ -217,7 +272,6 @@ float3 shipDeckShade(float3 rgb, float3 localPosition, float3 worldNormal,
     float3 halfVector = sum * rsqrt(max(dot(sum,sum),.000001f));
     float grooveSlope = (.045f*cos(bandPhase)*bandFade + .018f*cos(porePhase)*poreFade);
     float3 dryNormal = normalize(float3(grooveSlope,1.f,0.f));
-    float3 wetNormal = normalize(float3(grooveSlope*.24f,1.f,0.f));
     float dryGlint = .047f * shipDeckGlint(halfVector,dryNormal,float2(.46f,.24f));
     float fineCoverage = max(bandFade,poreFade);
     float2 wetSpread = mix(float2(.18f,.14f),float2(.12f,.075f),fineCoverage);

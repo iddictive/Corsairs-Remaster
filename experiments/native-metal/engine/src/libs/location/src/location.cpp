@@ -21,6 +21,9 @@
 #include "character.h"
 #include "grass.h"
 #include "lights.h"
+#if defined(STORM_METAL_RENDERER_CONSUMERS) && defined(STORM_METAL_WEATHER_VISUAL_STATE)
+#include "weather_base.h"
+#endif
 
 #include "c_vector4.h"
 #include "shared/messages.h"
@@ -452,6 +455,12 @@ void Location::Realize(uint32_t delta_time)
 void Location::Update(uint32_t delta_time)
 {
     lights = static_cast<Lights *>(core.GetEntityPointer(lightsid));
+#if defined(STORM_METAL_RENDERER_CONSUMERS) && defined(STORM_METAL_WEATHER_VISUAL_STATE)
+    if (delta_time && !isPause) {
+        auto *weather=static_cast<WEATHER_BASE*>(core.GetEntityPointer(core.GetEntityId("weather")));
+        rainRate=weather ? storm::rain::rate(weather->GetVisualRainDrops()) : 0.f;
+    }
+#endif
 
     const uint32_t max_delta_time = 500;
     const auto maxDltTime = 0.1f;

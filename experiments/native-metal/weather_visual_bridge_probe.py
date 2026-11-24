@@ -45,4 +45,24 @@ need(source.count("#ifdef STORM_METAL_WEATHER_VISUAL_STATE") >= 8,
      "all engine behavior changes remain Metal-build guarded")
 need("virtual float GetVisualRainDrops() { return 0.f; }" in source,
      "base fallback remains inert")
-print("PASS native outdoor rain ownership, view-independent field updates, display reset and legacy fallback")
+# 30 near / 70 far is the live WhrRain.c setup. At 60 fps the former
+# shared remainder produces 0 / 100 even under full rain, i.e. no near
+# hard-surface or water contact no matter how good the actual material is.
+need("countDrops(nearDropRemainder,dwDropsNearNum)" in rain and
+     "countDrops(farDropRemainder,dwDropsFarNum)" in rain and
+     "remainder=total-whole" in rain and "nearCount+farCount>NUM_SEA_DROPS" in rain,
+     "near and far contact bands must accrue independently and retain one bounded total")
+from math import floor
+for fps in (30, 60, 120):
+    for intensity in (.2, .6, 1.):
+        debt = [0., 0.]
+        emitted = [0, 0]
+        for _ in range(60*fps):
+            for i, rate in enumerate((30,70)):
+                debt[i] += rate * intensity / fps
+                whole = floor(debt[i])
+                emitted[i] += whole
+                debt[i] -= whole
+        need(all(abs(count-rate*intensity*60)<=1 for count,rate in zip(emitted,(30,70))),
+             "fractional weather must not starve the near field at normal frame rates")
+print("PASS native outdoor rain owner, near/far contact budgets, view-independent field, display reset and legacy fallback")

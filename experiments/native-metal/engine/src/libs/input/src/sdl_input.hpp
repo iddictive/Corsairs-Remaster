@@ -5,6 +5,9 @@
 #include <map>
 
 #include "platform/platform.hpp"
+#ifdef __APPLE__
+#include "menu_wheel.hpp"
+#endif
 
 namespace storm
 {
@@ -39,5 +42,8 @@ private:
     SDL_JoystickID joyID_;
     float wheelRemainderX_ = 0.f;
     float wheelRemainderY_ = 0.f;
+#ifdef __APPLE__
+    MenuWheelGesture menuWheelGesture_;
+#endif
 };
 } // namespace storm

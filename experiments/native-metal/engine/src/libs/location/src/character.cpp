@@ -2454,6 +2454,24 @@ void Character::Update(float dltTime)
         return;
     // Physics/authored overrides own only movement and the skeletal pose.
     // Appearance, deletion, camera fading and light lifetime remain common.
+#if defined(STORM_METAL_RENDERER_CONSUMERS) && defined(STORM_METAL_WEATHER_VISUAL_STATE)
+    if (location && dltTime>0.f) {
+        const float rate=location->RainRate();
+        if (rate>0.f) {
+            const CVECTOR head=curPos+CVECTOR(0.f,height+.04f,0.f);
+            const bool first=rainRoofAge<0.f;
+            rainRoofAge+=dltTime;
+            // Static location models only, not the person or their equipment.
+            // Do not re-trace the entire town every frame for stationary NPCs.
+            if (first || rainRoofAge>2.f ||
+                (rainRoofAge>.20f && ~(head-rainRoofHead)>.49f)) {
+                rainRoofHead=head; rainRoofAge=0.f;
+                rainRoofOpen=location->VisibleTest(head+CVECTOR(0.f,90.f,0.f),head);
+            }
+        } else { rainRoofAge=-1.f; rainRoofOpen=false; }
+        m->rainBody.advance(dltTime,rainRoofOpen ? rate : 0.f);
+    }
+#endif
     if (!roundhouseControlled)
     {
         PtcData &ptc = location->GetPtcData();
