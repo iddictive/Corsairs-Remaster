@@ -971,7 +971,9 @@ installation receipt belong to `runtime.md`.
 ### Ctrl reactive flight
 
 While Phonk is active on the main ship, hold Ctrl for four reactive nozzles.
-W/S pitch and A/D roll by differential thrust. Tilt changes thrust direction;
+W/S pitch and Q/E roll by differential thrust; A/D turn around the hull's
+current up axis. After clearing the water, Ctrl + Shift adds forward thrust
+along the current heading and increases nozzle force. Tilt changes thrust direction;
 gravity and inertia continue when Ctrl is released, so poor control can cause a
 fall or collision. There is no automatic hover or levelling. The installed engine
 rating uses authored full-load displacement; actual cargo/retained mass changes
@@ -982,9 +984,10 @@ ship, occluded by current island geometry. Fire remains the damage owner.
 retained hull material and authored island collision polygons supply contacts;
 water uses buoyancy impulses. Nearby ordinary ships keep their native XZ/yaw
 constraints. The player free body retains full attitude, gravity and momentum
-through Ctrl release, mode exit and an in-flight SAVE/load. An upright settled
-water contact returns to normal sailing. Ordinary TOUCH skips this body to avoid
-double collision impulses. Ctrl's telescope action is suppressed only while the
+through Ctrl release, mode exit and an in-flight SAVE/load. A loaded, descending
+water contact ends powered flight even while Ctrl stays held. The rigid hull
+can finish its buoyant recovery; then sailing inherits its pose and rates.
+Release Ctrl, then press it again to launch. Ctrl's telescope action is suppressed only while the
 scene's Phonk controls own it; ordinary controls keep their mapping.
 
 The binary save layout is unchanged. Versioned `Ship.ReactiveFlight` character

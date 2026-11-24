@@ -65,6 +65,9 @@ class ReactiveWorld
               std::vector<ReactiveNeighbor> *neighbors = nullptr,
               const ReactiveDrive &drive = {});
     bool Wet() const;
+    // Latest substep's buoyant displacement divided by the upright float
+    // reference, 0..1. Wet() additionally includes earlier contact that frame.
+    float WaterSupport() const;
     uint32_t UpdateError() const; // pinned Jolt capacity bits from the last step
 
   private:

@@ -487,6 +487,7 @@ struct ReactiveWorld::Impl
     JPH::BodyID terrain, moving;
     bool wet = false;
     bool coarseWater = false;
+    float waterSupport = 0.f;
     JPH::EPhysicsUpdateError updateError = JPH::EPhysicsUpdateError::None;
     float submergedHeight = NAN, submergedFraction = 0.f;
 
@@ -844,8 +845,7 @@ static float WaterEntryBlend(float begin, float end, float value)
 static JPH::Vec3 WaterEntryAngularAcceleration(JPH::Vec3Arg up, JPH::Vec3Arg forward,
     JPH::Vec3Arg normal, JPH::Vec3Arg angular, float alignment, float waterWeight)
 {
-    const float authority = WaterEntryBlend(.02f, .60f, waterWeight) *
-        (1.f - WaterEntryBlend(.82f, .955f, alignment));
+    const float authority = WaterEntryBlend(.02f, .60f, waterWeight);
     if (authority <= 0.f) return JPH::Vec3::sZero();
     const auto tilt = angular - normal * angular.Dot(normal); // preserve yaw momentum
     const auto error = up.Cross(normal);
@@ -855,7 +855,10 @@ static JPH::Vec3 WaterEntryAngularAcceleration(JPH::Vec3Arg up, JPH::Vec3Arg for
     if (axis.Dot(tilt) < 0.f) axis = -axis;
     if (sine > .0001f) axis = error / sine;
     const float angle = std::atan2(sine, alignment);
-    const auto acceleration = (axis * std::min(1.15f, 1.5f * angle) - tilt) * (2.0f * authority);
+    // Fade the correcting torque as the hull gets upright, not the angular
+    // damping. A near-level hull can still carry a large bank/pitch rate.
+    const float recoverRate = std::min(1.15f, 1.5f * angle) * (1.f - WaterEntryBlend(.82f, .955f, alignment));
+    const auto acceleration = (axis * recoverRate - tilt) * (2.0f * authority);
     const float speedSq = acceleration.LengthSq();
     return speedSq > 6.25f ? acceleration * (2.5f / std::sqrt(speedSq)) : acceleration;
 }
@@ -900,6 +903,7 @@ bool ReactiveWorld::Step(ReactiveBody &state, const std::vector<ReactiveForce> &
     auto inertia = w.hullMass;
     if (drive.recoverWaterAttitude) inertia.ScaleToMass(state.mass);
     w.wet = false;
+    w.waterSupport = 0.f;
     for (unsigned step = 0; step < steps; ++step)
     {
         const auto q = bodies.GetRotation(w.moving);
@@ -972,6 +976,7 @@ bool ReactiveWorld::Step(ReactiveBody &state, const std::vector<ReactiveForce> &
             if (applied) bodies.ActivateBody(w.moving);
             w.wet |= applied;
         }
+        w.waterSupport = waterWeight;
         // On dry frames the airborne motor is unchanged. As a tipped hull
         // immerses, restore horizontal drag instead of powering it on its roof.
         force += (1.f - waterWeight * (1.f - driveAuthority)) * Vec(drive.airForce);
@@ -999,5 +1004,6 @@ bool ReactiveWorld::Step(ReactiveBody &state, const std::vector<ReactiveForce> &
 }
 
 bool ReactiveWorld::Wet() const { return impl_->wet; }
+float ReactiveWorld::WaterSupport() const { return impl_->waterSupport; }
 uint32_t ReactiveWorld::UpdateError() const { return uint32_t(impl_->updateError); }
 } // namespace roundhouse

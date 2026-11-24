@@ -344,7 +344,12 @@ bool SHIP::AdvancePhonkJet(uint32_t milliseconds, bool prediction)
 {
     // An already active contact prediction projects current motion regardless
     // of thrust. Do not walk controls, masts or character state to answer it.
-    const bool thrust = (!prediction || !phonkJet.active) && PhonkMotionAllowed() && Held("Phonk_Jet");
+    const bool sampleKeys = !prediction || !phonkJet.active;
+    const bool allowMotion = sampleKeys && PhonkMotionAllowed();
+    const bool held = sampleKeys && (allowMotion || phonkJet.active || phonkJet.landing.waitForRelease) &&
+        Held("Phonk_Jet");
+    if (!prediction) phonkJet.landing.observeKey(held);
+    const bool thrust = allowMotion && phonkJet.landing.powered(held);
     if (!phonkJet.active && !thrust)
     {
         if (!prediction) phonkJet.preparationReported = false;
@@ -396,7 +401,7 @@ bool SHIP::AdvancePhonkJet(uint32_t milliseconds, bool prediction)
             // No solver result: do not age a water-contact timer based on
             // the stale pose. Keep the in-flight collision owner and retry.
             waveSupport = WaveSupport::None;
-            phonkJet.settledSeconds = 0.f;
+            phonkJet.landing.interrupt();
         }
         return phonkJet.active;
     };
@@ -431,8 +436,8 @@ bool SHIP::AdvancePhonkJet(uint32_t milliseconds, bool prediction)
     GatherStrengthImpulses(impulseState.vSpeed, impulseState.vRotate, angularImpulse, linearImpulse, false);
     body.velocity += WorldSpeed(impulseState)-WorldSpeed(State);
     body.angularVelocity += impulseState.vRotate-State.vRotate;
-    // Native script/cannon impulses are sampled transactionally. The physical
-    // world owns rigid contact yaw; TOUCH excludes this active body already.
+    // Native queued impulses are sampled transactionally before the physical
+    // world advances the flight body.
     const float cInput = std::cos(State.vAng.y), sInput = std::sin(State.vAng.y);
     const CVECTOR sailingSpeed(METERS2KNOTS(body.velocity.x*cInput-body.velocity.z*sInput), body.velocity.y,
                                METERS2KNOTS(body.velocity.x*sInput+body.velocity.z*cInput));
@@ -445,6 +450,10 @@ bool SHIP::AdvancePhonkJet(uint32_t milliseconds, bool prediction)
     if (prediction) ShipPoints = savedPoints;
     fluid.normal = CMatrix(surfaceAngle, CVECTOR(0.f)).Vy();
     fluid.buoyancy = phonkJet.buoyancy;
+    const auto tide = pSea->GetTsunamiSample(body.pose.Pos().x, body.pose.Pos().z);
+    // A travelling height field h(x - c*t) rises at -c dot grad(h).
+    // body.velocity dot normal already removes motion across the slope.
+    const float surfaceRise = -(tide.slopeX * tide.directionX + tide.slopeZ * tide.directionZ) * tide.speed;
     roundhouse::ReactiveDrive drive;
     drive.nativeHorizontal = true;
     drive.referenceSubmerged = 1.f / fluid.buoyancy;
@@ -461,26 +470,22 @@ bool SHIP::AdvancePhonkJet(uint32_t milliseconds, bool prediction)
     };
     drive.airForce = body.mass * toWorld(driveSpeed);
     drive.waterForce = body.mass * toWorld(response-sailingSpeed-driveSpeed);
-    if (PhonkMotionAllowed())
+    const bool playerInput = allowMotion && !phonkJet.landing.captured;
+    const bool gas = playerInput && (Held("Ship_SailUp") || Held("Ship_SailUp1"));
+    const bool brake = playerInput && (Held("Ship_SailDown") || Held("Ship_SailDown1"));
+    const bool shift = playerInput && (Held("ILeftShift") || Held("IRightShift"));
+    const bool airBoost = storm::ship::phonk::ReactiveAirBoost(phonkJet.landing, phonkJet.wet, thrust, shift, brake);
+    if (playerInput)
     {
         // The water motor remains separate from the airborne controller.
         // Both feed the solver rather than advancing the pose themselves.
-        storm::ship::phonk::Drift motor;
-        motor.advance(storm::ship::phonk::motorAcceleration, Strength[STRENGTH_MAIN].vRotate.y,
-            State.vAng.y, seconds, sailingSpeed.x, sailingSpeed.z,
-            Held("Ship_SailUp") || Held("Ship_SailUp1"), Held("Ship_SailDown") || Held("Ship_SailDown1"),
-            false, Held("ILeftShift") || Held("IRightShift"));
-        const CVECTOR acceleration((KNOTS2METERS(motor.worldX)-body.velocity.x)/seconds, 0.f,
-                                   (KNOTS2METERS(motor.worldZ)-body.velocity.z)/seconds);
         if (thrust || !phonkJet.wet)
         {
-            const bool gas = Held("Ship_SailUp") || Held("Ship_SailUp1");
-            const bool brake = Held("Ship_SailDown") || Held("Ship_SailDown1");
             const float sY = std::sin(State.vAng.y), cY = std::cos(State.vAng.y);
-            const float input = float(gas) - float(brake);
+            const float input = float(gas || airBoost) - float(brake);
             const float forward = body.velocity.x * sY + body.velocity.z * cY;
-            const float requested = (KNOTS2METERS(85.f) * input - forward) * 1.5f;
-            const float acceleration = input > 0.f ? std::clamp(requested, 0.f, 8.f) :
+            const float requested = (KNOTS2METERS(airBoost ? 320.f : 85.f) * input - forward) * 1.5f;
+            const float acceleration = input > 0.f ? std::clamp(requested, 0.f, airBoost ? 20.f : 8.f) :
                 input < 0.f ? std::clamp(requested, -8.f, 0.f) : 0.f;
             drive.airForce = body.mass * acceleration * CVECTOR(sY, 0.f, cY);
             drive.waterForce = CVECTOR(0.f);
@@ -497,19 +502,24 @@ bool SHIP::AdvancePhonkJet(uint32_t milliseconds, bool prediction)
         }
         else
         {
+            storm::ship::phonk::Drift motor;
+            motor.advance(storm::ship::phonk::motorAcceleration, Strength[STRENGTH_MAIN].vRotate.y,
+                State.vAng.y, seconds, sailingSpeed.x, sailingSpeed.z, gas, brake, false, shift);
+            const CVECTOR acceleration((KNOTS2METERS(motor.worldX)-body.velocity.x)/seconds, 0.f,
+                                       (KNOTS2METERS(motor.worldZ)-body.velocity.z)/seconds);
             drive.waterForce = body.mass*acceleration-drive.airForce;
         }
     }
-    const float pitchInput = float(Held("Ship_SailUp") || Held("Ship_SailUp1")) -
-                             float(Held("Ship_SailDown") || Held("Ship_SailDown1"));
-    // Powered pitch and bank request body rates, not an absolute world
-    // attitude. A/D remain independent yaw controls.
-    const float pitch = pitchInput * .65f;
-    const float roll = (Held("Phonk_BankLeft") ? .65f : 0.f) - (Held("Phonk_BankRight") ? .65f : 0.f);
     phonkJet.forces.clear();
     if (thrust)
     {
-        const float force = phonkJet.installedThrust;
+        // Powered pitch and bank request body rates, not an absolute world
+        // attitude. A/D remain independent yaw controls in both power modes.
+        const float pitch = (float(gas) - float(brake)) * .65f;
+        const float roll = (Held("Phonk_BankLeft") ? .65f : 0.f) - (Held("Phonk_BankRight") ? .65f : 0.f);
+        // The existing exhaust renderer reads the actual nozzle force, so
+        // the longer plume is tied to applied boost, not a key alone.
+        const float force = phonkJet.installedThrust * (airBoost ? 1.6f : 1.f);
         const auto center = phonkJet.world->CenterOfMass();
         const auto dot = [](const CVECTOR &a, const CVECTOR &b) { return a.x*b.x+a.y*b.y+a.z*b.z; };
         const CVECTOR omega(dot(body.angularVelocity, body.pose.Vx()),
@@ -596,7 +606,7 @@ bool SHIP::AdvancePhonkJet(uint32_t milliseconds, bool prediction)
         ships.push_back(ship); beforeVelocity.push_back(other.velocity); beforeAngular.push_back(other.angularVelocity);
     }
     const bool wasDry = phonkJet.active && !phonkJet.wet;
-    const float incomingNormalSpeed = body.velocity | fluid.normal;
+    const float incomingNormalSpeed = (body.velocity | fluid.normal) - fluid.normal.y * surfaceRise;
     if (!phonkJet.world->Step(body, phonkJet.forces, fluid, seconds, &neighbors, drive))
         return holdFlight("rigid step rejected", phonkJet.world->UpdateError());
     // Only a successful authoritative handoff consumes the outgoing overlay.
@@ -604,7 +614,8 @@ bool SHIP::AdvancePhonkJet(uint32_t milliseconds, bool prediction)
     if (!phonkJet.active) tsunamiMotion.Reset();
     phonkJet.preparationReported = false;
     phonkJet.active = true;
-    phonkJet.wet = phonkJet.world->Wet();
+    const float support = phonkJet.world->WaterSupport();
+    phonkJet.wet = support > 0.f;
     sailingWaveRate = CVECTOR(0.f);
     waveSupport = phonkJet.wet ? WaveSupport::Water : WaveSupport::Air;
     waveSurfaceHeight = fluid.height;
@@ -619,14 +630,18 @@ bool SHIP::AdvancePhonkJet(uint32_t milliseconds, bool prediction)
     {
         // The rigid owner bypasses the old crest-flight splash signal.
         // Publish only a resolved, descending dry-to-wet transition.
-        if (wasDry && phonkJet.wet && incomingNormalSpeed < -1.5f)
+        if (wasDry && phonkJet.world->Wet() && incomingNormalSpeed < -1.5f)
             if (const auto foam = core.GetEntityId("seafoam"))
                 core.Send_Message(foam, "lfff", MSG_SEAFOAM_HULL_CONTACT_RIPPLE,
                                   body.pose.Pos().x, body.pose.Pos().z, State.vBoxSize.x);
         CVECTOR consumedSpeed(0.f), consumedRotation(0.f);
         angularImpulse = linearImpulse = 0.f;
         GatherStrengthImpulses(consumedSpeed, consumedRotation, angularImpulse, linearImpulse, true);
-        if (thrust) {
+        const float normalSpeed = (body.velocity | fluid.normal) - fluid.normal.y * surfaceRise;
+        const auto tiltSpin = body.angularVelocity - fluid.normal * (body.angularVelocity | fluid.normal);
+        const bool settled = !isDead() && phonkJet.landing.advance(support, incomingNormalSpeed, normalSpeed,
+            body.pose.Vy() | fluid.normal, ~tiltSpin, seconds, thrust);
+        if (thrust && !phonkJet.landing.captured) {
             phonkDrift.worldX = std::sin(State.vAng.y) * State.vSpeed.z;
             phonkDrift.worldZ = std::cos(State.vAng.y) * State.vSpeed.z;
             phonkDrift.lastForward = State.vSpeed.z;
@@ -640,22 +655,12 @@ bool SHIP::AdvancePhonkJet(uint32_t milliseconds, bool prediction)
         for (std::size_t i = 0; i < neighbors.size(); ++i)
             ships[i]->ApplyHullContactMotion(neighbors[i].body.velocity-beforeVelocity[i],
                 neighbors[i].body.angularVelocity.y-beforeAngular[i].y, ships[i]->GetPos(), ships[i]->GetAng().y, 0);
-        if (thrust) ApplyPhonkJetExhaust(seconds);
+        if (thrust && !phonkJet.landing.captured) ApplyPhonkJetExhaust(seconds);
+        else phonkJet.forces.clear();
         // Let contact on one end/side compress and rotate the rigid hull
         // before handing it back to sailing. First wet contact isn't settled.
-        bool settled = false;
-        if (!thrust && phonkJet.wet && std::abs(State.vPos.y - fluid.height) <= 1.5f)
-        {
-            const auto tide = pSea->GetTsunamiSample(State.vPos.x + fXOffset, State.vPos.z + fZOffset);
-            const float surfaceRise = (tide.slopeX * tide.directionX + tide.slopeZ * tide.directionZ) * tide.speed;
-            const float normalSpeed = (body.velocity | fluid.normal) - fluid.normal.y * surfaceRise;
-            const auto tiltSpin = body.angularVelocity - fluid.normal * (body.angularVelocity | fluid.normal);
-            settled = (body.pose.Vy() | fluid.normal) > .95105652f && // within 18 degrees of the waterplane
-                std::abs(normalSpeed) <= 2.5f && ~tiltSpin <= .36f;
-        }
-        phonkJet.settledSeconds = settled ? phonkJet.settledSeconds + std::min(seconds, .1f) : 0.f;
-        const bool lands = !thrust && (phonkJet.settledSeconds >= .20f || (isDead() &&
-            (State.vPos.y <= fluid.height + .6f || (phonkJet.wet && body.velocity.y <= 0.f))));
+        const bool lands = settled || (!thrust && isDead() &&
+            (State.vPos.y <= fluid.height + .6f || (phonkJet.wet && body.velocity.y <= 0.f)));
         if (lands)
         {
             if (isDead())
@@ -682,7 +687,7 @@ bool SHIP::AdvancePhonkJet(uint32_t milliseconds, bool prediction)
             State.vRotate.x = State.vRotate.z = 0.f;
             phonkYawLanding = .5f;
             phonkJet.active = phonkJet.wet = phonkJet.preparationReported = false;
-            phonkJet.settledSeconds = 0.f;
+            phonkJet.landing.complete(held);
             phonkJet.forces.clear();
             phonkJet.neighbors.clear();
             phonkJet.world->ClearNeighbors();

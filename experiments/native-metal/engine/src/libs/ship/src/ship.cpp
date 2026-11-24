@@ -904,8 +904,16 @@ BOOL SHIP::Move(uint32_t DeltaTime, BOOL bCollision, GroundMotion *groundMotion)
             seaSample.terrainHeight = support.point.y + hull.draft;
         }
 
+        const float clearance = State.vPos.y - seaSample.surfaceY;
+        const float afloatRange = std::clamp(.45f + .5f * hull.draft, .65f, 2.0f);
+        const bool waveHull = pSea && !seaSample.terrainValid && !bGroundSupported && !bLandContact;
+        // A transferred live hull can still sit a little above its nominal
+        // draft. Carry the resolved water support/rates through that wet
+        // recovery, without treating it as a second takeoff on the next tick.
+        const bool keepWaterEntry = waveHull && previousWaveSupport == WaveSupport::Water &&
+            entryRecovery > 0.f && clearance <= afloatRange && State.vSpeed.y <= 3.5f;
         // Apply native propulsion, steering, phonk drift and mass inertia
-        ApplyStrength(dtime, bCollision, State.vPos.y > seaSample.surfaceY + .35f && !bGroundSupported);
+        ApplyStrength(dtime, bCollision, clearance > .35f && !bGroundSupported && !keepWaterEntry);
         // Horizontal translational displacement along heading
         const SHIP_STATE beforeTranslation = State;
         const bool drifting = phonkDrift.initialized && PhonkMotionAllowed();
@@ -930,14 +938,11 @@ BOOL SHIP::Move(uint32_t DeltaTime, BOOL bCollision, GroundMotion *groundMotion)
         // AdvancePhonkJet is the only entry to rigid flight. A hull that did
         // not acquire that owner stays on the normal sailing/airborne path.
         {
-            const float clearance = State.vPos.y - waterSurfaceY;
-            const float afloatRange = std::clamp(.45f + .5f * hull.draft, .65f, 2.0f);
             const bool supportedBySwell = pSea && !PhonkActive() && !phonkFlight.airborne &&
                 !seaSample.terrainValid && !bLandContact && !bGroundSupported && clearance <= afloatRange &&
                 !SeaTsunamiAtHull(pSea->GetTsunamiSample(State.vPos.x + fXOffset, State.vPos.z + fZOffset)) &&
                 !pSea->GetWhirlpoolSample(State.vPos.x + fXOffset, State.vPos.z + fZOffset).serial;
-            const bool waveHull = pSea && !seaSample.terrainValid && !bGroundSupported && !bLandContact;
-            const bool wet = supportedBySwell || clearance <= .35f;
+            const bool wet = supportedBySwell || clearance <= .35f || keepWaterEntry;
             // A real fall must keep its carried attitude across water entry
             // even without speed/planing. Ignore small crest threshold flips.
             const bool fallingEntry = waveHull && wet && previousWaveSupport == WaveSupport::Air &&
@@ -969,7 +974,7 @@ BOOL SHIP::Move(uint32_t DeltaTime, BOOL bCollision, GroundMotion *groundMotion)
                     hull, seaSample, fRockingY, fRockingAZ, KNOTS2METERS(State.vSpeed.z), State.vRotate.y, planing, dtime);
                 if (!bCollision) sailingWaveRate = waveRate;
             }
-            else if (clearance > 0.35f)
+            else if (!wet)
             {
                 // Firm downward acceleration and aerodynamic downforce after crest jump
                 const float speedKnots = PhonkActive() && phonkDrift.initialized ? phonkDrift.magnitude() : std::hypot(State.vSpeed.x, State.vSpeed.z);
@@ -999,8 +1004,11 @@ BOOL SHIP::Move(uint32_t DeltaTime, BOOL bCollision, GroundMotion *groundMotion)
                 const float buoyantAccel = depthDiff * springK - State.vSpeed.y * dampingK - downforce;
                 State.vSpeed.y += buoyantAccel * dtime;
                 State.vPos.y += State.vSpeed.y * dtime;
-                const auto rock = ShipRocking(dtime);
-                if (waveHull && (recovery > 0.f || planing.load > 0.f))
+                const auto rock = ShipRocking(recovery > 0.f ? 0.f : dtime);
+                // Phonk sailing used to assign the exact wave tilt in a
+                // single frame when the recovery timer ran out at low speed.
+                // Keep the same damped follower after handing over.
+                if (waveHull && (PhonkActive() || recovery > 0.f || planing.load > 0.f))
                 {
                     storm::ship::physics::FollowWaterEntry(State.vAng, waveRate, seaSample.surfaceAngle, hull, planing, dtime);
                     if (!bCollision) sailingWaveRate = waveRate;
@@ -4327,6 +4335,10 @@ void SHIP::Load(CSaveLoad *pSL)
     if (auto *character = GetACharacter())
         if (auto *jet = character->FindAClass(character, "Ship.ReactiveFlight"))
             phonkJet.active = jet->GetAttributeAsDword("Version") == 1 && jet->GetAttributeAsDword("Active") != 0;
+    phonkJet.landing = {};
+    // Existing descending mid-flight saves have already left water. A save
+    // captured during an upward launch can still establish dry clearance.
+    phonkJet.landing.airborne = phonkJet.active && State.vSpeed.y <= 0.f;
 
     if (const auto pose = storm_sea_atlas::Frame::LegacyPose(GetACharacter()))
     {
