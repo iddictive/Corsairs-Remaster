@@ -54,6 +54,7 @@ SoundService::~SoundService()
     for (auto &slot : slots_) Release(slot);
     for (auto &bus : environmentBuses_)
         if (bus.attached) ma_lpf_node_uninit(&bus.node, nullptr);
+    acousticBus_.Uninit();
     if (initialized_) ma_engine_uninit(&engine_);
 }
 
@@ -70,6 +71,17 @@ void SoundService::RunStart()
 {
     if (!initialized_) return;
     const float depth = storm::sea_camera_medium::depth();
+    // LoadLocation creates the entity directly from the authored location
+    // record, so its type and environment.sea reflect the current scene.
+    const auto acousticLocation = core.GetEntityId("location");
+    const auto *sceneEntity = core.GetEntityPointer(acousticLocation);
+    const auto *scene = sceneEntity ? sceneEntity->AttributesPointer : nullptr;
+    const auto *type = scene ? scene->GetAttribute("type") : nullptr;
+    const auto *environment = scene ? scene->GetAttributeClass("environment") : nullptr;
+    const auto *sea = environment ? environment->GetAttribute("sea") : nullptr;
+    acousticSpace_ = storm::metal::audio::ClassifyAcousticSpace(type ? type : "",
+        sea && std::strcmp(sea, "true") == 0, depth);
+    acousticBus_.SetScene(acousticSpace_, acousticLocation);
     const float target = std::isfinite(depth) ? std::clamp(depth / 1.5f, 0.0f, 1.0f) : 0.0f;
     const float oldBlend = underwaterBlend_;
     const float step = std::min(core.GetDeltaTime() * 0.002f, 0.2f);
@@ -92,6 +104,7 @@ void SoundService::RunStart()
             SetCameraOrientation(nose, head);
         }
     }
+    AdvanceCinematicTails();
     const auto audioFrame = pendingEnvironmentCues_ ? ma_engine_get_time_in_pcm_frames(&engine_) : 0;
     const auto pauseRevision = pendingEnvironmentCues_ ? core.GetScenePauseRevision() : 0;
     const bool sceneRunning = !pendingEnvironmentCues_ || (active_ && core.GetTimeScale() > 0.0f);
@@ -358,39 +371,130 @@ void SoundService::ApplyEnvironmentCue(Slot &slot, storm::metal::audio::Environm
     // Do not arm a device callback before the gameplay pause gate sees it.
 }
 
+void SoundService::ClearCinematicTails()
+{
+    while (cinematicTailCount_) cinematicTails_[--cinematicTailCount_] = {};
+}
+
+void SoundService::AdvanceCinematicTails()
+{
+    if (!cinematicTailCount_) return;
+    if (!active_ || !enabled_ || core.GetTimeScale() <= 0.f)
+    {
+        ClearCinematicTails();
+        return;
+    }
+    const auto frame = ma_engine_get_time_in_pcm_frames(&engine_);
+    const auto revision = core.GetScenePauseRevision();
+    for (size_t i = 0; i < cinematicTailCount_;)
+    {
+        auto &cue = cinematicTails_[i];
+        if (cue.pauseRevision == revision && cue.frame > frame) { ++i; continue; }
+        auto ready = std::move(cue);
+        --cinematicTailCount_;
+        if (i != cinematicTailCount_) cinematicTails_[i] = std::move(cinematicTails_[cinematicTailCount_]);
+        cinematicTails_[cinematicTailCount_] = {};
+        if (ready.pauseRevision != revision) continue;
+
+        // Gain was authored by the cinematic curve at emission. Retain the
+        // location for headphone direction but do not apply distance twice.
+        Play(ready.path.c_str(), PCM_3D, VOLUME_FX, false, false, false, 0,
+             &ready.position, ready.range, ready.range * 2.f, ready.gain, true, ready.pitchVariation);
+    }
+}
+
 TSD_ID SoundService::SoundPlay(const char *name, eSoundType type, eVolumeType volumeType, bool simpleCache,
                                bool looped, bool cached, int32_t fadeMs, const CVECTOR *position, float minDistance,
                                float maxDistance, int32_t, float volume, int32_t)
 {
+    return Play(name, type, volumeType, simpleCache, looped, cached, fadeMs, position, minDistance, maxDistance, volume, false);
+}
+
+TSD_ID SoundService::Play(const char *name, eSoundType type, eVolumeType volumeType, bool simpleCache,
+                         bool looped, bool cached, int32_t fadeMs, const CVECTOR *position, float minDistance,
+                         float maxDistance, float volume, bool cinematicTail, float pitchVariation)
+{
     if (!initialized_) return SOUND_INVALID_ID;
+    if (cinematicTail && std::count_if(slots_.begin(), slots_.end(), [](const Slot &slot) {
+            return slot.initialized && slot.cinematicTail && !ma_sound_at_end(&slot.sound);
+        }) >= 4)
+        return SOUND_INVALID_ID;
     std::string selected = name ? name : "";
     const std::string aliasKey = Lower(selected);
     const auto voiceClass = storm::metal::audio::ClassifyAlias(aliasKey);
     const bool spatial = type == PCM_3D || type == MP3_3D;
     storm::metal::audio::EnvironmentCueProfile environmentProfile{};
+    Alias *authoredAlias = nullptr;
     if (selected.find('\\') == std::string::npos && selected.find('/') == std::string::npos)
     {
         const auto found = aliases_.find(aliasKey);
         if (found != aliases_.end())
         {
-            selected = Select(found->second);
+            authoredAlias = &found->second;
             if (found->second.minDistance >= 0) minDistance = found->second.minDistance;
             if (found->second.maxDistance >= 0) maxDistance = found->second.maxDistance;
             if (found->second.volume >= 0) volume = found->second.volume;
             environmentProfile = found->second.environmentProfile;
         }
     }
+    const bool variation = authoredAlias && authoredAlias->variation && active_ && enabled_ && fxVolume_ > 0.f &&
+        spatial && position && !looped && !simpleCache && volumeType == VOLUME_FX;
     const auto spatialPolicy = storm::metal::audio::SpatialPolicyForAlias(aliasKey);
     // Only local linear effects are silent beyond their authored range.
     const bool localLinear = spatial && spatialPolicy.linearFalloff && position && !looped && !simpleCache &&
         minDistance >= 0 && maxDistance > minDistance && maxDistance < std::numeric_limits<float>::max();
     const bool environmentCue = active_ && enabled_ && storm::metal::audio::AllowsEnvironmentCue(
         environmentProfile, spatial && position && volumeType == VOLUME_FX, looped, simpleCache || cached);
-    const bool needsListener = localLinear || environmentCue;
+    const bool cinematic = authoredAlias && !authoredAlias->cinematicTails.empty() &&
+        storm::metal::audio::AllowsEnvironmentCue(storm::metal::audio::EnvironmentCueProfile::transient,
+            spatial && position && volumeType == VOLUME_FX, looped, simpleCache || cached);
+    const bool needsListener = localLinear || environmentCue || cinematic;
     const auto listener = needsListener ? storm::metal::audio::ReflectAudioZ(ma_engine_listener_get_position(&engine_, 0)) :
                                        ma_vec3f{};
     const float distanceSquared = needsListener ? ListenerDistanceSquared(*position, listener) : 0.0f;
+    if (cinematic && distanceSquared >= authoredAlias->cinematicStart * authoredAlias->cinematicStart)
+    {
+        const auto cue = storm::metal::audio::CinematicTailAt(std::sqrt(distanceSquared), authoredAlias->cinematicStart,
+            authoredAlias->cinematicEnd, authoredAlias->cinematicGain,
+            static_cast<float>(std::rand()) / static_cast<float>(RAND_MAX), maxDistance);
+        if (cue.selected)
+        {
+            if (!active_ || !enabled_ || fxVolume_ <= 0.f || !(core.GetTimeScale() > 0.f) || cue.gain <= 0.f ||
+                cinematicTailCount_ >= cinematicTails_.size()) return SOUND_INVALID_ID;
+            const auto revision = core.GetScenePauseRevision();
+            for (size_t i = 0; i < cinematicTailCount_; ++i)
+            {
+                const auto &queued = cinematicTails_[i];
+                const CVECTOR delta = queued.position - *position;
+                if (queued.alias == aliasKey && queued.pauseRevision == revision &&
+                    (~delta) < 120.f * 120.f) return SOUND_INVALID_ID;
+            }
+            const auto take = storm::metal::audio::PlanEnvironmentVariation(
+                authoredAlias->cinematicTails, authoredAlias->tailVariationState, aliasKey, 0x1a51u);
+            if (take.next.previous == storm::metal::audio::VariationState::noChoice) return SOUND_INVALID_ID;
+            auto path = authoredAlias->cinematicTails[take.next.previous].name;
+            // Configured recordings must be direct resource paths, not aliases.
+            if (path.find_first_of("/\\") == std::string::npos || ResolvePath(path.c_str()).empty())
+                return SOUND_INVALID_ID;
+            const auto rate = ma_engine_get_sample_rate(&engine_);
+            if (!rate) return SOUND_INVALID_ID;
+            cinematicTails_[cinematicTailCount_++] = {aliasKey, std::move(path), *position,
+                volume * cue.gain * take.gain, authoredAlias->cinematicEnd, take.pitch,
+                ma_engine_get_time_in_pcm_frames(&engine_) + storm::metal::audio::EnvironmentDelayFrames(cue.delayMs, rate),
+                revision};
+            authoredAlias->tailVariationState = take.next;
+            return SOUND_INVALID_ID; // Detached one-shot: no decoder/voice handle until arrival.
+        }
+    }
     if (localLinear && distanceSquared >= maxDistance * maxDistance) return SOUND_INVALID_ID;
+    storm::metal::audio::VariationChoice take;
+    if (variation) {
+        take = storm::metal::audio::PlanEnvironmentVariation(authoredAlias->choices, authoredAlias->variationState, aliasKey);
+        if (take.next.previous == storm::metal::audio::VariationState::noChoice) return SOUND_INVALID_ID;
+        selected = authoredAlias->choices[take.next.previous].name;
+        pitchVariation = take.pitch;
+        volume *= take.gain;
+    } else if (authoredAlias) selected = Select(authoredAlias->choices);
     const auto environmentProcessing = environmentCue ? storm::metal::audio::EnvironmentCueAtDistance(
         environmentProfile, std::sqrt(distanceSquared), minDistance, maxDistance) :
         storm::metal::audio::EnvironmentCueProcessing{};
@@ -522,9 +626,11 @@ TSD_ID SoundService::SoundPlay(const char *name, eSoundType type, eVolumeType vo
     it->stamp = id.stamp();
     it->initialized = true;
     it->looped = looped;
+    it->cinematicTail = cinematicTail;
     it->paused = simpleCache;
     ma_sound_set_looping(&it->sound, looped ? MA_TRUE : MA_FALSE);
-    ma_sound_set_pitch(&it->sound, pitch_);
+    it->pitchVariation = pitchVariation;
+    ma_sound_set_pitch(&it->sound, pitch_ * it->pitchVariation);
     ma_sound_set_volume(&it->sound, EffectiveVolume(*it));
     if (spatial && position) SetWorldVoicePosition(it->sound, *position);
     if (spatial && minDistance >= 0) ma_sound_set_min_distance(&it->sound, minDistance);
@@ -537,7 +643,13 @@ TSD_ID SoundService::SoundPlay(const char *name, eSoundType type, eVolumeType vo
         ApplySpatialRange(it->sound);
     }
     FadeVoiceIn(it->sound, fadeMs);
+    if (cinematicTail) AttachEnvironmentFilter(it->sound, 4);
     if (environmentCue) ApplyEnvironmentCue(*it, environmentProcessing);
+    else if (!cinematicTail && !simpleCache && !looped && authoredAlias && spatial && position && volumeType == VOLUME_FX &&
+             (acousticSpace_ == storm::metal::audio::AcousticSpace::interior ||
+              acousticSpace_ == storm::metal::audio::AcousticSpace::shoreline) &&
+             storm::metal::audio::IsAcousticFootfall(aliasKey))
+        acousticBus_.Attach(engine_, it->sound); // On failure retain the normal dry route.
     // Looped sounds created at effective volume zero are kept stopped until SoundSetVolume raises them.
     // This avoids silent streaming of ambient ship loops at game start.
     it->volumeSuspended = looped && EffectiveVolume(*it) <= 0.001f;
@@ -556,6 +668,7 @@ TSD_ID SoundService::SoundPlay(const char *name, eSoundType type, eVolumeType vo
         return SOUND_INVALID_ID;
     }
     if (quietCollision) Release(*quietCollision, false);
+    if (variation && EffectiveVolume(*it) > 0.f) authoredAlias->variationState = take.next;
     return id;
 }
 
@@ -608,6 +721,7 @@ void SoundService::SoundStop(TSD_ID id, int32_t fadeMs)
     if (id.master() || static_cast<int32_t>(id) == SOUND_INVALID_ID)
     {
         soundsStopped_ = true;
+        ClearCinematicTails();
         stoppingAll_ = true;
         for (auto &s : slots_) if (s.initialized) StopVoice(s, fadeMs);
         stoppingAll_ = false;
@@ -686,7 +800,7 @@ void SoundService::SetMasterVolume(float fx, float music, float speech)
     for (auto &slot : slots_) if (slot.initialized) ApplyVolumeLifecycle(slot);
 }
 void SoundService::GetMasterVolume(float *fx, float *music, float *speech) { if (fx) *fx = fxVolume_; if (music) *music = musicVolume_; if (speech) *speech = speechVolume_; }
-void SoundService::SetPitch(float pitch) { pitch_ = pitch; for (auto &s : slots_) if (s.initialized) ma_sound_set_pitch(&s.sound, pitch); }
+void SoundService::SetPitch(float pitch) { pitch_ = pitch; for (auto &s : slots_) if (s.initialized) ma_sound_set_pitch(&s.sound, pitch * s.pitchVariation); }
 void SoundService::SetCameraPosition(const CVECTOR &position)
 {
     if (!initialized_) return;
@@ -702,11 +816,12 @@ void SoundService::SetCameraOrientation(const CVECTOR &nose, const CVECTOR &head
     ma_engine_listener_set_direction(&engine_, 0, forward.x, forward.y, forward.z);
     ma_engine_listener_set_world_up(&engine_, 0, up.x, up.y, up.z);
 }
-void SoundService::SetEnabled(bool enabled) { enabled_ = enabled; RebalanceCannonVoices(); for (auto &s : slots_) if (s.initialized) ApplyVolumeLifecycle(s); }
+void SoundService::SetEnabled(bool enabled) { enabled_ = enabled; if (!enabled) ClearCinematicTails(); RebalanceCannonVoices(); for (auto &s : slots_) if (s.initialized) ApplyVolumeLifecycle(s); }
 void SoundService::SetActiveWithFade(bool active)
 {
     if (!initialized_) return;
     active_ = active;
+    if (!active) ClearCinematicTails();
     for (auto &s : slots_)
     {
         if (!s.initialized || s.terminalStopping) continue;
@@ -716,13 +831,13 @@ void SoundService::SetActiveWithFade(bool active)
     }
 }
 
-std::string SoundService::Select(const Alias &alias) const
+std::string SoundService::Select(const std::vector<Choice> &choices) const
 {
-    float total = 0; for (const auto &choice : alias.choices) total += std::max(0.0f, choice.weight);
-    if (total <= 0 || alias.choices.empty()) return {};
+    float total = 0; for (const auto &choice : choices) total += std::max(0.0f, choice.weight);
+    if (total <= 0 || choices.empty()) return {};
     float pick = total * (static_cast<float>(std::rand()) / static_cast<float>(RAND_MAX));
-    for (const auto &choice : alias.choices) { pick -= std::max(0.0f, choice.weight); if (pick <= 0) return choice.name; }
-    return alias.choices.back().name;
+    for (const auto &choice : choices) { pick -= std::max(0.0f, choice.weight); if (pick <= 0) return choice.name; }
+    return choices.back().name;
 }
 
 void SoundService::AddAlias(INIFILE &ini, const char *section)
@@ -733,11 +848,29 @@ void SoundService::AddAlias(INIFILE &ini, const char *section)
     alias.minDistance = ini.GetFloat(section, "minDistance", -1.0f);
     alias.volume = ini.GetFloat(section, "volume", -1.0f);
     alias.priority = ini.GetInt(section, "prior", 128);
+    alias.variation = ini.GetInt(section, "variation", 0) == 1;
     char value[COMMON_STRING_LENGTH]{};
     if (ini.ReadString(section, "perception_profile", value, sizeof(value), ""))
         alias.environmentProfile = storm::metal::audio::ParseEnvironmentCueProfile(Lower(value));
-    auto add = [&](const char *text) { std::string s(text); float weight = 1; const auto comma = s.find(','); if (comma != std::string::npos) { weight = std::strtof(s.c_str() + comma + 1, nullptr); s.resize(comma); } alias.choices.push_back({s, weight}); };
-    if (ini.ReadString(section, "name", value, sizeof(value), "")) { add(value); while (ini.ReadStringNext(section, "name", value, sizeof(value))) add(value); }
+    alias.cinematicStart = ini.GetFloat(section, "cinematic_tail_start", -1.0f);
+    alias.cinematicEnd = ini.GetFloat(section, "cinematic_tail_end", -1.0f);
+    alias.cinematicGain = ini.GetFloat(section, "cinematic_tail_gain", .27f);
+    const auto readChoices = [&](const char *key, std::vector<Choice> &destination) {
+        if (!ini.ReadString(section, key, value, sizeof(value), "")) return;
+        do {
+            std::string recording(value);
+            float weight = 1.f;
+            if (const auto comma = recording.find(','); comma != std::string::npos)
+            {
+                weight = std::strtof(recording.c_str() + comma + 1, nullptr);
+                recording.resize(comma);
+            }
+            if (!recording.empty() && std::isfinite(weight) && weight > 0.f)
+                destination.push_back({std::move(recording), weight});
+        } while (ini.ReadStringNext(section, key, value, sizeof(value)));
+    };
+    readChoices("name", alias.choices);
+    readChoices("cinematic_tail", alias.cinematicTails);
     if (!alias.choices.empty()) aliases_[Lower(section)] = std::move(alias);
 }
 

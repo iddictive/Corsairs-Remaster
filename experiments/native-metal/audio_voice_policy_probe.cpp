@@ -1,4 +1,5 @@
 #include "audio_voice_policy.h"
+#include "environment_cue_policy.h"
 
 #include <cmath>
 #include <cstdio>
@@ -34,5 +35,15 @@ int main()
             "one quiet cannon retains its authored level");
     require(std::fabs(CannonMixGain(10) - std::pow(10.0f, -0.4f)) < 0.0001f,
             "a broadside keeps controlled energy growth across spatial voices");
-    std::puts("PASS: cannon classification, bounded polyphony, broadside gain and charge replacement class");
+    const auto tail = [](float distance, float pick) {
+        return storm::metal::audio::CinematicTailAt(distance, 900.f, 38000.f, .14f, pick, 1400.f);
+    };
+    require(!tail(899.f, 0.f).selected && !tail(900.f, 0.f).selected,
+            "near source retains only the original recording");
+    require(tail(1400.f, 1.f).selected && tail(1400.f, 1.f).gain > 0.f,
+            "long range tail is guaranteed at the original cutoff regardless of the take roll");
+    require(tail(20000.f, 1.f).gain > 0.f && tail(20000.f, 1.f).gain < tail(1400.f, 1.f).gain &&
+            tail(20000.f, 1.f).delayMs > tail(1400.f, 1.f).delayMs && tail(38000.f, 1.f).gain == 0.f,
+            "far source is quieter and later, with zero gain at the outer edge");
+    std::puts("PASS: bounded voice policies and continuous distant cue admission at the near cutoff");
 }

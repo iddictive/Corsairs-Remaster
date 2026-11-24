@@ -4,6 +4,8 @@
 #include "third_party/miniaudio.h"
 #include "audio_voice_policy.h"
 #include "environment_cue_policy.h"
+#include "acoustic_environment_bus.h"
+#include "environment_variation.hpp"
 
 #include <array>
 #include <chrono>
@@ -63,6 +65,7 @@ class SoundService final : public VSoundService
         eVolumeType volumeType{};
         float volume{1.0f};
         float mixGain{1.0f};
+        float pitchVariation{1.0f};
         storm::metal::audio::VoiceClass voiceClass{storm::metal::audio::VoiceClass::ordinary};
         uint16_t stamp{};
         bool initialized{};
@@ -72,6 +75,7 @@ class SoundService final : public VSoundService
         bool focusSuspended{};
         bool volumeSuspended{};
         bool underwaterAmbience{};
+        bool cinematicTail{};
     };
 
     static constexpr size_t kSlots = 4095;
@@ -79,7 +83,22 @@ class SoundService final : public VSoundService
     struct EnvironmentBus { ma_lpf_node node{}; bool attempted{}; bool attached{}; };
     std::array<EnvironmentBus, storm::metal::audio::kEnvironmentLowPassHz.size()> environmentBuses_{};
     size_t pendingEnvironmentCues_{};
+    struct PendingCinematicTail {
+        std::string alias, path;
+        CVECTOR position{};
+        float gain{}, range{}, pitchVariation{1.f};
+        ma_uint64 frame{};
+        uint64_t pauseRevision{};
+    };
+    std::array<PendingCinematicTail, 16> cinematicTails_{};
+    size_t cinematicTailCount_{};
+    void ClearCinematicTails();
+    void AdvanceCinematicTails();
+    TSD_ID Play(const char *, eSoundType, eVolumeType, bool, bool, bool, int32_t,
+                const CVECTOR *, float, float, float, bool cinematicTail, float pitchVariation = 1.f);
     ma_engine engine_{};
+    storm::metal::audio::AcousticEnvironmentBus acousticBus_;
+    storm::metal::audio::AcousticSpace acousticSpace_{};
     bool initialized_{};
     bool enabled_{true};
     float fxVolume_{0.5f};
@@ -95,9 +114,12 @@ class SoundService final : public VSoundService
     bool active_{true};
     struct Choice { std::string name; float weight{1}; };
     struct Alias {
-        std::vector<Choice> choices;
+        std::vector<Choice> choices, cinematicTails;
+        float cinematicStart{-1}, cinematicEnd{-1}, cinematicGain{.27f};
         float minDistance{-1}, maxDistance{-1}, volume{-1};
         int priority{128};
+        bool variation{};
+        storm::metal::audio::VariationState variationState{}, tailVariationState{};
         storm::metal::audio::EnvironmentCueProfile environmentProfile{};
     };
     struct SchemeChannel { std::string name; int minDelay{}; int maxDelay{}; int remaining{}; float volume{1}; bool looped{}; TSD_ID id{}; };
@@ -121,7 +143,7 @@ class SoundService final : public VSoundService
     std::string ResolvePath(const char *) const;
     void InitAliases();
     void AddAlias(INIFILE &, const char *);
-    std::string Select(const Alias &) const;
+    std::string Select(const std::vector<Choice> &) const;
     bool AddSchemeChannel(const char *, bool);
     void ProcessSchemes();
 };
