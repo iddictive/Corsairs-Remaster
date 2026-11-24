@@ -203,10 +203,25 @@ float Ball_GetDispersion(float accuracy, int component)
 	return accuracy * 10.0 * Degree2Radian(12.0);
 }
 
+// Dispatch the muzzle report before native projectile and particle callbacks.
+void Ball_PlayMuzzleReport(aref aCharacter, ref rCannon, float fX, float fY, float fZ)
+{
+	// The emplacement uses the same projectile type as a ship, not the same acoustic source.
+	if (sti(RealShips[sti(aCharacter.Ship.Type)].BaseType) == SHIP_FORT) Play3DSound("fort_cannon_fire", fX, fY, fZ);
+	else
+	{
+		string shotCue = "cannon_fire";
+		if (CheckAttribute(rCannon, "Sound") && rCannon.Sound != "") shotCue = rCannon.Sound;
+		if (sti(aCharacter.Index) == GetMainCharacterIndex()) shotCue = "player_" + shotCue;
+		Play3DSound(shotCue, fX, fY, fZ);
+	}
+}
+
 void Ball_AddBall(aref aCharacter, float fX, float fY, float fZ, float fSpeedV0, float fDirAng, float fHeightAng, float fCannonDirAng, float fMaxFireDistance, float fAngle)
 {
 	int iCannonType = sti(aCharacter.Ship.Cannons.Type);
 	ref rCannon = GetCannonByType(iCannonType);
+	Ball_PlayMuzzleReport(aCharacter, rCannon, fX, fY, fZ);
 	float fCannonHeightMultiply = Ball_GetHeightMultiply(aCharacter);
 
 	EntityUpdate(0);
@@ -310,15 +325,6 @@ void Ball_AddBall(aref aCharacter, float fX, float fY, float fZ, float fSpeedV0,
 	}
 	//if (rand(1) == 0) // boal оптимизация дыма
 	Ball_CreateNavalEffect(sParticleName, fX, fY, fZ, -fHeightAng - (fCannonHeightMultiply - 1.0) * 0.1, fDirAng, 0.0, 5, 1);
-	// The emplacement uses the same projectile type as a ship, not the same acoustic source.
-	if (sti(RealShips[sti(aCharacter.Ship.Type)].BaseType) == SHIP_FORT) Play3DSound("fort_cannon_fire", fX, fY, fZ);
-	else
-	{
-		string shotCue = "cannon_fire";
-		if (CheckAttribute(rCannon, "Sound") && rCannon.Sound != "") shotCue = rCannon.Sound;
-		if (sti(aCharacter.Index) == GetMainCharacterIndex()) shotCue = "player_" + shotCue;
-		Play3DSound(shotCue, fX, fY, fZ);
-	}
 }
 
 void Ball_BombExplosion()

@@ -111,6 +111,10 @@ class SoundService final : public VSoundService
     float speechVolume_{0.5f};
     float pitch_{1.0f};
     float underwaterBlend_{};
+    float combatBedGain_{1.f};
+    float combatBedHoldSeconds_{};
+    void NoteForegroundCombat(float audibleLevel);
+    bool AdvanceCombatBed(float seconds);
     TSD_ID underwaterAmbience_{SOUND_INVALID_ID};
     uint32_t underwaterRetryMs_{};
     bool underwaterAmbienceStopped_{};

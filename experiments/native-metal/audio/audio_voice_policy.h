@@ -238,6 +238,20 @@ constexpr bool AdmitCannonVoice(std::size_t activeVoices, std::size_t worldVoice
            (ownShip || worldVoices < kMaxCannonVoices - playerReserve);
 }
 
+// Only local combat transients make room in the beds; distant tails and
+// flybys never turn the whole scene down. FX=0 remains silent.
+constexpr bool IsForegroundCombatCue(std::string_view key, bool ownShip)
+{
+    return ownShip || key == "ball_land_hit" || key == "ball2bort" ||
+           key == "bomb2bort" || key == "phonk_missile_impact" ||
+           key.starts_with("phonk_missile_launch_");
+}
+
+constexpr float CombatBedTarget(float audibleLevel)
+{
+    return 1.f - .52f * std::clamp(audibleLevel, 0.f, 1.f);
+}
+
 constexpr float CannonReferenceDistance(float authored, bool ownShip)
 {
     return ownShip ? std::max(authored, 60.f) : authored;

@@ -869,7 +869,8 @@ int PlayVoice(string name)
 
 int PlaySoundComplex(string sSoundName, bool bSimpleCache, bool bLooped, bool bCached, int iFadeTime)
 {
-	return SendMessage(Sound,"lsllllll",MSG_SOUND_PLAY,VOLUME_FX,sSoundName,SOUND_WAV_3D,bSimpleCache,bLooped,bCached,iFadeTime);
+	InitSound();
+	return SendMessage(Sound,"lsllllll",MSG_SOUND_PLAY,sSoundName,SOUND_WAV_3D,VOLUME_FX,bSimpleCache,bLooped,bCached,iFadeTime);
 }
 
 void StopMusic()

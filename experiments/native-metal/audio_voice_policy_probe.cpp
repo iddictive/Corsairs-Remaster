@@ -58,6 +58,13 @@ int main()
             !SpatialPolicyForAlias("phonk_missile_flyby").preferNearby &&
             !SpatialPolicyForAlias("ball_splash").preferNearby,
             "nearby launches and impacts can displace quiet ones without changing splash or flyby");
+    using storm::metal::audio::IsForegroundCombatCue;
+    using storm::metal::audio::CombatBedTarget;
+    require(IsForegroundCombatCue("cannon_fire_cannon_24", true) &&
+            IsForegroundCombatCue("phonk_missile_impact", false) &&
+            !IsForegroundCombatCue("fly_ball", false) &&
+            CombatBedTarget(0.f) == 1.f && CombatBedTarget(1.f) < .5f,
+            "only audible foreground combat ducks sustained local beds");
     const auto tail = [](float distance, float pick) {
         return storm::metal::audio::CinematicTailAt(distance, 900.f, 38000.f, .14f, pick, 1400.f);
     };

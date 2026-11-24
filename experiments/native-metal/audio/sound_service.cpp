@@ -114,6 +114,7 @@ void SoundService::RunStart()
     const auto pauseRevision = pendingEnvironmentCues_ ? core.GetScenePauseRevision() : 0;
     const bool sceneRunning = !pendingEnvironmentCues_ || (active_ && core.GetTimeScale() > 0.0f);
     const auto listener = ma_engine_listener_get_position(&engine_, 0);
+    const bool combatBedChanged = AdvanceCombatBed(core.GetDeltaTime() * .001f);
     for (auto &slot : slots_)
     {
         if (!slot.initialized) continue;
@@ -125,7 +126,8 @@ void SoundService::RunStart()
         }
         if (slot.terminalStopping && !ma_sound_is_playing(&slot.sound)) { Release(slot); continue; }
         if (!slot.looped && !slot.paused && !slot.focusSuspended && ma_sound_at_end(&slot.sound)) { Release(slot); continue; }
-        if ((mediumChanged || distanceChanged) && !slot.underwaterAmbience)
+        const bool bedChanged = combatBedChanged && slot.looped && slot.volumeType == VOLUME_FX;
+        if ((mediumChanged || distanceChanged || bedChanged) && !slot.underwaterAmbience)
         {
             if ((slot.volumeSuspended || (distanceChanged && slot.looped)) && !soundsStopped_) ApplyVolumeLifecycle(slot);
             else ma_sound_set_volume(&slot.sound, EffectiveVolume(slot));
@@ -203,7 +205,31 @@ float SoundService::EffectiveVolume(const Slot &slot) const
     if (slot.volumeType == VOLUME_MUSIC) group = musicVolume_;
     else if (slot.volumeType == VOLUME_SPEECH) group = speechVolume_;
     const float mediumGain = slot.underwaterAmbience ? 1.0f : 1.0f - 0.65f * underwaterBlend_;
-    return enabled_ ? slot.volume * slot.mixGain * slot.loopMixGain * group * mediumGain * slot.distanceGain : 0.0f;
+    const float bedGain = slot.looped && slot.volumeType == VOLUME_FX && !slot.underwaterAmbience ? combatBedGain_ : 1.f;
+    return enabled_ ? slot.volume * slot.mixGain * slot.loopMixGain * group * mediumGain * slot.distanceGain * bedGain : 0.0f;
+}
+
+void SoundService::NoteForegroundCombat(float audibleLevel)
+{
+    const float target = storm::metal::audio::CombatBedTarget(audibleLevel);
+    if (target >= .95f) return;
+    combatBedHoldSeconds_ = .28f;
+    if (target >= combatBedGain_) return;
+    combatBedGain_ = target;
+    for (auto &slot : slots_)
+        if (slot.initialized && slot.looped && slot.volumeType == VOLUME_FX && !slot.underwaterAmbience)
+            ma_sound_set_volume(&slot.sound, EffectiveVolume(slot));
+}
+
+bool SoundService::AdvanceCombatBed(float seconds)
+{
+    if (combatBedGain_ >= 1.f) return false;
+    seconds = std::clamp(seconds, 0.f, .10f);
+    combatBedHoldSeconds_ -= seconds;
+    if (combatBedHoldSeconds_ > 0.f || seconds <= 0.f) return false;
+    combatBedGain_ += (1.f - combatBedGain_) * (1.f - std::exp(-3.8f * seconds));
+    if (combatBedGain_ > .995f) combatBedGain_ = 1.f;
+    return true;
 }
 
 void SoundService::RebalanceCannonVoices()
@@ -479,8 +505,20 @@ TSD_ID SoundService::Play(const char *name, eSoundType type, eVolumeType volumeT
             environmentProfile = found->second.environmentProfile;
         }
     }
-    if (ownShipCannon)
+    if (ownShipCannon) {
+        if (!authoredAlias) {
+            // The generic report remains available even when an older save
+            // names a calibre alias not carried by this package.
+            const auto fallback = aliases_.find("cannon_fire");
+            if (fallback != aliases_.end()) {
+                authoredAlias = &fallback->second;
+                minDistance = authoredAlias->minDistance;
+                maxDistance = authoredAlias->maxDistance;
+                if (authoredAlias->volume >= 0.f) volume = authoredAlias->volume;
+            }
+        }
         minDistance = storm::metal::audio::CannonReferenceDistance(minDistance, true);
+    }
     const bool variation = authoredAlias && authoredAlias->variation && active_ && enabled_ && fxVolume_ > 0.f &&
         spatial && position && !looped && !simpleCache && volumeType == VOLUME_FX;
     const auto spatialPolicy = storm::metal::audio::SpatialPolicyForAlias(aliasKey);
@@ -767,6 +805,15 @@ TSD_ID SoundService::Play(const char *name, eSoundType type, eVolumeType volumeT
         Release(*it);
         if (stoppedVictim) ma_sound_start(&quietCollision->sound);
         return SOUND_INVALID_ID;
+    }
+    if (!cinematicTail && spatial && position && enabled_ && active_ && fxVolume_ > 0.f &&
+        !looped && !simpleCache && !it->environmentArrivalFrame && volumeType == VOLUME_FX &&
+        storm::metal::audio::IsForegroundCombatCue(aliasKey, ownShipCannon)) {
+        const auto ear = storm::metal::audio::ReflectAudioZ(ma_engine_listener_get_position(&engine_, 0));
+        const float distance = std::sqrt(ListenerDistanceSquared(*position, ear));
+        // Do not make a long-range explosion duck local wind and water.
+        const float close = storm::metal::audio::AuthoredFadeGain(distance, 45.f, 210.f);
+        NoteForegroundCombat(close * std::min(volume, 1.f));
     }
     if (quietCollision) Release(*quietCollision, false);
     if (hullContact != storm::metal::audio::HullContactKind::none)
