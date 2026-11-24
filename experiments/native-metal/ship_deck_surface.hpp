@@ -176,24 +176,43 @@ float shipDeckGlint(float3 halfVector, float3 surfaceNormal, float2 spread) {
     return exp2(-dot(spreadTangent,spreadTangent));
 }
 
-float deckDropHash(float2 v) {
-    float3 p=fract(v.xyx*float3(.1031f,.11369f,.13787f));
-    p+=dot(p,p.yxz+19.19f);
-    return fract((p.x+p.y)*p.z);
+// Hash one event, not every fragment of every possible neighboring ring.
+uint deckEventBits(uint h) {
+    h ^= h >> 16; h *= 0x7feb352du;
+    h ^= h >> 15; h *= 0x846ca68bu;
+    return h ^ (h >> 16);
 }
-float2 deckDropSlope(float2 root,float footprint,float clock,float rate,float exposure) {
-    float2 tile=root*1.5f, cell=floor(tile);
-    float seed=deckDropHash(cell), cycle=clock*1.25f+seed;
-    float n=fmod(floor(cycle),160.f), t=fract(cycle);
-    float2 center=.28f+.44f*float2(deckDropHash(cell+float2(n,6)),deckDropHash(cell+float2(7,n)));
-    float2 p=(fract(tile)-center)/1.5f;
-    float r=length(p), radius=.019f+.165f*t;
-    float width=.018f+.018f*t+min(footprint,.035f);
-    float flank=(r-radius)/width;
-    // Slope on both flanks, not a white decal. Fade unresolved rings; their
-    // mean slope is zero. Only rain falling now can make another impact.
-    float pulse=flank*exp2(-2.4f*flank*flank)*sin(3.14159f*t);
-    return p/max(r,.001f)*(.62f*pulse*rate*exposure*(1.f-smoothstep(.035f,.12f,footprint)));
+float2 deckDropSlope(float2 root,float footprint,float clock,float rate,float exposure,float film) {
+    // Stagger rows in hull space: no sliding as the camera moves, no aligned
+    // columns of drops. Each event fits within one cell, even its outer flank.
+    float2 tile=root*1.5f;
+    tile.x+=fract(floor(tile.y)*.618034f);
+    uint2 cell=as_type<uint2>(int2(floor(tile)));
+    uint key=deckEventBits(cell.x*0x9e3779b9u ^ cell.y*0x85ebca6bu);
+    float cycle=clock*2.f + float(key & 65535u)*(1.f/65536.f);
+    // RainSurface's 128 s clock wraps on exactly 256 slots; events straddling
+    // that boundary keep their positions. Storm intensity admits more events,
+    // instead of painting brighter copies of every ring in a drizzle.
+    uint e=deckEventBits(key + (uint(cycle)&255u)*0x9e3779b9u);
+    float pick=(float(e & 255u)+.5f)/256.f;
+    float admission=saturate((rate*exposure*.85f-pick)*18.f);
+    if (admission<=0.f) return float2(0.f);
+    float2 jitter=float2((e>>8)&255u,(e>>16)&255u)/255.f;
+    float size=float((e>>24)&15u)/15.f, onset=float(e>>28)/15.f*.27f;
+    float t=(fract(cycle)-onset)/(mix(.35f,.68f,size));
+    if (t<=0.f || t>=1.f) return float2(0.f);
+    // Bare damp planks absorb small impacts; a deeper film can carry a
+    // wider ripple. Keep its gradient zero at birth and after dissipation.
+    float reach=mix(.035f,.116f,size)*mix(.60f,1.f,film);
+    float width=mix(.008f,.019f,t);
+    // Use the maximum margin throughout the hit: the center cannot wander.
+    float margin=(reach+3.f*.019f)*1.5f;
+    float2 p=(fract(tile)-mix(float2(margin),float2(1.f-margin),jitter))/1.5f;
+    float r=length(p), radius=reach*t*(2.f-t);
+    float flank=(r-radius)/(width+min(footprint,.018f)*.5f);
+    float pulse=flank*exp2(-2.4f*flank*flank)*smoothstep(0.f,.09f,t)*(1.f-t)*(1.f-t);
+    float fade=1.f-smoothstep(reach*.35f,reach,footprint);
+    return p/max(r,.001f)*(.41f*pulse*fade*admission*mix(.45f,1.f,size));
 }
 float3 deckSkyBin(uint k,constant ShipDeckSurface&s) {
     uint c=s.skyBins[k];return float3((c>>16)&255u,(c>>8)&255u,c&255u)/255.f;
@@ -234,7 +253,7 @@ float3 shipDeckShade(float3 rgb, float3 localPosition, float3 worldNormal,
     float open=deckRainExposure(root,surface);
     float2 rain = surface.rainWater.xy * open;
     float2 ripple=(surface.rainWater.z>0.f && open>0.f && footprint<.12f) ?
-        deckDropSlope(root.xz,footprint,surface.rainWater.w,surface.rainWater.z,open) : float2(0.f);
+        deckDropSlope(root.xz,footprint,surface.rainWater.w,surface.rainWater.z,open,rain.y) : float2(0.f);
     float2 wetAndFilm = (1.f-(1.f-wave)*(1.f-rain))*facing;
     // Moisture retained in timber and a separate surface film are intentionally
     // different. Low parts of the grain hold a stronger sheen, but neither
@@ -246,7 +265,12 @@ float3 shipDeckShade(float3 rgb, float3 localPosition, float3 worldNormal,
     float hollow=.5f+.28f*sin(root.x*2.9f+sin(root.z*.65f))+.22f*sin(root.x*6.4f+root.z*.27f);
     float channel=film*saturate(.44f+.51f*hollow-.10f*band-.035f*pores);
     float wood = 1.f + facing*((.044f + .024f*moisture)*band + .022f*pores);
-    float3 result = rgb * wood * mix(float3(1.f),float3(.45f,.50f,.55f),moisture);
+    // Absorbed rain still reads as timber between shallow rivulets, rather
+    // than multiplying the whole ship by the dark tone of a soaked wave hit.
+    // Localized wave impacts retain the previous deep soak response.
+    float rainStain=rain.x*mix(.62f,.90f,hollow);
+    float stain=(1.f-(1.f-wave.x)*(1.f-rainStain))*facing;
+    float3 result = rgb * wood * mix(float3(1.f),float3(.45f,.50f,.55f),stain);
 
     // Only the existing visible directional sun is allowed to add a glint.
     // Dry fibers broaden the reflection across the grain; the film forms a

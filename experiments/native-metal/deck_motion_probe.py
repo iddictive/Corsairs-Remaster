@@ -175,8 +175,12 @@ int main() {
                                         visibleSupport) && fabsf(visibleSupport.y) < 1e-5f,
             "fixture must reproduce the hidden path winning at distance zero");
     supports.skipFirst = true;
+    // This visible tread is 45 cm above the navigation mesh. A zero-rise
+    // lookup must not find it; initial player acquisition allows one step.
+    require(!deck_collision::findSupport(supports, CVECTOR(0.f), CVECTOR(0.f, 1.f, 0.f), 1.f,
+                                         visibleSupport), "a zero-rise query must not climb to a raised tread");
     require(deck_collision::findSupport(supports, CVECTOR(0.f), CVECTOR(0.f, 1.f, 0.f), 1.f,
-                                        visibleSupport) && fabsf(visibleSupport.y - .45f) < 1e-5f,
+                                        visibleSupport, .5f) && fabsf(visibleSupport.y - .45f) < 1e-5f,
             "excluding the hidden path must expose the visible deck support");
     Model layeredStair{{
         {CVECTOR(-1.f, .09f, -1.f), CVECTOR(1.f, .09f, -1.f), CVECTOR(0.f, .09f, 1.f)},

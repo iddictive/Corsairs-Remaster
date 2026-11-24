@@ -400,7 +400,6 @@ void RAIN::RealizeDrops(uint32_t Delta_Time)
                 // drop_t & drop = aDrops[aDrops.Add()];
                 drop_t &drop = aDrops.back();
                 drop.vPos = vSrc + fTest * (vDst - vSrc);
-                drop.fLifeTime = fDropsLifeTime + lifetimeDeltaTime;
                 drop.iShip = -1;
                 drop.solid = fTest1<=1.f && fTest1<fTest2;
                 if (pShip)
@@ -420,7 +419,12 @@ void RAIN::RealizeDrops(uint32_t Delta_Time)
                     mShip.Transposition();
                     drop.iShip = k;
                     drop.vPos = mShip * drop.vPos;
+                    // Reuse the two random spawn samples. No extra draws from
+                    // the engine RNG, and the value survives camera/hull motion.
+                    const uint32_t key=uint32_t(fA*32768.f) ^ uint32_t(fR*1024.f);
+                    drop.crownSize=static_cast<uint8_t>(key ^ (key>>8));
                 }
+                drop.fLifeTime=drop.duration(fDropsLifeTime,litImpacts && drop.iShip>=0)+lifetimeDeltaTime;
             }
         }
     }
@@ -477,12 +481,20 @@ void RAIN::RealizeDrops(uint32_t Delta_Time)
         // camera. On a confirmed solid hit show the crown grounded at the
         // contact, not an additive billboard hovering over a railing.
         r.fSize = (litImpacts && drop.solid ? std::clamp(fK+.50f,.9f,1.8f) : fK)*fDropsSize;
+        const bool shipCrown=litImpacts && drop.iShip>=0;
+        const float life=std::clamp(drop.fLifeTime/drop.duration(fDropsLifeTime,shipCrown),0.f,1.f);
+        const float energy=shipCrown ? drop.crownEnergy() : 1.f;
+        if (shipCrown) r.fSize*=.40f+.68f*energy;
         r.vPos.y += r.fSize;
-        const float light=drop.solid ? crownLight : illumination;
+        // Most hits on timber are pinpricks. A rare large drop has enough
+        // energy for the full crown; its spray collapses before frame zero.
+        const float release=std::min(life*4.f,1.f);
+        const float light=(drop.solid ? crownLight : illumination)*
+            (shipCrown ? (.36f+.64f*energy)*release : 1.f);
         const uint32_t litAlpha=static_cast<uint32_t>(float(dwDropsColor>>24)*light);
         r.dwColor=litImpacts ? (dwDropsColor & 0x00ffffffu) | (litAlpha<<24) : dwDropsColor;
         // youngest visible frame is 7, not out-of-range atlas cell 8
-        r.dwSubTexture = std::min(7u,static_cast<uint32_t>(8.0f * drop.fLifeTime / fDropsLifeTime));
+        r.dwSubTexture = std::min(7u,static_cast<uint32_t>(8.f*life));
 
         aRects.push_back(r);
     }

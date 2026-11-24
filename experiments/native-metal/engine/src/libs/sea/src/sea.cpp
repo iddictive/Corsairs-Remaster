@@ -136,8 +136,8 @@ SEA::SEA()
     vFogColor = 0.0f;
     bFogEnable = false;
 
-    pSeaFrame1 = new float[XWIDTH * YWIDTH];
-    pSeaFrame2 = new float[XWIDTH * YWIDTH];
+    pSeaFrame1 = new float[XWIDTH * YWIDTH]{};
+    pSeaFrame2 = new float[XWIDTH * YWIDTH]{};
     pSeaNormalsFrame1 = new float[2 * XWIDTH * YWIDTH];
     pSeaNormalsFrame2 = new float[2 * XWIDTH * YWIDTH];
 
@@ -803,8 +803,19 @@ void SEA::AdvanceShipWake(float seconds)
         if (!std::isfinite(p.x)||!std::isfinite(p.z)||!std::isfinite(ang.y)||
             !std::isfinite(box.x)||!std::isfinite(box.z)||box.x<=0.f||box.z<=0.f) continue;
         SeaShipWake::Source source{};
-        if (shipWake.observe(id,p.x,p.z,seconds,ang.y,box.z,box.x,source))
+        if (shipWake.observe(id,p.x,p.z,seconds,ang.y,box.z,box.x,source)) {
+            // Split incoming crests at the leading wet shoulders. Read ordinary
+            // water only: a ship must not amplify its previous wake on each tick.
+            float centre, left, right;
+            const float fore=.34f*source.length, half=.42f*source.beam;
+            const float x=p.x+fore*source.dx, z=p.z+fore*source.dz;
+            SampleOrdinaryWaves(p.x,p.z,centre,nullptr);
+            SampleOrdinaryWaves(x+half*source.dz,z-half*source.dx,left,nullptr);
+            SampleOrdinaryWaves(x-half*source.dz,z+half*source.dx,right,nullptr);
+            source.leftHead=std::clamp((left-centre)*.28f,-.32f,.6f);
+            source.rightHead=std::clamp((right-centre)*.28f,-.32f,.6f);
             sources.push_back(source);
+        }
     }
     shipWake.finishObservations();
     shipWake.advance(seconds,vCamPos.x,vCamPos.z,sources);

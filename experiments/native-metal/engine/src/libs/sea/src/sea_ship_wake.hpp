@@ -14,7 +14,7 @@
 // read the immutable published snapshot after execute has completed.
 struct SeaShipWake {
  static constexpr int N=256; static constexpr float DX=4.f, DT=1.f/60.f;
- struct Source {float x,z,dx,dz,length,beam,speed;};
+ struct Source {float x,z,dx,dz,length,beam,speed; float leftHead=0.f,rightHead=0.f;};
  struct Motion {float x,z; uint64_t lastFrame;};
  std::unordered_map<uint64_t,Motion> motion;
  uint64_t motionFrame=0;
@@ -78,17 +78,80 @@ struct SeaShipWake {
   auto move=[&](std::vector<float>&a){std::fill(next.begin(),next.end(),0.f);const int x0=std::max(1,1-sx),x1=std::min(N-1,N-1-sx),z0=std::max(1,1-sz),z1=std::min(N-1,N-1-sz);if(x0<x1&&z0<z1)for(int z=z0;z<z1;z++)std::copy_n(a.data()+(z+sz)*N+x0+sx,x1-x0,next.data()+z*N+x0);a.swap(next);};
   move(cur);move(prev);ox=nx;oz=nz;
  }
- void step(const std::vector<Source>& sources){
+ // Sparse, moving waterline pressure patch. Its bound wave travels with the hull;
+ // the same patch excites free waves in the existing world-space height solver.
+ // No extra render pass and no per-vertex ship search.
+ struct HullCell { int i; float h; };
+ std::vector<HullCell> hullCells;
+ static float bump(float x) {
+  const float t=std::max(0.f,1.f-x*x);
+  return t*t;
+ }
+ void gatherHullCells(const std::vector<Source>& sources) {
+  hullCells.clear();
+  for(const auto& s:sources) {
+   if(!std::isfinite(s.x)||!std::isfinite(s.z)||!std::isfinite(s.dx)||!std::isfinite(s.dz)||
+      !std::isfinite(s.length)||!std::isfinite(s.beam)||!std::isfinite(s.speed)||
+      !std::isfinite(s.leftHead)||!std::isfinite(s.rightHead)) continue;
+   const float speed=std::abs(s.speed);
+   if(speed<.1f) continue;
+   const float length=std::clamp(.5f*s.length,1.8f*DX,80.f);
+   const float beam=std::clamp(.5f*s.beam,.65f*DX,36.f);
+   const float width=std::clamp(.46f*beam,1.25f*DX,10.f);
+   // Slender hulls still displace water; increasing speed cannot create
+   // unbounded waves or apply a growing torque to the ship sampling WaveXZ.
+   const float gain=(speed/(speed+4.f))*std::min(1.15f,.36f+.06f*beam);
+   const float along=1.35f*length,across=1.65f*beam+width;
+   const float rx=along*std::abs(s.dx)+across*std::abs(s.dz);
+   const float rz=along*std::abs(s.dz)+across*std::abs(s.dx);
+   if(s.x+rx<(ox+2)*DX||s.x-rx>(ox+N-3)*DX||
+      s.z+rz<(oz+2)*DX||s.z-rz>(oz+N-3)*DX) continue;
+   const int x0=std::max(2,int(std::floor((s.x-rx)/DX))-ox);
+   const int x1=std::min(N-3,int(std::ceil((s.x+rx)/DX))-ox);
+   const int z0=std::max(2,int(std::floor((s.z-rz)/DX))-oz);
+   const int z1=std::min(N-3,int(std::ceil((s.z+rz)/DX))-oz);
+   for(int z=z0;z<=z1;++z) for(int x=x0;x<=x1;++x) {
+    const float px=(ox+x)*DX-s.x,pz=(oz+z)*DX-s.z;
+    const float u=(px*s.dx+pz*s.dz)/length, side=-px*s.dz+pz*s.dx;
+    if(std::abs(u)>=1.35f) continue;
+    // A joined bow crest opens along both shoulders toward the stern.
+    // The central drawdown behind the bow leaves two crests, not one ridge.
+    const float reach=std::clamp((1.12f-u)*.81f,0.f,1.65f)*beam;
+    const float head=std::lerp(s.leftHead,s.rightHead,
+                               std::clamp(.5f+.5f*side/width,0.f,1.f));
+    const float crest=bump((u-.17f)/1.18f)*bump((std::abs(side)-reach)/width);
+    const float trough=bump((u+.24f)/.96f)*bump(side/(beam+DX));
+    const float h=gain*((1.f+head)*crest-.36f*trough);
+    if(h!=0.f) hullCells.push_back({z*N+x,h});
+   }
+  }
+ }
+ void step(){
   constexpr float k=(16.f*DT/DX)*(16.f*DT/DX);
   for(int z=1;z<N-1;z++)for(int x=1;x<N-1;x++){int i=z*N+x;const int edge=std::min({x,z,N-1-x,N-1-z});const float damp=.994f*std::min(1.f,edge/12.f);next[i]=cur[i]+damp*(cur[i]-prev[i])+k*(cur[i-1]+cur[i+1]+cur[i-N]+cur[i+N]-4*cur[i]);}
-  for(const auto&s:sources){if(!std::isfinite(s.x)||!std::isfinite(s.z)||!std::isfinite(s.dx)||!std::isfinite(s.dz)||!std::isfinite(s.length)||!std::isfinite(s.beam)||!std::isfinite(s.speed)||std::abs(s.speed)<.1f)continue;const float a=std::clamp(s.length*.32f,4.f,80.f),b=std::clamp(s.beam*.7f,2.f,40.f),r=3.f*std::max(a,b);if(s.x+r<float(ox)*DX||s.x-r>float(ox+N)*DX||s.z+r<float(oz)*DX||s.z-r>float(oz+N)*DX)continue;int x0=std::max(1,int(std::floor((s.x-r)/DX))-ox),x1=std::min(N-2,int(std::ceil((s.x+r)/DX))-ox),z0=std::max(1,int(std::floor((s.z-r)/DX))-oz),z1=std::min(N-2,int(std::ceil((s.z+r)/DX))-oz);
-   for(int z=z0;z<=z1;z++)for(int x=x0;x<=x1;x++){const float px=float(x+ox)*DX-s.x,pz=float(z+oz)*DX-s.z;float u=(px*s.dx+pz*s.dz)/a,v=(-px*s.dz+pz*s.dx)/b;if(std::abs(u)>3||std::abs(v)>3)continue;next[z*N+x]+=DT*DT*.003f*std::clamp(s.speed,-100.f,100.f)*std::clamp(s.beam,0.f,60.f)*u*std::exp(-.5f*(u*u+v*v));}}
+  // A localized pressure gradient exchanges height with neighbouring cells;
+  // its five-point sum is zero, so a fleet cannot pump up the whole sea.
+  for(const auto& cell:hullCells) {
+   const float q=.34f*k*cell.h;
+   next[cell.i]-=4.f*q;
+   next[cell.i-1]+=q; next[cell.i+1]+=q; next[cell.i-N]+=q; next[cell.i+N]+=q;
+  }
   prev.swap(cur);cur.swap(next);
  }
  void advance(float seconds,float cameraX,float cameraZ,const std::vector<Source>& sources){
   if(!std::isfinite(cameraX)||!std::isfinite(cameraZ)||std::abs(cameraX)>1.e7f||std::abs(cameraZ)>1.e7f||!std::isfinite(seconds)||seconds<=0)return;
   if(sources.empty()&&!snapshot)return;
-  recenter(cameraX,cameraZ);accumulator+=std::min(seconds,4*DT);int count=0;while(accumulator>=DT&&count++<4){step(sources);accumulator-=DT;}
-  if(count){if(sources.empty()&&maxMotion(cur,prev)<1.e-5f){clear();return;}auto s=std::make_shared<Snapshot>();s->ox=ox;s->oz=oz;s->h=cur;s->heightBound=maxAbs(s->h);snapshot=std::move(s);}
+  recenter(cameraX,cameraZ);
+  accumulator+=std::min(seconds,4*DT);
+  if(accumulator<DT)return;
+  gatherHullCells(sources);
+  if(hullCells.empty()&&!snapshot){accumulator=0;return;}
+  for(int count=0;accumulator>=DT && count<4;++count){step();accumulator-=DT;}
+  if(hullCells.empty() && maxMotion(cur,prev)<1.e-5f){clear();return;}
+  auto s=std::make_shared<Snapshot>();
+  s->ox=ox; s->oz=oz; s->h=cur;
+  for(const auto& cell:hullCells) s->h[cell.i]+=cell.h;
+  s->heightBound=maxAbs(s->h);
+  snapshot=std::move(s);
  }
 };

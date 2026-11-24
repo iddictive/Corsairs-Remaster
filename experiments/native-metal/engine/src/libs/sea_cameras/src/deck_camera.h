@@ -60,6 +60,9 @@ class DECK_CAMERA : public COMMON_CAMERA
     bool walkerVisible = false;
     bool walkerLoadFailed = false;
     float walkerYaw = 0.f;
+    // Last accepted visible floor in path-local space (never saved or shared with sailors).
+    CVECTOR walkFootLocal{};
+    bool walkFootValid = false;
     std::string walkerAction;
     std::string walkerModel;
     std::string walkerAnimation;

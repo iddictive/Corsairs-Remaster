@@ -159,31 +159,47 @@ void DECK_CAMERA::UpdateWalker(bool moving, bool running)
 
 bool DECK_CAMERA::ResolveWalkerSupport(const CVECTOR &position, CVECTOR &support) const
 {
-    const CVECTOR origin = pathNode->glob_mtx * position;
-    CVECTOR up = pathNode->glob_mtx * CVECTOR(0.f, 1.f, 0.f) - pathNode->glob_mtx * CVECTOR(0.f);
+    CVECTOR probe = position;
+    if (walkFootValid)
+    {
+        if (position.x == walkFootLocal.x && position.z == walkFootLocal.z)
+        {
+            support = pathNode->glob_mtx * walkFootLocal;
+            return true;
+        }
+        // The hidden ramp and individual stair treads have different slopes.
+        // Keep tracking the occupied floor, not the topmost deck near the
+        // navigation Y. Never step through the gap to a level below the stairs.
+        probe.y = walkFootLocal.y;
+    }
+    const CVECTOR origin = pathNode->glob_mtx * probe;
+    CVECTOR up = pathNode->glob_mtx.Vy();
     up *= 1.f / sqrtf(~up);
-    // MODEL::Clip also traverses the hidden navigation mesh. Because origin
-    // lies on that mesh, a nearest-hit query would otherwise select the path
-    // itself at distance zero and never reach the visible planks.
+    // On first entry or loading halfway down Manowar1's central stair the
+    // physical tread can be 1.6 m below the nav floor. The wider acquisition
+    // applies just once; subsequent moves cannot drop more than one step.
+    const float down = walkFootValid ? MEN_STEP_UP + .001f : 2.f;
+    const float rise = std::min(MEN_STEP_UP, position.y + MEN_STEP_UP - probe.y);
+    // Do not let the hidden navigation ramp masquerade as a physical tread.
     const int32_t pathFlags = pathNode->flags;
     pathNode->flags &= ~NODE::CLIP_ENABLE;
-    const bool found = deck_collision::findSupport(*pModel, origin, up, 1.5f, support, MEN_STEP_UP);
+    const bool found = deck_collision::findSupport(*pModel, origin, up, down, support, rise);
     pathNode->flags = pathFlags;
     return found;
 }
 
 bool DECK_CAMERA::CanWalkTo(const CVECTOR &from, const CVECTOR &to)
 {
-    const CVECTOR delta = to - from;
-    if (delta.x * delta.x + delta.z * delta.z < 0.0000001f)
+    if (to.x == from.x && to.z == from.z)
         return true;
-    const CVECTOR localOrigin = pathNode->glob_mtx * CVECTOR(0.f);
-    CVECTOR up = pathNode->glob_mtx * CVECTOR(0.f, 1.f, 0.f) - localOrigin;
+    CVECTOR up = pathNode->glob_mtx.Vy();
     up *= 1.f / sqrtf(~up);
     CVECTOR fromSupport = pathNode->glob_mtx * from;
     CVECTOR toSupport = pathNode->glob_mtx * to;
     const bool hasFromSupport = ResolveWalkerSupport(from, fromSupport);
     const bool hasToSupport = ResolveWalkerSupport(to, toSupport);
+    if (walkFootValid && !hasToSupport)
+        return false;
     // A walkable nav triangle can be offset from its visible tread. Bound
     // ascent against the two visible foot positions, not just the nav height.
     if (hasFromSupport && hasToSupport && ((toSupport - fromSupport) | up) > MEN_STEP_UP + .001f)
@@ -195,6 +211,13 @@ bool DECK_CAMERA::CanWalkTo(const CVECTOR &from, const CVECTOR &to)
     pathNode->flags &= ~NODE::CLIP_ENABLE;
     const bool clear = deck_collision::canSweep(*pModel, bottom, top, shift, .28f, MEN_STEP_UP);
     pathNode->flags = pathFlags;
+    if (clear && hasToSupport)
+    {
+        pathNode->glob_mtx.MulToInv(toSupport, walkFootLocal);
+        walkFootLocal.x = to.x;
+        walkFootLocal.z = to.z;
+        walkFootValid = true;
+    }
     return clear;
 }
 
@@ -285,7 +308,7 @@ void DECK_CAMERA::StoreDeckFall()
 
 void DECK_CAMERA::RestoreDeckFall()
 {
-    deckFall = {}; deckFallWaterPending = false; previousWalkerWorldValid = false;
+    deckFall = {}; deckFallWaterPending = false; previousWalkerWorldValid = false; walkFootValid = false;
     auto *state = AttributesPointer ? AttributesPointer->FindAClass(AttributesPointer, "DeckFall") : nullptr;
     if (!state) return;
     if (state->GetAttributeAsDword("waterPending"))
@@ -444,6 +467,18 @@ void DECK_CAMERA::Move(uint32_t DeltaTime)
     Assert(pModel);
 
     pModel->Update();
+    if (!walkMode) walkFootValid = false;
+    else if (!walkFootValid)
+    {
+        CVECTOR foot;
+        if (ResolveWalkerSupport(camera_pos, foot))
+        {
+            pathNode->glob_mtx.MulToInv(foot, walkFootLocal);
+            walkFootLocal.x = camera_pos.x;
+            walkFootLocal.z = camera_pos.z;
+            walkFootValid = true;
+        }
+    }
     if (walkMode && pACharacter && pACharacter->GetAttributeAsDword("MainCharacter"))
     {
         CVECTOR world = pathNode->glob_mtx * camera_pos;
@@ -468,6 +503,7 @@ void DECK_CAMERA::Move(uint32_t DeltaTime)
             const CVECTOR forward = pathNode->glob_mtx * CVECTOR(sinf(walkerYaw), 0.f, cosf(walkerYaw)) -
                                     pathNode->glob_mtx * CVECTOR(0.f);
             deck_fall::detach(deckFall, world, velocity, atan2f(forward.x, forward.z));
+            walkFootValid = false;
             CVECTOR viewPosition; float perspective;
             RenderService->GetCamera(viewPosition, camera_ang, perspective);
             previousWalkerWorldValid = false;
@@ -786,7 +822,7 @@ void DECK_CAMERA::Move(uint32_t DeltaTime)
     const float eyeLift = walkMode && (telescope ||
                           AttributesPointer->GetAttributeAsDword("ThirdPerson") == 0) ? 0.5f : 0.f;
     const float eyeHeight = eyeLift > 0.f ? std::max(h_eye, DEFAULT_HEIGHT) + eyeLift : h_eye;
-    s_pos = pathNode->glob_mtx * (camera_pos + CVECTOR(0.f, eyeHeight, 0.f));
+    s_pos = pathNode->glob_mtx * ((walkMode && walkFootValid ? walkFootLocal : camera_pos) + CVECTOR(0.f, eyeHeight, 0.f));
     auto *seaForLift = core.GetEntityPointer(core.GetEntityId("sea"));
     auto *phonkForLift = seaForLift && seaForLift->AttributesPointer ?
         seaForLift->AttributesPointer->FindAClass(seaForLift->AttributesPointer, "Phonk.Active") : nullptr;
@@ -881,6 +917,7 @@ bool DECK_CAMERA::FindPath()
     Assert(pNewPathNode);
     if (pathNode != pNewPathNode)
     {
+        walkFootValid = false;
         pathNode = pNewPathNode;
         if (!bLoad)
             SetStartPos();

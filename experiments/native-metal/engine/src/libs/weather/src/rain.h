@@ -56,6 +56,9 @@ class RAIN : public Entity
         float fLifeTime;
         int32_t iShip;
         bool solid;
+        uint8_t crownSize; // Fixed at contact; never re-roll a live sprite.
+        float crownEnergy() const { const float u=float(crownSize)*(1.f/255.f); return u*u; }
+        float duration(float base,bool varied) const { return varied ? base*(.42f+.65f*crownEnergy()) : base; }
     };
 
   private:

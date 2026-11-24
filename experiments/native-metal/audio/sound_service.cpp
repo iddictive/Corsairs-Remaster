@@ -210,8 +210,25 @@ size_t SoundService::ActiveVoiceCount(storm::metal::audio::VoiceClass voiceClass
 
 void SoundService::RebalanceCannonVoices()
 {
-    const float gain = storm::metal::audio::CannonMixGain(
-        ActiveVoiceCount(storm::metal::audio::VoiceClass::cannon));
+    const auto listener = ma_engine_listener_get_position(&engine_, 0);
+    float audibleLoad = 0.f;
+    for (auto &slot : slots_)
+    {
+        if (!slot.initialized || slot.terminalStopping || slot.paused || slot.focusSuspended ||
+            slot.voiceClass != storm::metal::audio::VoiceClass::cannon || ma_sound_at_end(&slot.sound)) continue;
+        if (slot.type != PCM_3D && slot.type != MP3_3D) {
+            audibleLoad += storm::metal::audio::CannonAudibleLoad(slot.volume);
+            continue;
+        }
+        const auto p = ma_sound_get_position(&slot.sound);
+        const float distance = std::sqrt(ListenerDistanceSquared(CVECTOR(p.x,p.y,p.z), listener));
+        const bool authored = storm::metal::audio::ValidAuthoredFade(slot.fadeNear, slot.fadeFar);
+        const float gain = storm::metal::audio::CannonVoiceAudibility(distance,
+            authored ? slot.fadeNear : ma_sound_get_min_distance(&slot.sound),
+            slot.fadeFar, slot.volume, authored);
+        audibleLoad += storm::metal::audio::CannonAudibleLoad(gain);
+    }
+    const float gain = storm::metal::audio::CannonMixGain(audibleLoad);
     for (auto &slot : slots_)
     {
         if (!slot.initialized || slot.voiceClass != storm::metal::audio::VoiceClass::cannon)

@@ -228,11 +228,18 @@ constexpr bool AdmitCannonVoice(std::size_t activeVoices)
     return activeVoices < kMaxCannonVoices;
 }
 
-inline float CannonMixGain(std::size_t activeVoices)
+inline float CannonAudibleLoad(float listenerGain)
 {
-    if (activeVoices <= 1)
-        return 1.0f;
-    return std::pow(static_cast<float>(activeVoices), -0.4f);
+    // Quiet tails in the distance should not duck a nearby broadside.
+    // Several equally audible attacks still keep the existing headroom.
+    if (!std::isfinite(listenerGain)) return 0.f;
+    const float level = std::clamp(listenerGain / .55f, 0.f, 1.f);
+    return level * level;
+}
+
+inline float CannonMixGain(float activeLoad)
+{
+    return activeLoad > 1.f ? std::pow(activeLoad, -.4f) : 1.f;
 }
 } // namespace storm::metal::audio
 
