@@ -815,18 +815,11 @@ BOOL SHIP::Move(uint32_t DeltaTime, BOOL bCollision, GroundMotion *groundMotion)
 {
     const auto dtime = DELTA_TIME(DeltaTime);
     auto waveRate = sailingWaveRate;
-    const bool wasRigid = phonkJet.active;
+    const auto previousSupport = waveSupport;
+    auto entryRecovery = waveEntryRecovery;
     if (AdvancePhonkJet(DeltaTime, bCollision != 0))
     {
-        if (!bCollision)
-        {
-            if (dtime > 0.f && (wasRigid || phonkJet.active))
-            {
-                sailingWaveRate = CVECTOR(0.f);
-                waveSupport = WaveSupport::None;
-            }
-            vPos = State.vPos; vAng = State.vAng;
-        }
+        if (!bCollision) { vPos = State.vPos; vAng = State.vAng; }
         return true;
     }
     // Predictors use the same spring but never integrate a live hull twice.
@@ -835,6 +828,7 @@ BOOL SHIP::Move(uint32_t DeltaTime, BOOL bCollision, GroundMotion *groundMotion)
     {
         sailingWaveRate = CVECTOR(0.f);
         waveSupport = WaveSupport::None;
+        waveEntryRecovery = 0.f;
     }
     if (isDead())
     {
@@ -903,18 +897,6 @@ BOOL SHIP::Move(uint32_t DeltaTime, BOOL bCollision, GroundMotion *groundMotion)
 
         // Apply native propulsion, steering, phonk drift and mass inertia
         ApplyStrength(dtime, bCollision, State.vPos.y > seaSample.surfaceY + .35f && !bGroundSupported);
-        bool isJet = false;
-        if (PhonkActive())
-        {
-            CONTROL_STATE jet{};
-            if (core.Controls && !MissileCameraControlsActive())
-            {
-                core.Controls->GetControlState("Phonk_Jet", jet);
-                isJet = (jet.state == CST_ACTIVE || jet.state == CST_ACTIVATED ||
-                         core.Controls->GetAsyncKeyState(0x11) < 0 || core.Controls->GetDebugAsyncKeyState(0x11) < 0);
-            }
-        }
-
         // Horizontal translational displacement along heading
         const SHIP_STATE beforeTranslation = State;
         if (PhonkMotionAllowed() && phonkDrift.initialized)
@@ -935,71 +917,37 @@ BOOL SHIP::Move(uint32_t DeltaTime, BOOL bCollision, GroundMotion *groundMotion)
         State.vAng.y += State.vRotate.y * dtime;
 
         const float waterSurfaceY = seaSample.surfaceY;
-        if (!PhonkActive())
+        // AdvancePhonkJet is the only entry to rigid flight. A hull that did
+        // not acquire that owner stays on the normal sailing/airborne path.
         {
-            phonkJet.active = false;
-            phonkJet.forces.clear();
-        }
-        if (isJet)
-        {
-            phonkJet.active = true;
-            hull.mass = std::max(1000.f, float(GetHullContactMass() * 50.0f));
-            phonkJet.installedThrust = hull.mass * 9.81f * 2.5f;
-            phonkJet.forces.clear();
-            const float armX = State.vBoxSize.x * 0.35f, armZ = State.vBoxSize.z * 0.38f;
-            const float bottomY = -State.fShipImmersion - SP.fWaterLine;
-            for (float x : {-1.f, 1.f})
-                for (float z : {-1.f, 1.f})
-                    phonkJet.forces.push_back({CVECTOR(x * armX, bottomY, z * armZ),
-                                               CVECTOR(0.f, phonkJet.installedThrust * 0.25f, 0.f)});
-
-            // Upward rocket jet flight
-            State.vSpeed.y = std::min(State.vSpeed.y + 35.0f * dtime, 50.0f);
-            State.vPos.y += State.vSpeed.y * dtime;
-
-            // Active forward propulsion, attitude and yaw steering in flight
-            CONTROL_STATE gas{}, brake{}, turnL{}, turnR{};
-            if (core.Controls)
-            {
-                core.Controls->GetControlState("Ship_SailUp", gas);
-                core.Controls->GetControlState("Ship_SailDown", brake);
-                core.Controls->GetControlState("Ship_TurnLeft", turnL);
-                core.Controls->GetControlState("Ship_TurnRight", turnR);
-            }
-            const float forwardSpeed = ((gas.state == CST_ACTIVE || gas.state == CST_ACTIVATED) ? 95.0f : 40.0f) *
-                                       ((brake.state == CST_ACTIVE || brake.state == CST_ACTIVATED) ? 0.35f : 1.0f);
-            State.vPos.x += std::sin(State.vAng.y) * forwardSpeed * dtime;
-            State.vPos.z += std::cos(State.vAng.y) * forwardSpeed * dtime;
-            if (turnL.state == CST_ACTIVE || turnL.state == CST_ACTIVATED) State.vAng.y -= 1.6f * dtime;
-            if (turnR.state == CST_ACTIVE || turnR.state == CST_ACTIVATED) State.vAng.y += 1.6f * dtime;
-            State.vSpeed.z = forwardSpeed;
-            if (phonkDrift.initialized)
-            {
-                phonkDrift.worldX = std::sin(State.vAng.y) * forwardSpeed;
-                phonkDrift.worldZ = std::cos(State.vAng.y) * forwardSpeed;
-                phonkDrift.lastForward = forwardSpeed;
-            }
-
-            const float pitchInput = ((gas.state == CST_ACTIVE || gas.state == CST_ACTIVATED) ? -0.22f : 0.f) +
-                                     ((brake.state == CST_ACTIVE || brake.state == CST_ACTIVATED) ? 0.30f : 0.f);
-            const float rollInput = ((turnR.state == CST_ACTIVE || turnR.state == CST_ACTIVATED) ? 0.40f : 0.f) -
-                                    ((turnL.state == CST_ACTIVE || turnL.state == CST_ACTIVATED) ? 0.40f : 0.f);
-            State.vAng.x += (pitchInput - State.vAng.x) * std::min(1.0f, dtime * 3.5f);
-            State.vAng.z += (rollInput - State.vAng.z) * std::min(1.0f, dtime * 4.0f);
-        }
-        else
-        {
-            phonkJet.active = false;
-            phonkJet.forces.clear();
             const float clearance = State.vPos.y - waterSurfaceY;
             const float afloatRange = std::clamp(.45f + .5f * hull.draft, .65f, 2.0f);
             const bool supportedBySwell = pSea && !PhonkActive() && !phonkFlight.airborne &&
                 !seaSample.terrainValid && !bLandContact && !bGroundSupported && clearance <= afloatRange &&
-                !pSea->GetTsunamiSample(State.vPos.x + fXOffset, State.vPos.z + fZOffset).serial &&
+                !SeaTsunamiAtHull(pSea->GetTsunamiSample(State.vPos.x + fXOffset, State.vPos.z + fZOffset)) &&
                 !pSea->GetWhirlpoolSample(State.vPos.x + fXOffset, State.vPos.z + fZOffset).serial;
             const bool waveHull = pSea && !seaSample.terrainValid && !bGroundSupported && !bLandContact;
+            const bool wet = supportedBySwell || clearance <= .35f;
+            if (waveHull && wet && previousSupport == WaveSupport::Air)
+            {
+                auto angles = State.vAng;
+                angles.x += tsunamiMotion.pitch + floodAngles.x;
+                angles.z += tsunamiMotion.roll + floodAngles.z + windHeelAngle;
+                const float waterRiseSpeed = (seaSample.surfaceY - waveSurfaceHeight) / dtime;
+                const auto entry = storm::ship::physics::WaveEntryRates(angles, seaSample.surfaceAngle, hull,
+                    waterRiseSpeed - State.vSpeed.y);
+                if (~entry > 0.f)
+                {
+                    waveRate += entry;
+                    entryRecovery = storm::ship::physics::waveEntryRecovery;
+                }
+            }
             if (!bCollision && waveHull)
-                waveSupport = supportedBySwell || clearance <= .35f ? WaveSupport::Water : WaveSupport::Air;
+            {
+                waveSupport = wet ? WaveSupport::Water : WaveSupport::Air;
+                waveSurfaceHeight = seaSample.surfaceY;
+                waveEntryRecovery = wet ? std::max(0.f, entryRecovery - dtime) : 0.f;
+            }
             if (supportedBySwell)
             {
                 // Reuse all 36 hull-footprint samples above. The old second
@@ -1040,12 +988,20 @@ BOOL SHIP::Move(uint32_t DeltaTime, BOOL bCollision, GroundMotion *groundMotion)
                 State.vSpeed.y += buoyantAccel * dtime;
                 State.vPos.y += State.vSpeed.y * dtime;
                 const auto rock = ShipRocking(dtime);
-                const float blend = PhonkActive() ? 1.f : 1.f - std::exp(-3.5f * dtime);
-                State.vAng.x += (rock.x - State.vAng.x) * blend;
-                State.vAng.z += (rock.z - State.vAng.z) * blend;
-                if (!bCollision && waveHull)
-                    sailingWaveRate = CVECTOR((State.vAng.x - beforeTranslation.vAng.x) / dtime, 0.f,
-                                              (State.vAng.z - beforeTranslation.vAng.z) / dtime);
+                if (waveHull && entryRecovery > 0.f)
+                {
+                    storm::ship::physics::FollowWaterEntry(State.vAng, waveRate, seaSample.surfaceAngle, hull, dtime);
+                    if (!bCollision) sailingWaveRate = waveRate;
+                }
+                else
+                {
+                    const float blend = PhonkActive() ? 1.f : 1.f - std::exp(-3.5f * dtime);
+                    State.vAng.x += (rock.x - State.vAng.x) * blend;
+                    State.vAng.z += (rock.z - State.vAng.z) * blend;
+                    if (!bCollision && waveHull)
+                        sailingWaveRate = CVECTOR((State.vAng.x - beforeTranslation.vAng.x) / dtime, 0.f,
+                                                  (State.vAng.z - beforeTranslation.vAng.z) / dtime);
+                }
             }
         }
 
@@ -1669,8 +1625,11 @@ void SHIP::SetDead()
     {
         if (phonkFlight.airborne && pSea)
             State.vPos.y = vPos.y = pSea->WaveXZ(State.vPos.x + fXOffset, State.vPos.z + fZOffset);
-        const CVECTOR eventTilt = phonkJet.active ? CVECTOR(0.f) :
+        const bool capsize = GetACharacter()->FindAClass(GetACharacter(), "Ship.TsunamiCapsizeBeam") != nullptr;
+        waveCapsizeWreck = capsize && phonkJet.active;
+        CVECTOR eventTilt = phonkJet.active ? CVECTOR(0.f) :
             CVECTOR(tsunamiMotion.pitch + floodAngles.x, 0.f, tsunamiMotion.roll + floodAngles.z);
+        if (capsize && !phonkJet.active) eventTilt.z = vAng.z;
         State.vAng = vAng - eventTilt;
 
         vOldAng = State.vAng;
@@ -2260,13 +2219,11 @@ void SHIP::Execute(uint32_t DeltaTime)
         const bool waveHull = !phonkJet.active && !bGroundSupported && !bLandContact;
         const bool freeWaveHull = waveHull && (waveSupport == WaveSupport::Air || bGroundFalling || phonkFlight.airborne);
         const float protection = TsunamiProtection();
-        const float head = sample.directionX * std::sin(State.vAng.y) + sample.directionZ * std::cos(State.vAng.y);
-        const float beam = sample.directionX * std::cos(State.vAng.y) - sample.directionZ * std::sin(State.vAng.y);
         // The outgoing tide attitude is a separate part of the published
         // pose. Keep its angle and angular rate across release; only a
         // water-supported hull receives new torque from the moving flank.
         if (freeWaveHull && protection > 0.f) tsunamiMotion.Coast(fDeltaTime);
-        else tsunamiMotion.Update(sample, head, beam, waveHull ? protection : 0.f, fDeltaTime);
+        else tsunamiMotion.Update(sample, State.vAng.y, waveHull ? protection : 0.f, fDeltaTime);
         if (waveHull)
         {
             vAng.x += tsunamiMotion.pitch;

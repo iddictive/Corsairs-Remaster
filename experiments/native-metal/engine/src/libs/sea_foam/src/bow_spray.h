@@ -64,8 +64,10 @@ struct State
     float carry = 0.f;
     bool tracked = false;
     Edges prior{};
-    float lastLevel = 0.f, compression = 0.f;
-    void reset() { active.clear(); carry = compression = 0.f; tracked = false; }
+    std::array<float,2> lastLevel{}, compression{};
+    CVECTOR lastShipPosition{};
+    bool motionTracked = false;
+    void reset() { active.clear(); carry = 0.f; compression = {}; tracked = motionTracked = false; }
     float noise()
     {
         rng = 1664525u*rng + 1013904223u;
@@ -77,8 +79,9 @@ inline float reach(float beam) { return std::clamp(beam*16.f, 110.f, 290.f); }
 // Distances in metres, speed in m/s. No changes to ship state, no gameplay RNG
 // calls or wave/collision queries. A shared quality budget falls continuously
 // with apparent distance; no old drops are resurrected after a cut/teleport.
-inline void simulate(State &s, uint32_t ms, const Edges &edge, float level,
-                     CVECTOR side, CVECTOR fore, float beam, float speed, float visibility, bool roughWater=false)
+inline void simulate(State &s, uint32_t ms, const Edges &edge, const std::array<float,2> &level,
+                     CVECTOR side, CVECTOR fore, float beam, float speed, float longitudinal, float crossFlow,
+                     float visibility, bool roughWater=false)
 {
     // A zero-delta redraw can have a different viewer. Its visibility must
     // not clear the live packet cloud or reset the next frame's water sample.
@@ -97,18 +100,25 @@ inline void simulate(State &s, uint32_t ms, const Edges &edge, float level,
     if (!s.tracked) { s.prior = edge; s.lastLevel=level; s.tracked = true; }
     // Rise of the sampled waterline in hull coordinates is the compressing
     // crest. A 0.14 s low-pass gives a burst, not a noisy frame-to-frame flash.
-    const float pressure=unit((level-s.lastLevel)/(dt*2.2f));
-    s.compression+=(pressure-s.compression)*(1.f-std::exp(-7.f*dt));
-    s.lastLevel=level;
     const float drive = smooth((speed-.55f)/7.2f);
-    // A stationary hull can still meet a rising storm crest. Give it a small
-    // waterline response here, not a second full-size particle cloud.
-    const float loading = std::max(drive,roughWater ? .32f*smooth((s.compression-.27f)/.63f) : 0.f);
+    const float smoothing=1.f-std::exp(-7.f*dt);
+    std::array<float,2> load{};
+    for (unsigned k=0; k<2; ++k)
+    {
+        const float pressure=unit((level[k]-s.lastLevel[k])/(dt*2.2f));
+        s.compression[k]+=(pressure-s.compression[k])*smoothing;
+        const float towardSide=crossFlow*(k ? 1.f : -1.f);
+        const float contactWeight=1.f-.84f*smooth(-towardSide);
+        load[k]=std::max(drive*contactWeight,
+            roughWater ? .46f*smooth((s.compression[k]-.16f)/.72f) : 0.f);
+    }
+    s.lastLevel=level;
+    const float loading=std::max(load[0],load[1]);
     if (loading < .004f) { s.carry=0.f; s.prior=edge; return; }
 
     const float scale = std::clamp(std::sqrt(std::max(1.f,beam)/10.f), .72f, 1.65f);
     // Camera distance may reduce births, never enlarge a drop to compensate.
-    const float pairsPerSecond = (6.f + loading*(21.f+4.f*s.compression)) * (.35f + .65f*visibility);
+    const float pairsPerSecond = (6.f + loading*(21.f+4.f*std::max(s.compression[0],s.compression[1]))) * (.35f + .65f*visibility);
     const float births = dt*pairsPerSecond;
     const float credit = s.carry + births;
     const unsigned n = static_cast<unsigned>(credit);
@@ -121,22 +131,23 @@ inline void simulate(State &s, uint32_t ms, const Edges &edge, float level,
             // Coherent body with varied packet spacing/angle; no private RNG
             // stream leaks into ship or weather simulation.
             const float a=s.noise(), b=s.noise(), c=s.noise(), d=s.noise();
+            if (load[k]<.004f) continue;
             Packet &p=s.active.emplace_back();
             const float sign=k ? 1.f : -1.f;
             const auto stem=s.prior[0][k]+(edge[0][k]-s.prior[0][k])*framePhase;
             const auto shoulder=s.prior[1][k]+(edge[1][k]-s.prior[1][k])*framePhase;
-            const float along=d*d;
+            const float along=std::lerp(d*d,d,std::abs(crossFlow));
             p.origin=stem+(shoulder-stem)*along;
             p.origin += side*(sign*scale*(.10f+.28f*b));
             p.origin.y += .07f*scale;
-            p.drift=side*(sign*scale*(2.f+4.7f*loading)*(.75f+.70f*a))
-                  + fore*(std::min(speed,14.f)*(.20f+.27f*b));
-            p.life=(.55f+.34f*loading)*(.88f+.30f*c);
-            p.rise=scale*(.23f+loading*(1.58f+.94f*s.compression))*(.76f+.60f*b)*(1.f-.34f*along);
-            p.size=scale*(.49f+1.32f*loading)*(.80f+.45f*c);
+            p.drift=side*(sign*scale*(2.f+4.7f*load[k])*(.75f+.70f*a))
+                  + fore*(std::clamp(longitudinal,-14.f,14.f)*(.20f+.27f*b));
+            p.life=(.55f+.34f*load[k])*(.88f+.30f*c);
+            p.rise=scale*(.23f+load[k]*(1.58f+.94f*s.compression[k]))*(.76f+.60f*b)*(1.f-.34f*along);
+            p.size=scale*(.49f+1.32f*load[k])*(.80f+.45f*c);
             p.rotation=(a-.5f)*4.6f;
             p.spin=(b-.5f)*1.2f;
-            p.strength=std::sqrt(loading)*(.70f+.30f*a);
+            p.strength=std::sqrt(load[k])*(.70f+.30f*a);
             p.texturePhase=d;
             p.age=(1.f-framePhase)*dt;
         }

@@ -9,6 +9,47 @@ object DebugMenu;
 int DebugMenuCount = 0;
 int DebugMenuGroup = 0;
 bool PhonkMissileSettings = false;
+bool DebugWeatherManual = false;
+int DebugWeatherStrength = 75;
+
+void DebugWeather_Show()
+{
+	bool visible = DebugMenuGroup == 0 && !PhonkMissileSettings;
+	SetNodeUsing("WEATHER_MODE",visible);
+	SetSelectable("WEATHER_MODE",visible);
+	SetNodeUsing("WEATHER_STRENGTH",visible && DebugWeatherManual);
+	SetSelectable("WEATHER_STRENGTH",visible && DebugWeatherManual);
+	SetNodeUsing("WEATHER_VALUE",visible && DebugWeatherManual);
+	if (!visible) return;
+	string caption = "Авто";
+	if (DebugWeatherManual) caption = "Вручную";
+	SendMessage(&GameInterface,"lsls",MSG_INTERFACE_MSG_TO_NODE,"WEATHER_MODE",0,"#" + caption);
+	SetFormatedText("WEATHER_VALUE","Сила " + DebugWeatherStrength + "%");
+}
+
+void DebugWeather_Slide()
+{
+	string node = GetEventData();
+	int step = GetEventData();
+	float value = GetEventData();
+	if (node != "WEATHER_STRENGTH" || DebugMenuGroup != 0 || !DebugWeatherManual || PhonkMissileSettings) return;
+	DebugWeatherStrength = makeint(Clampf(value) * 100.0 + 0.5);
+	SetFormatedText("WEATHER_VALUE","Сила " + DebugWeatherStrength + "%");
+}
+
+bool DebugWeather_Tsunami(int shape)
+{
+	if (!DebugWeatherManual)
+	{
+		if (shape == 1) return SeaTsunami_StartMapWithShape(1);
+		return SeaTsunami_Start();
+	}
+	float strength = DebugWeatherStrength * 0.01;
+	if (IsEntity(&worldMap)) return SeaTsunami_StartMapWithStrength(shape,strength);
+	return SeaTsunami_StartWithSeverity(strength);
+}
+
+
 int PhonkMissileSection = 0;
 int PhonkListSection = -1;
 
@@ -498,6 +539,7 @@ bool DebugMenu_Enabled(string action)
 	{
 		case "TSUNAMI_START": return !bAbordageStarted && ((bSeaActive && IsEntity(&Sea)) || IsEntity(&worldMap)); break;
 		case "TSUNAMI_RING": return !bAbordageStarted && IsEntity(&worldMap); break;
+		case "WEATHER_TORNADO": return seaEffects; break;
 		case "WEATHER_STORM": return !bAbordageStarted && bSeaActive && IsEntity(&Weather); break;
 		case "WEATHER_NEXT": return !bAbordageStarted && bSeaActive && IsEntity(&Weather); break;
 		case "PHONK": return !bAbordageStarted && !IsEntity(&worldMap); break;
@@ -554,6 +596,7 @@ string DebugMenu_GroupName(int group)
 void DebugMenu_SelectGroup(int group)
 {
 	DebugMenuGroup = group;
+	DebugWeather_Show();
 	GameInterface.DEBUG_ACTIONS.select = 1;
 	GameInterface.DEBUG_ACTIONS.top = 0;
 	for (int i = 0; i < 8; i++) SetNodeUsing("SELECTED" + i,i == group);
@@ -562,7 +605,7 @@ void DebugMenu_SelectGroup(int group)
 	string hint;
 	switch (group)
 	{
-		case 0: hint = "Фонк доступен на суше и в море. Бессмертие включается отдельно. Цунами работает в море и на карте; кольцо — только на карте."; break;
+		case 0: hint = "Выберите авто или ручную силу. Двойной щелчок или Enter запускает выбранный эффект."; break;
 		case 1: hint = "Деньги, навыки, репутация и режим бессмертия."; break;
 		case 2: hint = "Наборы заменяют корабль, навыки, снаряжение и запасы героя. Кнопки классов заменяют корабль с экипажем и грузом."; break;
 		case 3: hint = "Погода, время, встречи и отношения наций. Для точного перехода введите: локация, группа, локатор."; break;
@@ -600,6 +643,7 @@ bool DebugEffects_Whirlpool()
 	Sea.Whirlpool.CenterZ = stf(pchar.Ship.Pos.z) + cos(stf(pchar.Ship.Ang.y)) * radius * 0.78;
 	Sea.Whirlpool.Radius = radius;
 	Sea.Whirlpool.Intensity = 1.0;
+	if (DebugWeatherManual) Sea.Whirlpool.Intensity = DebugWeatherStrength * 0.01;
 	Sea.Whirlpool.Duration = 90.0;
 	Sea.Whirlpool.ResumeAge = 0.0;
 	Sea.Whirlpool.Start = 1;
@@ -628,9 +672,15 @@ void DebugEffects_Run(string node)
 	bool resume = false;
 	switch (node)
 	{
-		case "TSUNAMI_START": resume = SeaTsunami_Start(); break;
-		case "TSUNAMI_RING": resume = SeaTsunami_StartMapWithShape(1); break;
-		case "WEATHER_STORM": Whr_RequestWeather(1.0, 1.0, 30.0, 600.0, false, false); resume = true; break;
+		case "TSUNAMI_START": resume = DebugWeather_Tsunami(0); break;
+		case "TSUNAMI_RING": resume = DebugWeather_Tsunami(1); break;
+		case "WEATHER_STORM":
+			float strength = 1.0;
+			if (DebugWeatherManual) strength = DebugWeatherStrength * 0.01;
+			Whr_RequestWeather(strength, strength, 30.0 * strength, 600.0, false, false);
+			resume = true;
+		break;
+		case "WEATHER_TORNADO": resume = Whr_DebugTornado(); break;
 		case "WEATHER_NEXT": Whr_LoadNextWeather(1); resume = true; break;
 		case "PHONK": SeaPhonk_Toggle(); DebugMenu_Refresh(); break;
 		case "PHONK_MUSIC": SeaPhonk_ToggleMusic(); DebugMenu_Refresh(); break;
@@ -694,6 +744,11 @@ void InitInterface(string iniName)
 	
 	SendMessage(&GameInterface,"ls",MSG_INTERFACE_INIT,iniName);
 	SetNodeUsing("ACTION12",false); SetSelectable("ACTION12",false);
+	SetNodeUsing("WEATHER_MODE",false); SetSelectable("WEATHER_MODE",false);
+	SetNodeUsing("WEATHER_STRENGTH",false); SetSelectable("WEATHER_STRENGTH",false);
+	SetNodeUsing("WEATHER_VALUE",false);
+	SendMessage(&GameInterface,"lsll",MSG_INTERFACE_MSG_TO_NODE,"WEATHER_STRENGTH",1,100);
+	SendMessage(&GameInterface,"lslf",MSG_INTERFACE_MSG_TO_NODE,"WEATHER_STRENGTH",3,DebugWeatherStrength * 0.01 + 0.000001);
 	for (int slide = 0; slide < 3; slide++) { SetNodeUsing("PHONK_SLIDE" + slide,false); SetSelectable("PHONK_SLIDE" + slide,false); }
 	SetNodeUsing("PHONK_RANGE_SLIDE",false); SetSelectable("PHONK_RANGE_SLIDE",false);
 	PhonkMissileSettings = CheckAttribute(&Sea,"Phonk.MissileSettings") && sti(Sea.Phonk.MissileSettings) != 0;
@@ -784,6 +839,7 @@ void InitInterface(string iniName)
 
 	DebugMenu_SelectGroup(0);
 
+	SetEventHandler("eSlideChange","DebugWeather_Slide",0);
 	SetEventHandler("evMenuWheelCorrection","DebugMenu_AdjustWheel",0);
 	SetEventHandler("InterfaceBreak","ProcessCancelExit",0); 
 	SetEventHandler("exitCancel","ProcessCancelExit",0); 
@@ -815,6 +871,7 @@ void IDoExit(int exitCode)
 	DelEventHandler("exitCancel","ProcessCancelExit");
 	DelEventHandler("evntDoPostExit","DoPostExit");
 	DelEventHandler("ievnt_command","ProcCommand");
+	DelEventHandler("eSlideChange","DebugWeather_Slide");
 	DelEventHandler("evMenuWheelCorrection","DebugMenu_AdjustWheel");
 	if (PhonkMissileSettings) {
 		DelEventHandler("eSlideChange","PhonkMissile_Slide");
@@ -848,6 +905,7 @@ void CalculateInfoData()
 	DebugMenu_Add(0,"WHIRLPOOL","Водоворот");
 	DebugMenu_Add(0,"TSUNAMI_RING","Цунами: кольцо");
 	DebugMenu_Add(0,"WEATHER_STORM","Шторм (10 мин)");
+	DebugMenu_Add(0,"WEATHER_TORNADO","Показать торнадо");
 	DebugMenu_Add(0,"WEATHER_NEXT","Сменить погоду");
 	DebugMenu_Add(0,"PHONK","Фонк");
 	DebugMenu_Add(0,"B_F10","Бессмертие героя и корабля");
@@ -1003,6 +1061,23 @@ void ProcCommand()
 		}
 		return;
 	}
+	if (nodName == "WEATHER_MODE")
+	{
+		if (comName == "activate" || comName == "click")
+		{
+			DebugWeatherManual = !DebugWeatherManual;
+			DebugWeather_Show();
+		}
+		if (comName == "upstep") DebugMenu_FirstAction();
+		if (comName == "rightstep" && DebugWeatherManual) SetCurrentNode("WEATHER_STRENGTH");
+		return;
+	}
+	if (nodName == "WEATHER_STRENGTH")
+	{
+		if (comName == "upstep") DebugMenu_FirstAction();
+		if (comName == "downstep") SetCurrentNode("WEATHER_MODE");
+		return;
+	}
 	if (nodName == "CLOSE" && comName == "upstep") { SetCurrentNode("CATEGORY6"); return; }
 	if (nodName == "CATEGORY6" && comName == "downstep") { SetCurrentNode("CLOSE"); return; }
 	if (nodName == "CATEGORY2" && comName == "downstep") { SetCurrentNode("CATEGORY3"); return; }
@@ -1029,6 +1104,7 @@ void ProcCommand()
 	if (nodName == "DEBUG_ACTIONS")
 	{
 		if (comName == "leftstep") { SetCurrentNode("CATEGORY" + DebugMenuGroup); return; }
+		if (comName == "rightstep" && DebugMenuGroup == 0) { SetCurrentNode("WEATHER_MODE"); return; }
 		if (comName != "activate" && comName != "dblclick") return;
 		string row = "tr" + sti(GameInterface.DEBUG_ACTIONS.select);
 		if (!CheckAttribute(&DebugMenu,"slots." + row)) return;
@@ -1049,7 +1125,7 @@ void ProcCommand()
 		return;
 	}
 	if (nodName == "TSUNAMI_START" || nodName == "TSUNAMI_RING" || nodName == "PHONK" || nodName == "PHONK_MUSIC" || nodName == "WHIRLPOOL" ||
-		nodName == "WEATHER_STORM" || nodName == "WEATHER_NEXT" ||
+		nodName == "WEATHER_STORM" || nodName == "WEATHER_TORNADO" || nodName == "WEATHER_NEXT" ||
 		nodName == "AUTOPILOT_TRADE" || nodName == "AUTOPILOT_HUNT" || nodName == "AUTOPILOT_OFF")
 	{
 		DebugEffects_Run(nodName);

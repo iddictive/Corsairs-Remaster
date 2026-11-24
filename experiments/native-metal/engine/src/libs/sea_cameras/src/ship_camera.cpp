@@ -123,11 +123,16 @@ void SHIP_CAMERA::Move(float fDeltaTime)
     boxSize.x += realBoxSize.y;
     boxSize.z += realBoxSize.y;
 
-    const auto maxRad = boxSize.z * 2.0f;
-    // Semi-axes of the ellipsoid along which the camera moves
-    a = boxSize.x * 1.2f + fDistance * (maxRad - boxSize.x * 1.2f);     // x
-    b = boxSize.y * 1.5f + fDistance * (70.0f - boxSize.y * 1.5f);  // y
-    c = boxSize.z * 1.2f + fDistance * (maxRad - boxSize.z * 1.2f); // z
+    const auto stockFar = boxSize.z * 2.0f;
+    // Keep close and medium views unchanged, then gradually extend the far
+    // orbit. Zoom target, time-domain smoothing and saved 0..1 range are unchanged.
+    const float outer = std::max(0.f, (fDistance - .50f) * 2.f);
+    const float extension = outer * outer;
+    const float extraRadius = stockFar * .25f * extension;
+    // Semi-axes of the ellipsoid along which the camera moves.
+    a = boxSize.x * 1.2f + fDistance * (stockFar - boxSize.x * 1.2f) + extraRadius;
+    b = boxSize.y * 1.5f + fDistance * (70.0f - boxSize.y * 1.5f) + 12.f * extension;
+    c = boxSize.z * 1.2f + fDistance * (stockFar - boxSize.z * 1.2f) + extraRadius;
     // Find the position of the camera on the ellipsoid
     vCenter.y += 0.5f * boxSize.y;
     CVECTOR vPos;

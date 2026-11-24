@@ -1632,15 +1632,25 @@ bool SeaTsunami_CreateMapEncounter()
 
 bool SeaTsunami_StartMapWithShape(int shape)
 {
+	return SeaTsunami_StartMapWithStrength(shape,-1.0);
+}
+
+bool SeaTsunami_StartMapWithStrength(int shape, float strength)
+{
 	if (!IsEntity(&worldMap) || bAbordageStarted) return false;
 	SeaTsunami_Stop();
-	if (!SeaTsunami_CreateMapEncounterWithShape(shape)) return false;
+	if (!SeaTsunami_CreateMapEncounterWithStrength(shape,strength)) return false;
 	string path = "encounters." + worldMap.EncounterID1;
 	Log_Info("Цунами на глобальной карте: " + SeaTsunami_StrengthInfo(stf(worldMap.(path).tsunamiSeverity)) + ".");
 	return true;
 }
 
 bool SeaTsunami_CreateMapEncounterWithShape(int shape)
+{
+	return SeaTsunami_CreateMapEncounterWithStrength(shape,-1.0);
+}
+
+bool SeaTsunami_CreateMapEncounterWithStrength(int shape, float strength)
 {
 	if (!IsEntity(&worldMap) || bAbordageStarted) return false;
 	string previousID = "";
@@ -1649,7 +1659,8 @@ bool SeaTsunami_CreateMapEncounterWithShape(int shape)
 	if (!CheckAttribute(&worldMap, "EncounterID1") || worldMap.EncounterID1 == previousID) return false;
 	string path = "encounters." + worldMap.EncounterID1;
 	if (!CheckAttribute(&worldMap, path + ".type") || worldMap.(path).type != "Storm") return false;
-	worldMap.(path).tsunamiSeverity = SeaTsunami_SampleSeverity();
+	if (strength < 0.0) strength = SeaTsunami_SampleSeverity();
+	worldMap.(path).tsunamiSeverity = Clampf(strength);
 	worldMap.(path).tsunamiShape = shape;
 	return true;
 }

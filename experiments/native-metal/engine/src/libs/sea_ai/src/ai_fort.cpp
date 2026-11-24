@@ -295,6 +295,30 @@ static void PersistFortCannons(AIFort::AI_FORT &fort, bool restore)
     state->SetAttributeUseDword("Destroyed", fort.GetDamagedCannonsNum());
 }
 
+// Repair the physical emplacement and use the existing persistent damage
+// owner; an already-captured fort or a removed part of its model is not
+// rebuilt by a combat-time repair.
+static void RepairFortEmplacement(AIFort::AI_FORT &fort)
+{
+    auto *island = AIHelper::pIsland;
+    if (!island || !fort.GetModel())
+        return;
+    for (uint32_t i = 0; i < fort.GetAllCannonsNum(); ++i)
+    {
+        auto *emplacement = fort.GetCannon(i);
+        if (emplacement->GetDamage() < 1.0f ||
+            !island->IsWorldPositionRetained(fort.GetModelEID(), emplacement->GetPos()))
+            continue;
+
+        emplacement->SetDamage(0.0f);
+        PersistFortCannons(fort, false);
+        auto *character = fort.GetACharacter();
+        auto *ship = character->CreateSubAClass(character, "Ship");
+        ship->SetAttributeUseDword("HP", (fort.GetAllCannonsNum() - fort.GetDamagedCannonsNum()) * 100u);
+        return;
+    }
+}
+
 AIFort *AIFort::pAIFort = nullptr;
 
 void AIFort::ReconcileWorldCuts(ISLAND_BASE &island, int32_t owner)
@@ -367,17 +391,23 @@ void AIFort::Execute(uint32_t Delta_Time)
     for (uint32_t k = 0; k < aForts.size(); k++)
     {
         auto *pF = aForts[k];
-        if (pF->isDead())
+        if (pF->isDead() || !pF->isNormalMode())
+        {
+            pF->emplacementRepair.Reset();
             continue;
-        if (!pF->isNormalMode())
-            continue;
+        }
 
+        bool hasWorkingEmplacement = false;
+        bool hasDestroyedEmplacement = false;
         std::optional<FortCannonContext> context;
         const auto iMax = pF->GetAllCannonsNum(); // boal fix
         for (uint32_t i = 0; i < iMax; i++)
         {
             auto *pC = pF->GetCannon(i);
-            if (!pC->isDamaged() && (pC->IsFireDue(fDeltaTime) ||
+            const bool isDamaged = pC->isDamaged();
+            hasWorkingEmplacement |= !isDamaged;
+            hasDestroyedEmplacement |= isDamaged;
+            if (!isDamaged && (pC->IsFireDue(fDeltaTime) ||
                 (bFiredTimer && (pC->isReady2Fire() || pC->isEmpty()))))
             {
                 if (!context) context.emplace(*pF);
@@ -400,6 +430,8 @@ void AIFort::Execute(uint32_t Delta_Time)
             }
             pC->Execute(fDeltaTime);
         }
+        if (pF->emplacementRepair.Tick(Delta_Time, hasWorkingEmplacement && hasDestroyedEmplacement))
+            RepairFortEmplacement(*pF);
     }
 }
 

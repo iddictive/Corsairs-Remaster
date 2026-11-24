@@ -91,7 +91,7 @@ struct Surface:storm_render::Surface,ResourceParent{
 struct Texture:storm_render::Texture,ResourceParent{
  storm_render::Result  GetDevice(storm_render::Device**out)override{return getOwner(out);}
  const uint64_t cacheIdentity=nextBufferIdentity();uint64_t cacheRevision=0;
- std::vector<Surface*>levels;uint32_t lod=0;uint32_t rockK2Variant=0;bool weatherWaterEffect=false,clampBackdropV=false,antiTiling=false;std::string diagnosticLabel;mutable int8_t meaningfulAlphaCache=-1;mutable int8_t coverageMaskCache=-1;
+ std::vector<Surface*>levels;uint32_t lod=0;uint32_t rockK2Variant=0;bool weatherWaterEffect=false,clampBackdropV=false,antiTiling=false,islandFoliage=false;std::string diagnosticLabel;mutable int8_t meaningfulAlphaCache=-1;mutable int8_t coverageMaskCache=-1;
  Texture(id<MTLDevice>dev,uint32_t w,uint32_t h,uint32_t count,uint32_t usage,storm_render::AssetFormat fmt){unsigned max=1;for(unsigned n=std::max(w,h);n>1;n>>=1)max++;count=count?std::min(count,max):max;
   auto*d=[MTLTextureDescriptor texture2DDescriptorWithPixelFormat:MTLPixelFormatRGBA8Unorm width:w height:h mipmapped:count>1];d.mipmapLevelCount=count;d.storageMode=MTLStorageModeShared;d.usage=MTLTextureUsageShaderRead|MTLTextureUsageRenderTarget;id<MTLTexture>texture=[dev newTextureWithDescriptor:d];
   for(unsigned i=0;i<count;i++){auto*s=new Surface(dev,std::max(1u,w>>i),std::max(1u,h>>i),fmt);s->gpu=texture;s->mip=i;s->desc.Usage=usage;levels.push_back(s);}
@@ -99,6 +99,33 @@ struct Texture:storm_render::Texture,ResourceParent{
  void bindOwner(storm_render::Device*o){ResourceParent::bindOwner(o);for(auto*s:levels)s->bindOwner(o);}
  ~Texture(){for(auto*s:levels)s->Release();}
  id<MTLTexture>gpu()const{return levels.empty()?nil:levels[0]->gpu;}
+ void restoreFoliageMipCoverage(){
+  // A1 authored mips can only round a shrinking footprint to zero or one.
+  // The installed binary leaf/tree atlases increasingly round to one, even
+  // filling an entire coarse mip. Filter the top resident alpha in the
+  // existing native RGBA upload without changing any authored RGB or LOD.
+  if(!islandFoliage||levels.size()<2||!gpu())return;
+  auto*top=levels[0];if(top->desc.Format!=storm_render::AssetFormat::A1R5G5B5)return;
+  unsigned width=top->desc.Width,height=top->desc.Height;
+  if(top->pitch<width*2||top->bytes.size()<size_t(top->pitch)*height)return;
+  std::vector<uint8_t> alpha(size_t(width)*height),rgba;
+  for(unsigned y=0;y<height;y++)for(unsigned x=0;x<width;x++)
+   alpha[size_t(y)*width+x]=(top->bytes[size_t(y)*top->pitch+x*2+1]&0x80u)?255:0;
+  for(size_t level=1;level<levels.size();level++){
+   auto*s=levels[level];const unsigned w=s->desc.Width,h=s->desc.Height;
+   if(s->desc.Format!=top->desc.Format||!w||!h||w>width||h>height||
+      !storm_metal::compat::decodeToRgba(s->desc.Format,w,h,s->bytes.data(),s->bytes.size(),s->pitch,rgba))return;
+   std::vector<uint8_t> next(size_t(w)*h);
+   for(unsigned y=0;y<h;y++)for(unsigned x=0;x<w;x++){
+    const unsigned x0=x*width/w,x1=(x+1)*width/w,y0=y*height/h,y1=(y+1)*height/h;
+    unsigned sum=0;for(unsigned j=y0;j<y1;j++)for(unsigned i=x0;i<x1;i++)sum+=alpha[size_t(j)*width+i];
+    const unsigned count=(x1-x0)*(y1-y0);const size_t at=size_t(y)*w+x;
+    rgba[at*4+3]=next[at]=uint8_t((sum+count/2)/count);
+   }
+   [s->gpu replaceRegion:MTLRegionMake2D(0,0,w,h) mipmapLevel:s->mip withBytes:rgba.data() bytesPerRow:w*4];
+   alpha.swap(next);width=w;height=h;
+  }
+ }
  bool meaningfulAlpha()const{
   if(meaningfulAlphaCache>=0)return meaningfulAlphaCache;if(levels.empty())return false;const auto*s=levels[0];std::vector<uint8_t>rgba;
   if(!storm_metal::compat::decodeToRgba(s->desc.Format,s->desc.Width,s->desc.Height,s->bytes.data(),s->bytes.size(),s->pitch,rgba))return meaningfulAlphaCache=0;

@@ -72,23 +72,30 @@ def witness(hour, row):
 
 
 def horizon():
-    # Mirrors the ordered coverage used by the actual fixed/land color path,
-    # including the final clip plane and the same fragment at a different yaw.
+    # Mirror the actual radial fade and source-over factors. The terrain must
+    # change contrast, not alternately own and lose depth in a screen grid.
     backend = (HERE/"backend.mm").read_text()
-    assert "coverage=1.f-smoothstep(.75f,.985f,sqrt(d2))" in backend
+    assert "islandOpacity=1.f-smoothstep(.75f,1.f,sqrt(d2))" in backend
+    assert "if(islandOpacity<=0.f)discard_fragment();" in backend
+    assert "if(u.depthMode.y)current.a=islandOpacity" in backend
+    assert "horizonBlend?storm_render::BlendSourceAlpha" in backend
+    assert "horizonBlend?storm_render::BlendInverseSourceAlpha" in backend
+    assert "islandCoverageThreshold" not in backend
+    assert "if(islandHorizonDraw(p)){\n  u.viewport=screenViewport();" in backend
     assert "sailing && !bDrawReflections ? farClip : 0.f" in (HERE/"engine/src/libs/island/src/island.cpp").read_text()
-    ranks = set()
-    for y in range(8):
-        for x in range(8):
-            p = x ^ y
-            ranks.add(((p&1)*2+(y&1))*16+((p&2)*2+(y&2))*2+((p&4)*2+(y&4))//4)
-    assert ranks == set(range(64))
-    def kept(distance):
-        c = 1.-smooth((distance/40000.-.75)/(.985-.75))
-        return sum(c >= (r+.5)/64. for r in ranks)
-    assert [kept(d) for d in (30000, 34700, 39400, 40000)] == [64, 32, 0, 0]
-    assert kept(hypot(32000., 12000.)) == kept(32000.*sqrt(1.+(.375)**2))
-    print("sailing terrain at 30 / 34.7 / 39.4 km: 64 / 32 / 0 of 64 coverage samples")
+    def opacity(distance):
+        return 1.-smooth((distance/40000.-.75)/.25)
+    assert [opacity(d) for d in (0, 30000, 35000, 40000, 41000)] == [1., 1., .5, 0., 0.]
+    assert opacity(hypot(32000., 12000.)) == opacity(32000.*sqrt(1.+(.375)**2))
+    def blend(land, backdrop, distance):
+        a = opacity(distance)
+        return land*a+backdrop*(1.-a)
+    for land, backdrop in ((5, 235), (235, 5)):
+        assert blend(land, backdrop, 30000) == land
+        assert blend(land, backdrop, 35000) == (land+backdrop)/2.
+        assert abs(blend(land, backdrop, 39990)-backdrop)<.001
+        assert blend(land, backdrop, 40000) == backdrop
+    print("sailing terrain: uniform 100% / 50% / 0% contrast at 30 / 35 / 40 km; zero terminal depth")
 
 
 assert "rgba+=(tone-fine)*skyPhotoLayers" in SHADER and "float mip=float(authoredSkyToneMip());" in SHADER

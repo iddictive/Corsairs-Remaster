@@ -793,17 +793,20 @@ void SEA::ApplyImpactWaves(float x, float z, float &height, CVECTOR *normal) con
 
 void SEA::AdvanceShipWake(float seconds)
 {
+    if (!std::isfinite(seconds) || seconds<=0.f) return;
     std::vector<SeaShipWake::Source> sources;
+    ++shipWake.motionFrame;
     for (const auto id : core.GetEntityIds("ship")) {
         auto *ship = static_cast<SHIP_BASE *>(core.GetEntityPointer(id));
         if (!ship || !ship->HasWaterContact()) continue;
         const auto p=ship->GetPos(), box=ship->GetBoxsize(), ang=ship->GetAng();
-        const float speed=ship->GetCurrentSpeed();
         if (!std::isfinite(p.x)||!std::isfinite(p.z)||!std::isfinite(ang.y)||
-            !std::isfinite(box.x)||!std::isfinite(box.z)||box.x<=0.f||box.z<=0.f||
-            !std::isfinite(speed)||std::abs(speed)<.1f) continue;
-        sources.push_back({p.x,p.z,std::sin(ang.y),std::cos(ang.y),box.z,box.x,speed});
+            !std::isfinite(box.x)||!std::isfinite(box.z)||box.x<=0.f||box.z<=0.f) continue;
+        SeaShipWake::Source source{};
+        if (shipWake.observe(id,p.x,p.z,seconds,ang.y,box.z,box.x,source))
+            sources.push_back(source);
     }
+    shipWake.finishObservations();
     shipWake.advance(seconds,vCamPos.x,vCamPos.z,sources);
 }
 
@@ -2320,7 +2323,7 @@ void SEA::AdvanceWaveHeels(float seconds)
         const auto yaw = ship->GetAng().y;
         const float c = std::cos(yaw), s = std::sin(yaw);
         const auto tide = GetTsunamiSample(pos.x, pos.z);
-        bool broadside = tide.height > 0.f && tide.severity >= .5f &&
+        bool broadside = SeaTsunamiAtHull(tide) && tide.severity >= .5f &&
             std::abs(tide.directionX * c - tide.directionZ * s) >= SeaTsunamiParameters::capsizeBeamThreshold;
         if (!broadside && nuclearWavesActive)
         {

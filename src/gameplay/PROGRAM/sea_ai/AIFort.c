@@ -461,6 +461,13 @@ int Fort_GetCannonsQuantity(ref rFortCharacter)
 	return iMaxCannonsQuantity - destroyed;
 }
 
+// Emplacement durability for the ordinary fort receiver only. Legacy damage
+// and status attributes stay normalized so existing saves need no migration.
+float Fort_ConventionalHullDamage(float damage)
+{
+	return damage * 0.65;
+}
+
 float Fort_CannonDamage()
 {
     return Fort_ApplyCannonDamage(0);
@@ -564,6 +571,7 @@ float Fort_ApplyCannonDamage(int damageMode)
 	//if (sti(rFortCharacter.Ship.Crew.Quantity) < 10) rFortCharacter.Ship.Crew.Quantity = 10;
 	Ship_ApplyCrewHitpoints(rFortCharacter, fCrewDamage);
 
+	if (damageMode == 0) fHullDamage = Fort_ConventionalHullDamage(fHullDamage);
 	float fDamagePiece = fHullDamage;// не нужно тут ранд, все честно, попал - молодец + (frnd() - 0.5) * fHullDamage * 0.4;
 	//Log_info("fDamage " + fDamage + " fDistance " + fDistance + " fDistanceMul" + fDistanceMul + " fHullDamage " + fHullDamage);
 	fDamage = (fDamage + fDamagePiece);

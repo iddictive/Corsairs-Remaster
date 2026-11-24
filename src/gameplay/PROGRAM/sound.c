@@ -53,13 +53,22 @@ int PlayStereoSoundLooped_JustCache(string name)
 	return SendMessage(Sound,"lslllll",MSG_SOUND_PLAY, name, SOUND_WAV_STEREO, VOLUME_FX, true, true, false);
 }
 
+bool Sound_IsVoice(int voice)
+{
+	// A failed play returns 0, which control messages interpret as ALL voices.
+	// -1 is the script's unset track; other negative stamped IDs can be valid.
+	return voice != 0 && voice != -1;
+}
+
 int PlayStereoOGG(string name)
 {
 	if (SeaPhonk_Music(SEA_PHONK_TRACK)) return musicID;
 	InitSound();
 	//Trace("PlayStereoSound : "+name);
-	musicID = SendMessage(Sound,"lsllllll",MSG_SOUND_PLAY, name, SOUND_MP3_STEREO, VOLUME_MUSIC, false, false, false, 0); //fix boal
-	return musicID;
+	int voice = SendMessage(Sound,"lsllllll",MSG_SOUND_PLAY, name, SOUND_MP3_STEREO, VOLUME_MUSIC, false, false, false, 0);
+	musicID = voice;
+	if (!Sound_IsVoice(voice)) musicID = -1;
+	return voice;
 }
 
 // OTHER METHODS
@@ -77,6 +86,11 @@ void ResumeSound(int id, int fade)
 	SendMessage(Sound, "lll", MSG_SOUND_RESUME, id, fade);
 }
 
+void Sound_ResumeTrack(int id, int fade)
+{
+	if (Sound_IsVoice(id)) ResumeSound(id, fade);
+}
+
 void ReleaseSound(int id)
 {
 	InitSound();
@@ -85,9 +99,19 @@ void ReleaseSound(int id)
 }
 
 // SOUND SCHEMES
+string SoundWeatherSchemeBase = "";
+string SoundWeatherSchemeKey = "";
+
+void Sound_ClearWeatherScheme()
+{
+	SoundWeatherSchemeBase = "";
+	SoundWeatherSchemeKey = "";
+}
+
 void ResetSoundScheme()
 {
 	InitSound();
+	Sound_ClearWeatherScheme();
 	//Trace("ResetSoundScheme");
 	SendMessage(Sound,"l",MSG_SOUND_SCHEME_RESET);
 }
@@ -95,6 +119,7 @@ void ResetSoundScheme()
 void SetSoundScheme(string schemeName)
 {
 	InitSound();
+	Sound_ClearWeatherScheme();
 	//Trace("SetSoundScheme: "+schemeName);
 	SendMessage(Sound,"ls",MSG_SOUND_SCHEME_SET,schemeName);
 }
@@ -106,49 +131,29 @@ void AddSoundScheme(string schemeName)
 	SendMessage(Sound,"ls",MSG_SOUND_SCHEME_ADD,schemeName);
 }
 
-/* Тепер эта функция опередляет звуковые схемы в игре на СУШЕ!. Внутри проверяется
-как погода, так и время. Сделано для того, что бы не было схем, которые
-бы игрались независимо от погоды или времени, ибо это всё-таки неудобно
-в использовании */
+void Sound_SelectWeatherScheme(string base, bool rain, bool night, bool storm, bool refresh)
+{
+	string key = base + "_day";
+	if (night) key = base + "_night";
+	if (storm) key = key + "_storm";
+	else if (rain) key = key + "_rain";
+	if (refresh && SoundWeatherSchemeBase == base && SoundWeatherSchemeKey == key) return;
+	SetSoundScheme(key);
+	SoundWeatherSchemeBase = base;
+	SoundWeatherSchemeKey = key;
+}
 
 void SetWeatherScheme(string scheme)
 {
-	if (Whr_IsStorm())
-	{
-		if (Whr_IsNight())
-		{
-			SetSoundScheme(scheme+"_night_storm");
-		}
-		else
-		{
-			SetSoundScheme(scheme+"_day_storm");
-		}
-	}
-	else 
-	{ 
-		if (Whr_IsRain())
-		{
-			if (Whr_IsNight())
-			{
-				SetSoundScheme(scheme+"_night_rain");
-			}
-			else
-			{
-				SetSoundScheme(scheme+"_day_rain");
-			}
-		}
-		else
-		{
-			if (Whr_IsNight())
-			{
-				SetSoundScheme(scheme+"_night");
-			}
-			else
-			{
-				SetSoundScheme(scheme+"_day");
-			}
-		}
-	}
+	Sound_SelectWeatherScheme(scheme, Whr_IsRain() && Whr_isRainEnable(), Whr_IsNight(), Whr_IsStorm(), false);
+}
+
+void Sound_RefreshWeatherScheme(bool rain, bool night, bool storm)
+{
+	// Indoor/deck/map profiles are fixed; only a scene already bound to
+	// weather can change its ambience when the weather or time changes.
+	if (SoundWeatherSchemeBase == "") return;
+	Sound_SelectWeatherScheme(SoundWeatherSchemeBase, rain, night, storm, true);
 }
 
 void SetSchemeForLocation(ref loc)
@@ -528,67 +533,12 @@ void SetStaticSounds(ref loc)
 
 void SetSchemeForSea()
 {
-	string music, scheme;
-	
-	ResetSoundScheme();
-	
-	if (Whr_IsNight())
-	{
-		if (Whr_IsStorm())
-		{
-			scheme = "night_storm";
-			music = "storm";
-		}
-		else 
-		{ 
-			if (pchar.Ship.POS.Mode == SHIP_WAR)
-				music = "sea_battle";
-			else
-			{
-				if (Whr_IsDay())
-					music = "sea_day";
-				else
-					music = "sea_night";
-			}
-			
-			if (Whr_IsRain())
-				scheme = "night_rain";
-			else
-				scheme = "night";
-		}
-	}
-	else // if Whr_IsDay
-	{
-		if (Whr_IsStorm())
-		{
-			scheme = "day_storm";
-			music = "storm";
-		}
-		else 
-		{ 
-   			if (pchar.Ship.POS.Mode == SHIP_WAR)
-				music = "sea_battle";
-			else
-			{
-				if (Whr_IsDay())
-					music = "sea_day";
-				else
-					music = "sea_night";
-			}
-			
-			if (Whr_IsRain())
-				scheme = "day_rain";
-			else
-				scheme = "day";
-		}
-	}
-	
-	if (scheme != "")
-		AddSoundScheme("sea_" + scheme);
-	
-	if (music != "")
-		SetMusic("music_" + music);
-	
+	SetWeatherScheme("sea");
+	string music = "sea_day";
+	if (Whr_IsStorm()) music = "storm";
+	else if (pchar.Ship.POS.Mode == SHIP_WAR) music = "sea_battle";
+	else if (Whr_IsNight()) music = "sea_night";
+	SetMusic("music_" + music);
 	ResumeAllSounds();
 }
 
@@ -610,7 +560,7 @@ string oldMusicName = "";
 void SetMusic(string name)
 {
 	if (SeaPhonk_Music(name)) return;
-	if (!CustomMusicReset && name == musicName)
+	if (!CustomMusicReset && name == musicName && Sound_IsVoice(musicID))
 	{
 		oldMusicName = musicName;
 		musicName = name;
@@ -633,22 +583,22 @@ void SetMusic(string name)
 	InitSound();
 	//Trace("SETTING MUSIC: " + name);
 
-	if (name == musicName)
+	if (name == musicName && Sound_IsVoice(musicID))
 	{
-		SendMessage(Sound, "lll", MSG_SOUND_RESUME, musicID, SOUNDS_FADE_TIME);
+		Sound_ResumeTrack(musicID, SOUNDS_FADE_TIME);
 		return;
 	}
 
 	//Trace("SetMusic : "+name);
-	if (oldMusicID >= 0)
+	if (Sound_IsVoice(oldMusicID))
 	{
-		SendMessage(Sound, "lll", MSG_SOUND_STOP, oldMusicID, 0);
-		oldMusicID = -1;
+		StopSound(oldMusicID, 0);
 	}
+	oldMusicID = -1;
 
-	if (musicID >= 0)
+	if (Sound_IsVoice(musicID))
 	{
-		SendMessage(Sound, "lll", MSG_SOUND_STOP, musicID, MUSIC_CHANGE_TIME);
+		StopSound(musicID, MUSIC_CHANGE_TIME);
 		oldMusicID = musicID;
 	}
 	
@@ -661,7 +611,8 @@ void SetMusic(string name)
 		//SendMessage(Sound, "llf", MSG_SOUND_SET_VOLUME, musicID, 1.0);
 		// fix поседнее - это громкость звука
 		musicID = SendMessage(Sound, "lslllllllf", MSG_SOUND_PLAY, name, SOUND_MP3_STEREO, VOLUME_MUSIC, true, true, false, 0, MUSIC_CHANGE_TIME, 1.0);
-		SendMessage(Sound, "lll", MSG_SOUND_RESUME, musicID, MUSIC_CHANGE_TIME);
+		if (!Sound_IsVoice(musicID)) musicID = -1;
+		Sound_ResumeTrack(musicID, MUSIC_CHANGE_TIME);
 	}
 	
 	oldMusicName = musicName;
@@ -670,7 +621,7 @@ void SetMusic(string name)
 
 void FadeOutMusic(int _time)
 {
-	if (musicID >= 0)
+	if (Sound_IsVoice(musicID))
 	{
 		StopSound(musicID, _time);
 //		musicID = -1;
@@ -732,17 +683,18 @@ void StopMusic()
 	if (CustomMusicMod)
 		KZ|MusicEventsOff();
 	
-	StopSound(musicID, 0);
+	if (Sound_IsVoice(musicID)) StopSound(musicID, 0);
 }
 
 void PlayMusic(string n)
 {
 	if (SeaPhonk_Music(n)) return;
-	if (musicID >= 0)
+	if (Sound_IsVoice(musicID))
 		StopMusic();
 	
 	musicID = SendMessage(Sound, "lslllllllf", MSG_SOUND_PLAY, n, SOUND_MP3_STEREO, VOLUME_MUSIC, false, CustomMusicLoop, false, 0, MUSIC_CHANGE_TIME, 1.0);
-	SendMessage(Sound, "lll", MSG_SOUND_RESUME, musicID, MUSIC_CHANGE_TIME);
+	if (!Sound_IsVoice(musicID)) musicID = -1;
+	Sound_ResumeTrack(musicID, MUSIC_CHANGE_TIME);
 	CustomMusicLoop = false;
 }
 //--------------------------------------------------------------------
@@ -868,11 +820,11 @@ void InitSound()
 void ResetSound()
 {
 	// fix -->
-	if (musicID > 0)
+	if (Sound_IsVoice(musicID))
 	{
 		StopSound(musicID,0);
 	}
-	if (oldMusicID > 0)
+	if (Sound_IsVoice(oldMusicID))
 	{
 		StopSound(oldMusicID,0);
 	}
@@ -916,14 +868,14 @@ void KZ|Music(string track)
 	else
 		CustomMusicLoop = true;
 	
-	if (musicID != -1)
+	if (Sound_IsVoice(musicID))
 	{
 		StopSound(musicID,0);
-		musicID = -1;
 	}
 	
 	musicID = SendMessage(Sound, "lslllllllf", MSG_SOUND_PLAY, track, SOUND_MP3_STEREO, VOLUME_MUSIC, false, CustomMusicLoop, false, 3000, MUSIC_CHANGE_TIME, 1.0);
-	SendMessage(Sound, "lll", MSG_SOUND_RESUME, musicID, MUSIC_CHANGE_TIME);
+	if (!Sound_IsVoice(musicID)) musicID = -1;
+	Sound_ResumeTrack(musicID, MUSIC_CHANGE_TIME);
 	CustomMusicLoop = false;
 	
 	if (CustomMusicMod)

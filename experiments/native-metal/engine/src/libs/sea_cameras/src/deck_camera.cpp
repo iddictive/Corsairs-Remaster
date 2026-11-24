@@ -182,8 +182,12 @@ bool DECK_CAMERA::CanWalkTo(const CVECTOR &from, const CVECTOR &to)
     up *= 1.f / sqrtf(~up);
     CVECTOR fromSupport = pathNode->glob_mtx * from;
     CVECTOR toSupport = pathNode->glob_mtx * to;
-    ResolveWalkerSupport(from, fromSupport);
-    ResolveWalkerSupport(to, toSupport);
+    const bool hasFromSupport = ResolveWalkerSupport(from, fromSupport);
+    const bool hasToSupport = ResolveWalkerSupport(to, toSupport);
+    // A walkable nav triangle can be offset from its visible tread. Bound
+    // ascent against the two visible foot positions, not just the nav height.
+    if (hasFromSupport && hasToSupport && ((toSupport - fromSupport) | up) > MEN_STEP_UP + .001f)
+        return false;
     const CVECTOR bottom = fromSupport + up * .32f;
     const CVECTOR top = fromSupport + up * 1.42f;
     const CVECTOR shift = toSupport - fromSupport;
@@ -621,7 +625,8 @@ void DECK_CAMERA::Move(uint32_t DeltaTime)
                             // no intersection with the sides of the triangle
                             break;
 
-                len = sqrtf(~(vRes - prev_res));
+                const CVECTOR crossed = vRes - prev_res;
+                len = walkMode ? std::hypot(crossed.x, crossed.z) : sqrtf(~crossed);
                 if (len > speed)
                 {
                     vRes = prev_res + vShift * speed;
@@ -712,13 +717,22 @@ void DECK_CAMERA::Move(uint32_t DeltaTime)
             // float fDist = 1000.f;
             // if(fTmp<=1.f) fDist = src.y + fTmp*(dst.y-src.y) - camera_pos.y;
             if (fTmp <= 1.f)
+            {
+                if (walkMode)
+                    vRes.y = 500.f - 1000.f * fTmp;
                 camera_pos = vRes;
+            }
             else
             {
                 src.x = dst.x = prev_res.x;
                 src.z = dst.z = prev_res.z;
-                if (MultiTrace(src, dst, camera_pos.y) <= 1.f)
+                const float fPrev = MultiTrace(src, dst, camera_pos.y);
+                if (fPrev <= 1.f)
+                {
+                    if (walkMode)
+                        prev_res.y = 500.f - 1000.f * fPrev;
                     camera_pos = prev_res;
+                }
             }
         }
     }

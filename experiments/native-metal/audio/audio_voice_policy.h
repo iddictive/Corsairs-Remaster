@@ -1,5 +1,6 @@
 #pragma once
 
+#include <algorithm>
 #include <cstddef>
 #include <cstdint>
 #include <cmath>
@@ -28,6 +29,7 @@ struct SpatialVoicePolicy
     bool linearFalloff;
     float rolloff;
     float volumeGain;
+    bool preferNearby = false;
 };
 
 constexpr SpatialVoicePolicy SpatialPolicyForAlias(std::string_view lowerAlias)
@@ -37,7 +39,7 @@ constexpr SpatialVoicePolicy SpatialPolicyForAlias(std::string_view lowerAlias)
         return {true, 1.0f, 0.5f};
     // Hull collisions stay local; distant ships must not carry collision noise.
     if (lowerAlias == "coll_ship2rock" || lowerAlias == "coll_ship2ship")
-        return {true, 1.0f, 1.0f};
+        return {true, 1.0f, 1.0f, true};
     // Water fragments may use either alias; missile impacts also layer bomb2bort.
     // The authored maximum is a silence boundary for these positional effects.
     if (lowerAlias == "debris_splash" || lowerAlias == "ball_splash" ||
@@ -92,6 +94,31 @@ constexpr float ImpactMixGain(std::size_t activeVoices)
 {
     // Bound only nearby copies of the same effect, including coherent samples.
     return activeVoices > 1 ? 1.0f / static_cast<float>(activeVoices) : 1.0f;
+}
+
+constexpr float LinearVoiceAudibility(float distance, float nearDistance, float farDistance, float gain)
+{
+    if (!(gain > 0.0f)) return 0.0f;
+    if (!(nearDistance < farDistance)) return gain;
+    // Matches the local, unit-rolloff miniaudio curve.
+    return gain * (1.0f - (std::clamp(distance, nearDistance, farDistance) - nearDistance) /
+                            (farDistance - nearDistance));
+}
+
+constexpr bool PreferNearbyImpact(std::size_t active, std::size_t limit, float incoming, float weakest)
+{
+    // Require +3 dB before interrupting an active voice. Equal levels keep
+    // their arrival order and a pre-existing overfull pool cannot grow.
+    return active == limit && incoming > weakest * 1.414214f;
+}
+
+template <typename Point>
+constexpr Point ReflectAudioZ(Point point)
+{
+    // Storm is left-handed, miniaudio is right-handed; this transform is
+    // its own inverse and preserves distance for world-space policy.
+    point.z = -point.z;
+    return point;
 }
 
 constexpr VoiceClass ClassifyAlias(std::string_view lowerAlias)

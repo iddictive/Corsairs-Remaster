@@ -13,6 +13,7 @@ struct SeaTsunamiParameters
     static constexpr float maxPitch = .20f, maxRoll = 2.05f, responseFrequency = 2.6f;
     // Broadside means 90 degrees +/- 40 degrees to propagation, on either side.
     static constexpr float capsizeBeamThreshold = .76604444f;
+    static constexpr float contactHeightFraction = .04f;
     static constexpr float minDriftDistance = 60.f, maxDriftDistance = 300.f;
     static constexpr float profileArea = 4.f / 3.f;
 };
@@ -46,6 +47,11 @@ inline float SeaTsunamiSmooth(float t)
 {
     t = std::clamp(t, 0.f, 1.f);
     return t * t * (3.f - 2.f * t);
+}
+
+inline bool SeaTsunamiAtHull(const SeaTsunamiSample &sample)
+{
+    return sample.serial != 0 && sample.height > sample.amplitude * SeaTsunamiParameters::contactHeightFraction;
 }
 
 struct SeaTsunamiPolynomial
@@ -185,25 +191,32 @@ struct SeaTsunamiMotion
         CoastWaveAttitude(roll, rollSpeed, seconds);
     }
 
-    void Update(const SeaTsunamiSample &sample, float head, float beam, float protection, float seconds)
+    void Update(const SeaTsunamiSample &sample, float yaw, float protection, float seconds)
     {
         if (protection <= 0.f) { Reset(); return; }
-        if (sample.serial) serial = sample.serial;
+        const bool atHull = SeaTsunamiAtHull(sample);
+        if (atHull) serial = sample.serial;
         if (!serial) return;
         // If the event ended during the jump, the same water spring now
         // recovers from the *current* pose instead of erasing it on landing.
-        if (!sample.serial && std::abs(pitch) + std::abs(roll) +
+        if (!atHull && std::abs(pitch) + std::abs(roll) +
             std::abs(pitchSpeed) + std::abs(rollSpeed) < .0001f) { Reset(); return; }
         if (!(seconds > 0.f) || !std::isfinite(seconds)) return;
-        // Ordinary buoyancy follows the surface; event torque follows its signed
-        // flank, never its height on a flat crest. Bow impact stays below 12 degrees.
-        const float alongSlope = sample.slopeX * sample.directionX +
-                                 sample.slopeZ * sample.directionZ;
-        const float flank = std::clamp(alongSlope * sample.width /
-            (sample.amplitude * SeaTsunamiParameters::profileArea), -1.f, 1.f);
-        const float load = flank * sample.severity * (sample.severity >= 0.5f ? 1.6f : sample.severity) * std::clamp(protection, 0.f, 1.f);
-        const float targetPitch = SeaTsunamiParameters::maxPitch * load * head;
-        const float targetRoll = SeaTsunamiParameters::maxRoll * load * beam;
+        float targetPitch = 0.f, targetRoll = 0.f;
+        if (atHull)
+        {
+            // Apply the local water gradient in hull axes. A flat crest produces
+            // no overturning moment; weak contact tapers in from the footing.
+            const float face = SeaTsunamiSmooth((sample.height / sample.amplitude -
+                SeaTsunamiParameters::contactHeightFraction) / .36f);
+            const float load = face * sample.severity * sample.severity * std::clamp(protection, 0.f, 1.f);
+            const float gain = sample.width / (sample.amplitude * SeaTsunamiParameters::profileArea);
+            const float c = std::cos(yaw), s = std::sin(yaw);
+            const float bowSlope = gain * (sample.slopeX * s + sample.slopeZ * c);
+            const float sideSlope = gain * (sample.slopeX * c - sample.slopeZ * s);
+            targetPitch = -SeaTsunamiParameters::maxPitch * load * std::clamp(bowSlope, -1.f, 1.f);
+            targetRoll = SeaTsunamiParameters::maxRoll * load * std::clamp(sideSlope, -1.f, 1.f);
+        }
         const float delta = std::min(seconds, .1f);
         const int steps = std::max(1, static_cast<int>(std::ceil(delta / .025f)));
         const float step = delta / static_cast<float>(steps);

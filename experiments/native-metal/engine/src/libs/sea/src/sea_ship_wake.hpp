@@ -2,7 +2,9 @@
 #include <algorithm>
 #include <array>
 #include <cmath>
+#include <cstdint>
 #include <memory>
+#include <unordered_map>
 #include <vector>
 #if defined(__ARM_NEON)
 #include <arm_neon.h>
@@ -13,6 +15,26 @@
 struct SeaShipWake {
  static constexpr int N=256; static constexpr float DX=4.f, DT=1.f/60.f;
  struct Source {float x,z,dx,dz,length,beam,speed;};
+ struct Motion {float x,z; uint64_t lastFrame;};
+ std::unordered_map<uint64_t,Motion> motion;
+ uint64_t motionFrame=0;
+ bool observe(uint64_t id,float x,float z,float seconds,float yaw,float length,float beam,Source& out) {
+  const auto [it,first]=motion.try_emplace(id,Motion{x,z,motionFrame});
+  const Motion prior=it->second;
+  it->second={x,z,motionFrame};
+  if(first || prior.lastFrame+1!=motionFrame || seconds<=0.f || seconds>.30f) return false;
+  const float dx=x-prior.x,dz=z-prior.z,distance=std::hypot(dx,dz);
+  if(!(distance>=.1f*seconds && distance<=std::max(25.f,beam))) return false;
+  const float tx=dx/distance,tz=dz/distance;
+  const float forward=tx*std::sin(yaw)+tz*std::cos(yaw),cross=tx*std::cos(yaw)-tz*std::sin(yaw);
+  out={x,z,tx,tz,std::hypot(length*forward,beam*cross),
+      std::hypot(beam*forward,length*cross),distance/seconds};
+  return true;
+ }
+ void finishObservations() {
+  std::erase_if(motion,[this](const auto& entry){return entry.second.lastFrame!=motionFrame;});
+ }
+
  struct Sample {float h=0, sx=0, sz=0;};
  struct Snapshot {
   int ox=0,oz=0; float heightBound=0.f; std::vector<float> h;
@@ -47,7 +69,7 @@ struct SeaShipWake {
   float result=0.f;for(size_t i=0;i<a.size();i++)result=std::max({result,std::abs(a[i]),std::abs(a[i]-b[i])});return result;
 #endif
  }
- void clear(){std::fill(prev.begin(),prev.end(),0.f);std::fill(cur.begin(),cur.end(),0.f);std::fill(next.begin(),next.end(),0.f);snapshot.reset();positioned=false;accumulator=0;}
+ void clear(){std::fill(prev.begin(),prev.end(),0.f);std::fill(cur.begin(),cur.end(),0.f);std::fill(next.begin(),next.end(),0.f);snapshot.reset();positioned=false;accumulator=0;motion.clear();}
  void recenter(float x,float z){
   int nx=int(std::floor(x/DX))-N/2,nz=int(std::floor(z/DX))-N/2;
   if(!positioned){ox=nx;oz=nz;positioned=true;return;}

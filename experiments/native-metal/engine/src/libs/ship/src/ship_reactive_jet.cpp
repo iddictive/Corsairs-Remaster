@@ -2,11 +2,13 @@
 #include "seabed_collision.hpp"
 #endif
 #include "ship.h"
+#include "ship_physics_core.hpp"
 #include "ship_contact_material.hpp"
 #include "ship_reactive_collision.hpp"
 #include "collision_triangles.hpp"
 #include "core.h"
 #include "controls.h"
+#include "logging.hpp"
 #include "math_inlines.h"
 #include <bit>
 #include <unordered_set>
@@ -156,7 +158,7 @@ uint64_t SurfaceStamp(uint64_t hash, NODE *node)
 }
 }
 
-bool SHIP::PreparePhonkJetWorld()
+const char *SHIP::PreparePhonkJetWorld()
 {
     // Fixed installed engine rating at the hull's authored full-load design
     // displacement. Taking cargo aboard changes acceleration, not this force.
@@ -166,17 +168,18 @@ bool SHIP::PreparePhonkJetWorld()
     if (!GetHullContactMaterial(material) || !material.prepared)
     {
         EnsureHullMaterial();
-        if (!GetHullContactMaterial(material) || !material.prepared) return false;
+        if (!GetHullContactMaterial(material) || !material.prepared) return "retained hull material not ready";
     }
     if (phonkJet.hull.material != material.prepared || phonkJet.hull.revision != material.revision)
     {
         const auto physical = HullParts(material);
         const auto collision = SplitOuterHull(physical);
         if ((collision.empty() || !phonkJet.world->SetHull(physical, collision)) &&
-            !phonkJet.world->SetHull(physical, CollisionParts(GetModel(), uint64_t(blots_id), material))) return false;
+            !phonkJet.world->SetHull(physical, CollisionParts(GetModel(), uint64_t(blots_id), material)))
+            return "retained hull collider rejected";
         phonkJet.hull = {material.prepared, material.revision};
     }
-    if (State.fWeight <= 0.f && SP.iCapacity <= 0) return false;
+    if (State.fWeight <= 0.f && SP.iCapacity <= 0) return "ship has no positive displacement";
     // Draft can change after cargo/flood reconciliation without a material
     // revision. In air, buoyancy is 1.0f so flight never fails preparation.
     const float displaced = phonkJet.world->SubmergedFraction(State.fShipImmersion + SP.fWaterLine);
@@ -228,18 +231,24 @@ bool SHIP::PreparePhonkJetWorld()
             model->Clip(nullptr, 0, position, radius, storm::physics::TriangleSink::Add);
 #endif
         }
-        if (!phonkJet.world->SetStaticTriangles(triangles)) return false;
+        if (!phonkJet.world->SetStaticTriangles(triangles)) return "terrain collider rejected";
         phonkJet.terrainStamp = stamp;
         phonkJet.terrainCenter = position;
         phonkJet.terrainRadius = radius;
     }
-    return true;
+    return nullptr;
 }
 
 bool SHIP::AdvancePhonkJet(uint32_t milliseconds, bool prediction)
 {
     const bool thrust = PhonkMotionAllowed() && Held("Phonk_Jet");
-    if (!phonkJet.active && !thrust) return false;
+    if (!phonkJet.active && !thrust)
+    {
+        if (!prediction) phonkJet.preparationReported = false;
+        return false;
+    }
+    if (prediction && !phonkJet.active && phonkJet.preparationReported)
+        return false; // the last takeoff attempt stayed with native sailing
     CVECTOR initialAngles = State.vAng, releaseRates(0.f);
     if (!phonkJet.active && !bGroundSupported && !bLandContact)
     {
@@ -265,12 +274,34 @@ bool SHIP::AdvancePhonkJet(uint32_t milliseconds, bool prediction)
         return true;
     }
     if (!pSea || bSetFixed || !milliseconds) return phonkJet.active;
-    if (!PreparePhonkJetWorld())
-    {
-        if (phonkJet.active && !phonkJet.preparationReported)
-            core.Trace("Phonk jet: ship %llu contact projection pending; retaining pose/momentum and retrying", uint64_t(GetId()));
+    const auto holdFlight = [&](const char *reason, uint32_t bits = 0) {
+        if (!phonkJet.preparationReported)
+        {
+            try
+            {
+                const auto log = storm::logging::getOrCreateLogger("phonk-flight");
+                log->warn("ship={} phase={} reason={} solver_bits={}", uint64_t(GetId()),
+                    phonkJet.active ? "flight" : "takeoff", reason, bits);
+                log->flush();
+            }
+            catch (...) {} // Diagnostic availability cannot decide motion.
+        }
         phonkJet.preparationReported = true;
-        return true;
+        phonkJet.forces.clear();
+        if (phonkJet.active)
+        {
+            // No solver result: do not age a water-contact timer based on
+            // the stale pose. Keep the in-flight collision owner and retry.
+            waveSupport = WaveSupport::None;
+            phonkJet.settledSeconds = 0.f;
+        }
+        return phonkJet.active;
+    };
+    if (const char *reason = PreparePhonkJetWorld())
+    {
+        // No rigid step, no takeoff: keep sailing rather than pinning the
+        // ship at its current pose while a save's geometry is prepared.
+        return holdFlight(reason);
     }
     const float seconds = DELTA_TIME(milliseconds);
     const float draft = State.fShipImmersion + SP.fWaterLine;
@@ -418,19 +449,17 @@ bool SHIP::AdvancePhonkJet(uint32_t milliseconds, bool prediction)
         ships.push_back(ship); beforeVelocity.push_back(other.velocity); beforeAngular.push_back(other.angularVelocity);
     }
     if (!phonkJet.world->Step(body, phonkJet.forces, fluid, seconds, &neighbors, drive))
-    {
-        if (phonkJet.active && !phonkJet.preparationReported)
-            core.Trace("Phonk jet: ship %llu invalid rigid step (Jolt update bits 0x%x); retaining pose/momentum and retrying",
-                uint64_t(GetId()), phonkJet.world->UpdateError());
-        phonkJet.preparationReported = true;
-        return true;
-    }
+        return holdFlight("rigid step rejected", phonkJet.world->UpdateError());
     // Only a successful authoritative handoff consumes the outgoing overlay.
     // A speculative or failed rigid step must leave the water pose available.
     if (!phonkJet.active) tsunamiMotion.Reset();
     phonkJet.preparationReported = false;
     phonkJet.active = true;
     phonkJet.wet = phonkJet.world->Wet();
+    sailingWaveRate = CVECTOR(0.f);
+    waveSupport = phonkJet.wet ? WaveSupport::Water : WaveSupport::Air;
+    waveSurfaceHeight = fluid.height;
+    waveEntryRecovery = 0.f;
     State.vAng = Angles(body.pose);
     State.vPos = body.pose.Pos() - CVECTOR(fXOffset, -draft, fZOffset);
     const float c = std::cos(State.vAng.y), s = std::sin(State.vAng.y);
@@ -457,17 +486,45 @@ bool SHIP::AdvancePhonkJet(uint32_t milliseconds, bool prediction)
             ships[i]->ApplyHullContactMotion(neighbors[i].body.velocity-beforeVelocity[i],
                 neighbors[i].body.angularVelocity.y-beforeAngular[i].y, ships[i]->GetPos(), ships[i]->GetAng().y, 0);
         if (thrust) ApplyPhonkJetExhaust(seconds);
-        // A supported downward water crossing hands control back to the
-        // established native sailing owner. No quiet-water timer is required;
-        // an airborne, rising or badly tilted body keeps its physical flight.
-        const bool lands = !thrust && (State.vPos.y <= fluid.height + 0.6f || (phonkJet.wet && body.velocity.y <= 0.f));
+        // Let contact on one end/side compress and rotate the rigid hull
+        // before handing it back to sailing. First wet contact isn't settled.
+        bool settled = false;
+        if (!thrust && phonkJet.wet && std::abs(State.vPos.y - fluid.height) <= 1.5f)
+        {
+            const auto tide = pSea->GetTsunamiSample(State.vPos.x + fXOffset, State.vPos.z + fZOffset);
+            const float surfaceRise = (tide.slopeX * tide.directionX + tide.slopeZ * tide.directionZ) * tide.speed;
+            const float normalSpeed = (body.velocity | fluid.normal) - fluid.normal.y * surfaceRise;
+            const auto tiltSpin = body.angularVelocity - fluid.normal * (body.angularVelocity | fluid.normal);
+            settled = (body.pose.Vy() | fluid.normal) > .95105652f && // within 18 degrees of the waterplane
+                std::abs(normalSpeed) <= 2.5f && ~tiltSpin <= .36f;
+        }
+        phonkJet.settledSeconds = settled ? phonkJet.settledSeconds + std::min(seconds, .1f) : 0.f;
+        const bool lands = !thrust && (phonkJet.settledSeconds >= .20f || (isDead() &&
+            (State.vPos.y <= fluid.height + .6f || (phonkJet.wet && body.velocity.y <= 0.f))));
         if (lands)
         {
-            if (isDead()) { vOldPos=State.vPos; vOldAng=State.vAng; vCurDeadDir=CVECTOR(0.f); }
-            // Native water support owns these constrained DOFs after impact,
-            // just as native ground-to-water landing clears vertical motion.
-            // Preserve all horizontal momentum and the admissible yaw rate.
-            State.vSpeed.y = State.vRotate.x = State.vRotate.z = 0.f;
+            if (isDead())
+            {
+                // Switch the angle's owner, not the rendered pose. Once the
+                // wreck contacts the sea, ordinary bobbing must not erase its
+                // existing capsize roll.
+                vOldPos = State.vPos;
+                vCurDeadDir = CVECTOR(0.f, 0.f, waveCapsizeWreck ? State.vAng.z : 0.f);
+                State.vAng.z -= vCurDeadDir.z;
+                vOldAng = State.vAng;
+                waveCapsizeWreck = false;
+            }
+            else
+            {
+                // Transfer rates back to the native Euler axes. The settled
+                // pose is far from their near-vertical singularity.
+                const float pitch = State.vAng.x;
+                sailingWaveRate.x = (body.angularVelocity | CVECTOR(c, 0.f, -s));
+                sailingWaveRate.z = (body.angularVelocity | CVECTOR(s, 0.f, c)) / std::max(.55f, std::cos(pitch));
+                State.vRotate.y += std::sin(pitch) * sailingWaveRate.z;
+                waveEntryRecovery = storm::ship::physics::waveEntryRecovery;
+            }
+            State.vRotate.x = State.vRotate.z = 0.f;
             phonkYawLanding = .5f;
             phonkJet.active = phonkJet.wet = phonkJet.preparationReported = false;
             phonkJet.settledSeconds = 0.f;

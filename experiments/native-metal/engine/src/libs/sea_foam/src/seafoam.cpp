@@ -507,7 +507,7 @@ void SEAFOAM::RealizeShipFoam_Particles(tShipFoamInfo &_shipFoamInfo, uint32_t _
     frontEmitterPos.y -= speedDeltaY;
 #ifdef STORM_METAL_RENDERER_CONSUMERS
     if (modernBowSpray)
-        CollectBowSpray(_shipFoamInfo, _dTime, shipSpeed);
+        CollectBowSpray(_shipFoamInfo, _dTime);
     else
 #endif
     {
@@ -551,7 +551,6 @@ void SEAFOAM::RealizeShipFoam_Particles(tShipFoamInfo &_shipFoamInfo, uint32_t _
     const bool stormSplash = isStorm && _dTime > 0 && _shipFoamInfo.previousBowValid &&
         (frontEmitterPos.y - _shipFoamInfo.previousBowY) / static_cast<float>(_dTime) >= 5e-4f;
     const bool waveSplash = _dTime > 0 && wave.foam > .18f;
-    if (waveSplash) _shipFoamInfo.tsunamiSplashOwned = true;
     _shipFoamInfo.previousBowY = frontEmitterPos.y;
     _shipFoamInfo.previousBowValid = true;
     const bool emergenceSplash = _dTime > 0 && entrySplash > 0.f;
@@ -578,15 +577,22 @@ void SEAFOAM::RealizeShipFoam_Particles(tShipFoamInfo &_shipFoamInfo, uint32_t _
         _shipFoamInfo.waterImpactOwned = false;
     const bool specialSplash = waveSplash || emergenceSplash || impactSplash;
     _shipFoamInfo.doSplash = stormSplash || specialSplash; // sound keeps the original crest
+    bool stockWaveSpray = waveSplash;
     bool stockWeatherSpray = isStorm;
 #ifdef STORM_METAL_RENDERER_CONSUMERS
     // Modern water already sheds spray from both *actual* hull intersections.
     // Do not stack the 4.5 m stock cloud at the forward offset on each crest.
     stockWeatherSpray = stockWeatherSpray && !modernBowSpray;
+    // The stock wave storm cloud is the same large, tiled forward sprite
+    // that was already rejected for ordinary storms. Keep the wave sound,
+    // but let the traced modern port/starboard edge supply its visual spray.
+    stockWaveSpray = stockWaveSpray && !modernBowSpray;
 #endif
+    if (stockWaveSpray) _shipFoamInfo.tsunamiSplashOwned = true;
     _shipFoamInfo.frontEmitter[2]->SetSplashScale(impactSplash ? 1.f + 2.f * impact.strength :
         emergenceSplash ? 1.f + 2.f * entrySplash : 1.f);
-    _shipFoamInfo.frontEmitter[2]->EnableEmit((stockWeatherSpray && stormSplash) || specialSplash);
+    _shipFoamInfo.frontEmitter[2]->EnableEmit((stockWeatherSpray && stormSplash) ||
+        stockWaveSpray || emergenceSplash || impactSplash);
     if (stockWeatherSpray || wave.serial != 0 || _shipFoamInfo.emergenceSplashOwned ||
         impactSplash || _shipFoamInfo.waterImpactOwned)
     {
@@ -850,32 +856,69 @@ void SEAFOAM::PrepareBowSpray()
     if (enabled) renderer->GetLight(0, &spraySun);
 }
 
-void SEAFOAM::CollectBowSpray(tShipFoamInfo &ship, uint32_t dt, float speed)
+void SEAFOAM::CollectBowSpray(tShipFoamInfo &ship, uint32_t dt)
 {
     auto &m=ship.shipModel->mtx;
     const float beam=ship.hullInfo.boxsize.x;
-    // Both sources sit on the already traced hull/wave intersection slightly
-    // aft of the stem, not ahead of it or glued to the model origin.
+    auto &state=ship.bowSpray;
+    CVECTOR fore(m.Vz().x, 0.f, m.Vz().z);
+    const float n=~fore;
+    if (!(n >= .01f)) { state.reset(); return; }
+    fore *= 1.f/std::sqrt(n);
+    const CVECTOR right(fore.z,0.f,-fore.x);
+    const CVECTOR position=m.Pos();
+    CVECTOR velocity(0.f);
+    if (dt && dt <= 300 && state.motionTracked)
+    {
+        CVECTOR motion=position-state.lastShipPosition;
+        motion.y=0.f;
+        const float limit=std::max(25.f,beam);
+        if (~motion <= limit*limit) velocity=motion*(1000.f/float(dt));
+    }
+
+    // The exposed side can have strong wave-relative approach with almost
+    // no ship translation. Read the visual crest at both traced shoulders.
+    const auto port = m * ship.levelStarts[0][TRACE_STEPS_Z/2];
+    const auto starboard = m * ship.levelStarts[1][TRACE_STEPS_Z/2];
+    const auto pw=sea->GetTsunamiSample(port.x,port.z), sw=sea->GetTsunamiSample(starboard.x,starboard.z);
+    const auto &crest=pw.foam>=sw.foam ? pw : sw;
+    if (crest.serial && crest.foam > 0.f)
+        velocity -= CVECTOR(crest.directionX, 0.f, crest.directionZ) *
+            (std::min(crest.speed,14.f)*bow_spray::smooth(crest.foam/.8f));
+    const float speed=std::sqrt(std::max(0.f,~velocity));
+    const float longitudinal=(velocity | fore);
+    const float crossFlow=speed>.05f ? std::clamp((velocity | right)/speed,-1.f,1.f) : 0.f;
+    const float across=bow_spray::smooth((std::abs(crossFlow)-.24f)/.68f);
+    const bool backwards=longitudinal<0.f;
+    const unsigned stem=backwards ? TRACE_STEPS_Z-2 : 1;
+    const unsigned shoulder=backwards ? TRACE_STEPS_Z-6 : 5;
     bow_spray::Edges edge;
-    float level=0.f;
+    std::array<float,2> level{};
+    // Blend from the existing stem/shoulder to a longer span on the beam.
+    // Births stay on the traced wet hull, never extrapolate ahead from speed.
     for (unsigned k=0; k<2; ++k)
     {
-        edge[0][k]=m*ship.levelStarts[k][1];
-        edge[1][k]=m*ship.levelStarts[k][5];
-        level+=ship.levelStarts[k][1].y*.5f;
+        const CVECTOR a=ship.levelStarts[k][stem]+
+            (ship.levelStarts[k][3]-ship.levelStarts[k][stem])*across;
+        const CVECTOR b=ship.levelStarts[k][shoulder]+
+            (ship.levelStarts[k][TRACE_STEPS_Z-4]-ship.levelStarts[k][shoulder])*across;
+        edge[0][k]=m*a;
+        edge[1][k]=m*b;
+        level[k]=a.y*.6f+b.y*.4f;
     }
     const float maxRange=bow_spray::reach(beam);
     const CVECTOR waterToEye=sprayCamera-(edge[0][0]+edge[0][1])*.5f;
     const float dist2=~waterToEye;
     const float visibility=1.f-bow_spray::smooth((dist2/(maxRange*maxRange)-.36f)/.64f);
-    CVECTOR fore(m.Vz().x, 0.f, m.Vz().z);
-    const float n=~fore;
-    if (n < .01f) { ship.bowSpray.reset(); return; }
-    fore *= 1.f/std::sqrt(n);
-    const CVECTOR right(fore.z,0.f,-fore.x);
-    bow_spray::simulate(ship.bowSpray, dt, edge, level, right, fore, beam, speed, visibility, isStorm);
-    if (!ship.bowSpray.active.empty())
-        bow_spray::append(ship.bowSpray, visibility, bow_spray::lightTints(sprayAmbient,spraySun,waterToEye),
+    bow_spray::simulate(state, dt, edge, level, right, fore,
+        beam, speed, longitudinal, crossFlow, visibility, isStorm || crest.serial != 0);
+    if (dt)
+    {
+        state.lastShipPosition=position;
+        state.motionTracked=dt<=300 && std::isfinite(position.x) && std::isfinite(position.z);
+    }
+    if (!state.active.empty())
+        bow_spray::append(state, visibility, bow_spray::lightTints(sprayAmbient,spraySun,waterToEye),
                          sprayBatch);
 }
 

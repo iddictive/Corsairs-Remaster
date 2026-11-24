@@ -1,6 +1,7 @@
 #pragma once
 
 #include "c_vector.h"
+#include "matrix.h"
 #include <algorithm>
 #include <cmath>
 
@@ -38,6 +39,34 @@ inline void FollowWaterplane(float &position, float &rate, float target, float f
     const float decay = std::exp(-frequency * dt);
     position = target + (displacement + correction * dt) * decay;
     rate = (rate - frequency * correction * dt) * decay;
+}
+
+// First compression at the lowest part of the hull's footprint. Wetting a
+// bow/stern produces opposite pitch rates; wetting a side acts mostly on roll.
+// This is the bounded sailing-body approximation; a rigid hull uses its real
+// submerged-volume center and torque, not this additional impulse.
+inline CVECTOR WaveEntryRates(const CVECTOR &angles, const CVECTOR &surface,
+                              const HullProperties &hull, float closingMS)
+{
+    if (!(closingMS > .75f) || !std::isfinite(closingMS)) return CVECTOR(0.f);
+    const CMatrix body(angles), water(surface);
+    const auto up = water.Vy();
+    const float bowLow = -(body.Vz() | up) * .5f * hull.dimensions.z;
+    const float sideLow = -(body.Vx() | up) * .5f * hull.dimensions.x;
+    const float offset = std::max(std::max(.5f, hull.draft), std::hypot(bowLow, sideLow));
+    const float impulse = std::min(1.3f, .09f * (closingMS - .75f));
+    return CVECTOR(-bowLow * impulse / offset, 0.f, sideLow * impulse / offset);
+}
+
+constexpr float waveEntryRecovery = .55f;
+
+inline void FollowWaterEntry(CVECTOR &angles, CVECTOR &rates, const CVECTOR &surface,
+                             const HullProperties &hull, float dt)
+{
+    const float pitchFrequency = std::clamp(4.8f * std::sqrt(9.81f / std::max(4.f, hull.dimensions.z)), 1.3f, 3.6f);
+    const float rollFrequency = std::clamp(4.8f * std::sqrt(9.81f / std::max(2.f, hull.dimensions.x)), 1.8f, 4.8f);
+    FollowWaterplane(angles.x, rates.x, std::clamp(surface.x, -.55f, .55f), pitchFrequency, dt);
+    FollowWaterplane(angles.z, rates.z, std::clamp(surface.z, -.65f, .65f), rollFrequency, dt);
 }
 
 inline void StepSailingSwell(float &height, float &heaveRate, CVECTOR &angle, CVECTOR &waveRate,

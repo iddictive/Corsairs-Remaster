@@ -65,6 +65,7 @@ class Tornado : public Entity
 
     float eventCounter;
 
+    bool previewOnly = false;
     float liveTime;
     float galhpa;
 

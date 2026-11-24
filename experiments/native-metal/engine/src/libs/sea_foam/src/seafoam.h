@@ -119,7 +119,7 @@ class SEAFOAM : public Entity
     void PrepareBowSpray();
     void TraceDeckWetness(tShipFoamInfo &ship);
     void AdvanceDeckWetness(tShipFoamInfo &ship, uint32_t delta, float speed, float waveSplash, bool waterContact);
-    void CollectBowSpray(tShipFoamInfo &ship, uint32_t delta, float speed);
+    void CollectBowSpray(tShipFoamInfo &ship, uint32_t delta);
     void DrawBowSpray();
 #endif
     VDX9RENDER *renderer;

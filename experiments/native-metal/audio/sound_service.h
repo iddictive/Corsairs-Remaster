@@ -3,6 +3,7 @@
 #include "v_sound_service.h"
 #include "third_party/miniaudio.h"
 #include "audio_voice_policy.h"
+#include "environment_cue_policy.h"
 
 #include <array>
 #include <chrono>
@@ -55,6 +56,8 @@ class SoundService final : public VSoundService
         std::string cannonAlias;
         CVECTOR impactPosition{};
         std::chrono::steady_clock::time_point impactStarted{};
+        ma_uint64 environmentArrivalFrame{};
+        uint64_t environmentPauseRevision{};
         std::chrono::steady_clock::time_point cannonStarted{};
         eSoundType type{};
         eVolumeType volumeType{};
@@ -73,6 +76,9 @@ class SoundService final : public VSoundService
 
     static constexpr size_t kSlots = 4095;
     std::array<Slot, kSlots> slots_{};
+    struct EnvironmentBus { ma_lpf_node node{}; bool attempted{}; bool attached{}; };
+    std::array<EnvironmentBus, storm::metal::audio::kEnvironmentLowPassHz.size()> environmentBuses_{};
+    size_t pendingEnvironmentCues_{};
     ma_engine engine_{};
     bool initialized_{};
     bool enabled_{true};
@@ -88,19 +94,29 @@ class SoundService final : public VSoundService
     bool stoppingAll_{};
     bool active_{true};
     struct Choice { std::string name; float weight{1}; };
-    struct Alias { std::vector<Choice> choices; float minDistance{-1}; float maxDistance{-1}; float volume{-1}; int priority{128}; };
+    struct Alias {
+        std::vector<Choice> choices;
+        float minDistance{-1}, maxDistance{-1}, volume{-1};
+        int priority{128};
+        storm::metal::audio::EnvironmentCueProfile environmentProfile{};
+    };
     struct SchemeChannel { std::string name; int minDelay{}; int maxDelay{}; int remaining{}; float volume{1}; bool looped{}; TSD_ID id{}; };
     std::unordered_map<std::string, Alias> aliases_;
     std::vector<SchemeChannel> schemes_;
 
     Slot *Find(TSD_ID);
-    void Release(Slot &);
+    void Release(Slot &, bool rebalance = true);
+    void StopVoice(Slot &, int32_t fadeMs);
+    void ClearEnvironmentArrival(Slot &);
+    bool AdvanceEnvironmentArrival(Slot &, ma_uint64 frame, uint64_t pauseRevision, bool sceneRunning);
+    bool AttachEnvironmentFilter(ma_sound &, uint8_t band);
+    void ApplyEnvironmentCue(Slot &, storm::metal::audio::EnvironmentCueProcessing);
     float EffectiveVolume(const Slot &) const;
     void ApplyVolumeLifecycle(Slot &, bool allowOneShotStart = false);
     void PrepareChargeReplacement();
     void RetireCannonVoice(Slot &);
     void RebalanceCannonVoices();
-    void RebalanceImpactVoices();
+    void RebalanceImpactVoices(const Slot *excluded = nullptr);
     size_t ActiveVoiceCount(storm::metal::audio::VoiceClass) const;
     std::string ResolvePath(const char *) const;
     void InitAliases();

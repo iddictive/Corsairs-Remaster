@@ -1,5 +1,7 @@
 #pragma once
 
+#include "fort_emplacement_repair.hpp"
+
 #include "ai_cannon.h"
 #include "ai_ship.h"
 
@@ -118,6 +120,7 @@ class AIFort : public VAI_OBJBASE
       public:
         CMatrix mOldMatrix;
         CVECTOR vPos;
+        storm::fort::EmplacementRepair emplacementRepair;
         ATTRIBUTES *pFortLabelAP;
         TmpVAI_OBJBASE tmpObject;
 

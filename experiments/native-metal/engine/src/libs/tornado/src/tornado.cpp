@@ -61,6 +61,11 @@ bool Tornado::Init()
     core.AddToLayer(EXECUTE, GetId(), 70000);
     core.AddToLayer(REALIZE, GetId(), 70000);
 
+    previewOnly = AttributesPointer && AttributesPointer->GetAttributeAsDword("Preview", 0) != 0;
+    if (previewOnly)
+        pillar.SetPreviewOrigin(AttributesPointer->GetAttributeAsFloat("PreviewX", 0.0f),
+                               AttributesPointer->GetAttributeAsFloat("PreviewZ", 0.0f));
+
     // DX9 render
     rs = static_cast<VDX9RENDER *>(core.GetService("dx9render"));
     if (!rs)
@@ -104,7 +109,7 @@ void Tornado::Execute(uint32_t delta_time)
     noiseCloud.Update(dltTime);
     debris.Update(dltTime);
     eventCounter += dltTime;
-    if (eventCounter > 1.0f)
+    if (!previewOnly && eventCounter > 1.0f)
         core.Event("TornadoDamage", "fff", eventCounter, pillar.GetX(0.0f), pillar.GetZ(0.0f));
     if (liveTime < 0.0f)
     {

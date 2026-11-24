@@ -332,6 +332,7 @@ void Whr_UpdateWeatherHour()
 	if( Whr_IsDay() != bOldIsDay )
 	{ // меняем источники освещения
 		Whr_ChangeDayNight();
+		Whr_RefreshSoundWeather(Whr_IsRain(), Whr_IsStorm());
 		Event("eChangeDayNight");
         doLightChange = true;
  	}
@@ -581,61 +582,11 @@ int FindWeather(string sWeatherID)
 	return -1;
 }
 
-//navy --> Rain вернул
-void Whr_SetRainSound(bool _set, bool _isNight)
+void Whr_RefreshSoundWeather(bool rain, bool storm)
 {
-//	return;
-	// пока закрыл, тк работает метод CalcLocalTime, нужно понять где лучше и оставть один
-
-	string scheme = "land";
-	//ищем локацию ГГ, три схемы: land, sea, town
-	//можно и больше...
-	if (!bSeaActive || bAbordageStarted)
-	{
-		int locationIndex = FindLocation(pchar.location);
-		if (locationIndex >= 0)
-		{
-			ref location = &Locations[locationIndex];
-			if (CheckAttribute(location, "type"))
-			{
-				switch (location.type)
-				{
-				case "town":
-					scheme = "town";
-					break;
-				case "land":
-					scheme = "land";
-					break;
-				case "deck":
-					scheme = "deck";
-					break;
-				}
-			}
-		}
-	}
-	else
-	{
-		scheme = "sea";
-	}
-
-	//проверка - день/ночь
-	if (_isNight)
-    {
-		scheme = scheme+"_night";
-    }
-	else
-	{
-		scheme = scheme+"_day";
-	}
-
-	//если устанавливаем звук дождя
-	if (_set)
-	{
-		scheme = scheme + "_rain";
-	}
-
-	trace(": Set Rain Sound... " + _set);
-	SetSoundScheme(scheme);
+    // No gameplay ambience belongs to menu/transition or world-map weather.
+    if ((!bSeaActive && !bLandInterfaceStart) || IsEntity(&worldMap)) return;
+    Sound_RefreshWeatherScheme(rain && Whr_isRainEnable(), Whr_IsNight(), storm);
 }
 
 string Whr_GetRainyLightningPath()
@@ -693,9 +644,7 @@ void Whr_NativeChanged()
         bStorm=storm;
         if (isEntity(&Sea)) WhrUpdateNativeSeaCap();
     }
-    // Menu/transition weather has no active gameplay sound scene yet.
-    if (!bSeaActive && !bLandInterfaceStart) return;
-    if (!isEntity(&worldMap)) Whr_SetRainSound(rain && Whr_isRainEnable(),bWeatherIsNight);
+    Whr_RefreshSoundWeather(rain, storm);
 }
 
 void Whr_BindMapWeather()

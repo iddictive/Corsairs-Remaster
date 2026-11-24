@@ -184,6 +184,16 @@ int main() {
     require(deck_collision::findSupport(layeredStair, CVECTOR(0.f), CVECTOR(0.f, 1.f, 0.f), 1.f,
                                         visibleSupport, .5f) && fabsf(visibleSupport.y - .24f) < 1e-5f,
             "visible stair tread must win over a nearer hidden ramp below it");
+    Model overhead{{
+        {CVECTOR(-1.f, .90f, -1.f), CVECTOR(1.f, .90f, -1.f), CVECTOR(0.f, .90f, 1.f)},
+        {CVECTOR(-1.f, -.22f, -1.f), CVECTOR(1.f, -.22f, -1.f), CVECTOR(0.f, -.22f, 1.f)}}, 1};
+    require(!deck_collision::findSupport(overhead, CVECTOR(0.f), CVECTOR(0.f, 1.f, 0.f), 1.5f,
+                                        visibleSupport, .5f),
+            "an upper deck beyond the maximum rise must not become an emergency floor");
+    overhead.count = 2;
+    require(deck_collision::findSupport(overhead, CVECTOR(0.f), CVECTOR(0.f, 1.f, 0.f), 1.5f,
+                                        visibleSupport, .5f) && fabsf(visibleSupport.y + .22f) < 1e-5f,
+            "a reachable descending tread must beat an overhead deck");
     Model riser{{
         {CVECTOR(-1.f, 0.f, .5f), CVECTOR(1.f, 0.f, .5f), CVECTOR(1.f, .45f, .5f)}, {}}, 1};
     require(deck_collision::canSweep(riser, bottom, top, delta, .28f, .5f),

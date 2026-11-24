@@ -86,6 +86,7 @@ class ShipTracks : public Entity
         uint32_t segment = 0;
 
         float fCurTV;
+        float unemittedTime = 0.f;
         CVECTOR vLastPos, vLastAng;
 
         std::vector<Track> aTrack1, aTrack2;

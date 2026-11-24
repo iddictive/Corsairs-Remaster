@@ -3552,7 +3552,6 @@ void ShipDead(int iDeadCharacterIndex, int iKillStatus, int iKillerCharacterInde
 		aSink.Speed.x = 0.0;
 		aSink.Speed.z = 0.10;
 		if (stf(rDead.Ship.TsunamiCapsizeBeam) < 0.0) aSink.Speed.z = -0.10;
-		DeleteAttribute(rDead, "Ship.TsunamiCapsizeBeam");
 	}
 
 	if(rDead.id == "GhostCapt" && iKillerCharacterIndex == nMainCharacterIndex && !CheckAttribute(pchar, "GenQuest.GhostShip.LastBattle") && !CheckAttribute(pchar, "GenQuest.GhostShip.Prize"))
@@ -3599,6 +3598,8 @@ void ShipDead(int iDeadCharacterIndex, int iKillStatus, int iKillerCharacterInde
 
 	// Message to AI
 	SendMessage(&AISea, "la", AI_MESSAGE_CHARACTER_DEAD, rDead);
+	// Keep the capsize marker until the synchronous native sink pose captures it.
+	if (CheckAttribute(rDead, "Ship.TsunamiCapsizeBeam")) DeleteAttribute(rDead, "Ship.TsunamiCapsizeBeam");
 
 	// Event
 	Event(SHIP_DEAD, "l", iDeadCharacterIndex);

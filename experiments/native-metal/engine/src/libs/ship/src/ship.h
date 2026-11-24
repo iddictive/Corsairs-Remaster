@@ -94,6 +94,9 @@ class SHIP : public SHIP_BASE
     CVECTOR sailingWaveRate = CVECTOR(0.f); // transient pitch/roll response, never saved as steering
     enum class WaveSupport { None, Water, Air };
     WaveSupport waveSupport = WaveSupport::None; // source of the last consumed motion, not a prediction
+    float waveSurfaceHeight = 0.f;
+    float waveEntryRecovery = 0.f;
+    bool waveCapsizeWreck = false; // preserve heel after a rigid wreck has reached the water
     float fMinusVolume;
     float fXOffset, fZOffset;
 
@@ -167,6 +170,8 @@ class SHIP : public SHIP_BASE
         ++wavePoseGeneration;
         sailingWaveRate = CVECTOR(0.f);
         waveSupport = WaveSupport::None;
+        waveSurfaceHeight = waveEntryRecovery = 0.f;
+        waveCapsizeWreck = false;
         tsunamiMotion.Reset();
     }
     SeaTsunamiDrift tsunamiDrift; // transient budget; no owned velocity in saved State
@@ -255,7 +260,7 @@ class SHIP : public SHIP_BASE
     bool PhonkMotionAllowed();
     bool MissileCameraControlsActive();
     bool AdvancePhonkJet(uint32_t milliseconds, bool prediction);
-    bool PreparePhonkJetWorld();
+    const char *PreparePhonkJetWorld(); // null on success, concrete admission reason otherwise
     void ApplyPhonkJetExhaust(float seconds);
     CVECTOR PhonkDriftSpeed(float seconds, bool consume);
     void RestorePhonkVelocity(SHIP_STATE &state, float ordinarySpeed);

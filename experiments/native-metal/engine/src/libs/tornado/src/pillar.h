@@ -48,6 +48,7 @@ class Pillar
     virtual ~Pillar();
 
     void Update(float dltTime);
+    void SetPreviewOrigin(float originX, float originZ) { x = originX; z = originZ; }
     void FillVertexBuffer(Vertex *buffer);
     void FillIndexBuffer(uint16_t *buffer);
 

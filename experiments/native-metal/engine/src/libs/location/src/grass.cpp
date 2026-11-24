@@ -153,13 +153,17 @@ struct IslandForestState
         std::sort(candidates.begin(),candidates.end(),nearer);
         for(auto&variant:visible)for(auto&group:variant)group.clear();
         for(const auto&c:candidates){
-            auto r=placement.roots[c.index];r.alpha=1.f-smooth(VisibleRange*.85f,VisibleRange,c.distance);
+            const auto&r=placement.roots[c.index];
             const auto seed=hash(identity^c.index);
+            float presence=1.f-smooth(VisibleRange*.85f,VisibleRange,c.distance);
             if(revealAge<1.2f){
                 const float start=.55f*float(seed>>24)/255.f;
-                r.alpha*=smooth(start,start+.65f,revealAge);
+                presence*=smooth(start,start+.65f,revealAge);
             }
-            if(r.alpha<=0.f)continue;
+            // Resolve the cold start and outer thinning per root, not per
+            // screen pixel. An admitted tree owns only its actual leaf mask.
+            const float threshold=(float(seed&65535u)+.5f)/65536.f;
+            if(presence<=threshold)continue;
             const unsigned variant=seed%VariantCount,lod=c.distance<NearRange?0u:1u;
             visible[variant][lod].push_back(r);
         }

@@ -161,8 +161,8 @@ inline bool polygon(const CVECTOR *vertices, int32_t count)
 struct Support
 {
     CVECTOR origin, up, point;
-    float maxDistance, bestDistance, maxRise, bestRise;
-    bool found = false, preferred = false;
+    float maxDistance, maxRise, bestRise;
+    bool found = false;
 
     void consider(const CVECTOR &a, const CVECTOR &b, const CVECTOR &c)
     {
@@ -174,24 +174,17 @@ struct Support
         if (fabsf(denominator) / sqrtf(normalLength2) < .7f)
             return;
         const float distance = ((a - origin) | normal) / denominator;
-        if (fabsf(distance) > maxDistance)
+        // An otherwise closer ceiling is not a floor. Keep the highest
+        // reachable tread (the visible tread can sit above its nav ramp),
+        // but never fall back to a platform above the physical step limit.
+        if (fabsf(distance) > maxDistance || distance > maxRise || (found && distance <= bestRise))
             return;
         const CVECTOR candidate = origin + up * distance;
         if (~(candidate - closestPoint(candidate, a, b, c)) > .0001f)
             return;
-        const bool withinStep = distance <= maxRise;
-        if (withinStep)
-        {
-            if (preferred && distance <= bestRise)
-                return;
-        }
-        else if (preferred || (found && fabsf(distance) >= bestDistance))
-            return;
         point = candidate;
-        bestDistance = fabsf(distance);
         bestRise = distance;
         found = true;
-        preferred = withinStep;
     }
 };
 
@@ -208,7 +201,7 @@ template <typename Model>
 bool findSupport(Model &model, const CVECTOR &origin, const CVECTOR &up, float maxDistance, CVECTOR &support,
                  float maxRise = 0.f)
 {
-    Support query{origin, up, {}, maxDistance, maxDistance + 1.f, maxRise, -maxDistance - 1.f};
+    Support query{origin, up, {}, maxDistance, maxRise, -maxDistance - 1.f};
     struct Context
     {
         Support *previous;
