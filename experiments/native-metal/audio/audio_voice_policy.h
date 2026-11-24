@@ -41,13 +41,13 @@ constexpr SpatialVoicePolicy SpatialPolicyForAlias(std::string_view lowerAlias)
     // Each burning fireplace owns a loop; keep their sum quiet and local.
     if (lowerAlias == "ship_onfire")
         return {true, 1.0f, 0.5f};
-    // Hull collisions stay local; distant ships must not carry collision noise.
-    if (lowerAlias == "coll_ship2rock" || lowerAlias == "coll_ship2ship")
+    // Local contact/impact buses order overlapping events by the listener's level.
+    if (lowerAlias == "coll_ship2rock" || lowerAlias == "coll_ship2ship" || lowerAlias == "bomb2bort")
         return {true, 1.0f, 1.0f, true};
     // Water fragments may use either alias; missile impacts also layer bomb2bort.
     // The authored maximum is a silence boundary for these positional effects.
     if (lowerAlias == "debris_splash" || lowerAlias == "ball_splash" ||
-        lowerAlias == "bomb2bort" || lowerAlias.starts_with("phonk_missile_"))
+        lowerAlias.starts_with("phonk_missile_"))
         return {true, 1.0f, 1.0f};
     // Ordinary effects decay smoothly instead of cutting off at the authored range.
     return {false, 0.45f, 1.0f};
@@ -113,6 +113,16 @@ constexpr float AuthoredFadeGain(float distance, float nearDistance, float farDi
     const float t = (distance - nearDistance) / (farDistance - nearDistance);
     // Flat derivatives at both endpoints; no sudden edge when the listener moves.
     return (1.f - t) * (1.f - t) * (1.f + 2.f * t);
+}
+
+// Audibility before the shared cannon headroom. The ordinary branch mirrors the
+// native exponential rolloff (the mixer intentionally keeps its distant tail).
+inline float CannonVoiceAudibility(float distance, float nearDistance, float farDistance, float volume, bool authoredFade)
+{
+    if (!std::isfinite(distance) || !(distance >= 0.f) || !(volume > 0.f)) return 0.f;
+    if (authoredFade) return volume * AuthoredFadeGain(distance, nearDistance, farDistance);
+    const float reference = nearDistance > 0.f ? nearDistance : 1.f;
+    return volume * std::pow(std::max(1.f, distance / reference), -SpatialPolicyForAlias("cannon_fire").rolloff);
 }
 
 constexpr float LinearVoiceAudibility(float distance, float nearDistance, float farDistance, float gain)

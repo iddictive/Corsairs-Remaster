@@ -122,7 +122,7 @@ void SoundService::RunStart()
         if (!slot.looped && !slot.paused && !slot.focusSuspended && ma_sound_at_end(&slot.sound)) { Release(slot); continue; }
         if ((mediumChanged || distanceChanged) && !slot.underwaterAmbience)
         {
-            if (slot.volumeSuspended && !soundsStopped_) ApplyVolumeLifecycle(slot);
+            if ((slot.volumeSuspended || (distanceChanged && slot.looped)) && !soundsStopped_) ApplyVolumeLifecycle(slot);
             else ma_sound_set_volume(&slot.sound, EffectiveVolume(slot));
         }
     }
@@ -198,7 +198,7 @@ float SoundService::EffectiveVolume(const Slot &slot) const
     if (slot.volumeType == VOLUME_MUSIC) group = musicVolume_;
     else if (slot.volumeType == VOLUME_SPEECH) group = speechVolume_;
     const float mediumGain = slot.underwaterAmbience ? 1.0f : 1.0f - 0.65f * underwaterBlend_;
-    return enabled_ ? slot.volume * slot.mixGain * group * mediumGain * slot.distanceGain : 0.0f;
+    return enabled_ ? slot.volume * slot.mixGain * slot.loopMixGain * group * mediumGain * slot.distanceGain : 0.0f;
 }
 
 size_t SoundService::ActiveVoiceCount(storm::metal::audio::VoiceClass voiceClass) const
@@ -298,7 +298,9 @@ void SoundService::ApplyVolumeLifecycle(Slot &slot, bool allowOneShotStart)
     }
     constexpr float EPSILON = 0.001f;
     constexpr ma_uint64 FADE_MS = 200;
-    if (slot.looped && effective <= EPSILON)
+    const bool movingFade = slot.looped && storm::metal::audio::ValidAuthoredFade(slot.fadeNear, slot.fadeFar);
+    const float threshold = (movingFade && slot.volumeSuspended) ? EPSILON * 2.f : EPSILON;
+    if (slot.looped && effective <= threshold)
     {
         if (!slot.volumeSuspended)
         {
@@ -312,7 +314,9 @@ void SoundService::ApplyVolumeLifecycle(Slot &slot, bool allowOneShotStart)
     if (slot.volumeSuspended)
     {
         ma_sound_reset_stop_time_and_fade(&slot.sound);
-        ma_sound_seek_to_pcm_frame(&slot.sound, 0);
+        // A ship or camera crossing the local water range continues the loop,
+        // rather than retriggering its identical first splash at the boundary.
+        if (!movingFade) ma_sound_seek_to_pcm_frame(&slot.sound, 0);
         FadeVoiceIn(slot.sound, FADE_MS);
         slot.volumeSuspended = false;
     }
@@ -466,7 +470,7 @@ TSD_ID SoundService::Play(const char *name, eSoundType type, eVolumeType volumeT
             spatial && position && volumeType == VOLUME_FX, looped, simpleCache || cached);
     const bool authoredFade = authoredAlias && authoredAlias->authoredDistanceFade &&
         storm::metal::audio::ValidAuthoredFade(minDistance, maxDistance) &&
-        spatial && position && !looped && !simpleCache && volumeType == VOLUME_FX && !cinematicTail;
+        spatial && position && !simpleCache && volumeType == VOLUME_FX && !cinematicTail;
     const bool needsListener = localLinear || environmentCue || cinematic || authoredFade;
     const auto listener = needsListener ? storm::metal::audio::ReflectAudioZ(ma_engine_listener_get_position(&engine_, 0)) :
                                        ma_vec3f{};
@@ -507,7 +511,8 @@ TSD_ID SoundService::Play(const char *name, eSoundType type, eVolumeType volumeT
     }
     const float distanceGain = authoredFade
         ? storm::metal::audio::AuthoredFadeGain(std::sqrt(distanceSquared), minDistance, maxDistance) : 1.f;
-    if (distanceGain <= 0.f || (localLinear && distanceSquared >= maxDistance * maxDistance))
+    // A moving loop needs its handle even when created outside its audible range.
+    if ((!looped && distanceGain <= 0.f) || (localLinear && distanceSquared >= maxDistance * maxDistance))
         return SOUND_INVALID_ID;
     storm::metal::audio::VariationChoice take;
     if (variation) {
@@ -585,10 +590,18 @@ TSD_ID SoundService::Play(const char *name, eSoundType type, eVolumeType volumeT
         !storm::metal::audio::AdmitCannonVoice(ActiveVoiceCount(voiceClass)))
     {
         if (!spatial || !position || simpleCache || looped) return SOUND_INVALID_ID;
+        // A broadside on the other side of the island must not retire the
+        // nearby report simply because the player's voice started first.
+        const auto ear = ma_engine_listener_get_position(&engine_, 0);
+        const float incoming = storm::metal::audio::CannonVoiceAudibility(
+            std::sqrt(ListenerDistanceSquared(*position, storm::metal::audio::ReflectAudioZ(ear))),
+            minDistance, maxDistance, volume, authoredFade);
+        float weakest = std::numeric_limits<float>::max();
         for (auto &slot : slots_)
         {
             if (!slot.initialized || slot.terminalStopping || slot.paused || slot.focusSuspended || slot.looped ||
-                slot.voiceClass != storm::metal::audio::VoiceClass::cannon) continue;
+                slot.voiceClass != storm::metal::audio::VoiceClass::cannon ||
+                (slot.type != PCM_3D && slot.type != MP3_3D)) continue;
             if (slot.type == type && slot.cannonAlias == aliasKey && cannonStarted - slot.cannonStarted <
                 std::chrono::milliseconds(storm::metal::audio::kSpatialRepeatIntervalMs))
             {
@@ -597,9 +610,20 @@ TSD_ID SoundService::Play(const char *name, eSoundType type, eVolumeType volumeT
                 if (dx * dx + dy * dy + dz * dz <= storm::metal::audio::kSpatialRepeatRadiusSquared)
                     return SOUND_INVALID_ID;
             }
-            if (!cannonToReplace || slot.cannonStarted < cannonToReplace->cannonStarted) cannonToReplace = &slot;
+            const auto p = ma_sound_get_position(&slot.sound);
+            const bool fades = storm::metal::audio::ValidAuthoredFade(slot.fadeNear, slot.fadeFar);
+            const float score = ma_sound_at_end(&slot.sound) ? 0.f : storm::metal::audio::CannonVoiceAudibility(
+                std::sqrt(ListenerDistanceSquared(CVECTOR(p.x, p.y, p.z), ear)),
+                fades ? slot.fadeNear : ma_sound_get_min_distance(&slot.sound),
+                slot.fadeFar, slot.volume, fades);
+            if (!cannonToReplace || score < weakest || (score == weakest && slot.cannonStarted < cannonToReplace->cannonStarted)) {
+                cannonToReplace = &slot;
+                weakest = score;
+            }
         }
-        if (!cannonToReplace) return SOUND_INVALID_ID;
+        // At similar levels a new attack may replace a tail; a cue over
+        // 3 dB below every audible voice is dropped when the bus is full.
+        if (!cannonToReplace || incoming * 1.414214f < weakest) return SOUND_INVALID_ID;
     }
     if (voiceClass == storm::metal::audio::VoiceClass::chargeSelection)
         PrepareChargeReplacement();
@@ -639,6 +663,7 @@ TSD_ID SoundService::Play(const char *name, eSoundType type, eVolumeType volumeT
     it->type = type;
     it->volumeType = volumeType;
     it->volume = volume;
+    if (spatial && looped && volumeType == VOLUME_FX && authoredAlias) it->loopMixGain = authoredAlias->loopMixGain;
     if (authoredFade) {
         it->fadeNear = minDistance;
         it->fadeFar = maxDistance;
@@ -876,6 +901,10 @@ void SoundService::AddAlias(INIFILE &ini, const char *section)
     alias.maxDistance = ini.GetFloat(section, "maxDistance", -1.0f);
     alias.minDistance = ini.GetFloat(section, "minDistance", -1.0f);
     alias.volume = ini.GetFloat(section, "volume", -1.0f);
+    // A controller may animate a loop from zero to one on every frame.
+    // Its recording's mix trim is independent from that performance envelope.
+    const float loopMixGain = ini.GetFloat(section, "loop_mix_gain", 1.f);
+    if (std::isfinite(loopMixGain)) alias.loopMixGain = std::clamp(loopMixGain, 0.f, 1.f);
     alias.priority = ini.GetInt(section, "prior", 128);
     alias.variation = ini.GetInt(section, "variation", 0) == 1;
     char value[COMMON_STRING_LENGTH]{};

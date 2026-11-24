@@ -310,7 +310,9 @@ void Ball_AddBall(aref aCharacter, float fX, float fY, float fZ, float fSpeedV0,
 	}
 	//if (rand(1) == 0) // boal оптимизация дыма
 	Ball_CreateNavalEffect(sParticleName, fX, fY, fZ, -fHeightAng - (fCannonHeightMultiply - 1.0) * 0.1, fDirAng, 0.0, 5, 1);
-	Play3DSound(rCannon.Sound, fX, fY, fZ);
+	// The emplacement uses the same projectile type as a ship, not the same acoustic source.
+	if (sti(RealShips[sti(aCharacter.Ship.Type)].BaseType) == SHIP_FORT) Play3DSound("fort_cannon_fire", fX, fY, fZ);
+	else Play3DSound(rCannon.Sound, fX, fY, fZ);
 }
 
 void Ball_BombExplosion()

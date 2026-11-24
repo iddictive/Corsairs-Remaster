@@ -65,6 +65,7 @@ class SoundService final : public VSoundService
         eVolumeType volumeType{};
         float volume{1.0f};
         float mixGain{1.0f};
+        float loopMixGain{1.f};
         float pitchVariation{1.0f};
         float distanceGain{1.f};
         float fadeNear{-1.f}, fadeFar{-1.f};
@@ -118,7 +119,7 @@ class SoundService final : public VSoundService
     struct Alias {
         std::vector<Choice> choices, cinematicTails;
         float cinematicStart{-1}, cinematicEnd{-1}, cinematicGain{.27f};
-        float minDistance{-1}, maxDistance{-1}, volume{-1};
+        float minDistance{-1}, maxDistance{-1}, volume{-1}, loopMixGain{1.f};
         int priority{128};
         bool variation{};
         bool authoredDistanceFade{};
