@@ -24,6 +24,9 @@ struct DynamicSkyInput {
     // receives it from WEATHER_BASE::GetVisualVector(whv_sun_pos);
     // a non-finite value retains the analytic hour-based fallback.
     simd_float3 visualSunDirection = simd_make_float3(NAN, NAN, NAN);
+    // Light the existing photographic panorama. This is independent of the
+    // optional volumetric weather pass and never selects/replaces a sky asset.
+    bool authoredLighting = false;
 };
 
 struct alignas(16) DynamicSkyUniform {
@@ -32,6 +35,7 @@ struct alignas(16) DynamicSkyUniform {
     simd_float4 wind_coverage_density;
     simd_float4 options;
     simd_float4 horizonFog;
+    simd_float4 panoramaLight; // daylight, low sun, deep night, modern-lighting switch
 };
 
 struct alignas(16) DynamicSkyDrawUniform {
@@ -121,6 +125,17 @@ inline DynamicSkyUniform makeDynamicSkyUniform(const DynamicSkyInput &input, sim
         std::isfinite(input.cloudPhaseY) ? input.cloudPhaseY : 0.f, 0.f);
     const bool validFog=std::isfinite(visibleFog.x)&&std::isfinite(visibleFog.y)&&std::isfinite(visibleFog.z);
     result.horizonFog=validFog?simd_make_float4(simd_clamp(visibleFog,0.f,1.f),1.f):simd_make_float4(0.f);
+    // WEATHER supplies the visible sun OR moon; the direction's Y alone
+    // would turn moonrise into a second sunrise. Evaluate the continuous
+    // tropical day gate once per uniform, not once per panorama pixel.
+    const float elevation=1.3780972f*std::sin((hour-5.5f)*.232710567f)-.2f;
+    auto ramp=[](float a,float b,float x){
+        const float t=std::clamp((x-a)/(b-a),0.f,1.f);
+        return t*t*(3.f-2.f*t);
+    };
+    result.panoramaLight=simd_make_float4(ramp(-.26f,.20f,elevation),
+        ramp(-.42f,-.02f,elevation)*(1.f-ramp(.08f,.85f,elevation)),
+        1.f-ramp(-.57f,-.08f,elevation),float(input.authoredLighting));
     return result;
 }
 inline DynamicSkyUniform makeDynamicSkyUniform(const DynamicSkyInput &input) {

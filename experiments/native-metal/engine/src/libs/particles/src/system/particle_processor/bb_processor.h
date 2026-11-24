@@ -36,6 +36,7 @@ struct BillboardFields
 
 class BillBoardProcessor
 {
+#ifndef STORM_METAL_PARTICLE_BRIDGE
     static storm_render::VertexLayout *vertexDecl_;
     void CreateVertexDeclaration() const;
 
@@ -51,7 +52,7 @@ class BillBoardProcessor
         float AddPowerK;
     };
 
-    VDX9RENDER *pRS;
+    // Legacy expanded quad storage: the native bridge never allocates it.
     // Buffers for rendering billboards
     int32_t pVBuffer;
     int32_t pIBuffer;
@@ -67,6 +68,9 @@ class BillBoardProcessor
             Free = true;
         }
     };
+
+#endif
+    VDX9RENDER *pRS;
 
 #ifdef STORM_METAL_PARTICLE_BRIDGE
     // The native draw bridge has no fixed vertex/index-buffer particle limit.

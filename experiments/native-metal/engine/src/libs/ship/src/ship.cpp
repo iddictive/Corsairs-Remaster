@@ -814,6 +814,10 @@ BOOL SHIP::TouchMove(uint32_t DeltaTime, TOUCH_PARAMS *pTPOld, TOUCH_PARAMS *pTP
 BOOL SHIP::Move(uint32_t DeltaTime, BOOL bCollision, GroundMotion *groundMotion)
 {
     const auto dtime = DELTA_TIME(DeltaTime);
+    auto waveRate = sailingWaveRate;
+    // Predictors use the same spring but never integrate a live hull twice.
+    // Other motion owners do not inherit angular momentum from this response.
+    if (!bCollision && dtime > 0.f) sailingWaveRate = CVECTOR(0.f);
     if (AdvancePhonkJet(DeltaTime, bCollision != 0))
     {
         if (!bCollision) { vPos = State.vPos; vAng = State.vAng; }
@@ -865,13 +869,7 @@ BOOL SHIP::Move(uint32_t DeltaTime, BOOL bCollision, GroundMotion *groundMotion)
         storm::ship::physics::HydrodynamicsSample seaSample;
         if (pSea)
         {
-            CVECTOR rawWaveAngle(0.f, 0.f, 0.f);
-            ShipRocking(0.f, &seaSample.surfaceY, &rawWaveAngle);
-            // Heavy naval low-pass filter: eliminates high-frequency Gerstner chop and micro-jitter
-            const float filterK = 1.0f - std::exp(-2.2f * dtime);
-            smoothedSurfaceAngle.x += (rawWaveAngle.x - smoothedSurfaceAngle.x) * filterK;
-            smoothedSurfaceAngle.z += (rawWaveAngle.z - smoothedSurfaceAngle.z) * filterK;
-            seaSample.surfaceAngle = smoothedSurfaceAngle;
+            ShipRocking(0.f, &seaSample.surfaceY, &seaSample.surfaceAngle);
         }
         else
         {
@@ -980,7 +978,22 @@ BOOL SHIP::Move(uint32_t DeltaTime, BOOL bCollision, GroundMotion *groundMotion)
         {
             phonkJet.active = false;
             phonkJet.forces.clear();
-            if (State.vPos.y > waterSurfaceY + 0.35f)
+            const float clearance = State.vPos.y - waterSurfaceY;
+            const float afloatRange = std::clamp(.45f + .5f * hull.draft, .65f, 2.0f);
+            const bool supportedBySwell = pSea && !PhonkActive() && !phonkFlight.airborne &&
+                !seaSample.terrainValid && !bLandContact && !bGroundSupported && clearance <= afloatRange &&
+                !pSea->GetTsunamiSample(State.vPos.x + fXOffset, State.vPos.z + fZOffset).serial &&
+                !pSea->GetWhirlpoolSample(State.vPos.x + fXOffset, State.vPos.z + fZOffset).serial;
+            if (supportedBySwell)
+            {
+                // Reuse all 36 hull-footprint samples above. The old second
+                // 36-sample pass blended by dt twice and flattened waves at
+                // high display rates, while pulling heave directly to water.
+                storm::ship::physics::StepSailingSwell(State.vPos.y, State.vSpeed.y, State.vAng, waveRate,
+                    hull, seaSample, fRockingY, fRockingAZ, KNOTS2METERS(State.vSpeed.z), State.vRotate.y, dtime);
+                if (!bCollision) sailingWaveRate = waveRate;
+            }
+            else if (clearance > 0.35f)
             {
                 // Firm downward acceleration and aerodynamic downforce after crest jump
                 const float speedKnots = PhonkActive() && phonkDrift.initialized ? phonkDrift.magnitude() : std::hypot(State.vSpeed.x, State.vSpeed.z);
@@ -2930,7 +2943,20 @@ void SHIP::Realize(uint32_t dtime)
     const auto firePoints=ShipFirePoints(true);
     StormMetalBeginShipFireSurface(pRS->GetNativeDevice(),&pM->mtx.m[0][0],firePoints.data(),uint32_t(firePoints.size()));
 #endif
-    pM->ProcessStage(Stage::realize, dtime);
+    {
+#ifdef STORM_METAL_RENDERER_CONSUMERS
+        struct DeckSurfaceScope
+        {
+            void *device;
+            bool active;
+            ~DeckSurfaceScope() { if (active) StormMetalEndShipDeckSurface(device); }
+        } deckSurface{pRS->GetNativeDevice(), false};
+        const auto &patches = DeckWetPatches();
+        deckSurface.active = StormMetalBeginShipDeckSurface(deckSurface.device, &pM->mtx.m[0][0],
+            cShipIniName, patches.data(), uint32_t(patches.size()));
+#endif
+        pM->ProcessStage(Stage::realize, dtime);
+    }
 #ifdef STORM_METAL_SHIP_FIRE
     StormMetalEndShipFireSurface(pRS->GetNativeDevice());
 #endif
@@ -4225,6 +4251,7 @@ void SHIP::Load(CSaveLoad *pSL)
     bGroundSupported = bGroundFalling = false;
     bGroundRestorePending = true;
     groundWaterVelocityY = 0.f;
+    sailingWaveRate = CVECTOR(0.f);
     shoreStuckSeconds = shoreDirectionSeconds = 0.f;
     shoreRecoveryDirection = 0.f;
     whirlpoolMotion.Reset();

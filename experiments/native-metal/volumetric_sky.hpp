@@ -29,6 +29,22 @@ struct VolumetricSky {
     DynamicSkyUniform snapshot{},lastVisual{};
     bool primed=false;
     bool airPrimed=false;
+    // The spectral air kernel reads only a normalized source direction and a
+    // fixed transmittance table, never the cloud phase, scene or wall clock.
+    // Keep one shared validity key for both writers of the atmosphere texture.
+    bool atmospherePrimed=false;
+    simd_float3 atmosphereDirection{};
+    bool atmosphereNeedsRefresh(simd_float3 direction) const {
+        // 0.03 degrees, well below the sun's apparent radius and the LUT's
+        // horizontal resolution. Compare against the LAST dispatch: slow
+        // motion accumulates and jumps across scenes refresh immediately.
+        constexpr float epsilon=.000523599f;
+        const simd_float3 delta=direction-atmosphereDirection;
+        return !atmospherePrimed || !(simd_dot(delta,delta)<epsilon*epsilon);
+    }
+    void markAtmosphere(const DynamicSkyUniform&live){
+        atmosphereDirection=live.sunDirection_hour.xyz;atmospherePrimed=true;
+    }
     uint64_t airFrame=std::numeric_limits<uint64_t>::max();
     uint64_t fogFrame=std::numeric_limits<uint64_t>::max();
     using AuthoredTextures=std::array<id<MTLTexture>,20>;
@@ -46,7 +62,7 @@ struct VolumetricSky {
         auto texture=[&](unsigned w,unsigned h,MTLPixelFormat format){auto d=[MTLTextureDescriptor texture2DDescriptorWithPixelFormat:format width:w height:h mipmapped:NO];d.usage=MTLTextureUsageShaderRead|MTLTextureUsageShaderWrite;d.storageMode=MTLStorageModeShared;return [device newTextureWithDescriptor:d];};
         auto volume=[&](unsigned size){auto d=[MTLTextureDescriptor new];d.textureType=MTLTextureType3D;d.pixelFormat=MTLPixelFormatRGBA8Unorm;d.width=d.height=d.depth=size;d.mipmapLevelCount=unsigned(std::log2(size))+1;d.usage=MTLTextureUsageShaderRead|MTLTextureUsageShaderWrite;d.storageMode=MTLStorageModeShared;return [device newTextureWithDescriptor:d];};
         shape=volume(128);detail=volume(32);weatherNoise=texture(512,512,MTLPixelFormatRGBA8Unorm);
-        transmittance=texture(256,64,MTLPixelFormatRGBA16Float);atmosphere=texture(256,128,MTLPixelFormatRGBA16Float);
+        transmittance=texture(256,64,MTLPixelFormatRGBA16Float);atmosphere=texture(256,128,MTLPixelFormatRGBA16Float);atmospherePrimed=false;
         fogEnvironment=texture(256,128,MTLPixelFormatRGBA16Float);
         if(upperClouds)for(auto&t:clouds){auto d=[MTLTextureDescriptor texture2DDescriptorWithPixelFormat:MTLPixelFormatRGBA16Float width:side height:side mipmapped:NO];d.storageMode=MTLStorageModePrivate;d.usage=MTLTextureUsageShaderRead|MTLTextureUsageShaderWrite;t=[device newTextureWithDescriptor:d];}
         if(!transmitKernel||!atmosKernel||!cloudKernel||!fogKernel||!solarKernel||!solarSamples[0]||!solarSamples[1]||!solarSamples[2]||!shape||!detail||!weatherNoise||!transmittance||!atmosphere||!fogEnvironment||(upperClouds&&(!clouds[0]||!clouds[1]||!clouds[2]))){reset();return false;}
@@ -82,7 +98,9 @@ struct VolumetricSky {
             [e dispatchThreads:MTLSizeMake(w,h,1) threadsPerThreadgroup:MTLSizeMake(8,8,1)];[e endEncoding];
         };
         if(!airPrimed){auto e=[command blitCommandEncoder];[e generateMipmapsForTexture:shape];[e generateMipmapsForTexture:detail];[e endEncoding];dispatch(transmitKernel,transmittance,256,64);}
-        dispatch(atmosKernel,atmosphere,256,128);
+        if(atmosphereNeedsRefresh(live.sunDirection_hour.xyz)){
+            dispatch(atmosKernel,atmosphere,256,128);markAtmosphere(live);
+        }
         if(!encodeFog(command,frame,live,sources,sourceBlend,sourceHeight))return false;
         airPrimed=true;airFrame=frame;return true;
     }
@@ -95,7 +113,9 @@ struct VolumetricSky {
             auto b=[command blitCommandEncoder];[b generateMipmapsForTexture:shape];[b generateMipmapsForTexture:detail];[b endEncoding];
             dispatch(compute(transmitKernel,transmittance,@"Sky transmittance"),256,64);
         }
-        auto a=compute(atmosKernel,atmosphere,@"Sky atmosphere");[a setTexture:transmittance atIndex:1];[a setBytes:&live length:sizeof(live) atIndex:0];dispatch(a,256,128);
+        if(atmosphereNeedsRefresh(live.sunDirection_hour.xyz)){
+            auto a=compute(atmosKernel,atmosphere,@"Sky atmosphere");[a setTexture:transmittance atIndex:1];[a setBytes:&live length:sizeof(live) atIndex:0];dispatch(a,256,128);markAtmosphere(live);
+        }
         // A long absence/load or a discontinuous light jump cannot reuse old
         // optical shadows. Ordinary weather transitions finish their visible cycle.
         const bool invalidate=primed&&(frame-lastFrame>120||simd_dot(lastVisual.sunDirection_hour.xyz,live.sunDirection_hour.xyz)<.8f);

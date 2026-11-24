@@ -34,7 +34,10 @@ need(text.count("MetalSkyFogScope metalSkyFogScope") == 1
 need("const bool drawLowerSky = true" in text
      and text.count("if (drawLowerSky)") == 2,
      "normal Metal frames cover both lower base-sky faces instead of exposing the black clear target")
-update = text[text.index("void SKY::UpdateFogSphere"):text.index("void SKY::Realize")]
+# Only the mesh owner must not bake a color. Other methods, notably the
+# outdoor diffuse-light publisher, must still be able to read visual weather.
+update_start = text.index("void SKY::UpdateFogSphere")
+update = text[update_start:text.index("void SKY::GenerateSky", update_start)]
 need("GetVisualColor" not in update and update.count("CreateFogVertex") == 2,
      "fog geometry keeps authored opacity and does not bake a stale visual RGB snapshot")
 alpha = text.index("sTechSkyBlendAlpha")

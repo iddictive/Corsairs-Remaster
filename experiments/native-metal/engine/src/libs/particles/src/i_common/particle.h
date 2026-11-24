@@ -11,6 +11,9 @@ class GEOS;
 struct BB_ParticleData
 {
     bool SpeedOriented; // Turn along the velocity vector ...
+#ifdef STORM_METAL_PARTICLE_BRIDGE
+    bool CloseSmokeDetail;
+#endif
 
     // Pointer to the number of particles of this type, when removing a particle, you need to decrease it !!!
     uint32_t *ActiveCount;

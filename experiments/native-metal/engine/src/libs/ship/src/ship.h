@@ -91,7 +91,7 @@ class SHIP : public SHIP_BASE
 
     CMatrix mRoot;
     CVECTOR vSpeed, vSpeedsA;
-    CVECTOR smoothedSurfaceAngle = CVECTOR(0.f, 0.f, 0.f);
+    CVECTOR sailingWaveRate = CVECTOR(0.f); // transient pitch/roll response, never saved as steering
     float fMinusVolume;
     float fXOffset, fZOffset;
 

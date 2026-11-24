@@ -23,7 +23,11 @@ extern "C" void StormMetalLandLocation(void*pointer,bool active);
 #include "sea_shaders.hpp"
 #include "sky_fog.hpp"
 #include "sky_irradiance.hpp"
+#include "authored_sea_fill.hpp"
+#include "ship_deck_surface.hpp"
 #include "particles_shaders.hpp"
+#include "particle_atlas_msl.hpp"
+#include "particle_presentation.hpp"
 #include "caustic_shaders.hpp"
 #include "land_shaders.hpp"
 #include "island_forest_shaders.hpp"
@@ -71,7 +75,7 @@ using namespace sm;
 extern "C" void* objc_autoreleasePoolPush(void);
 extern "C" void objc_autoreleasePoolPop(void*);
 namespace {
-const std::string shaders=std::string(storm_metal::solarShapesMSL)+R"MSL(
+const std::string shaders=std::string(storm_metal::solarShapesMSL)+storm_metal::shipDeckSurfaceMSL+storm_metal::particleAtlasMSL+R"MSL(
 #include <metal_stdlib>
 using namespace metal;
 struct V { packed_float4 p; packed_float4 c; packed_float4 uv01; packed_float4 uv23; packed_float4 specular;packed_float4 cameraNormal,cameraPosition; };
@@ -83,7 +87,7 @@ struct U { float4x4 m;float4 viewport;uint transformed;uint textured;uint alphaT
  ShipFireSurface shipFire;
 #endif
 };
-struct RawLandU {float4x4 m,world;float4 materialDiffuse,materialAmbient,materialEmissive,materialSpecular,materialSkyAmbient,sceneAmbient,cameraPosition;float4 skyLight[4];float4 lightDiffuse[8],lightAmbient[8],lightSpecular[8],lightDirection[8],lightPositionRange[8],lightAttenuation[8],lightSpot[8];uint stride,normalOffset,colorOffset,specularOffset,uvOffset,uvCount,hasColor,hasSpecular,lightMask,directionalMask,spotMask,diffuseFromColor,ambientFromColor,specularFromColor,outdoorResponse,authoredAlpha,specularEnable,localViewer,unlit,worldMapLighting;float materialPower,sunCutoffZ;};
+struct RawLandU {float4x4 m,world;float4 materialDiffuse,materialAmbient,materialEmissive,materialSpecular,materialSkyAmbient,sceneAmbient,cameraPosition;float4 skyLight[4];float4 lightDiffuse[8],lightAmbient[8],lightSpecular[8],lightDirection[8],lightPositionRange[8],lightAttenuation[8],lightSpot[8];uint stride,normalOffset,colorOffset,specularOffset,uvOffset,uvCount,hasColor,hasSpecular,lightMask,directionalMask,spotMask,diffuseFromColor,ambientFromColor,specularFromColor,outdoorResponse,authoredAlpha,specularEnable,localViewer,unlit,worldMapLighting;float materialPower,sunCutoffZ;float4 sailEye;};
 struct LandPointLight {float4 positionRange,color,attenuation;};
 struct LandSampling {float4x4 sunWorld[2],world;float4 point,sunFocusSplits,shadowTexel;uint4 flags;LandPointLight lamps[64];float4 pointSlots[8];float4 pointWeights[2];};
 struct SkinU {uint boneCount;uint unlit;uint2 padding;};
@@ -95,8 +99,21 @@ O fixedVertex(uint i,const device V* v,constant U& u) {
  o.localPosition=p.xyz;o.landNormal=0;o.fog=abs(o.p.w);return o; }
 vertex O vs(uint i [[vertex_id]],const device V*v [[buffer(0)]],constant U&u [[buffer(1)]]) {return fixedVertex(i,v,u);}
 O rawLitVertex(float3 local,float3 sourceNormal,float4 authored,float4 authoredSpecular,float4 uv01,float4 uv23,constant U&u,constant RawLandU&r,bool vertexSpecular=true) {
- float3 normal=normalize((r.world*float4(sourceNormal,0)).xyz);float4 diffuse=r.diffuseFromColor?authored:r.materialDiffuse,ambient=r.ambientFromColor?authored:r.materialAmbient;float3 albedo=max(diffuse.rgb,float3(.001));float3 effAmbient=r.outdoorResponse?max(ambient.rgb,albedo*.38):ambient.rgb;float sky=clamp(normal.y*.5+.5,0.,1.);float ambientFactor=r.worldMapLighting?mix(.32,.75,smoothstep(-.15,.82,normal.y)):(r.outdoorResponse?(.18+.44*sky):1.);float3 lighting=r.unlit?(r.outdoorResponse?diffuse.rgb*(r.sceneAmbient.rgb+skyIrradiance(float3(0,1,0),r.skyLight)+r.lightDiffuse[0].rgb):diffuse.rgb):r.materialEmissive.rgb+effAmbient*r.sceneAmbient.rgb*ambientFactor+(r.ambientFromColor?authored.rgb:r.materialSkyAmbient.rgb)*skyIrradiance(normal,r.skyLight),direct=0;
- float3 worldPosition=(r.world*float4(local,1)).xyz;float4 specularMaterial=r.specularFromColor?authoredSpecular:r.materialSpecular;float3 vertexToEye=r.cameraPosition.xyz-worldPosition,specularLighting=0;for(uint n=0;n<8;n++)if(!r.unlit&&(r.lightMask&(1u<<n))){float attenuation=1.;if(r.sunCutoffZ>0.0&&n==0&&(r.directionalMask&1u)&&worldPosition.z>=r.sunCutoffZ)continue;float3 direction;if(r.directionalMask&(1u<<n))direction=normalize(-r.lightDirection[n].xyz);else{direction=r.lightPositionRange[n].xyz-worldPosition;float distance=length(direction);if(distance>r.lightPositionRange[n].w)continue;float3 a=r.lightAttenuation[n].xyz;attenuation=1./max(.0001,a.x+a.y*distance+a.z*distance*distance);direction=normalize(direction);if(r.spotMask&(1u<<n)){float rho=dot(normalize(-r.lightDirection[n].xyz),direction);float inner=cos(r.lightSpot[n].x*.5),outer=cos(r.lightSpot[n].y*.5),spot=rho>=inner?1.:rho<=outer?0.:pow(clamp((rho-outer)/max(.000001,inner-outer),0.,1.),r.lightSpot[n].z);attenuation*=spot;}}float ndotl=max(0.,dot(normal,direction));float response=ndotl;if(r.outdoorResponse&&(r.directionalMask&(1u<<n)))response=.82*max(0.,(response-.04)/.96);float3 contribution=attenuation*diffuse.rgb*r.lightDiffuse[n].rgb*response;lighting+=attenuation*ambient.rgb*r.lightAmbient[n].rgb+contribution;if(vertexSpecular&&r.specularEnable&&r.materialPower>0.&&ndotl>0.){float3 eye=r.localViewer?normalize(vertexToEye):normalize(r.cameraPosition.xyz),halfway=normalize(direction+eye);specularLighting+=attenuation*specularMaterial.rgb*r.lightSpecular[n].rgb*pow(max(0.,dot(normal,halfway)),r.materialPower);}if(n==0)direct=contribution;}
+ float3 normal=normalize((r.world*float4(sourceNormal,0)).xyz);float4 diffuse=r.diffuseFromColor?authored:r.materialDiffuse,ambient=r.ambientFromColor?authored:r.materialAmbient;float3 albedo=max(diffuse.rgb,float3(.001));float3 effAmbient=r.outdoorResponse?max(ambient.rgb,albedo*.38):ambient.rgb;float sky=clamp(normal.y*.5+.5,0.,1.);float ambientFactor=r.worldMapLighting?mix(.32,.75,smoothstep(-.15,.82,normal.y)):(r.outdoorResponse?(.18+.44*sky):1.);float3 lighting=r.unlit?(r.outdoorResponse?diffuse.rgb*(r.sceneAmbient.rgb+skyIrradiance(float3(0,1,0),r.skyLight)+r.lightDiffuse[0].rgb):diffuse.rgb):r.materialEmissive.rgb+effAmbient*r.sceneAmbient.rgb*ambientFactor+skyReflectance(r.ambientFromColor?authored.rgb:r.materialSkyAmbient.rgb,diffuse.rgb,r.ambientFromColor!=0,r.skyLight)*skyIrradiance(normal,r.skyLight),direct=0;
+ float3 worldPosition=(r.world*float4(local,1)).xyz;float4 specularMaterial=r.specularFromColor?authoredSpecular:r.materialSpecular;float3 vertexToEye=r.cameraPosition.xyz-worldPosition,specularLighting=0;for(uint n=0;n<8;n++)if(!r.unlit&&(r.lightMask&(1u<<n))){float attenuation=1.;if(r.sunCutoffZ>0.0&&n==0&&(r.directionalMask&1u)&&worldPosition.z>=r.sunCutoffZ)continue;float3 direction;if(r.directionalMask&(1u<<n))direction=normalize(-r.lightDirection[n].xyz);else{direction=r.lightPositionRange[n].xyz-worldPosition;float distance=length(direction);if(distance>r.lightPositionRange[n].w)continue;float3 a=r.lightAttenuation[n].xyz;attenuation=1./max(.0001,a.x+a.y*distance+a.z*distance*distance);direction=normalize(direction);if(r.spotMask&(1u<<n)){float rho=dot(normalize(-r.lightDirection[n].xyz),direction);float inner=cos(r.lightSpot[n].x*.5),outer=cos(r.lightSpot[n].y*.5),spot=rho>=inner?1.:rho<=outer?0.:pow(clamp((rho-outer)/max(.000001,inner-outer),0.,1.),r.lightSpot[n].z);attenuation*=spot;}}float signedCosine=dot(normal,direction);float ndotl=max(0.,signedCosine);float response=ndotl;if(r.outdoorResponse&&(r.directionalMask&(1u<<n)))response=.82*max(0.,(response-.04)/.96);
+ // ShipSail draws one two-sided surface. Evaluate direct diffuse for
+ // the face the camera sees, blending only at the silhouette to avoid
+ // a per-vertex flip on billowing canvas. Specular and sky keep N.
+ // Retain the result in directSun so the existing shadow path applies.
+ if(n==0&&r.sailEye.w>0.f&&(r.directionalMask&1u)){
+  float3 eye=r.sailEye.xyz-worldPosition;
+  float viewCosine=dot(normal,eye)*rsqrt(max(dot(eye,eye),1.e-8f));
+  float front=smoothstep(-.025f,.025f,viewCosine);
+  float reverse=max(0.f,-signedCosine);
+  response=mix(reverse+r.sailEye.w*ndotl*ndotl,
+               ndotl+r.sailEye.w*reverse*reverse,front);
+ }
+ float3 contribution=attenuation*diffuse.rgb*r.lightDiffuse[n].rgb*response;lighting+=attenuation*ambient.rgb*r.lightAmbient[n].rgb+contribution;if(vertexSpecular&&r.specularEnable&&r.materialPower>0.&&ndotl>0.){float3 eye=r.localViewer?normalize(vertexToEye):normalize(r.cameraPosition.xyz),halfway=normalize(direction+eye);specularLighting+=attenuation*specularMaterial.rgb*r.lightSpecular[n].rgb*pow(max(0.,dot(normal,halfway)),r.materialPower);}if(n==0)direct=contribution;}
  // Atlas terrain uses the existing chart skylight response even though its
  // texture pass is unlit. Preserve the upward albedo and darken steep slopes;
  // original miniatures and ship icons keep their baked appearance.
@@ -133,7 +150,7 @@ float3 shipFireMaterialAlbedo(float3 albedo,float4 burn,float3 local){
 }
 #endif
 )MSL"+std::string(storm_metal::ffpSpecializationMSL)+R"MSL(
-float4 shadeFixedFunction(O v,constant U& u,array<texture2d<float>,8> t,array<sampler,8> sam,array<texturecube<float>,8> cubes,float3 fogColor) {
+float4 shadeFixedFunction(O v,constant U& u,array<texture2d<float>,8> t,array<sampler,8> sam,array<texturecube<float>,8> cubes,float3 fogColor,constant ShipDeckSurface* deck=nullptr,float deckSun=1.f) {
 #ifdef STORM_METAL_SHIP_FIRE_SURFACE
  ShipFireEvaluation fire=shipFireEvaluate(v.localPosition,v.landNormal,u.shipFire);float4 burn=fire.surface;float3 fireLighting=fire.irradiance,fireAlbedo=1;v.specular.rgb*=1.f-burn.x*.97f;
  v.c.rgb*=1.f-burn.x*.25f;
@@ -148,6 +165,7 @@ float4 shadeFixedFunction(O v,constant U& u,array<texture2d<float>,8> t,array<sa
  if(i==0){tex.rgb=shipFireMaterialAlbedo(tex.rgb,burn,(u.shipFire.fromModel*float4(v.localPosition,1)).xyz);fireAlbedo=tex.rgb;}
 #endif
  float4 a=arg(st.color.y,v.c,current,tex,u.factor,v.specular,temporary,st.constantColor),b=arg(st.color.z,v.c,current,tex,u.factor,v.specular,temporary,st.constantColor),c=arg(st.color.w,v.c,current,tex,u.factor,v.specular,temporary,st.constantColor);float4 result=op(st.color.x,a,b,c,v.c,tex,u.factor,current);if(st.alpha.x!=1){a=arg(st.alpha.y,v.c,current,tex,u.factor,v.specular,temporary,st.constantColor);b=arg(st.alpha.z,v.c,current,tex,u.factor,v.specular,temporary,st.constantColor);c=arg(st.alpha.w,v.c,current,tex,u.factor,v.specular,temporary,st.constantColor);result.a=op(st.alpha.x,a,b,c,v.c,tex,u.factor,current).a;}else result.a=current.a;result=clamp(result,0.0f,1.0f);if(st.result==5)temporary=result;else current=result;}if(u.alphaTest){bool pass=true;switch(u.alphaTest){case 1:pass=false;break;case 2:pass=current.a<u.alphaRef;break;case 3:pass=current.a==u.alphaRef;break;case 4:pass=current.a<=u.alphaRef;break;case 5:pass=current.a>u.alphaRef;break;case 6:pass=current.a!=u.alphaRef;break;case 7:pass=current.a>=u.alphaRef;break;}if(!pass)discard_fragment();}if(u.specularEnable)current.rgb=clamp(current.rgb+v.specular.rgb,0.,1.);if(u.surfaceLight.w>0.)current.rgb*=u.surfaceLight.rgb;
+ if(deck)current.rgb=shipDeckShade(current.rgb,v.localPosition,v.landNormal,v.directSun,deckSun,*deck);
 #ifdef STORM_METAL_SHIP_FIRE_SURFACE
  current.rgb+=fireLighting*fireAlbedo*(1.f-burn.x*.25f)+float3(2.2f,.55f,.03f)*burn.w;
 #endif
@@ -183,7 +201,7 @@ struct BridgeGlyph { float x1,y1,x2,y2,u1,v1,u2,v2; uint color; };
 // late and turn sprite batches into screen-sized atlas triangles.
 struct BridgeSprite { packed_float3 center; float halfSize; float angle; uint color; packed_float4 uv; };
 struct BridgeBillboard {packed_float3 center;float size,angle;uint color,subtexture;};
-struct BridgeAdvanced { packed_float3 center; float halfWidth,halfHeight,angle; uint color; packed_float4 uv0,uv1; float frameBlend,addPower; };
+struct BridgeAdvanced { packed_float3 center; float halfWidth,halfHeight,angle; uint color; packed_float4 uv0,uv1; float frameBlend,addPower; uint closeSmokeDetail; };
 struct BridgeGrass { packed_float3 center; uint data; float wx,wz,alpha; };
 struct BridgeScreenRect { float x,y,w,h,angle,z,rhw; uint color; float4 uv0,uv1; float uv1Rotation; };
 struct BridgeQuad { packed_float3 center,axisX,axisY; float halfWidth,halfHeight; uint color; float4 uv; };
@@ -204,12 +222,42 @@ vertex O bridge_billboard_vs(uint id [[vertex_id]],const device BridgeBillboard*
  o.fog=abs(o.p.w);
  return o;
 }
-vertex O bridge_advanced_vs(uint id [[vertex_id]],const device BridgeAdvanced*s [[buffer(0)]],constant U&u [[buffer(1)]],constant BridgeU&b [[buffer(2)]]){uint n=id/6;float2 q=bridgeCorner(id),offset=q*.5+.5;float sn=sin(s[n].angle),cs=cos(s[n].angle);float2 z=float2(q.x*s[n].halfWidth,q.y*s[n].halfHeight);float2 r=float2(z.x*cs-z.y*sn,z.x*sn+z.y*cs);float4 viewCenter=b.view*float4(s[n].center,1);viewCenter.xy+=r;float2 uv0=float2(mix(s[n].uv0.x,s[n].uv0.z,offset.x),mix(s[n].uv0.w,s[n].uv0.y,offset.y));float2 uv1=float2(mix(s[n].uv1.x,s[n].uv1.z,offset.x),mix(s[n].uv1.w,s[n].uv1.y,offset.y));O o=bridgeVertex(float4(s[n].center,1),rawColor(s[n].color),uv0,u,false);o.p=b.projection*viewCenter;o.uv01=float4(uv0,uv1);o.specular.a=saturate(s[n].frameBlend);o.directPoint.x=saturate(s[n].addPower);return o;}
-float4 shadeAdvanced(O o,array<texture2d<float>,8>t,array<sampler,8>s){float4 a=t[0].sample(s[0],o.uv01.xy),b=t[1].sample(s[1],o.uv01.zw);float weight=o.specular.a;float alpha=mix(b.a,a.a,weight)*o.c.a;float3 rgb=mix(b.rgb*b.a,a.rgb*a.a,weight)*o.c.rgb*o.c.a;return saturate(float4(rgb,alpha*o.directPoint.x));}
-fragment float4 bridge_advanced_fs(O o [[stage_in]],array<texture2d<float>,8>t [[texture(0)]],array<sampler,8>s [[sampler(0)]]){return shadeAdvanced(o,t,s);}
-fragment AimReceiverO bridge_advanced_fs_aim(O o [[stage_in]],constant uint2&identity [[buffer(7)]],array<texture2d<float>,8>t [[texture(0)]],array<sampler,8>s [[sampler(0)]]){return {shadeAdvanced(o,t,s),o.p.z,identity};}
-fragment float4 bridge_advanced_fs_skyfog(O o [[stage_in]],array<texture2d<float>,8>t [[texture(0)]],array<sampler,8>s [[sampler(0)]],constant SkyFogDraw&draw [[buffer(9)]],texture3d<float>volume [[texture(27)]]){return skyLocalComposite(shadeAdvanced(o,t,s),o.p.xyz,draw,volume);}
-fragment AimReceiverO bridge_advanced_fs_skyfog_aim(O o [[stage_in]],constant uint2&identity [[buffer(7)]],array<texture2d<float>,8>t [[texture(0)]],array<sampler,8>s [[sampler(0)]],constant SkyFogDraw&draw [[buffer(9)]],texture3d<float>volume [[texture(27)]]){return {skyLocalComposite(shadeAdvanced(o,t,s),o.p.xyz,draw,volume),o.p.z,identity};}
+struct AdvancedParticleOut {
+ float4 p [[position]];
+ float4 color,uv;
+ float4 rect0 [[flat]],rect1 [[flat]];
+ float4 frameAddQuality [[flat]];
+};
+vertex AdvancedParticleOut bridge_advanced_vs(uint id [[vertex_id]],const device BridgeAdvanced*sprites [[buffer(0)]],constant BridgeU&b [[buffer(2)]]) {
+ const device BridgeAdvanced&s=sprites[id/6];float2 q=bridgeCorner(id),f=q*.5f+.5f;
+ float sn=sin(s.angle),cs=cos(s.angle);float2 size=q*float2(s.halfWidth,s.halfHeight);
+ float4 center=b.view*float4(s.center,1);center.xy+=float2(size.x*cs-size.y*sn,size.x*sn+size.y*cs);
+ AdvancedParticleOut o;o.p=b.projection*center;o.color=rawColor(s.color);o.rect0=s.uv0;o.rect1=s.uv1;
+ o.uv=float4(mix(o.rect0.xw,o.rect0.zy,f),mix(o.rect1.xw,o.rect1.zy,f));
+ o.frameAddQuality=float4(saturate(s.frameBlend),saturate(s.addPower),b.params.x,b.params.y*float(s.closeSmokeDetail));
+ return o;
+}
+float4 shadeAdvanced(AdvancedParticleOut o,array<texture2d<float>,8>t,array<sampler,8>s){
+ float2 dx0=dfdx(o.uv.xy),dy0=dfdy(o.uv.xy),dx1=dfdx(o.uv.zw),dy1=dfdy(o.uv.zw);
+ float4 a,b;
+ if(o.frameAddQuality.z>.5f){
+  a=particleAtlasSample(t[0],s[0],o.uv.xy,o.rect0,dx0,dy0);
+  b=particleAtlasSample(t[1],s[1],o.uv.zw,o.rect1,dx1,dy1);
+  if(o.frameAddQuality.w>.5f) {
+   a=particleCloseSmoke(a,t[0],o.uv.xy,o.rect0,dx0,dy0);
+   b=particleCloseSmoke(b,t[1],o.uv.zw,o.rect1,dx1,dy1);
+  }
+ }else{
+  a=t[0].sample(s[0],o.uv.xy);a.rgb*=a.a;
+  b=t[1].sample(s[1],o.uv.zw);b.rgb*=b.a;
+ }
+ float4 source=mix(b,a,o.frameAddQuality.x)*o.color.a;
+ return saturate(float4(source.rgb*o.color.rgb,source.a*o.frameAddQuality.y));
+}
+fragment float4 bridge_advanced_fs(AdvancedParticleOut o [[stage_in]],array<texture2d<float>,8>t [[texture(0)]],array<sampler,8>s [[sampler(0)]]){return shadeAdvanced(o,t,s);}
+fragment AimReceiverO bridge_advanced_fs_aim(AdvancedParticleOut o [[stage_in]],constant uint2&identity [[buffer(7)]],array<texture2d<float>,8>t [[texture(0)]],array<sampler,8>s [[sampler(0)]]){return {shadeAdvanced(o,t,s),o.p.z,identity};}
+fragment float4 bridge_advanced_fs_skyfog(AdvancedParticleOut o [[stage_in]],array<texture2d<float>,8>t [[texture(0)]],array<sampler,8>s [[sampler(0)]],constant SkyFogDraw&draw [[buffer(9)]],texture3d<float>volume [[texture(27)]]){return skyLocalComposite(shadeAdvanced(o,t,s),o.p.xyz,draw,volume);}
+fragment AimReceiverO bridge_advanced_fs_skyfog_aim(AdvancedParticleOut o [[stage_in]],constant uint2&identity [[buffer(7)]],array<texture2d<float>,8>t [[texture(0)]],array<sampler,8>s [[sampler(0)]],constant SkyFogDraw&draw [[buffer(9)]],texture3d<float>volume [[texture(27)]]){return {skyLocalComposite(shadeAdvanced(o,t,s),o.p.xyz,draw,volume),o.p.z,identity};}
 vertex O bridge_grass_vs(uint id [[vertex_id]],const device BridgeGrass*g [[buffer(0)]],constant U&u [[buffer(1)]],constant GrassU&b [[buffer(2)]]){uint n=id/6;float2 q=bridgeCorner(id),offset=q*.5+.5;float4 params=rawColor(g[n].data);uint angle=min(uint(params.z*b.vc[40].x),15u),tile=min(uint(params.w*b.vc[40].x),15u);float3 ang=b.vc[angle].xyz,wa=float3(g[n].wx,g[n].wz,g[n].alpha);float light=clamp(-dot(wa.xy,b.vc[36].xy),b.vc[40].y,b.vc[40].z);light=(light*b.vc[39].x+ang.z*b.vc[40].w)*offset.y*b.vc[39].y;float2 size=params.xy*b.vc[41].xy+b.vc[41].zw;float2 xz=g[n].center.xz*b.vc[38].w-ang.xy*size.x*(offset.x+b.vc[40].y)+wa.xy*offset.y;float y=g[n].center.y*b.vc[38].w+sqrt(abs(size.y-dot(wa.xy,wa.xy)))*offset.y;O o={};o.p=xz.x*b.vc[32]+y*b.vc[33]+xz.y*b.vc[34]+b.vc[35];o.c=float4(saturate(b.vc[37].xyz+b.vc[38].xyz*light),g[n].alpha);o.uv01=float4(b.vc[16+tile].xy+offset*b.vc[39].zw,0,0);o.fog=abs(o.p.w);return o;}
 vertex O bridge_screen_vs(uint id [[vertex_id]],const device BridgeScreenRect*r [[buffer(0)]],constant U&u [[buffer(1)]]){uint n=id/6;float2 q=bridgeCorner(id),corner=q*.5+.5,halfExtent=float2(r[n].w,r[n].h)*.5;float sn=sin(r[n].angle),cs=cos(r[n].angle);float2 d=(corner-.5f)*float2(r[n].w,r[n].h),p=float2(r[n].x,r[n].y)+halfExtent+float2(d.x*cs-d.y*sn,d.x*sn+d.y*cs);float2 uc=r[n].angle!=0.0f?float2(1.0f-corner.x,corner.y):corner;float2 uv0=r[n].uv0.xy+uc*r[n].uv0.zw,uv1=r[n].uv1.xy+uc*r[n].uv1.zw;float s1=sin(r[n].uv1Rotation),c1=cos(r[n].uv1Rotation),dx=uv1.x-.5f,dy=uv1.y;uv1=float2(dx*c1+dy*s1+.5f,-dx*s1+dy*c1);O o=bridgeVertex(float4(p,r[n].z,r[n].rhw),rawColor(r[n].color),uv0,u,true);o.uv01=float4(uv0,uv1);return o;}
 vertex O bridge_quad_vs(uint id [[vertex_id]],const device BridgeQuad*qv [[buffer(0)]],constant U&u [[buffer(1)]]){uint n=id/6;float2 q=bridgeCorner(id);float3 p=qv[n].center+qv[n].axisX*q.x*qv[n].halfWidth+qv[n].axisY*q.y*qv[n].halfHeight;return bridgeVertex(float4(p,1),rawColor(qv[n].color),bridgeUV(q,qv[n].uv),u,false);}
@@ -233,7 +281,7 @@ static_assert(sizeof(Vertex)==112,"dynamic sky and fixed-function vertex layouts
 struct BridgeGlyph {float x1,y1,x2,y2,u1,v1,u2,v2;uint32_t color;};
 struct BridgeSprite {float center[3],halfSize,angle;uint32_t color;float uv[4];};
 struct BridgeBillboard {float center[3],size,angle;uint32_t color,subtexture;};
-struct BridgeAdvanced {float center[3],halfWidth,halfHeight,angle;uint32_t color;float uv0[4],uv1[4],frameBlend,addPower;};
+struct BridgeAdvanced {float center[3],halfWidth,halfHeight,angle;uint32_t color;float uv0[4],uv1[4],frameBlend,addPower;uint32_t closeSmokeDetail;};
 struct BridgeGrass {float center[3];uint32_t data;float wx,wz,alpha;};
 struct GrassUniform {simd_float4 vc[42];};
 struct ForestDeformUniform {simd_float4x4 world;simd_float4 wind;uint32_t vertexCount,instanceCount,padding[2]{};};
@@ -242,13 +290,15 @@ struct BridgeScreenRect {float x,y,w,h,angle,z,rhw;uint32_t color;float uv0[4],u
 struct BridgeQuad {float center[3],axisX[3],axisY[3],halfWidth,halfHeight;uint32_t color;float uv[4];};
 struct BridgeDisc {float center[3],radius;uint32_t centerColor,edgeColor,segments;};
 struct BridgeWake {float origin[3];const void*centerline;uint32_t points;float y,baseV,alpha,speedScale;};
-static_assert(sizeof(BridgeGlyph)==36&&sizeof(BridgeSprite)==40&&sizeof(BridgeBillboard)==28&&sizeof(BridgeAdvanced)==68&&sizeof(BridgeGrass)==28);
+static_assert(sizeof(BridgeGlyph)==36&&sizeof(BridgeSprite)==40&&sizeof(BridgeBillboard)==28&&sizeof(BridgeAdvanced)==72&&sizeof(BridgeGrass)==28);
 static_assert(sizeof(BridgeScreenRect)==68&&sizeof(BridgeQuad)==64&&sizeof(BridgeDisc)==28&&sizeof(BridgeWake)==48);
 struct Stage {simd_uint4 color,alpha;uint32_t coord,textured,result,transformFlags,stochastic;simd_float4 constantColor;simd_float4x4 transform;};
 struct Uniform {simd_float4x4 m;simd_float4 viewport;uint32_t transformed,textured,alphaTest;float alphaRef;uint32_t specularEnable;simd_float4 factor,fogColor,fogParams;Stage stages[8];simd_float4 surfaceLight;simd_uint4 depthMode;};
 struct ShipFireMaterialUniform {Uniform base;storm_metal::ShipFireSurfaceUniform surface;};
 static_assert(sizeof(Uniform)==1344&&sizeof(ShipFireMaterialUniform)==3024);
-struct RawLandUniform {simd_float4x4 m,world;simd_float4 materialDiffuse,materialAmbient,materialEmissive,materialSpecular,materialSkyAmbient,sceneAmbient,cameraPosition;simd_float4 skyLight[4];simd_float4 lightDiffuse[8],lightAmbient[8],lightSpecular[8],lightDirection[8],lightPositionRange[8],lightAttenuation[8],lightSpot[8];uint32_t stride,normalOffset,colorOffset,specularOffset,uvOffset,uvCount,hasColor,hasSpecular,lightMask,directionalMask,spotMask,diffuseFromColor,ambientFromColor,specularFromColor,outdoorResponse,authoredAlpha,specularEnable,localViewer,unlit,worldMapLighting;float materialPower,sunCutoffZ;};
+struct RawLandUniform {simd_float4x4 m,world;simd_float4 materialDiffuse,materialAmbient,materialEmissive,materialSpecular,materialSkyAmbient,sceneAmbient,cameraPosition;simd_float4 skyLight[4];simd_float4 lightDiffuse[8],lightAmbient[8],lightSpecular[8],lightDirection[8],lightPositionRange[8],lightAttenuation[8],lightSpot[8];uint32_t stride,normalOffset,colorOffset,specularOffset,uvOffset,uvCount,hasColor,hasSpecular,lightMask,directionalMask,spotMask,diffuseFromColor,ambientFromColor,specularFromColor,outdoorResponse,authoredAlpha,specularEnable,localViewer,unlit,worldMapLighting;float materialPower,sunCutoffZ;simd_float4 sailEye;};
+// Keep the host and embedded Metal cloth camera aligned.
+static_assert(offsetof(RawLandUniform,sailEye)==1296&&sizeof(RawLandUniform)==1312);
 struct SkinUniform {uint32_t boneCount,unlit,padding[2];};
 simd_float4 color(uint32_t c){return {(c>>16&255)/255.f,(c>>8&255)/255.f,(c&255)/255.f,(c>>24)/255.f};}
 simd_float3 stableSunDirection(simd_float3 direction){
@@ -369,6 +419,12 @@ struct Device : storm_render::Device {
  bool sceneFramePrepared=false,sceneScaled=false,metalFXSceneClosed=false;size_t sceneScaleSlot=0;
  bool dynamicSkyEnabled=false,dynamicSkyActive=false,skyFogActive=false,solarVisualActive=false,interfaceBackSceneActive=false;uint32_t solarShape=0;float dynamicSkyElapsed=0;simd_float2 dynamicSkyPhase{};simd_float3 dynamicSkyFog{},skyFogColor{};storm_metal::DynamicSkyInput dynamicSkyInput{};storm_metal::DynamicSkyTemporal dynamicSkyTemporal{};id<MTLLibrary> dynamicSkyLibrary;
  storm_metal::VolumetricSky volumetricSky;storm_metal::LocalWeatherVolume localWeather;uint64_t dynamicSkyFrame=0,dynamicSkyWeatherFrame=~uint64_t(0);bool dynamicSkyWeatherSeeded=false;
+ std::array<simd_float4,4> seaFill{};
+ uint32_t seaFillWeatherAmbient=0;
+ const bool authoredSeaFillEnabled=[](){
+  const char* value=std::getenv("STORM_METAL_SEA_FILL");
+  return !value||std::strcmp(value,"0")!=0;
+ }();
  simd_float4 authoredSky{};FrameArena::Slice weatherLight;uint64_t authoredSkyFrame=~uint64_t(0);
  storm_metal::VolumetricSky::AuthoredTextures authoredFogTextures{};simd_float4 authoredFogBlend{};float authoredFogHeight=0.f;
  id<MTLLibrary> cinematicPostFXLibrary;id<MTLRenderPipelineState> cinematicBrightPipeline,cinematicBlurPipeline,cinematicCompositePipeline,cinematicLuminancePipeline;id<MTLTexture> cinematicBloomA,cinematicBloomB;std::array<id<MTLTexture>,FrameFlightRing::count> cinematicLuminance{};id<MTLSamplerState> cinematicSampler;CinematicExposure cinematicExposure;std::chrono::steady_clock::time_point cinematicLastFrame{};bool cinematicLuminancePending=false,cinematicPostFXLogged=false;uint64_t cinematicPostFXFrames=0;
@@ -383,6 +439,7 @@ struct Device : storm_render::Device {
  uint32_t clusterImpactSerial=0;
  id<MTLTexture> missileVfxAtlas=nil; bool missileVfxAtlasTried=false,missileVfxTicked=false,missileVfxCameraValid=false,missileVfxDrawn=false;
  uint64_t missileVfxSea=0; simd_float4x4 missileVfxView{},missileVfxProjection{}; simd_float3 missileVfxOrigin{}; MTLViewport missileVfxViewport{};
+ storm_metal::ShipDeckDrawScope shipDeck;
  storm_metal::ShipFireSurfaceScope shipFireSurface;
  id<MTLLibrary> shipFireMaterialLibrary=nil;bool shipFireMaterialFailed=false,shipFireMaterialDraw=false,shipFireSceneClosed=false;
  std::string materialShaderSource;
@@ -422,6 +479,12 @@ struct Device : storm_render::Device {
  bool preparedMaterialsEnabled=[](){const char*v=std::getenv("STORM_METAL_PREPARED_MATERIALS");return !v||std::strcmp(v,"0")!=0;}();
  struct CachedSampler {std::array<uint32_t,16> state{};uint32_t addressV=0;id<MTLSamplerState> value=nil;};
  std::array<CachedSampler,8> cachedSamplers;
+ std::array<BridgeAdvanced,1024> advancedParticleBatch{};
+ size_t advancedParticleArenaBytes=0;
+ bool advancedParticleUploadReported=false;
+ const bool advancedParticlePresentationEnabled=[](){
+  const char*setting=std::getenv("STORM_METAL_PARTICLE_PRESENTATION");return !setting||std::strcmp(setting,"0")!=0;
+ }();
  bool submissionCacheEnabled=true;
  uint64_t stateBindHits=0,shadowBindHits=0,samplerReuseHits=0;
  void bindPipeline(id<MTLRenderPipelineState> value){auto&b=encoderBindings;if(submissionCacheEnabled&&b.hasPipeline&&b.pipeline==value){if(profile.enabled)++stateBindHits;return;}[encoder setRenderPipelineState:value];b.pipeline=value;b.hasPipeline=true;}
@@ -684,7 +747,7 @@ fragment DepthOut depth_copy_fs(float4 p [[position]],depth2d<float> source [[te
  }
  void retireFlight(size_t slot,bool wait){auto&flight=flights[slot];if(!flight.command)return;if(wait&&flight.command.status<MTLCommandBufferStatusCompleted){double waitBegin=profile.enabled?FrameProfile::now():0;[flight.command waitUntilCompleted];if(profile.enabled)profile.waitMs+=FrameProfile::now()-waitBegin;}if(flight.command.status<MTLCommandBufferStatusCompleted)return;if(profile.enabled)profile.commandComplete(flight.command,flight.frame);if(flight.command.GPUStartTime>0&&flight.command.GPUEndTime>=flight.command.GPUStartTime)lightShafts.observeFrameGPU((flight.command.GPUEndTime-flight.command.GPUStartTime)*1000.);if(flight.command.error)fprintf(stderr,"[StormMetal] command error %s\n",flight.command.error.localizedDescription.UTF8String);if(flight.luminancePending&&flight.command.status==MTLCommandBufferStatusCompleted){float luminance=0;auto texture=cinematicLuminance[slot];[texture getBytes:&luminance bytesPerRow:sizeof(luminance) fromRegion:MTLRegionMake2D(0,0,1,1) mipmapLevel:0];auto now=std::chrono::steady_clock::now();float seconds=cinematicLastFrame.time_since_epoch().count()?std::chrono::duration<float>(now-cinematicLastFrame).count():1.f/60.f;cinematicLastFrame=now;if(std::isfinite(luminance))cinematicExposure.update(luminance,seconds);}frameArena.rewindAfterCompletion(slot,flight.command);flight={};flightRing.retire(slot);}
  void retireCompletedFlights(){for(size_t slot=0;slot<flights.size();++slot)retireFlight(slot,false);}
- void prepareFrameSlot(){advanceSceneDepthEpoch();waterSnapshotTaken=false;++dynamicSkyFrame;++seaReflectionFrame;retireCompletedFlights();const size_t slot=flightRing.current;if(flightRing.mustWaitBeforeReuse())retireFlight(slot,true);frameArena.select(slot);}
+ void prepareFrameSlot(){advanceSceneDepthEpoch();waterSnapshotTaken=false;advancedParticleArenaBytes=0;++dynamicSkyFrame;++seaReflectionFrame;retireCompletedFlights();const size_t slot=flightRing.current;if(flightRing.mustWaitBeforeReuse())retireFlight(slot,true);frameArena.select(slot);}
  bool beginDynamicSky(float hour,float deltaSeconds,float coverage,float density,float windAngle,float windSpeed,float legacyBlend,float sunX,float sunY,float sunZ,uint32_t fogColor){
   dynamicSkyInput.hour=hour; // Weather remains the aim daylight owner with authored sky too.
   dynamicSkyActive=false;if(!metal)return false;
@@ -694,7 +757,9 @@ fragment DepthOut depth_copy_fs(float4 p [[position]],depth2d<float> source [[te
   dynamicSkyTemporal.coverage=storm_metal::finiteSkyClamp(coverage,.38f,0.f,1.f);dynamicSkyTemporal.density=storm_metal::finiteSkyClamp(density,.55f,0.f,1.f);dynamicSkyWeatherSeeded=true;
   const float visualDelta=storm_metal::finiteSkyClamp(deltaSeconds,0.f,0.f,.1f);
   if(visualDelta>0.f&&dynamicSkyWeatherFrame!=dynamicSkyFrame){dynamicSkyWeatherFrame=dynamicSkyFrame;dynamicSkyElapsed=std::min(1'000'000.f,dynamicSkyElapsed+visualDelta);dynamicSkyPhase=storm_metal::advanceDynamicSkyPhase(dynamicSkyPhase,windAngle,windSpeed,visualDelta);}
-  dynamicSkyInput={hour,dynamicSkyElapsed,dynamicSkyTemporal.coverage,dynamicSkyTemporal.density,windAngle,windSpeed,legacyBlend,dynamicSkyPhase.x,dynamicSkyPhase.y,{sunX,sunY,sunZ}};dynamicSkyFog=color(fogColor).xyz;
+  dynamicSkyInput={hour,dynamicSkyElapsed,dynamicSkyTemporal.coverage,dynamicSkyTemporal.density,windAngle,windSpeed,legacyBlend,dynamicSkyPhase.x,dynamicSkyPhase.y,{sunX,sunY,sunZ}};
+  dynamicSkyInput.authoredLighting=modernLighting;
+  dynamicSkyFog=color(fogColor).xyz;
   authoredSkyFrame=dynamicSkyFrame;
   if(!dynamicSkyEnabled){dynamicSkyActive=true;return true;}
   finish();if(!command)command=[queue commandBuffer];auto weather=storm_metal::makeDynamicSkyUniform(dynamicSkyInput,dynamicSkyFog);
@@ -715,6 +780,21 @@ fragment DepthOut depth_copy_fs(float4 p [[position]],depth2d<float> source [[te
   // SUNGLOW can prepare air before SKY publishes this frame's panorama. Refresh
   // that projection once; ordinary scene and reflection draws reuse it.
   if(atmosphereCurrent()){finish();if(!command)command=[queue commandBuffer];volumetricSky.encodeFog(command,dynamicSkyFrame,storm_metal::makeDynamicSkyUniform(dynamicSkyInput,dynamicSkyFog),authoredFogTextures,authoredFogBlend,authoredFogHeight);}
+ }
+ bool wantsSeaFill()const{return authoredSeaFillEnabled&&modernLighting&&!dynamicSkyEnabled;}
+ void setSeaFill(const storm_metal::AuthoredSeaFill* fill,uint32_t weatherAmbient){
+  seaFill={};
+  if(!fill||!fill->valid)return;
+  seaFillWeatherAmbient=weatherAmbient&0x00ffffffu;
+  for(unsigned i=0;i<4;++i)seaFill[i]={fill->sh[i][0],fill->sh[i][1],fill->sh[i][2],i==0?fill->ambientRemainder:0.f};
+ }
+ bool usesSeaFill()const{
+  // Only replace the same ambient contribution we budgeted against. A scoped
+  // receiver override (e.g. fading a sinking hull) must retain its own light.
+  return wantsSeaFill()&&seaFill[0].w>0.f&&(rs[storm_render::RenderAmbient]&0x00ffffffu)==seaFillWeatherAmbient&&
+         !landShadow.locationActive&&
+         !landShadow.prepass.inPass&&!offscreenPointCasterDepth&&!worldMapModelRole&&
+         !interfaceBackSceneActive&&!hudSceneSnapshotReady;
  }
  void endDynamicSky(){dynamicSkyActive=false;}
  bool cloudFieldCurrent()const{return dynamicSkyEnabled&&volumetricSky.primed&&volumetricSky.lastFrame==dynamicSkyFrame;}
@@ -740,6 +820,10 @@ fragment DepthOut depth_copy_fs(float4 p [[position]],depth2d<float> source [[te
   return incident;
  }
  void prepareGrassLighting(simd_float4*vc)const{
+  if(usesSeaFill()){
+   vc[37].xyz=vc[37].xyz*seaFill[0].w+storm_metal::skyIrradiance({0,1,0},seaFill.data());
+   return;
+  }
   if(!outdoorSkyLightingReady())return;
   vc[37].xyz=outdoorSkyIrradiance({0,1,0});vc[38].xyz*=outdoorSolarGain().xyz;
  }
@@ -976,6 +1060,7 @@ finish();if(!prepareLocalWeather())return;if(!command)command=[queue commandBuff
   if(!shadowChanged&&modernWater==nextModernWater&&modernLighting==nextModernLighting&&cinematic==nextCinematic&&lightShaftsEnabled==nextShafts&&dynamicSkyEnabled==nextDynamicSky&&antialiasingMode==nextAntialiasing&&upscalingMode==nextUpscaling)return true;
   synchronize();advanceSceneDepthEpoch();
   if(dynamicSkyEnabled!=nextDynamicSky){localWeather={};weatherLight={};volumetricSky.reset();dynamicSkyWeatherSeeded=false;dynamicSkyWeatherFrame=~uint64_t(0);}
+  if(modernLighting!=nextModernLighting||dynamicSkyEnabled!=nextDynamicSky)seaFill={};
   upscalingMode=nextUpscaling;modernWater=nextModernWater;modernLighting=nextModernLighting;cinematic=nextCinematic;lightShaftsEnabled=nextShafts;dynamicSkyEnabled=nextDynamicSky;antialiasingMode=nextAntialiasing;fxaaEnabled=nextFxaa;dynamicSkyActive=skyFogActive=solarVisualActive=false;solarShape=0;
   ++seaReflectionFrame;
   sceneColorSnapshot=nil;sceneDepthSnapshot=nil;hudSceneSnapshot=nil;snapshotDepthSource=nil;sceneDepthReady=waterSnapshotTaken=waterSnapshotReady=hudSceneSnapshotReady=false;fxaaPass={};sceneMSAA={};ambientOcclusion={};ambientOcclusionLogged=false;lightShafts.reset();cinematicBloomA=nil;cinematicBloomB=nil;for(auto&texture:cinematicLuminance)texture=nil;cinematicLuminancePending=false;
@@ -995,7 +1080,7 @@ finish();if(!prepareLocalWeather())return;if(!command)command=[queue commandBuff
   if(!nextBack->gpu||(nextDepth&&!nextDepth->gpu)){nextBack->Release();if(nextDepth)nextDepth->Release();return storm_render::result::outOfMemory;}
   const bool previousLandLocation=landShadow.locationActive,previousLandIndoor=landShadow.indoor;const auto previousLandOrigin=landShadow.worldOrigin;
   dynamicSkyActive=skyFogActive=solarVisualActive=false;solarShape=0;++seaReflectionFrame;synchronize();gpuCapture.stop("device reset during capture");gpuCapture.seaDrawn=false;clearBindings();drained=false;
-  localWeather={};weatherLight={};authoredSky={};authoredFogTextures={};authoredFogBlend={};authoredFogHeight=0.f;volumetricSky.reset();sceneMSAA={};dynamicSkyWeatherSeeded=false;dynamicSkyWeatherFrame=~uint64_t(0);
+  localWeather={};weatherLight={};authoredSky={};seaFill={};authoredFogTextures={};authoredFogBlend={};authoredFogHeight=0.f;volumetricSky.reset();sceneMSAA={};dynamicSkyWeatherSeeded=false;dynamicSkyWeatherFrame=~uint64_t(0);
   back=nextBack;depth=nextDepth;back->bindOwner(this);if(depth)depth->bindOwner(this);target=back;zbuffer=depth;
   initializeStates();landShadow.locationActive=previousLandLocation;landShadow.indoor=previousLandIndoor;landShadow.worldOrigin=previousLandOrigin;fvf=storm_render::vertexFormat::xyz;stride=offset=0;vp={0,0,pp->width,pp->height,0,1};layer.displaySyncEnabled=pp->vSync;layer.drawableSize=CGSizeMake(pp->width,pp->height);
   fprintf(stderr,"[StormMetal] Reset backbuffer %ux%u\n",pp->width,pp->height);return storm_render::result::ok;
@@ -1170,6 +1255,26 @@ storm_render::Result applyStateLegacy(uint64_t shaderKey,id<MTLLibrary> shaderLi
    if(target!=back)advanceSceneDepthEpoch();
    else if(waterSnapshotReady&&shaderLibrary!=seaLibrary)advanceSceneDepthEpoch();
   }
+  // Ship::Realize admits only its hull. Keep the normal FFP variants and
+  // uploads for every other material, shadows, UI, cloth and unlit passes.
+  if(modernLighting&&shipDeck.active()&&target==back&&zbuffer==depth&&
+     !landShadow.prepass.inPass&&!offscreenPointCasterDepth&&!interfaceBackSceneActive&&
+     materialLibrary&&[pixelName isEqualToString:@"fs_landlit"]&&
+     ([vertexName isEqualToString:@"vs_landraw"]||[vertexName isEqualToString:@"vs_landlit"])&&
+     boundTextures[0].flat&&shipDeck.admits(boundTextures[0].flat->diagnosticLabel)){
+   simd_float4x4 model,view;
+   if(authoredWorldValid)model=authoredWorld;
+   else{std::memcpy(&model,&matrices[storm_render::TransformWorld],sizeof(model));model.columns[3].xyz-=landShadow.worldOrigin;}
+   std::memcpy(&view,&matrices[storm_render::TransformView],sizeof(view));
+   auto eye=inverseViewForDraw(view).columns[3];eye.xyz-=landShadow.worldOrigin;
+   simd_float4 toSun={0,0,0,0};
+   if(enabled[0]&&lights[0].Type==storm_render::LightKind::Directional){
+    const auto&dir=lights[0].Direction;toSun={-dir.x,-dir.y,-dir.z,0};
+   }
+   auto surface=shipDeck.uniform(model,eye,toSun);
+   [encoder setFragmentBytes:&surface length:sizeof(surface) atIndex:11];
+   pixelName=@"fs_deck";shaderKey|=1ull<<40;
+  }
   if(skyFog){shaderKey|=0x40000ull;bindSkyFog();}
   if(direct){const auto identity=aimVolume.modelIdentity();[encoder setFragmentBytes:&identity length:sizeof(identity) atIndex:7];}
  bool hasDepth=zbuffer&&zbuffer->desc.Width==target->desc.Width&&zbuffer->desc.Height==target->desc.Height;const bool separate=rs[storm_render::RenderSeparateAlphaBlend];uint32_t srcAlpha=separate?rs[storm_render::RenderSourceBlendAlpha]:rs[storm_render::RenderSourceBlend],dstAlpha=separate?rs[storm_render::RenderDestinationBlendAlpha]:rs[storm_render::RenderDestinationBlend];uint64_t key=1469598103934665603ull;auto add=[&](uint64_t value){key^=value;key*=1099511628211ull;};for(uint64_t value:{uint64_t(rs[storm_render::RenderBlend]),uint64_t(rs[storm_render::RenderSourceBlend]),uint64_t(rs[storm_render::RenderDestinationBlend]),uint64_t(separate),uint64_t(srcAlpha),uint64_t(dstAlpha),uint64_t(hasDepth),uint64_t(target->gpu.pixelFormat),shaderKey,uint64_t(direct),uint64_t(encoderSamples)})add(value);auto pipeline=pipelines[key];if(!pipeline){MTLBlendFactor srcRGB,dstRGB,srcA,dstA;if(!metalBlendFactor(rs[storm_render::RenderSourceBlend],false,srcRGB)||!metalBlendFactor(rs[storm_render::RenderDestinationBlend],false,dstRGB)||!metalBlendFactor(srcAlpha,true,srcA)||!metalBlendFactor(dstAlpha,true,dstA))return unsupported("authored blend factor");if(skyFog)pixelName=[pixelName stringByAppendingString:@"_skyfog"];if(direct)pixelName=[pixelName stringByAppendingString:@"_aim"];auto d=[MTLRenderPipelineDescriptor new];d.vertexFunction=[shaderLibrary newFunctionWithName:vertexName];d.fragmentFunction=fixedFunctionMaterial?[shaderLibrary newFunctionWithName:pixelName constantValues:[MTLFunctionConstantValues new] error:nil]:[shaderLibrary newFunctionWithName:pixelName];d.rasterSampleCount=encoderSamples;d.colorAttachments[0].pixelFormat=target->gpu.pixelFormat;if(direct){d.colorAttachments[1].pixelFormat=MTLPixelFormatR32Float;d.colorAttachments[2].pixelFormat=MTLPixelFormatRG32Uint;}d.depthAttachmentPixelFormat=hasDepth?zbuffer->gpu.pixelFormat:MTLPixelFormatInvalid;d.colorAttachments[0].blendingEnabled=rs[storm_render::RenderBlend];d.colorAttachments[0].sourceRGBBlendFactor=srcRGB;d.colorAttachments[0].destinationRGBBlendFactor=dstRGB;d.colorAttachments[0].sourceAlphaBlendFactor=srcA;d.colorAttachments[0].destinationAlphaBlendFactor=dstA;NSError*e=nil;pipeline=[metal newRenderPipelineStateWithDescriptor:d error:&e];if(!pipeline){fprintf(stderr,"[StormMetal] pipeline %s\n",e.localizedDescription.UTF8String);return storm_render::result::failure;}pipelines[key]=pipeline;if(specialize)materialPipelines[key]={shaderLibrary,d};}
@@ -1317,6 +1422,20 @@ storm_render::Result applyStateLegacy(uint64_t shaderKey,id<MTLLibrary> shaderLi
  auto bumpMatrix=[&](int stage){simd_float4 m;uint32_t bits[4]={ts[stage][storm_render::StageBumpEnvMatrix00],ts[stage][storm_render::StageBumpEnvMatrix01],ts[stage][storm_render::StageBumpEnvMatrix10],ts[stage][storm_render::StageBumpEnvMatrix11]};memcpy(&m,bits,16);return m;};uniforms.bump1=bumpMatrix(1);uniforms.bump3=bumpMatrix(3);
  uniforms.solarSpectrum=outdoorSkyLightingReady()?simd_make_float4(volumetricSky.surfaceSpectrum,1.f):simd_make_float4(1.f,1.f,1.f,1.f);
  if(outdoorSkyLightingReady()){auto incident=outdoorWaterIllumination();uniforms.waterIrradiance=simd_make_float4(incident,1.f);uniforms.weatherWater.xyz=simd_make_float3(authoredWater[0],authoredWater[1],authoredWater[2])*incident;uniforms.weatherWater.w=std::max(.00001f,simd_dot(outdoorSkyIrradiance({0,1,0}),simd_make_float3(.2126f,.7152f,.0722f)));uniforms.weatherFoam=simd_make_float4(incident,1.f);}
+ // Native weather drives a directional light even with the procedural sky off.
+ // Reserve this draw-local constant, not global D3D state; Cloud/SunRoad keep
+ // their own cloud-cache validity. No light means no directional crest term.
+ uniforms.pc[31]=simd_make_float4(0.f,0.f,0.f,0.f);
+ if(modernWater&&(kind==SeaShaderKind::Sea2||kind==SeaShaderKind::Sea3)&&vertexStride>=60&&uniforms.vc[225].z==1.f)
+ for(unsigned i=0;i<8;++i)if(enabled[i]&&lights[i].Type==storm_render::LightKind::Directional){
+  const auto& light=lights[i];const auto direction=simd_make_float3(-light.Direction.x,-light.Direction.y,-light.Direction.z);
+  const float norm2=simd_length_squared(direction);if(!(norm2>1.e-8f&&std::isfinite(norm2)))continue;
+  auto radiance=simd_make_float3(light.Diffuse.r,light.Diffuse.g,light.Diffuse.b);
+  if(outdoorSkyLightingReady())radiance*=outdoorSolarGain().xyz;
+  const float energy=simd_dot(radiance,simd_make_float3(.2126f,.7152f,.0722f));
+  if(!std::isfinite(energy))continue;
+  uniforms.pc[31]=simd_make_float4(simd_normalize(direction),std::clamp(energy,0.f,1.f));break;
+ }
  uniforms.solarDirectionBlend=solarDirectionBlend();if(cloudFieldCurrent()){simd_float4x4 v,p;memcpy(&v,&matrices[storm_render::TransformView],64);memcpy(&p,&matrices[storm_render::TransformProjection],64);simd_float4 clip=simd_mul(p,simd_mul(v,simd_make_float4(uniforms.solarDirectionBlend.x,uniforms.solarDirectionBlend.y,uniforms.solarDirectionBlend.z,0.f)));if(clip.w>0.001f)uniforms.sunScreen={clip.x/clip.w*.5f+.5f,1.f-(clip.y/clip.w*.5f+.5f),1.f,0.f};}
  auto*volume=boundTextures[kind==SeaShaderKind::Foam?4:0].volume;auto*cube=boundTextures[3].cube;uniforms.bumpIsVolume=volume!=nullptr;
  if(modernWater&&kind==SeaShaderKind::Sea2&&cube&&cube->reflectionExpected&&cube->reflectionFrame==seaReflectionFrame&&cube->reflectionDepthMask==cube->reflectionExpected&&cube->reflectionBackgroundMask==cube->reflectionExpected){
@@ -1431,10 +1550,17 @@ return u;}
   return storm_render::result::ok;
  }
  struct BridgeUniform {simd_float4x4 m,view,projection;simd_float4 viewport;uint32_t stride,fvf,transformed,mode;simd_float4 params;};
- bool drawBridge(const void*data,size_t bytes,NSUInteger vertices,NSString*vertexName,uint64_t key,uint32_t mode=0,simd_float4 params={0,0,0,0},MTLPrimitiveType primitive=MTLPrimitiveTypeTriangle,NSString*fragmentName=@"fs"){
+ bool drawBridge(const void*data,size_t bytes,NSUInteger vertices,NSString*vertexName,uint64_t key,uint32_t mode=0,simd_float4 params={0,0,0,0},MTLPrimitiveType primitive=MTLPrimitiveTypeTriangle,NSString*fragmentName=@"fs",bool transientUpload=false){
   if(!vertices)return true;if(!data||!bytes||!library||vertices>UINT32_MAX)return false;
   if(key==7&&upscalingMode&&target==back){if(!sceneFramePrepared){sceneFramePrepared=true;metalFXSceneClosed=true;}else{markSceneHudBoundary();metalFXSceneClosed=true;}}
-	  auto buffer=submissionBuffer(data,bytes);if(!buffer.buffer)return false;
+	  SubmissionSlice buffer{};
+  if(transientUpload){
+   auto transient=[metal newBufferWithBytes:data length:bytes options:MTLResourceStorageModeShared];
+   if(!transient)return false;
+   buffer={transient,0,bytes};
+   if(profile.enabled){++profile.buffers;profile.bytes+=bytes;}
+  }else buffer=submissionBuffer(data,bytes);
+  if(!buffer.buffer)return false;
   const bool solar=solarVisualActive&&cloudFieldCurrent()&&[fragmentName isEqualToString:@"fs"];
   auto hr=applyState((0x8000ull+key)|(solar?0x20000ull:0),library,vertexName,solar?@"fs_solar":fragmentName);if(storm_render::failed(hr))return false;
   Uniform u=prepareFixedFunction();BridgeUniform bridge{};bridge.m=u.m;memcpy(&bridge.view,&matrices[storm_render::TransformView],64);bridge.projection=physicalProjection();bridge.viewport=u.viewport;bridge.mode=mode;bridge.params=params;
@@ -1444,6 +1570,66 @@ return u;}
 	  [encoder setVertexBuffer:buffer.buffer offset:buffer.offset atIndex:0];bindFixedFunction(u);[encoder setVertexBytes:&bridge length:sizeof(bridge) atIndex:2];
   [encoder drawPrimitives:primitive vertexStart:0 vertexCount:vertices];if(profile.enabled){++profile.draws;profile.vertices+=vertices;}return true;
  }
+ void drawAdvancedBillboards(const BridgeAdvanced*particles,size_t count,uint32_t blend){
+  if(!count||count>UINT32_MAX/6)return;
+  const bool upgraded=advancedParticlePresentationEnabled;
+  const auto*atlas=boundTextures[0].flat;
+  const bool magnify=upgraded&&modernEffects&&atlas&&atlas==boundTextures[1].flat;
+  const bool closeSmoke=magnify&&blend==1&&rs[storm_render::RenderSeparateAlphaBlend]==0;
+  const simd_float4 params={float(magnify),float(closeSmoke),0,0};
+  if(!upgraded){
+   drawBridge(particles,count*sizeof(*particles),count*6,@"bridge_advanced_vs",5+blend,0,params,
+              MTLPrimitiveTypeTriangle,@"bridge_advanced_fs");
+   return;
+  }
+  // Keep the existing 544 KiB high-water limit even with the smoke flag. A
+  // rare larger burst doesn't pin excess buffers; preserve order across chunks.
+  constexpr size_t arenaBudget=544*1024;
+  auto submit=[&](const BridgeAdvanced*records,size_t size){
+   if(!size)return;
+   const size_t bytes=size*sizeof(*records),aligned=(bytes+255u)&~size_t(255);
+   bool transient=aligned>arenaBudget-advancedParticleArenaBytes;
+   if(!transient)advancedParticleArenaBytes+=aligned;
+   if(!drawBridge(records,bytes,size*6,@"bridge_advanced_vs",5+blend,0,params,
+                  MTLPrimitiveTypeTriangle,@"bridge_advanced_fs",transient)&&!advancedParticleUploadReported){
+    advancedParticleUploadReported=true;
+    std::fprintf(stderr,"[StormMetal] advanced particle batch skipped: %zu billboard records\n",size);
+   }
+  };
+  if(count<=advancedParticleBatch.size()){submit(particles,count);return;}
+
+  const auto view=worldBillboardView(),projection=physicalProjection();
+  const auto raster=screenViewport();
+  const auto visible=[&](const BridgeAdvanced&particle){
+   return storm_metal::particlePresentationBounds(view,projection,raster.zw,particle);
+  };
+  // Only use density fade when the source-over layer is itself saturated,
+  // never inferring scene pressure from behind-camera/offscreen particles.
+  const bool canFade=rs[storm_render::RenderSeparateAlphaBlend]==0&&blend==1;
+  float pressure=0.f;
+  if(canFade&&count>4096){
+   size_t inside=0;
+   for(size_t i=0;i<count&&inside<16384;++i)inside+=visible(particles[i]).visible;
+   pressure=storm_metal::particlePresentationSmoothstep(4096.f,16384.f,float(inside));
+  }
+  size_t used=0;
+  for(size_t i=0;i<count;++i){
+   const auto bounds=visible(particles[i]);if(!bounds.visible)continue;
+   auto adjusted=particles[i];
+   if(pressure>0){
+    const auto opacity=storm_metal::particlePresentationOpacity(bounds,adjusted.color,adjusted.addPower,pressure,false);
+    if(opacity<1.f){
+     const uint32_t alpha=uint32_t(std::lround(float(adjusted.color>>24)*opacity));
+     if(!alpha)continue;
+     adjusted.color=(adjusted.color&0x00ffffffu)|(alpha<<24);
+    }
+   }
+   advancedParticleBatch[used++]=adjusted;
+   if(used==advancedParticleBatch.size()){submit(advancedParticleBatch.data(),used);used=0;}
+  }
+  submit(advancedParticleBatch.data(),used);
+ }
+
  bool drawIslandForest(const storm_island_forest::Vertex*vertices,size_t vertexCount,const storm_island_forest::Instance*instances,size_t instanceCount,const float*world,float seconds,const float*wind){
   using namespace storm_island_forest;
   if(!vertexCount||!instanceCount)return true;
@@ -1456,6 +1642,10 @@ return u;}
   Uniform u=prepareFixedFunction();u.m=simd_mul(projection,view);u.transformed=0;u.surfaceLight={0,0,0,0};u.specularEnable=0;
   RawLandUniform raw{};raw.m=u.m;raw.world=matrix_identity_float4x4;raw.materialDiffuse=raw.materialAmbient=raw.materialSkyAmbient={1,1,1,1};raw.sceneAmbient=color(rs[storm_render::RenderAmbient]);raw.stride=sizeof(storm_island_forest::Vertex);raw.normalOffset=offsetof(storm_island_forest::Vertex,normal);raw.colorOffset=offsetof(storm_island_forest::Vertex,color);raw.uvOffset=offsetof(storm_island_forest::Vertex,uv);raw.uvCount=raw.hasColor=raw.diffuseFromColor=raw.ambientFromColor=raw.authoredAlpha=1;
   if(outdoorSkyLightingReady()){raw.sceneAmbient={0,0,0,1};std::copy(volumetricSky.surfaceIrradiance.begin(),volumetricSky.surfaceIrradiance.end(),raw.skyLight);}
+  else if(usesSeaFill()){
+   raw.sceneAmbient.xyz*=seaFill[0].w;
+   std::copy(seaFill.begin(),seaFill.end(),raw.skyLight);
+  }
   const auto gain=outdoorSolarGain();
   for(unsigned i=0;i<8;i++)if(enabled[i]){const auto&light=lights[i];raw.lightMask|=1u<<i;raw.lightDiffuse[i]={light.Diffuse.r,light.Diffuse.g,light.Diffuse.b,light.Diffuse.a};raw.lightAmbient[i]={light.Ambient.r,light.Ambient.g,light.Ambient.b,light.Ambient.a};raw.lightDirection[i]={light.Direction.x,light.Direction.y,light.Direction.z,0};raw.lightPositionRange[i]={light.Position.x,light.Position.y,light.Position.z,light.Range};raw.lightAttenuation[i]={light.Attenuation0,light.Attenuation1,light.Attenuation2,0};if(light.Type==storm_render::LightKind::Directional){raw.directionalMask|=1u<<i;raw.lightDiffuse[i]*=gain;}}
   auto sampling=landShadow.sampling(matrix_identity_float4x4);
@@ -1588,6 +1778,7 @@ const bool modernLit=modernLighting&&actualLighting&&(fvf&storm_render::vertexFo
 // One completed sky sample drives every CPU/raw/skinned lighting consumer and
 // its shadow packet. Local lamps retain their authored state; sky irradiance replaces the outdoor ambient proxy.
 const bool skyLighting=outdoorSkyLightingReady();
+const bool seaReceiver=usesSeaFill()&&modernLit&&rs[storm_render::RenderLighting]&&special==ProgramKind::None;
 const auto solarGain=outdoorSolarGain();
 if(skyLighting){
  // Authored COLOR1 actors need the WEATHER bounce at night: upper-hemisphere
@@ -1600,7 +1791,9 @@ if(skyLighting){
  const float night=actorAmbient?std::clamp(-storm_metal::dynamicSkySunDirection(dynamicSkyInput.hour).y/.13f,0.f,1.f):0.f;
  sceneAmbient.xyz*=night*night*(3.f-2.f*night);
 }
-const std::array<simd_float4,4> skyLight=skyLighting?volumetricSky.surfaceIrradiance:std::array<simd_float4,4>{};
+if(seaReceiver)sceneAmbient.xyz*=seaFill[0].w;
+const std::array<simd_float4,4> skyLight=skyLighting?volumetricSky.surfaceIrradiance:
+                                         seaReceiver?seaFill:std::array<simd_float4,4>{};
 simd_float4 lightAmbient[8],lightDiffuse[8],lightSpecular[8];for(int li=0;li<8;li++)if(enabled[li]){const simd_float4 transmission=lights[li].Type==storm_render::LightKind::Directional?solarGain:simd_make_float4(1.f,1.f,1.f,1.f);lightAmbient[li]=mc(lights[li].Ambient);lightDiffuse[li]=mc(lights[li].Diffuse)*transmission;lightSpecular[li]=mc(lights[li].Specular)*transmission;}
 uint32_t inputCount=count(t,n);bool fan=t==storm_render::PrimitiveTriangleFan;uint32_t drawCount=fan?n*3:inputCount;const IndexedSpan*rawIndexed=indexed;if(indexed&&indexed->vertices()>=drawCount)indexed=nullptr;uint32_t num=indexed?indexed->vertices():drawCount;uint64_t previousAllocations=frameArena.allocations;
 const unsigned conversionKind=dynamicDraw?2:actualLighting?1:0;const double conversionBegin=profile.enabled?FrameProfile::now():0;
@@ -1740,6 +1933,14 @@ if(rawOutdoor||rawIndoor||rawSeaLit||rawDynamicSail||rawWorld||rawSkinned||rawWd
  RawLandUniform raw{};raw.m=u.m;raw.world=worldMatrix;raw.materialDiffuse=materialDiffuse;raw.materialAmbient=rawOutdoor?materialDiffuse:materialAmbient;raw.materialSkyAmbient=raw.materialAmbient;raw.materialEmissive=materialEmissive;raw.materialSpecular=materialSpecular;raw.materialPower=material.Power;raw.sunCutoffZ=sunCutoffZ;raw.sceneAmbient=sceneAmbient;std::copy(skyLight.begin(),skyLight.end(),raw.skyLight);raw.cameraPosition=cameraWorld;raw.cameraPosition.w=0.f;raw.cameraPosition.xyz=rs[storm_render::RenderLocalViewer]?cameraWorld.xyz:infiniteViewer;raw.specularEnable=rs[storm_render::RenderSpecular]!=false;raw.localViewer=rs[storm_render::RenderLocalViewer]!=false;raw.stride=st;raw.normalOffset=12;raw.colorOffset=colorOffset;raw.specularOffset=specularOffset;raw.uvOffset=uvOffset;raw.uvCount=textureCoordinates;raw.hasColor=(fvf&storm_render::vertexFormat::diffuse)!=0;raw.hasSpecular=(fvf&storm_render::vertexFormat::specular)!=0;raw.unlit=unlitRawModel;raw.diffuseFromColor=raw.unlit||(raw.hasColor&&rs[storm_render::RenderVertexColor]&&rs[storm_render::RenderDiffuseMaterialSource]==storm_render::MaterialSourceDiffuseColor);raw.ambientFromColor=authoredOutdoorAlbedo||(raw.hasColor&&rs[storm_render::RenderVertexColor]&&rs[storm_render::RenderAmbientMaterialSource]==storm_render::MaterialSourceDiffuseColor);raw.specularFromColor=raw.hasSpecular&&rs[storm_render::RenderVertexColor]&&rs[storm_render::RenderSpecularMaterialSource]==storm_render::MaterialSourceSpecularColor;raw.outdoorResponse=modernLighting&&(rawOutdoor||(rawSkinned&&outdoorLighting&&!authoredOutdoorAlbedo));raw.authoredAlpha=rawOutdoor?(preserveAuthoredStatic?3u:1u):0u;raw.worldMapLighting=rawWdmModel;
  for(unsigned li=0;li<8;li++)if(enabled[li]&&((rawSeaLit||rawDynamicSail||rawWorld||rawSkinned||rawWdmModel||rawOutdoor||rawIndoor)||li==0)){auto&light=lights[li];if(prepassLit&&li>0&&light.Type!=storm_render::LightKind::Directional&&lightingScene.authoredCatalog())continue;if(prepassLit&&li==0&&light.Type==storm_render::LightKind::Directional&&(landShadow.indoor||!landShadow.locationActive)&&!landShadow.prepass.sunValid)continue;raw.lightMask|=1u<<li;const bool catalogPoint=modernLit&&lightingScene.authoredCatalog()&&light.Type==storm_render::LightKind::Point;raw.lightDiffuse[li]=catalogPoint?simd_make_float4(0):lightDiffuse[li];raw.lightAmbient[li]=catalogPoint?simd_make_float4(0):lightAmbient[li];raw.lightSpecular[li]=catalogPoint?simd_make_float4(0):lightSpecular[li];if(light.Type==storm_render::LightKind::Directional){raw.directionalMask|=1u<<li;raw.lightDirection[li]={light.Direction.x,light.Direction.y,light.Direction.z,0};}else{raw.lightPositionRange[li]={light.Position.x,light.Position.y,light.Position.z,light.Range};raw.lightAttenuation[li]={light.Attenuation0,light.Attenuation1,light.Attenuation2,0};if(light.Type==storm_render::LightKind::Spot){raw.spotMask|=1u<<li;raw.lightDirection[li]={light.Direction.x,light.Direction.y,light.Direction.z,0};raw.lightSpot[li]={light.Theta,light.Phi,light.Falloff,0};}}}
 if(priorSeaSun&&!(raw.lightMask&1u)){const auto sun=landShadow.traversalSunSnapshot();raw.lightMask|=1u;raw.directionalMask|=1u;raw.lightDiffuse[0]=sun.diffuse*solarGain;raw.lightAmbient[0]=sun.ambient;raw.lightDirection[0]=simd_make_float4(sun.direction,0.f);}
+ // The native deforming ShipSail stream draws both intact and perforated
+ // canvas. Its mesh/material role is separate from normal-bearing ropes,
+ // timber, islands, and map miniatures. Mask passes keep their old input.
+ if(rawDynamicSail&&modernLit&&rs[storm_render::RenderLighting]&&!landShadow.locationActive&&
+    !worldMapModelRole&&!offscreenPointCasterDepth&&target==back&&zbuffer==depth){
+  static const bool enabled=[](){const char*mode=std::getenv("STORM_METAL_SAIL_TRANSMISSION");return !mode||std::strcmp(mode,"0")!=0;}();
+  if(enabled)raw.sailEye=simd_make_float4(cameraWorld.xyz,.26f);
+ }
  const bool captureRawShadow=!riggingMaterialDraw&&rs[storm_render::RenderDepthWrite]&&(offscreenPointCasterDepth||rawSeaShadow||(traversalCapture&&(rawWorld||rawDynamicSail||rawSkinned))||(landShadow.locationActive&&prepassLit&&(rawOutdoor||rawIndoor||rawSkinned)));
  // The shared view gate also consumes the bounds of non-casting rigging.
  raw.worldMapLighting=rawWdmModel?worldMapModelRole:0u;
@@ -1948,7 +2149,7 @@ if(profile.enabled){profile.buffers+=frameArena.allocations-previousAllocations+
 auto*vertices=static_cast<Vertex*>(vertexSlice.data);
 for(uint32_t i=0;i<num;i++){uint32_t sourceIndex=fan?(i%3==0?0:i/3+(i%3)):i;uint32_t ix=indexed?indexed->first+i:indices?readIndex(indices,fmt==storm_render::IndexFormat::UInt32,sourceIndex):sourceIndex;auto p=data+size_t(int64_t(ix)+base)*st;Vertex&v=vertices[i];v={};memcpy(v.p,p,12);v.p[3]=1;uint32_t at=12;if((fvf&storm_render::vertexFormat::positionMask)==storm_render::vertexFormat::xyzwTransformed){memcpy(v.p,p,16);at=16;}simd_float3 normal={0,1,0},specularLighting={0,0,0};if(fvf&storm_render::vertexFormat::normal){memcpy(&normal,p+at,12);at+=12;}simd_float4 c={1,1,1,1};if(fvf&storm_render::vertexFormat::diffuse){uint32_t packed;memcpy(&packed,p+at,4);at+=4;c=color(packed);if(skyFogActive)c.xyz=skyFogColor;}if(depthPass&&rs[storm_render::RenderLighting]&&!(rs[storm_render::RenderVertexColor]&&rs[storm_render::RenderDiffuseMaterialSource]==storm_render::MaterialSourceDiffuseColor))c.w=materialDiffuse.w;
 
-if(actualLighting&&(fvf&storm_render::vertexFormat::normal)){auto wn=simd_mul(worldMatrix,simd_make_float4(normal,0));normal=simd_normalize(wn.xyz);auto wp=simd_mul(worldMatrix,simd_make_float4(v.p[0],v.p[1],v.p[2],1));const auto authoredColor=c;float authoredAlpha=c.w;auto diffuse=materialDiffuse;auto ambient=bakedRelight?(landShadow.indoor?materialDiffuse*c:materialDiffuse):materialAmbient;if(rs[storm_render::RenderVertexColor]&&rs[storm_render::RenderDiffuseMaterialSource]==storm_render::MaterialSourceDiffuseColor&&(fvf&storm_render::vertexFormat::diffuse))diffuse=c;if(rs[storm_render::RenderVertexColor]&&rs[storm_render::RenderAmbientMaterialSource]==storm_render::MaterialSourceDiffuseColor&&(fvf&storm_render::vertexFormat::diffuse))ambient=c;const bool outdoorLighting=landShadow.locationActive&&!landShadow.indoor;const bool authoredOutdoorAlbedo=outdoorLighting&&landShadow.scope==2&&rs[storm_render::RenderVertexColor]&&rs[storm_render::RenderDiffuseMaterialSource]==storm_render::MaterialSourceDiffuseColor&&(fvf&storm_render::vertexFormat::diffuse)&&materialAmbient.x==0.f&&materialAmbient.y==0.f&&materialAmbient.z==0.f;if(authoredOutdoorAlbedo)ambient=diffuse;const auto skyAmbient=ambient;if(outdoorLighting)ambient=simd_max(ambient,diffuse*.38f);simd_float3 sunContribution={0,0,0},pointContribution={0,0,0};simd_float3 lighting=materialEmissive.xyz+ambient.xyz*sceneAmbient.xyz*(modernLit&&!authoredOutdoorAlbedo?modernAmbientFactor(normal.y,outdoorLighting):1.f)+skyAmbient.xyz*storm_metal::skyIrradiance(normal,skyLight.data());auto specularMaterial=materialSpecular;if(rs[storm_render::RenderVertexColor]&&rs[storm_render::RenderSpecularMaterialSource]==storm_render::MaterialSourceDiffuseColor&&(fvf&storm_render::vertexFormat::diffuse))specularMaterial=c;for(int li=0;li<8;li++)if(enabled[li]){auto& l=lights[li];if(sunCutoffZ>0.0f&&li==0&&l.Type==storm_render::LightKind::Directional&&wp.z>=sunCutoffZ)continue;if(prepassLit&&lightingScene.authoredCatalog()&&li>0&&landShadow.prepass.lightIds[li])continue;if(prepassLit&&li==0&&l.Type==storm_render::LightKind::Directional&&(landShadow.indoor||!landShadow.locationActive)&&!landShadow.prepass.sunValid)continue;simd_float3 direction;float attenuation=1;if(l.Type==storm_render::LightKind::Directional)direction=simd_make_float3(-l.Direction.x,-l.Direction.y,-l.Direction.z);else{simd_float3 position={l.Position.x,l.Position.y,l.Position.z};direction=position-wp.xyz;float distance=simd_length(direction);if(distance>l.Range)continue;attenuation=1/std::max(.0001f,l.Attenuation0+l.Attenuation1*distance+l.Attenuation2*distance*distance);}direction=simd_normalize(direction);if(l.Type==storm_render::LightKind::Spot){const auto spotDirection=simd_normalize(simd_make_float3(-l.Direction.x,-l.Direction.y,-l.Direction.z));const float rho=simd_dot(spotDirection,direction),inner=std::cos(l.Theta*.5f),outer=std::cos(l.Phi*.5f);const float spot=rho>=inner?1.f:rho<=outer?0.f:std::pow(std::clamp((rho-outer)/std::max(1.e-6f,inner-outer),0.f,1.f),l.Falloff);attenuation*=spot;}const float ndotl=std::max(0.f,simd_dot(normal,direction));auto direct=attenuation*diffuse.xyz*lightDiffuse[li].xyz*(modernLit&&!authoredOutdoorAlbedo&&l.Type==storm_render::LightKind::Directional?modernSunResponse(ndotl,outdoorLighting):ndotl);lighting+=attenuation*ambient.xyz*lightAmbient[li].xyz+direct;if(rs[storm_render::RenderSpecular]&&material.Power>0.f&&ndotl>0.f){const simd_float3 eye=rs[storm_render::RenderLocalViewer]?simd_normalize(cameraWorld.xyz-wp.xyz):infiniteViewer;const simd_float3 halfway=simd_normalize(direction+eye);specularLighting+=attenuation*specularMaterial.xyz*lightSpecular[li].xyz*std::pow(std::max(0.f,simd_dot(normal,halfway)),material.Power);}if(dynamicDraw&&li==0&&l.Type==storm_render::LightKind::Directional)sunContribution=direct;if(prepassLit&&li>0&&landShadow.prepass.pointId&&landShadow.prepass.lightIds[li]==landShadow.prepass.pointId)pointContribution+=direct;}c=simd_make_float4(simd_clamp(lighting,0.f,1.f),bakedRelight?authoredAlpha:diffuse.w);if(dynamicDraw)directColors[i]={simd_make_float4(c.xyz-simd_clamp(lighting-sunContribution,0.f,1.f),0),simd_make_float4(c.xyz-simd_clamp(lighting-pointContribution,0.f,1.f),0),simd_make_float4(normal,0),diffuse};if(preserveAuthoredStatic){directColors[i].point=simd_make_float4(c.xyz,0);c=authoredColor;specularLighting={0,0,0};}}v.specular[0]=std::clamp(specularLighting.x,0.f,1.f);v.specular[1]=std::clamp(specularLighting.y,0.f,1.f);v.specular[2]=std::clamp(specularLighting.z,0.f,1.f);v.specular[3]=0.f;if(fvf&storm_render::vertexFormat::specular){if(!actualLighting||preserveAuthoredStatic){uint32_t packed;memcpy(&packed,p+at,4);auto spec=color(packed);memcpy(v.specular,&spec,16);}at+=4;}if(generatedCoordinates){auto cameraPosition=simd_mul(viewMatrix,simd_mul(worldMatrix,simd_make_float4(v.p[0],v.p[1],v.p[2],1)));auto normal4=simd_make_float4(normal,0);if(!actualLighting)normal4=simd_mul(worldMatrix,normal4);auto cameraNormal=simd_mul(viewMatrix,normal4);memcpy(v.cameraPosition,&cameraPosition,16);memcpy(v.cameraNormal,&cameraNormal,16);}memcpy(v.c,&c,16);for(uint32_t uv=0;uv<std::min(4u,uint32_t((fvf&storm_render::vertexFormat::texCountMask)>>storm_render::vertexFormat::texCountShift));uv++){uint32_t sizes[]={2,3,4,1};uint32_t components=sizes[(fvf>>(16+uv*2))&3];if(at+components*4>st)return storm_render::result::invalidCall;memcpy(v.uv+uv*2,p+at,std::min(2u,components)*4);at+=components*4;}}
+if(actualLighting&&(fvf&storm_render::vertexFormat::normal)){auto wn=simd_mul(worldMatrix,simd_make_float4(normal,0));normal=simd_normalize(wn.xyz);auto wp=simd_mul(worldMatrix,simd_make_float4(v.p[0],v.p[1],v.p[2],1));const auto authoredColor=c;float authoredAlpha=c.w;auto diffuse=materialDiffuse;auto ambient=bakedRelight?(landShadow.indoor?materialDiffuse*c:materialDiffuse):materialAmbient;if(rs[storm_render::RenderVertexColor]&&rs[storm_render::RenderDiffuseMaterialSource]==storm_render::MaterialSourceDiffuseColor&&(fvf&storm_render::vertexFormat::diffuse))diffuse=c;if(rs[storm_render::RenderVertexColor]&&rs[storm_render::RenderAmbientMaterialSource]==storm_render::MaterialSourceDiffuseColor&&(fvf&storm_render::vertexFormat::diffuse))ambient=c;const bool outdoorLighting=landShadow.locationActive&&!landShadow.indoor;const bool authoredOutdoorAlbedo=outdoorLighting&&landShadow.scope==2&&rs[storm_render::RenderVertexColor]&&rs[storm_render::RenderDiffuseMaterialSource]==storm_render::MaterialSourceDiffuseColor&&(fvf&storm_render::vertexFormat::diffuse)&&materialAmbient.x==0.f&&materialAmbient.y==0.f&&materialAmbient.z==0.f;if(authoredOutdoorAlbedo)ambient=diffuse;const auto skyAlbedo=storm_metal::skyReflectance(ambient.xyz,diffuse.xyz,rs[storm_render::RenderVertexColor]&&rs[storm_render::RenderAmbientMaterialSource]==storm_render::MaterialSourceDiffuseColor&&(fvf&storm_render::vertexFormat::diffuse),skyLight.data());if(outdoorLighting)ambient=simd_max(ambient,diffuse*.38f);simd_float3 sunContribution={0,0,0},pointContribution={0,0,0};simd_float3 lighting=materialEmissive.xyz+ambient.xyz*sceneAmbient.xyz*(modernLit&&!authoredOutdoorAlbedo?modernAmbientFactor(normal.y,outdoorLighting):1.f)+skyAlbedo*storm_metal::skyIrradiance(normal,skyLight.data());auto specularMaterial=materialSpecular;if(rs[storm_render::RenderVertexColor]&&rs[storm_render::RenderSpecularMaterialSource]==storm_render::MaterialSourceDiffuseColor&&(fvf&storm_render::vertexFormat::diffuse))specularMaterial=c;for(int li=0;li<8;li++)if(enabled[li]){auto& l=lights[li];if(sunCutoffZ>0.0f&&li==0&&l.Type==storm_render::LightKind::Directional&&wp.z>=sunCutoffZ)continue;if(prepassLit&&lightingScene.authoredCatalog()&&li>0&&landShadow.prepass.lightIds[li])continue;if(prepassLit&&li==0&&l.Type==storm_render::LightKind::Directional&&(landShadow.indoor||!landShadow.locationActive)&&!landShadow.prepass.sunValid)continue;simd_float3 direction;float attenuation=1;if(l.Type==storm_render::LightKind::Directional)direction=simd_make_float3(-l.Direction.x,-l.Direction.y,-l.Direction.z);else{simd_float3 position={l.Position.x,l.Position.y,l.Position.z};direction=position-wp.xyz;float distance=simd_length(direction);if(distance>l.Range)continue;attenuation=1/std::max(.0001f,l.Attenuation0+l.Attenuation1*distance+l.Attenuation2*distance*distance);}direction=simd_normalize(direction);if(l.Type==storm_render::LightKind::Spot){const auto spotDirection=simd_normalize(simd_make_float3(-l.Direction.x,-l.Direction.y,-l.Direction.z));const float rho=simd_dot(spotDirection,direction),inner=std::cos(l.Theta*.5f),outer=std::cos(l.Phi*.5f);const float spot=rho>=inner?1.f:rho<=outer?0.f:std::pow(std::clamp((rho-outer)/std::max(1.e-6f,inner-outer),0.f,1.f),l.Falloff);attenuation*=spot;}const float ndotl=std::max(0.f,simd_dot(normal,direction));auto direct=attenuation*diffuse.xyz*lightDiffuse[li].xyz*(modernLit&&!authoredOutdoorAlbedo&&l.Type==storm_render::LightKind::Directional?modernSunResponse(ndotl,outdoorLighting):ndotl);lighting+=attenuation*ambient.xyz*lightAmbient[li].xyz+direct;if(rs[storm_render::RenderSpecular]&&material.Power>0.f&&ndotl>0.f){const simd_float3 eye=rs[storm_render::RenderLocalViewer]?simd_normalize(cameraWorld.xyz-wp.xyz):infiniteViewer;const simd_float3 halfway=simd_normalize(direction+eye);specularLighting+=attenuation*specularMaterial.xyz*lightSpecular[li].xyz*std::pow(std::max(0.f,simd_dot(normal,halfway)),material.Power);}if(dynamicDraw&&li==0&&l.Type==storm_render::LightKind::Directional)sunContribution=direct;if(prepassLit&&li>0&&landShadow.prepass.pointId&&landShadow.prepass.lightIds[li]==landShadow.prepass.pointId)pointContribution+=direct;}c=simd_make_float4(simd_clamp(lighting,0.f,1.f),bakedRelight?authoredAlpha:diffuse.w);if(dynamicDraw)directColors[i]={simd_make_float4(c.xyz-simd_clamp(lighting-sunContribution,0.f,1.f),0),simd_make_float4(c.xyz-simd_clamp(lighting-pointContribution,0.f,1.f),0),simd_make_float4(normal,0),diffuse};if(preserveAuthoredStatic){directColors[i].point=simd_make_float4(c.xyz,0);c=authoredColor;specularLighting={0,0,0};}}v.specular[0]=std::clamp(specularLighting.x,0.f,1.f);v.specular[1]=std::clamp(specularLighting.y,0.f,1.f);v.specular[2]=std::clamp(specularLighting.z,0.f,1.f);v.specular[3]=0.f;if(fvf&storm_render::vertexFormat::specular){if(!actualLighting||preserveAuthoredStatic){uint32_t packed;memcpy(&packed,p+at,4);auto spec=color(packed);memcpy(v.specular,&spec,16);}at+=4;}if(generatedCoordinates){auto cameraPosition=simd_mul(viewMatrix,simd_mul(worldMatrix,simd_make_float4(v.p[0],v.p[1],v.p[2],1)));auto normal4=simd_make_float4(normal,0);if(!actualLighting)normal4=simd_mul(worldMatrix,normal4);auto cameraNormal=simd_mul(viewMatrix,normal4);memcpy(v.cameraPosition,&cameraPosition,16);memcpy(v.cameraNormal,&cameraNormal,16);}memcpy(v.c,&c,16);for(uint32_t uv=0;uv<std::min(4u,uint32_t((fvf&storm_render::vertexFormat::texCountMask)>>storm_render::vertexFormat::texCountShift));uv++){uint32_t sizes[]={2,3,4,1};uint32_t components=sizes[(fvf>>(16+uv*2))&3];if(at+components*4>st)return storm_render::result::invalidCall;memcpy(v.uv+uv*2,p+at,std::min(2u,components)*4);at+=components*4;}}
 if(persistent)ffpCache.insert(cacheKey,{vertexSlice,indexSlice,directSlice,{localMin.x,localMin.y,localMin.z},{localMax.x,localMax.y,localMax.z}});
 }
 if(skyFogActive&&atmosphereCurrent()&&localWeather.current){const float haze=0.f;auto*fogVertices=static_cast<Vertex*>(vertexSlice.data);for(uint32_t i=0;i<num;++i)fogVertices[i].c[3]*=haze;}
@@ -2177,7 +2378,7 @@ extern "C" void StormMetalDrawPhonkNuclearBlast(void*pointer,const float*center,
      {float(viewport.originX),float(viewport.originY),float(viewport.width),float(viewport.height)},center,radius,age,seed,pressureFront,pressureLife,light)&&d->profile.enabled){++d->profile.draws;d->profile.vertices+=3;}
 }
 extern "C" void StormMetalDrawParticleSprites(void*pointer,const BridgeSprite*sprites,size_t count,uint32_t plane,uint32_t blend){if(!pointer||(!sprites&&count)||plane>1||blend>1)return;auto*d=static_cast<Device*>(static_cast<storm_render::Device*>(pointer));uint32_t oldBlend=d->rs[storm_render::RenderBlend],oldSrc=d->rs[storm_render::RenderSourceBlend],oldDst=d->rs[storm_render::RenderDestinationBlend],oldCull=d->rs[storm_render::RenderCullMode],oldZWrite=d->rs[storm_render::RenderDepthWrite];d->rs[storm_render::RenderBlend]=true;d->rs[storm_render::RenderDepthWrite]=false;d->rs[storm_render::RenderSourceBlend]=blend?storm_render::BlendOne:storm_render::BlendSourceAlpha;d->rs[storm_render::RenderDestinationBlend]=storm_render::BlendInverseSourceAlpha;d->rs[storm_render::RenderCullMode]=storm_render::CullNone;d->drawBridge(sprites,count*sizeof(*sprites),count*6,@"bridge_sprite_vs",3+blend,plane);d->rs[storm_render::RenderBlend]=oldBlend;d->rs[storm_render::RenderDepthWrite]=oldZWrite;d->rs[storm_render::RenderSourceBlend]=oldSrc;d->rs[storm_render::RenderDestinationBlend]=oldDst;d->rs[storm_render::RenderCullMode]=oldCull;}
-extern "C" void StormMetalDrawAdvancedParticles(void*pointer,const BridgeAdvanced*particles,size_t count,uint32_t blend){if(!pointer||(!particles&&count)||blend>1)return;auto*d=static_cast<Device*>(static_cast<storm_render::Device*>(pointer));uint32_t oldBlend=d->rs[storm_render::RenderBlend],oldSrc=d->rs[storm_render::RenderSourceBlend],oldDst=d->rs[storm_render::RenderDestinationBlend],oldCull=d->rs[storm_render::RenderCullMode],oldZWrite=d->rs[storm_render::RenderDepthWrite];d->rs[storm_render::RenderBlend]=true;d->rs[storm_render::RenderDepthWrite]=false;d->rs[storm_render::RenderSourceBlend]=blend?storm_render::BlendOne:storm_render::BlendSourceAlpha;d->rs[storm_render::RenderDestinationBlend]=storm_render::BlendInverseSourceAlpha;d->rs[storm_render::RenderCullMode]=storm_render::CullNone;d->drawBridge(particles,count*sizeof(*particles),count*6,@"bridge_advanced_vs",5+blend,0,{0,0,0,0},MTLPrimitiveTypeTriangle,@"bridge_advanced_fs");d->rs[storm_render::RenderBlend]=oldBlend;d->rs[storm_render::RenderDepthWrite]=oldZWrite;d->rs[storm_render::RenderSourceBlend]=oldSrc;d->rs[storm_render::RenderDestinationBlend]=oldDst;d->rs[storm_render::RenderCullMode]=oldCull;}
+extern "C" void StormMetalDrawAdvancedParticles(void*pointer,const BridgeAdvanced*particles,size_t count,uint32_t blend){if(!pointer||(!particles&&count)||blend>1)return;auto*d=static_cast<Device*>(static_cast<storm_render::Device*>(pointer));uint32_t oldBlend=d->rs[storm_render::RenderBlend],oldSrc=d->rs[storm_render::RenderSourceBlend],oldDst=d->rs[storm_render::RenderDestinationBlend],oldCull=d->rs[storm_render::RenderCullMode],oldZWrite=d->rs[storm_render::RenderDepthWrite];d->rs[storm_render::RenderBlend]=true;d->rs[storm_render::RenderDepthWrite]=false;d->rs[storm_render::RenderSourceBlend]=blend?storm_render::BlendOne:storm_render::BlendSourceAlpha;d->rs[storm_render::RenderDestinationBlend]=storm_render::BlendInverseSourceAlpha;d->rs[storm_render::RenderCullMode]=storm_render::CullNone;d->drawAdvancedBillboards(particles,count,blend);d->rs[storm_render::RenderBlend]=oldBlend;d->rs[storm_render::RenderDepthWrite]=oldZWrite;d->rs[storm_render::RenderSourceBlend]=oldSrc;d->rs[storm_render::RenderDestinationBlend]=oldDst;d->rs[storm_render::RenderCullMode]=oldCull;}
 extern "C" bool StormMetalDrawCompactPrimitive(void*pointer,uint32_t primitiveType,uint32_t compactFVF,uint32_t primitiveCount,const void*vertices,uint32_t vertexStride){return pointer&&static_cast<Device*>(static_cast<storm_render::Device*>(pointer))->drawCompact(static_cast<storm_render::Primitive>(primitiveType),compactFVF,primitiveCount,vertices,vertexStride);}
 extern "C" bool StormMetalDrawWorldColorTriangles(void*pointer,const StormMetalWorldColorVertex*vertices,uint32_t vertexCount){
  if(!pointer||!vertices||!vertexCount||vertexCount%3)return false;
@@ -2197,6 +2398,15 @@ extern "C" bool StormMetalBeginAimWater(void*pointer){return pointer&&static_cas
 extern "C" void StormMetalEndAimWater(void*pointer){if(pointer)static_cast<Device*>(static_cast<storm_render::Device*>(pointer))->endAimReceiver(1);}
 extern "C" void StormMetalSetAimRenderedReceivers(void*pointer,const storm::sea_ai::manual_aim::AimRenderedReceiver*receivers,uint32_t count){if(pointer){auto*d=static_cast<Device*>(static_cast<storm_render::Device*>(pointer));d->aimModelScope={};d->aimVolume.setReceivers(receivers,count);}}
 extern "C" bool StormMetalBeginAimModel(void*pointer,uint64_t modelId){return pointer&&static_cast<Device*>(static_cast<storm_render::Device*>(pointer))->beginAimModel(modelId);}
+extern "C" bool StormMetalBeginShipDeckSurface(void*pointer,const float*world,const char*model,const storm::ship::deck_wetness::Patch*patches,uint32_t count){
+ if(!pointer)return false;
+ auto*d=static_cast<Device*>(static_cast<storm_render::Device*>(pointer));
+ return storm_metal::shipDeckSurfaceEnabled()&&d->modernLighting&&d->target==d->back&&d->zbuffer==d->depth&&
+        d->shipDeck.begin(world,model,patches,count);
+}
+extern "C" void StormMetalEndShipDeckSurface(void*pointer){
+ if(pointer)static_cast<Device*>(static_cast<storm_render::Device*>(pointer))->shipDeck.end();
+}
 extern "C" bool StormMetalBeginAimRigging(void*pointer,uint64_t modelId){return pointer&&static_cast<Device*>(static_cast<storm_render::Device*>(pointer))->beginAimModel(modelId,true);}
 extern "C" bool StormMetalSetRiggingDraw(void*pointer,bool active){if(!pointer)return false;auto*d=static_cast<Device*>(static_cast<storm_render::Device*>(pointer));const bool previous=d->riggingMaterialDraw;d->riggingMaterialDraw=active;return previous;}
 extern "C" void StormMetalEndAimModel(void*pointer){if(pointer)static_cast<Device*>(static_cast<storm_render::Device*>(pointer))->endAimModel();}
@@ -2277,6 +2487,8 @@ extern "C" bool StormMetalPrepareDynamicSky(void*pointer,float hour,float deltaS
 extern "C" void StormMetalEndDynamicSky(void*pointer){if(pointer)static_cast<Device*>(static_cast<storm_render::Device*>(pointer))->endDynamicSky();}
 extern "C" bool StormMetalDynamicSkyActive(void*pointer){return pointer&&static_cast<Device*>(static_cast<storm_render::Device*>(pointer))->dynamicSkyActive;}
 extern "C" void StormMetalSetAuthoredSky(void*pointer,float blend,bool present,float amount,bool seaHorizon){if(pointer){auto*d=static_cast<Device*>(static_cast<storm_render::Device*>(pointer));d->authoredSky={std::clamp(blend,0.f,1.f),float(present),std::clamp(amount,0.f,1.f),float(seaHorizon&&d->target==d->back&&d->zbuffer==d->depth)};}}
+extern "C" bool StormMetalWantsSeaFill(void*pointer){return pointer&&static_cast<Device*>(static_cast<storm_render::Device*>(pointer))->wantsSeaFill();}
+extern "C" void StormMetalSetSeaFill(void*pointer,const storm_metal::AuthoredSeaFill* fill,uint32_t weatherAmbient){if(pointer)static_cast<Device*>(static_cast<storm_render::Device*>(pointer))->setSeaFill(fill,weatherAmbient);}
 extern "C" void StormMetalSetAuthoredSkyFog(void*pointer,void*const*sources,float blend,float stormBlend,float amount,float rotation,float cameraHeight){if(pointer)static_cast<Device*>(static_cast<storm_render::Device*>(pointer))->setAuthoredSkyFog(sources,blend,stormBlend,amount,rotation,cameraHeight);}
 extern "C" void StormMetalPublishSeaCamera(void*pointer,float depth){
  if(!pointer)return;auto*d=static_cast<Device*>(static_cast<storm_render::Device*>(pointer));

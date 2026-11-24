@@ -3,6 +3,7 @@
 #import <Metal/Metal.h>
 #include <simd/simd.h>
 #include <algorithm>
+#include <cmath>
 #include <vector>
 
 namespace storm_metal {
@@ -21,19 +22,29 @@ inline id<MTLTexture> makeSceneColorLUT(id<MTLDevice> device) {
             for (NSUInteger r = 0; r < size; ++r) {
                 const simd_float3 c = simd_make_float3(r, g, b) / float(size - 1);
                 const float luma = simd_dot(c, simd_make_float3(.2126f, .7152f, .0722f));
-                // Keep deep night intact. Cooler shade and warm sunlight grow
-                // continuously with the source, without a time-of-day switch.
-                const float visibility = smooth(.05f, .25f, luma);
-                const float shade = 1.f - smooth(.16f, .65f, luma);
-                const float sun = smooth(.40f, .95f, luma);
-                const simd_float3 balance = simd_make_float3(
-                    .20f * sun - .12f * shade,
-                    .07f * sun + .01f * shade,
-                    .16f * shade - .13f * sun);
-                const float contrast = (luma - .45f) * 1.1f * smooth(.12f, .32f, luma);
-                const simd_float3 graded = simd_clamp(c + visibility * (
-                    c * (1.f - c) * (contrast + balance) +
-                    (c - luma) * .20f), 0.f, 1.f);
+                // This is an already display-referred image, not linear HDR.
+                // Open the photographic toe without raising black or reapplying
+                // a display transform. Keep a soft shoulder for cloud texture,
+                // white sails and lantern cores.
+                const float rest = 1.f-luma;
+                const float toe = .115f * (1.f-std::exp(-15.f*luma)) * rest*rest*rest;
+                const float shoulder = .11f * smooth(.62f,.94f,luma) * rest;
+                const float value = luma+toe-shoulder;
+                const float shade = 1.f-smooth(.12f,.50f,luma);
+                const float chromaGain = 1.f + .45f*toe/std::max(.035f,luma);
+                const float saturation = 1.065f-.21f*shade-.045f*smooth(.72f,1.f,luma);
+                simd_float3 chroma=(c-luma)*chromaGain*saturation;
+                const simd_float3 split=toe*simd_make_float3(-.13f,.010f,.22f)+
+                    shoulder*simd_make_float3(.13f,.025f,-.18f);
+                chroma+=split-simd_dot(split,simd_make_float3(.2126f,.7152f,.0722f));
+                // Compress chroma towards the same luminance instead of
+                // clipping individual channels and changing their hue.
+                float fit=1.f;
+                for(int n=0;n<3;++n){
+                    if(chroma[n]>0.f)fit=std::min(fit,(1.f-value)/chroma[n]);
+                    if(chroma[n]<0.f)fit=std::min(fit,-value/chroma[n]);
+                }
+                const simd_float3 graded=simd_clamp(value+chroma*fit,0.f,1.f);
                 pixels[(b * size + g) * size + r] = simd_make_half4(
                     graded.x, graded.y, graded.z, 1.f);
             }

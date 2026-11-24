@@ -31,7 +31,9 @@ Must be > 0
 #define PLOD 5.0f
 //=============================================================
 
+#ifndef STORM_METAL_PARTICLE_BRIDGE
 storm_render::VertexLayout *BillBoardProcessor::vertexDecl_ = nullptr;
+#endif
 
 BillBoardProcessor::BillBoardProcessor()
 {
@@ -48,6 +50,7 @@ BillBoardProcessor::BillBoardProcessor()
     pRS = static_cast<VDX9RENDER *>(core.GetService("DX9Render"));
     Assert(pRS);
 
+#ifndef STORM_METAL_PARTICLE_BRIDGE
     CreateVertexDeclaration();
 
     const int RectVertexSize = sizeof(RECT_VERTEX);
@@ -70,13 +73,13 @@ BillBoardProcessor::BillBoardProcessor()
         pTrgs[i * 6 + 5] = static_cast<uint16_t>(i * 4 + 3);
     }
     pRS->UnLockIndexBuffer(pIBuffer);
+#endif
 }
 
 BillBoardProcessor::~BillBoardProcessor()
 {
 #ifndef STORM_METAL_PARTICLE_BRIDGE
     delete pMemArray;
-#endif
 
     pRS = static_cast<VDX9RENDER *>(core.GetService("DX9Render"));
     if (pRS != nullptr)
@@ -87,6 +90,7 @@ BillBoardProcessor::~BillBoardProcessor()
 
     pVBuffer = -1;
     pIBuffer = -1;
+#endif
 }
 
 // Allocate memory for particle storage
@@ -175,6 +179,9 @@ void BillBoardProcessor::AddParticle(ParticleSystem *pSystem, const Vector &velo
     pData->EmitterGUID = dwGUID;
     pData->ActiveCount = pActiveCount;
     pData->NavalOpacity = pSystem->NavalOpacity();
+#ifdef STORM_METAL_PARTICLE_BRIDGE
+    pData->CloseSmokeDetail = pSystem->CloseSmokeDetail();
+#endif
     pData->RenderPos = (pos + PositionOffset) * matWorld;
     pData->Velocity = matWorld.MulNormal(velocity_dir);
     pData->ElapsedTime = 0.0f;
@@ -368,13 +375,14 @@ BOOL BillBoardProcessor::CompareFunction(BB_ParticleData *e1, BB_ParticleData *e
 // Draws all the billboards
 void BillBoardProcessor::Draw()
 {
-    if (CalcDistanceToCamera() == 0)
+    const uint32_t VisibleParticles = CalcDistanceToCamera();
+    if (VisibleParticles == 0)
         return;
     ParticleSorter.QSort(CompareFunction, &Particles[0], Particles.size());
 
 #ifdef STORM_METAL_PARTICLE_BRIDGE
     nativeParticles.clear();
-    nativeParticles.reserve(Particles.size());
+    nativeParticles.reserve(VisibleParticles);
     // Separate alpha blending can alter the destination even for a zero source.
     uint32_t separateAlphaBlend = 1;
     pRS->GetRenderState(storm_render::RenderSeparateAlphaBlend, &separateAlphaBlend);
@@ -489,6 +497,9 @@ void BillBoardProcessor::Draw()
         }
         native.frameBlend = FrameBlendK;
         native.addPower = AddPower;
+        // The authored large_smoke key has a small additive bias (~1.15%).
+        // Allow that bias without processing genuinely additive billboards.
+        native.closeSmokeDetail = pR->CloseSmokeDetail && AddPower >= .98f;
         nativeParticles.push_back(native);
 #else
         // if (j == 0)    core.Trace("fAngle[0]: %3.2f", fAngle);
@@ -645,6 +656,8 @@ void BillBoardProcessor::Clear()
     Particles.clear();
 }
 
+
+#ifndef STORM_METAL_PARTICLE_BRIDGE
 void BillBoardProcessor::CreateVertexDeclaration() const
 {
     if (vertexDecl_ != nullptr)
@@ -663,3 +676,4 @@ void BillBoardProcessor::CreateVertexDeclaration() const
 
     pRS->CreateVertexDeclaration(VertexElements, &vertexDecl_);
 }
+#endif

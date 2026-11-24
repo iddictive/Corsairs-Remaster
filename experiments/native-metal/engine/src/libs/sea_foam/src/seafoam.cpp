@@ -8,6 +8,15 @@
 #include "math_inlines.h"
 #include "string_compare.hpp"
 
+#ifdef STORM_METAL_RENDERER_CONSUMERS
+#include "ship_deck_catalog.hpp"
+#include <cstdlib>
+#include <cstring>
+extern "C" void StormMetalDrawBillboards(void *device, const RS_RECT *rects, uint32_t count,
+                                         const char *technique, uint32_t atlasX, uint32_t atlasY,
+                                         float scaleX, float scaleY);
+#endif
+
 CREATE_CLASS(SEAFOAM)
 
 // entid_t arrowModel;
@@ -30,6 +39,10 @@ SEAFOAM::~SEAFOAM()
     // GUARD(SEAFOAM::~SEAFOAM)
 
     ReleaseShipFoam();
+#ifdef STORM_METAL_RENDERER_CONSUMERS
+    for (int texture : bowTextures)
+        if (renderer && texture >= 0) renderer->TextureRelease(texture);
+#endif
     ResetTsunamiShore();
     if (renderer && (carcassTexture >= 0))
         renderer->TextureRelease(carcassTexture);
@@ -57,6 +70,16 @@ bool SEAFOAM::Init()
 
     psIni = fio->OpenIniFile("resource\\ini\\particles.ini");
 
+#ifdef STORM_METAL_RENDERER_CONSUMERS
+    const char *effects = std::getenv("STORM_METAL_MODERN_EFFECTS");
+    if (effects && std::strcmp(effects, "1") == 0)
+    {
+        // Reuse the shipped alpha water face and detached droplet textures.
+        bowTextures[0] = renderer->TextureCreate("water1.tga");
+        bowTextures[1] = renderer->TextureCreate("Sparcle2.tga");
+        modernBowSpray = bowTextures[0] >= 0 && bowTextures[1] >= 0;
+    }
+#endif
     InitializeShipFoam();
 
     // core.CreateEntity(&arrowModel,"MODELR");
@@ -95,14 +118,27 @@ void SEAFOAM::AddShip(entid_t pShipEID)
     foamInfo->shipModel = foamInfo->ship->GetModel();
     foamInfo->shipModel->GetNode(0)->geo->GetInfo(foamInfo->hullInfo);
     foamInfo->enabled = true;
-    foamInfo->frontEmitter[0] = new SEAFOAM_PS();
-    foamInfo->frontEmitter[0]->Init(psIni.get(), "seafoam");
-    foamInfo->frontEmitter[1] = new SEAFOAM_PS();
-    foamInfo->frontEmitter[1]->Init(psIni.get(), "seafoam2");
+#ifdef STORM_METAL_RENDERER_CONSUMERS
+    foamInfo->bowSpray.rng = uint32_t(pShipEID) * 2654435761u + 7u;
+    if (!modernBowSpray)
+#endif
+    {
+        foamInfo->frontEmitter[0] = new SEAFOAM_PS();
+        foamInfo->frontEmitter[0]->Init(psIni.get(), "seafoam");
+        foamInfo->frontEmitter[1] = new SEAFOAM_PS();
+        foamInfo->frontEmitter[1]->Init(psIni.get(), "seafoam2");
+    }
     foamInfo->frontEmitter[2] = new SEAFOAM_PS();
     foamInfo->frontEmitter[2]->Init(psIni.get(), "seafoam_front");
 
     CreateTracePoints(foamInfo);
+#ifdef STORM_METAL_RENDERER_CONSUMERS
+    const char *rootName=foamInfo->shipModel->GetNode(0)->GetName();
+    foamInfo->deckSurface=storm_metal::shipDeckSurfaceEnabled() && rootName &&
+        !storm_metal::shipDeckTextureForModel(rootName).empty();
+    if (foamInfo->deckSurface) TraceDeckWetness(*foamInfo);
+    ship->SetDeckWetPatches(foamInfo->deckWetPatches);
+#endif
     const auto wideK = sqrtf(foamInfo->hullInfo.boxsize.y / 17.f);
     foamInfo->carcass[0] = new TCarcass(TRACE_STEPS_Z, MEASURE_POINTS, renderer, true);
     foamInfo->carcass[0]->Initialize();
@@ -134,6 +170,10 @@ void SEAFOAM::ReleaseShipFoam()
 
 void SEAFOAM::ReleaseShipFoam(tShipFoamInfo &foam)
 {
+#ifdef STORM_METAL_RENDERER_CONSUMERS
+    if (foam.ship && core.GetEntityPointer(foam.shipID) == foam.ship)
+        foam.ship->SetDeckWetPatches({});
+#endif
     foam.carcass[0]->Uninitialize();
     delete foam.carcass[0];
     foam.carcass[1]->Uninitialize();
@@ -149,7 +189,7 @@ void SEAFOAM::RemoveShip(entid_t shipID)
         {
             ReleaseShipFoam(shipFoamInfo[ship]);
             --shipsCount;
-            if (ship != shipsCount) shipFoamInfo[ship] = shipFoamInfo[shipsCount];
+            if (ship != shipsCount) shipFoamInfo[ship] = std::move(shipFoamInfo[shipsCount]);
             shipFoamInfo[shipsCount] = {};
             return;
         }
@@ -390,8 +430,13 @@ void SEAFOAM::RealizeShipFoam_Particles(tShipFoamInfo &_shipFoamInfo, uint32_t _
 {
     if (!_shipFoamInfo.ship->HasWaterContact())
     {
+#ifdef STORM_METAL_RENDERER_CONSUMERS
+        _shipFoamInfo.bowSpray.reset();
+        AdvanceDeckWetness(_shipFoamInfo, _dTime, 0.f, 0.f, false);
+#endif
         for (auto *emitter : _shipFoamInfo.frontEmitter)
         {
+            if (!emitter) continue;
             emitter->EnableEmit(false);
             emitter->ProcessParticles(_dTime); // age old particles without a water draw
         }
@@ -399,8 +444,6 @@ void SEAFOAM::RealizeShipFoam_Particles(tShipFoamInfo &_shipFoamInfo, uint32_t _
         _shipFoamInfo.doSplash = false;
         return;
     }
-    _shipFoamInfo.frontEmitter[0]->EnableEmit(true);
-    _shipFoamInfo.frontEmitter[1]->EnableEmit(true);
     // MODEL *arrow = (MODEL*)core.GetEntityPointer(arrowModel);
 
     for (auto z = 0; z < TRACE_STEPS_Z; ++z)
@@ -443,15 +486,24 @@ void SEAFOAM::RealizeShipFoam_Particles(tShipFoamInfo &_shipFoamInfo, uint32_t _
     frontEmitterPos.z += FOAM_SHIFT_Z + (phonkShip ?
         std::min(.25f * shipSpeed, .08f * _shipFoamInfo.hullInfo.boxsize.z) : .25f * shipSpeed);
     frontEmitterPos.y -= speedDeltaY;
-    frontEmitterPos.x -= FOAM_SHIFT_X;
-    _shipFoamInfo.frontEmitter[0]->SetEmitter(_shipFoamInfo.shipModel->mtx * frontEmitterPos, CVECTOR(0.f, 1.f, 0.f));
-    _shipFoamInfo.frontEmitter[0]->Realize(_dTime);
+#ifdef STORM_METAL_RENDERER_CONSUMERS
+    if (modernBowSpray)
+        CollectBowSpray(_shipFoamInfo, _dTime, shipSpeed);
+    else
+#endif
+    {
+        _shipFoamInfo.frontEmitter[0]->EnableEmit(true);
+        _shipFoamInfo.frontEmitter[1]->EnableEmit(true);
+        frontEmitterPos.x -= FOAM_SHIFT_X;
+        _shipFoamInfo.frontEmitter[0]->SetEmitter(_shipFoamInfo.shipModel->mtx * frontEmitterPos, CVECTOR(0.f, 1.f, 0.f));
+        _shipFoamInfo.frontEmitter[0]->Realize(_dTime);
 
-    frontEmitterPos.x += 2 * FOAM_SHIFT_X;
-    _shipFoamInfo.frontEmitter[1]->SetEmitter(_shipFoamInfo.shipModel->mtx * frontEmitterPos, CVECTOR(0.f, 1.f, 0.f));
-    _shipFoamInfo.frontEmitter[1]->Realize(_dTime);
+        frontEmitterPos.x += 2 * FOAM_SHIFT_X;
+        _shipFoamInfo.frontEmitter[1]->SetEmitter(_shipFoamInfo.shipModel->mtx * frontEmitterPos, CVECTOR(0.f, 1.f, 0.f));
+        _shipFoamInfo.frontEmitter[1]->Realize(_dTime);
 
-    frontEmitterPos.x -= FOAM_SHIFT_X;
+        frontEmitterPos.x -= FOAM_SHIFT_X;
+    }
 
     const auto bow = _shipFoamInfo.shipModel->mtx * frontEmitterPos;
     const auto wave = sea->GetTsunamiSample(bow.x, bow.z);
@@ -485,6 +537,14 @@ void SEAFOAM::RealizeShipFoam_Particles(tShipFoamInfo &_shipFoamInfo, uint32_t _
     _shipFoamInfo.previousBowValid = true;
     const bool emergenceSplash = _dTime > 0 && entrySplash > 0.f;
     if (emergenceSplash) _shipFoamInfo.emergenceSplashOwned = true;
+#ifdef STORM_METAL_RENDERER_CONSUMERS
+    // Only wave and ordinary crest wetness. Do not infer deck flooding from
+    // an unrelated water-impact particle emitter elsewhere around the hull.
+    const float splash = std::max({stormSplash ? .25f : 0.f,
+        waveSplash ? std::clamp(wave.foam, 0.f, 1.f) : 0.f,
+        emergenceSplash ? entrySplash : 0.f});
+    AdvanceDeckWetness(_shipFoamInfo, _dTime, shipSpeed, splash, true);
+#endif
     const auto impact = _shipFoamInfo.ship->GetWaterImpact();
     const bool impactSplash = _dTime > 0 && impact.strength > 0.f;
     const bool newImpact = impactSplash && impact.generation != _shipFoamInfo.waterImpactGeneration;
@@ -677,6 +737,128 @@ void SEAFOAM::RealizeTsunamiShore(uint32_t delta)
     }
 }
 
+#ifdef STORM_METAL_RENDERER_CONSUMERS
+namespace
+{
+// Same hull/water intersection stations as bow spray: stem and shoulder.
+constexpr std::array<int, 2> wetStations{1, 5};
+}
+
+void SEAFOAM::TraceDeckWetness(tShipFoamInfo &ship)
+{
+    auto *geo = ship.shipModel->GetNode(0)->geo;
+    const auto &bounds = ship.hullInfo;
+    const float radius = std::clamp(bounds.boxsize.x * .15f, .65f, 3.6f);
+    const float upper = bounds.boxcenter.y + bounds.boxsize.y * .5f + .02f;
+    const float lower = bounds.boxcenter.y + bounds.boxsize.y * .04f;
+    if (!(upper > lower)) return;
+    for (unsigned row = 0; row < wetStations.size(); ++row)
+    {
+        const int station = wetStations[row];
+        for (unsigned side = 0; side < 2; ++side)
+        {
+            const auto *section = ship.hull[side][station].center;
+            const float x = bounds.boxcenter.x + .73f * (section[1].x - bounds.boxcenter.x);
+            const float z = section[1].z - .06f * bounds.boxsize.z;
+            GEOS::VERTEX from{x, upper, z}, to{x, lower, z};
+            const float hit = geo->Trace(from, to);
+            if (hit >= 0.f && hit <= 1.f)
+                ship.deckWetPatches[row * 2 + side] = {x, upper + (lower - upper) * hit, z, 0.f, radius};
+        }
+    }
+}
+
+void SEAFOAM::AdvanceDeckWetness(tShipFoamInfo &ship, uint32_t delta, float speed,
+                               float waveSplash, bool waterContact)
+{
+    // Reflections and other zero-delta replays read state, never advance it.
+    if (!delta || !ship.deckSurface) return;
+    const auto &world = ship.shipModel->mtx;
+    const float dt = float(delta) * .001f;
+    const float resetDistance = std::max(25.f, ship.hullInfo.boxsize.z);
+    const bool relocated = ship.wetSampleTracked && ~(world.Pos() - ship.lastWetSamplePos) >
+                                                   resetDistance * resetDistance;
+    ship.wetSampleTracked = true;
+    ship.lastWetSamplePos = world.Pos();
+
+    for (unsigned row = 0; row < wetStations.size(); ++row)
+        for (unsigned side = 0; side < 2; ++side)
+        {
+            const unsigned i = row * 2 + side;
+            auto &cell = ship.deckWetCells[i];
+            auto &patch = ship.deckWetPatches[i];
+            if (!(patch.radius > 0.f)) continue;
+            if (relocated) cell = {};
+            if (!waterContact || dt > .30f) cell.sampled = false;
+            const float flux = waterContact && !relocated && dt <= .30f
+                ? storm::ship::deck_wetness::deposition(cell, dt, ship.levelStarts[side][wetStations[row]].y,
+                    patch.y, speed, ship.hullInfo.boxsize.x, waveSplash) : 0.f;
+            storm::ship::deck_wetness::advance(cell, patch, dt, flux, world.Vx().y, world.Vz().y);
+        }
+    ship.ship->SetDeckWetPatches(ship.deckWetPatches);
+}
+
+void SEAFOAM::PrepareBowSpray()
+{
+    for (auto &batch : sprayBatch) batch.clear();
+    CVECTOR orientation; float fov;
+    renderer->GetCamera(sprayCamera, orientation, fov);
+    sprayAmbient=0;
+    renderer->GetRenderState(storm_render::RenderAmbient, &sprayAmbient);
+    BOOL enabled=FALSE;
+    renderer->GetLightEnable(0, &enabled);
+    spraySun={};
+    if (enabled) renderer->GetLight(0, &spraySun);
+}
+
+void SEAFOAM::CollectBowSpray(tShipFoamInfo &ship, uint32_t dt, float speed)
+{
+    auto &m=ship.shipModel->mtx;
+    const float beam=ship.hullInfo.boxsize.x;
+    // Both sources sit on the already traced hull/wave intersection slightly
+    // aft of the stem, not ahead of it or glued to the model origin.
+    bow_spray::Edges edge;
+    float level=0.f;
+    for (unsigned k=0; k<2; ++k)
+    {
+        edge[0][k]=m*ship.levelStarts[k][1];
+        edge[1][k]=m*ship.levelStarts[k][5];
+        level+=ship.levelStarts[k][1].y*.5f;
+    }
+    const float maxRange=bow_spray::reach(beam);
+    const CVECTOR waterToEye=sprayCamera-(edge[0][0]+edge[0][1])*.5f;
+    const float dist2=~waterToEye;
+    const float visibility=1.f-bow_spray::smooth((dist2/(maxRange*maxRange)-.36f)/.64f);
+    CVECTOR fore(m.Vz().x, 0.f, m.Vz().z);
+    const float n=~fore;
+    if (n < .01f) { ship.bowSpray.reset(); return; }
+    fore *= 1.f/std::sqrt(n);
+    const CVECTOR right(fore.z,0.f,-fore.x);
+    bow_spray::simulate(ship.bowSpray, dt, edge, level, right, fore, beam, speed, visibility);
+    if (!ship.bowSpray.active.empty())
+        bow_spray::append(ship.bowSpray, visibility, bow_spray::lightTints(sprayAmbient,spraySun,waterToEye),
+                         sprayBatch);
+}
+
+void SEAFOAM::DrawBowSpray()
+{
+    // The two shapes from every visible ship share at most TWO draws and GPU
+    // quad expansion. The stock code uploads 800 full quads per ship whether
+    // they contain live water or not. The appearance-off path is unchanged.
+    for (unsigned i=0; i<2; ++i)
+    {
+        auto &batch=sprayBatch[i];
+        if (batch.empty()) continue;
+        renderer->TextureSet(0,bowTextures[i]);
+        if (renderer->TechniqueExecuteStart("particles"))
+            do {
+                StormMetalDrawBillboards(renderer->GetNativeDevice(),batch.data(),uint32_t(batch.size()),
+                                         "particles",1,1,1.f,i ? 1.f : .74f);
+            } while (renderer->TechniqueExecuteNext());
+    }
+}
+#endif
+
 void SEAFOAM::Realize(uint32_t _dTime)
 {
     // GUARD(SEAFOAM::Realize)
@@ -684,6 +866,9 @@ void SEAFOAM::Realize(uint32_t _dTime)
     uint64_t ticks = 0;
     RDTSC_B(ticks)
     RealizeTsunamiShore(_dTime);
+#ifdef STORM_METAL_RENDERER_CONSUMERS
+    if (modernBowSpray) PrepareBowSpray();
+#endif
 
     tShipFoamInfo *foamInfo = nullptr;
     int ship;
@@ -695,6 +880,10 @@ void SEAFOAM::Realize(uint32_t _dTime)
             continue;
         RealizeShipFoam_Particles(*foamInfo, _dTime);
     }
+
+#ifdef STORM_METAL_RENDERER_CONSUMERS
+    if (modernBowSpray) DrawBowSpray();
+#endif
 
     static CMatrix wMatrix;
     renderer->SetTransform(storm_render::TransformWorld, static_cast<storm_render::Matrix *>(wMatrix));

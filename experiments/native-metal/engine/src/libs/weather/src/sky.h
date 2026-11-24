@@ -6,6 +6,7 @@
 #include "authored_sky.hpp"
 #ifdef STORM_METAL_DYNAMIC_SKY_BRIDGE
 #include "authored_solar.hpp"
+#include "authored_sea_fill.hpp"
 #endif
 
 class SKY : public Entity
@@ -82,6 +83,7 @@ class SKY : public Entity
     float stormAmount = 0.f;
     bool stormTexturesReady = false;
     std::array<storm_metal::AuthoredSolarSource,4> solarSources{};
+    std::array<storm_metal::AuthoredSeaFill,4> diffuseSources{};
     CVECTOR authoredSunDirection{0.f, -5000.f, 0.f};
     float authoredSunGain=0.f;
     void CacheSolarSource(int32_t (&textures)[SKY_NUM_TEXTURES]);

@@ -24,7 +24,9 @@ struct StormMetalAdvancedParticle
     float uv1[4];
     float frameBlend;
     float addPower;
+    uint32_t closeSmokeDetail;
 };
+static_assert(sizeof(StormMetalAdvancedParticle) == 72);
 
 enum StormMetalParticlePlane : uint32_t
 {

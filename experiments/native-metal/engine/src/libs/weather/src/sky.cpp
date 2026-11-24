@@ -20,6 +20,8 @@ extern "C" void StormMetalEndDynamicSky(void *device);
 extern "C" bool StormMetalBeginSkyFog(void *device, uint32_t fogColor);
 extern "C" void StormMetalEndSkyFog(void *device);
 extern "C" void StormMetalSetAuthoredSky(void *device, float stormBlend, bool hasStorm, float amount, bool seaHorizon);
+extern "C" bool StormMetalWantsSeaFill(void *device);
+extern "C" void StormMetalSetSeaFill(void *device, const storm_metal::AuthoredSeaFill *fill, uint32_t weatherAmbient);
 extern "C" void StormMetalSetAuthoredSkyFog(void *device, void *const *textures,
                                            float blend, float stormBlend, float amount, float rotation, float cameraHeight);
 
@@ -151,7 +153,10 @@ SKY::~SKY()
 void SKY::Release()
 {
 #ifdef STORM_METAL_DYNAMIC_SKY_BRIDGE
-    if(pRS)StormMetalSetAuthoredSkyFog(pRS->GetNativeDevice(),nullptr,0.f,0.f,0.f,0.f,0.f);
+    if(pRS) {
+        StormMetalSetSeaFill(pRS->GetNativeDevice(),nullptr,0);
+        StormMetalSetAuthoredSkyFog(pRS->GetNativeDevice(),nullptr,0.f,0.f,0.f,0.f,0.f);
+    }
 #endif
     for (int32_t i = 0; i < SKY_NUM_TEXTURES; i++)
     {
@@ -180,6 +185,7 @@ void SKY::Release()
     stormAmount = 0.f;
     stormTexturesReady = false;
     solarSources = {};
+    diffuseSources = {};
     authoredSunGain = 0.f;
 #endif
 
@@ -443,6 +449,7 @@ void SKY::CacheSolarSource(int32_t (&textures)[SKY_NUM_TEXTURES])
     const unsigned slot=&textures==&TexturesID?0:&textures==&TexturesNextID?1:&textures==&StormTexturesID?2:3;
     auto &source=solarSources[slot];
     source={};
+    diffuseSources[slot]={};
     storm_render::Texture *faces[SKY_NUM_TEXTURES]{};
     storm_render::SurfaceDesc desc[SKY_NUM_TEXTURES]{};
     storm_render::LockedRect locks[SKY_NUM_TEXTURES]{};
@@ -459,13 +466,17 @@ void SKY::CacheSolarSource(int32_t (&textures)[SKY_NUM_TEXTURES])
         }
         faces[face]=texture;
     }
-    if(ready)source=storm_metal::findAuthoredSolarSource([&](storm_metal::AuthoredSkyCoordinate coordinate) {
+    const auto pixelAt=[&](storm_metal::AuthoredSkyCoordinate coordinate) {
         const auto &d=desc[coordinate.face];
         const unsigned x=std::min(unsigned(std::clamp(coordinate.u,0.f,1.f)*d.Width),d.Width-1);
         const unsigned y=std::min(unsigned(std::clamp(coordinate.v,0.f,1.f)*d.Height),d.Height-1);
         return reinterpret_cast<const uint32_t *>(static_cast<const uint8_t *>(locks[coordinate.face].pBits)+
                                                 y*locks[coordinate.face].Pitch)[x];
-    });
+    };
+    if(ready) {
+        source=storm_metal::findAuthoredSolarSource(pixelAt);
+        diffuseSources[slot]=storm_metal::projectSeaFill(pixelAt);
+    }
     for(unsigned face=0;face<SKY_NUM_TEXTURES;++face)
         if(faces[face])pRS->UnlockRect(faces[face],0);
 }
@@ -485,6 +496,15 @@ void SKY::PrepareVisualSun(uint32_t deltaTime)
     const float storm=stormTexturesReady?stormAmount:0.f;
     const float weights[]={(1.f-storm)*(1.f-blend),(1.f-storm)*blend,
                            storm*(1.f-stormTextureBlend),storm*stormTextureBlend};
+    // Ships precede SKY in the render layer. Publish with WEATHER, including
+    // overcast and night frames where there is no identifiable solar disc.
+    if(auto* device=pRS->GetNativeDevice(); StormMetalWantsSeaFill(device)) {
+        if(weather && core.GetEntityId("sea")) {
+            const auto ambient=weather->GetVisualColor(whc_sun_ambient);
+            const auto fill=storm_metal::seaFillSnapshot(diffuseSources,weights,fAngleY+fSkyAngle,ambient);
+            StormMetalSetSeaFill(device,&fill,ambient);
+        } else StormMetalSetSeaFill(device,nullptr,0);
+    }
     CVECTOR direction(0.f,0.f,0.f);
     authoredSunGain=0.f;
     for(unsigned i=0;i<4;++i) {
@@ -519,6 +539,7 @@ void SKY::UpdateStormTextures(float hour)
         for (int32_t face = 0; face < SKY_NUM_TEXTURES; ++face)
             std::swap(StormTexturesID[face], StormTexturesNextID[face]);
         std::swap(solarSources[2],solarSources[3]);
+        std::swap(diffuseSources[2],diffuseSources[3]);
     }
     else if (current != stormCurrent)
         LoadTextureSet(StormTexturesID, "weather\\skies\\Storm0" + std::to_string(current + 1) + "\\");
@@ -640,7 +661,10 @@ void SKY::Realize(uint32_t Delta_Time)
             fBlendFactor = 0.f;
         if (fBlendFactor > 1.f)
             fBlendFactor = 1.f;
-        uint32_t dwColor = (dwSkyColor & 0x00FFFFFF) | (static_cast<int32_t>(0xFF000000 * fBlendFactor) & 0xFF000000);
+        // Quantize the blend byte before shifting: the packed upper half of
+        // the ramp cannot be converted from float to a signed 32-bit integer.
+        const uint32_t blendByte = static_cast<uint32_t>(fBlendFactor * 255.f + .5f);
+        const uint32_t dwColor = (dwSkyColor & 0x00FFFFFFu) | (blendByte << 24);
         pRS->SetRenderState(storm_render::RenderTextureFactor, dwColor);
 
 #ifdef STORM_METAL_DYNAMIC_SKY_BRIDGE
@@ -897,6 +921,7 @@ void SKY::UpdateTimeFactor()
                 std::swap(TexturesID[i], TexturesNextID[i]);
 #ifdef STORM_METAL_DYNAMIC_SKY_BRIDGE
             std::swap(solarSources[0],solarSources[1]);
+            std::swap(diffuseSources[0],diffuseSources[1]);
 #endif
         }
         else

@@ -28,6 +28,40 @@ struct HydrodynamicsSample
     float terrainHeight = -1000.f;                  // Height of solid ground
 };
 
+// The ordinary sailing hull is supported by its sampled waterplane, not a
+// bobbing clock. Integrate the critically damped response to this sample in
+// closed form: subdividing a frame with a held target produces the same pose.
+inline void FollowWaterplane(float &position, float &rate, float target, float frequency, float dt)
+{
+    const float displacement = position - target;
+    const float correction = rate + frequency * displacement;
+    const float decay = std::exp(-frequency * dt);
+    position = target + (displacement + correction * dt) * decay;
+    rate = (rate - frequency * correction * dt) * decay;
+}
+
+inline void StepSailingSwell(float &height, float &heaveRate, CVECTOR &angle, CVECTOR &waveRate,
+                             const HullProperties &hull, const HydrodynamicsSample &sea,
+                             float rockingY, float rockingAngle, float forwardMS, float yawRate, float dt)
+{
+    if (!(dt > 0.f)) return;
+    const float beam = std::max(2.f, hull.dimensions.x);
+    const float length = std::max(4.f, hull.dimensions.z);
+    const float draft = std::max(1.f, hull.draft);
+    const float heave = std::clamp(4.9f / std::sqrt(draft) * std::sqrt(std::max(0.f, rockingY) / .5f), 2.6f, 6.f);
+    FollowWaterplane(height, heaveRate, sea.surfaceY, heave, dt);
+
+    if (!(rockingAngle > 0.f)) { waveRate.x = waveRate.z = 0.f; return; }
+    const float tuning = std::clamp(std::sqrt(rockingAngle / .035f), .60f, 1.55f);
+    const float pitch = tuning * std::clamp(3.5f * std::sqrt(9.81f / length), 1.1f, 2.8f);
+    const float roll = tuning * std::clamp(std::sqrt(9.81f * hull.metacentricHeight) / (.30f * beam), 1.0f, 2.6f);
+    // A turn underway loads the outside of the hull. No artificial yaw,
+    // sideways drift or perpetual rocking on still water at rest.
+    const float turnHeel = std::clamp(.5f * forwardMS * yawRate / 9.81f, -.10f, .10f);
+    FollowWaterplane(angle.x, waveRate.x, std::clamp(sea.surfaceAngle.x, -.23f, .23f), pitch, dt);
+    FollowWaterplane(angle.z, waveRate.z, std::clamp(sea.surfaceAngle.z + turnHeel, -.32f, .32f), roll, dt);
+}
+
 // 6DOF Wave Jumps, True Ballistics, Aerial Banking & High-Speed Inertia
 inline void StepVerticalAndAttitude6DOF(
     CVECTOR &pos,          // Position (m)

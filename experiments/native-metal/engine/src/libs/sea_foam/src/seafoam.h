@@ -10,6 +10,9 @@
 #include "sea_base.h"
 #include "seafoam_ps.h"
 #include "ship_base.h"
+#ifdef STORM_METAL_RENDERER_CONSUMERS
+#include "bow_spray.h"
+#endif
 
 ///////////////////////////////////////////////////////////////////
 // CLASS DEFINITION
@@ -38,6 +41,14 @@ struct tShipFoamInfo
     bool enabled;
     float previousBowY = 0.f;
     bool previousBowValid = false;
+#ifdef STORM_METAL_RENDERER_CONSUMERS
+    bow_spray::State bowSpray;
+    storm::ship::deck_wetness::Patches deckWetPatches{};
+    std::array<storm::ship::deck_wetness::Cell, 4> deckWetCells{};
+    CVECTOR lastWetSamplePos{};
+    bool wetSampleTracked = false;
+    bool deckSurface = false;
+#endif
     unsigned tsunamiSerial = 0;
     bool tsunamiSplashOwned = false;
     unsigned whirlpoolSerial = 0, emergenceGeneration = 0;
@@ -97,6 +108,19 @@ class SEAFOAM : public Entity
     };
     std::array<TsunamiShoreSplash, 12> tsunamiShoreSplashes{};
 
+#ifdef STORM_METAL_RENDERER_CONSUMERS
+    bool modernBowSpray = false;
+    int32_t bowTextures[2] = {-1,-1};
+    CVECTOR sprayCamera{};
+    uint32_t sprayAmbient = 0;
+    storm_render::Light spraySun{};
+    std::vector<RS_RECT> sprayBatch[2];
+    void PrepareBowSpray();
+    void TraceDeckWetness(tShipFoamInfo &ship);
+    void AdvanceDeckWetness(tShipFoamInfo &ship, uint32_t delta, float speed, float waveSplash, bool waterContact);
+    void CollectBowSpray(tShipFoamInfo &ship, uint32_t delta, float speed);
+    void DrawBowSpray();
+#endif
     VDX9RENDER *renderer;
     entid_t seaID;
     SEA_BASE *sea;

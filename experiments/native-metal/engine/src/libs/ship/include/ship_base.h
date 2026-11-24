@@ -9,6 +9,9 @@
 #include <array>
 #include <memory>
 #include <vector>
+#ifdef STORM_METAL_RENDERER_CONSUMERS
+#include "ship_deck_wetness.hpp"
+#endif
 
 namespace storm_ship_fire { class Model; }
 namespace storm::ship::contact { struct MaterialSnapshot; }
@@ -210,6 +213,14 @@ class SHIP_BASE : public VAI_OBJBASE
     virtual bool HasWaterContact() const { return true; }
     virtual bool HasRigidFlight() const { return false; }
     virtual SHIP_WATER_IMPACT GetWaterImpact() const { return {}; }
+#ifdef STORM_METAL_RENDERER_CONSUMERS
+  private:
+    storm::ship::deck_wetness::Patches deckWetPatches{};
+
+  public:
+    const auto &DeckWetPatches() const { return deckWetPatches; }
+    void SetDeckWetPatches(const storm::ship::deck_wetness::Patches &patches) { deckWetPatches = patches; }
+#endif
     // Main-camera legibility for render-only crew, reflections and casters.
     // Other ship implementations retain their existing detail by default.
     virtual bool IsAuxiliaryDetailVisible() { return true; }

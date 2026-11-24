@@ -91,6 +91,36 @@ SeaInput seaInput(const device uchar* bytes,uint index,uint stride,constant SeaU
     return v;
 }
 float3 seaNormalize(float3 v) {return v*rsqrt(max(dot(v,v),1.e-20f));}
+// Physical wave layers use positive, uncentered height samples. Their amplitudes
+// already include the weather blend and shoreline limit. Read the native range
+// instead of assuming a fixed tide, wind preset or world-height zero.
+float seaOrdinaryRange(constant SeaU& u) {
+    if(u.vc[225].z!=1.f||u.stride<60u||u.vc[240].x<=.5f)return 0.f;
+    const uint count=uint(clamp(u.vc[225].x,0.f,7.f));
+    float range=0.f;for(uint i=0;i<count;++i)range+=u.vc[226+i].z+u.vc[226+i].w;
+    return range;
+}
+// Directional subsurface scattering on the simulated wave, after the peak /
+// light / view model in The Technical Art of Sea of Thieves (SIGGRAPH 2018).
+// Evaluated at vertices: no extra ocean pass, texture or per-pixel light loop.
+float3 seaSwellBody(float3 deep,SeaInput v,constant SeaU& u,float3 viewToEye) {
+    float range=seaOrdinaryRange(u);
+    if(range<=.001f||u.weatherFoam.w<=0.f)return deep;
+    float3 incident=pow(saturate(u.weatherFoam.rgb),float3(2.2f));
+    float3 eye=seaNormalize(viewToEye),n=seaNormalize(v.n);
+    float3 light=u.pc[31].xyz;
+    float back=saturate(dot(-eye,light));
+    // On a backlit swell, light travels through the crest into the face
+    // turned toward the viewer. Overcast/no direct light retains sky fill.
+    float lee=saturate(.5f-1.7f*dot(n.xz,light.xz));
+    float daylight=saturate(u.pc[31].w);
+    float peak=smoothstep(.39f,.65f,v.ordinaryHeight/range)*saturate(v.ordinaryActive);
+    float weight=peak*(.33f+daylight*(.23f+.90f*back*back)*lee);
+    // Selective blue-green transport, not a turquoise emission floor. Both
+    // the upper face and open-water body vanish in genuinely dark weather.
+    return deep*float3(.64f,.77f,.88f)+incident*(float3(.003f,.056f,.110f)+
+           float3(.009f,.48f,.40f)*weight);
+}
 SeaO seaBase(SeaInput v,constant SeaU& u,thread float& logicalClipZ) {
     SeaO o;
     // m4x4 uses four constant rows; sea.cpp explicitly transposes the WVP.
@@ -114,8 +144,11 @@ SeaO seaBase(SeaInput v,constant SeaU& u,thread float& logicalClipZ) {
             o.waterBody*=illumination;
         }
     }
+    o.waterBody=seaSwellBody(o.waterBody,v,u,o.viewToEye);
     o.diffuse=float4(0);o.specular=float4(0);
     o.t0=float4(v.uv,u.vc[2].x,0);o.t1=o.t2=o.t3=o.t4=float4(0);
+    o.t4.x=seaOrdinaryRange(u); // unused legacy interpolator: physical wave range for modern facets
+    o.t4.y=saturate(v.ordinaryHeight/max(o.t4.x,.001f))*saturate(v.ordinaryActive);
     return o;
 }
 void seaColors(thread SeaO& o,SeaInput v,constant SeaU& u) {
@@ -151,7 +184,7 @@ vertex SeaO seafoam_vs(uint id [[vertex_id]],const device uchar* bytes [[buffer(
     o.t0=o.t1;o.t1=o.t2;o.t2=o.t3;
     // Interpolate signed coverage; clipping at each vertex makes the foam
     // edge follow the large sea triangles when viewed from above.
-    o.t3=float4(v.uv*u.vc[3].z,(v.p.y-v.nuclearHeight-u.vc[3].x)*u.vc[3].y,0);
+    o.t3=float4(v.uv*u.vc[3].z,(v.p.y-v.nuclearHeight-u.vc[3].x)*u.vc[3].y,seaOrdinaryRange(u));
     o.t4=float4(o.worldXZ+v.n.xz*(3.f*u.vc[225].y),
                 v.p.y-v.nuclearHeight-v.ordinaryHeight,v.ordinaryActive);return o;
 }
@@ -284,7 +317,7 @@ float4 seaCombinedFoam(float4 authored,SeaO o,constant SeaU& u,texture2d<float> 
 }
 // Apply the weather's height threshold after interpolation. The existing
 // foam texture gently breaks the boundary without a screen-space noise mask.
-float seaOrdinaryFoamAlpha(SeaO o,constant SeaU& u,float pattern,texture3d<float> heights) {
+float seaOrdinaryFoamAlpha(SeaO o,constant SeaU& u,float pattern,texture3d<float> heights,bool breakingCrests=false) {
     if(u.vc[3].y<=0.f)return 0.f;
     float coverage=o.t3.z;
     if(u.bumpIsVolume&&u.vc[225].z==1.f&&u.stride>=60u) {
@@ -302,6 +335,13 @@ float seaOrdinaryFoamAlpha(SeaO o,constant SeaU& u,float pattern,texture3d<float
             if(p.w!=0.f)height+=p.w*heights.sample(heightSampler,float3(uv2,u.vc[2].z+phaseCenter),level(0.f)).a;
         }
         coverage=((height*saturate(o.t4.w)+o.t4.z)-u.vc[3].x)*u.vc[3].y;
+        if(breakingCrests&&o.t3.w>.001f) {
+            // Break only high ridges of *ordinary* swells; amplitude is the
+            // actual permitted sea state (not unclamped offshore storm wind).
+            float rough=smoothstep(2.f,10.f,o.t3.w);
+            float peak=smoothstep(mix(.62f,.515f,rough),mix(.70f,.59f,rough),height/o.t3.w);
+            coverage=max(coverage,peak*(.46f+.48f*rough)*smoothstep(1.4f,4.5f,o.t3.w));
+        }
     }
     float width=clamp(fwidth(coverage),.015f,.08f);
     coverage+=(pattern-.5f)*width;
@@ -370,10 +410,23 @@ float4 seaFoamModernColor(SeaO o,constant SeaU& u,array<texture2d<float>,8> t,ar
         }
     } else foam=seaOrdinaryFoamTexture(t[0],s[0],o.t3.xy,antitileBlend);
     float3 tint=u.weatherFoam.w>0?u.weatherFoam.rgb:float3(1);
-    // RGB follows available weather light; authored coverage and blending stay exact.
+    bool broken=u.bumpIsVolume&&u.vc[225].z==1.f&&u.stride>=60u;
+    float alpha=seaOrdinaryFoamAlpha(o,u,foam.r,heights,broken);
+    float3 pigment=foam.rgb;
+    if(broken) {
+        // Crest's black-point approach: image luminance controls the area of
+        // aerated cells instead of tinting the whole ridge grey. Differentiated
+        // threshold keeps subpixel cells stable; use the same authored sample.
+        float amount=saturate(alpha),edge=mix(.82f,.19f,amount);
+        float feather=max(.09f,fwidth(foam.r));
+        float cells=smoothstep(edge-feather,edge+feather,foam.r);
+        alpha=amount*(.13f+.87f*cells);
+        pigment=mix(float3(.70f),float3(1.f),saturate(foam.r));
+    }
+    float4 ordinary=seaFog(float4(pigment*tint,alpha),o,u);
     if(u.vc[240].x>.5f&&(u.vc[240].y>0.f||u.vc[245].w>0.f||u.vc[243].z>0.f)&&u.stride>=40u)
-        return seaCombinedFoam(seaFog(float4(foam.rgb*tint,seaOrdinaryFoamAlpha(o,u,foam.r,heights)),o,u),o,u,t[0],s[0]);
-    return seaFog(float4(foam.rgb*tint,seaOrdinaryFoamAlpha(o,u,foam.r,heights)),o,u);
+        return seaCombinedFoam(ordinary,o,u,t[0],s[0]);
+    return ordinary;
 }
 fragment float4 seafoam_modern_fs(SeaO o [[stage_in]],constant SeaU& u [[buffer(1)]],array<texture2d<float>,8> t [[texture(0)]],array<sampler,8> s [[sampler(0)]],texture3d<float> heights [[texture(8)]]) {return seaFoamModernColor(o,u,t,s,heights);}
 float2 seaBumpOffset(float2 delta,float4 matrix) {return float2(dot(delta,matrix.xz),dot(delta,matrix.yw));}
@@ -489,39 +542,59 @@ bool seaSceneClearDepth(float depth,constant SeaU&u) {
     return u.sceneReverseZ?depth<=0.f:depth>=1.f;
 }
 float4 modernSeaDepthComposite(SeaO o,constant SeaU&u,float3 normal,float3 env,float3 sun,
-                               texture2d<float> scene,depth2d<float> depth,float4 localTransport=float4(0,0,0,1)) {
+                               texture2d<float> scene,depth2d<float> depth,float cell,float4 localTransport=float4(0,0,0,1)) {
     constexpr sampler depthSampler(coord::normalized,address::clamp_to_edge,filter::nearest);
     constexpr sampler sceneSampler(coord::normalized,address::clamp_to_edge,filter::linear);
     float2 pixel=o.position.xy,uv=pixel*u.sceneSize.zw;
     float depth0=depth.sample(depthSampler,uv);
-    float3 waterView=modernSeaViewPosition(pixel,o.position.z,u);
-    float3 behindView=modernSeaViewPosition(pixel,depth0,u);
-    // Only the exact clear depth is sky. Real far terrain also occupies the
-    // last depth interval and must keep its reconstructed water thickness.
-    float thickness=seaSceneClearDepth(depth0,u)?10000.f:length(behindView-waterView);
-    // A single pre-water snapshot has no information for pixels disoccluded by
-    // camera motion. Sampling a projected ray therefore switches abruptly at
-    // foreground silhouettes. Keep transmission on the observed screen ray;
-    // depth still supplies physical thickness while reflection carries motion.
-    // A resolved MSAA edge can contain foreground depth and sky color even
-    // though this water sample is uncovered. That foreground is not a bottom;
-    // transmitting it preserves a bright sky fringe around sails and rigging.
-    if(u.sceneReverseZ?depth0>o.position.z:depth0<o.position.z)thickness=10000.f;
     float3 eye=seaNormalize(o.viewToEye);
-    // Macro-surface grazing incidence remains reflective despite fine ripples.
+    // Macro grazing still reflects when fine ripples temporarily face the eye.
     float fresnel=max(modernSeaFresnel(dot(normal,eye)),modernSeaFresnel(dot(seaNormalize(o.surfaceNormal),eye)));
-    // Absorption coefficients are per engine world unit; red attenuates first.
-    // Thickness comes entirely from the actual scene depth, never view angle.
-    float3 transmission=exp(-float3(.14f,.055f,.025f)*max(thickness,0.f))*(1.f-fresnel);
+    float3 transmission=float3(0),transmitted=float3(0);
+    float contactFoam=0.f;
     float3 body=o.waterBody*(.72f+.28f*saturate(normal.y));
+    // Sky and MSAA foreground silhouettes have no submerged receiver. Formerly
+    // assigned a 10,000-unit path (zero transmission), they need neither two
+    // inverse projections nor a scene-colour sample. Preserve real far depths.
+    bool bottom=!seaSceneClearDepth(depth0,u)&&(u.sceneReverseZ?depth0<=o.position.z:depth0>=o.position.z);
+    if(bottom) {
+        float thickness=length(modernSeaViewPosition(pixel,depth0,u)-modernSeaViewPosition(pixel,o.position.z,u));
+        float3 beam=exp(-float3(.14f,.055f,.025f)*thickness);
+        transmission=beam*(1.f-fresnel);
+        // Keep geometry on its own image ray. A refracted offset can import
+        // dry ship/shore pixels across a silhouette a snapshot cannot resolve.
+        float3 background=modernSeaLinear(scene.sample(sceneSampler,uv,level(0.f)).rgb);
+        transmitted=background*transmission;
+        if(u.stride>=60u&&u.vc[225].z==1.f) {
+            // Bounced light from the actual visible bottom colours the shelf.
+            // Dark keels stay dark, distant ocean and zero depth add nothing.
+            float returned=4.f*beam.g*(1.f-beam.g)*dot(background,float3(.213f,.715f,.072f));
+            body+=returned*float3(.014f,.29f,.22f);
+            // Contact wash is defined only where the pre-water scene returns
+            // a real submerged shore or hull. Convert same-ray length to
+            // vertical water depth so a rotating camera does not widen it.
+            // No scene-neighbour taps, no screen-space outlines or extra pass.
+            if(u.bumpIsVolume&&o.t4.x>.1f&&eye.y>.015f) {
+                float crest=smoothstep(.39f,.64f,o.t4.y);
+                float reach=(.24f+.145f*min(o.t4.x,12.f))*(.45f+.85f*crest);
+                float shore=1.f-smoothstep(.14f*reach,reach,thickness*eye.y);
+                float bubbles=smoothstep(.42f,.60f,cell+.045f*crest);
+                contactFoam=shore*bubbles*(.24f+.47f*crest);
+            }
+        }
+    }
     float3 newWater=modernSeaLinear(env)*fresnel+body*(float3(1.f-fresnel)-transmission)+modernSeaLinear(sun);
-    float3 background=modernSeaLinear(scene.sample(sceneSampler,uv).rgb);
+    if(contactFoam>0.f) {
+        float3 froth=modernSeaLinear(saturate(u.weatherFoam.rgb))*.80f;
+        newWater=mix(newWater,froth,contactFoam);
+        transmission*=1.f-contactFoam;transmitted*=1.f-contactFoam;
+    }
     // Opaque scene color already contains its fog. Fog only NEW water energy,
     // weighted by its complement, so transmitted geometry is never fogged twice.
     float fog=u.fogEnabled?saturate(o.fog):1.f;
     float3 water=newWater*fog+modernSeaLinear(o.fogColor)*(1.f-fog)*(1.f-transmission);
     water=modernSeaLocalContribution(water,1.f-transmission,localTransport);
-    float3 result=water+background*transmission;
+    float3 result=water+transmitted;
     // Entire scene composite is explicit; do not also blend destination again.
     return float4(saturate(modernSeaDisplay(result)),0);
 }
@@ -533,31 +606,86 @@ float2 modernSeaBumpPhases(SeaO o,constant SeaU& u) {
     float2 phase=(u.bumpIsVolume&&u.vc[2].w==1.f)?u.vc[2].yz:float2(o.t0.z);
     return float2(phase.x,fract(phase.y+.231f));
 }
-struct SeaBumpSamples {float3 coarse;float3 fine;};
+struct SeaBumpSamples {float4 coarse;float4 fine;};
 SeaBumpSamples modernSeaBumps(SeaO o,constant SeaU& u,texture2d<float> flat,
                              texture3d<float> bump,sampler sampleState) {
     float2 phase=modernSeaBumpPhases(o,u);
+    const bool native=o.t4.x>.001f;
+    // Cross the detail wave train against the primary train, rather than
+    // doubling the same set of grooves. Undo this rotation on sampled slopes.
+
     const uint profiles=modernSeaProfileCount(u);
-    SeaBumpSamples result{float3(0),float3(0)};
+    SeaBumpSamples result{float4(0),float4(0)};
     if(profiles) {
         float2 substrate=modernSeaProfileSubstrate(o,u);
         for(uint i=0;i<profiles;++i) {
             float4 profile=u.vc[248+i];
             float2 uv=seaWhirlpoolUV(o,u,substrate*profile.x);
-            result.coarse+=seaBump(float3(uv,phase.x),u,flat,bump,sampleState).rgb*profile.y;
-            result.fine+=seaBump(float3(uv*2.17f+float2(.137f,.319f),phase.y),u,flat,bump,sampleState).rgb*profile.y;
+            result.coarse+=seaBump(float3(uv,phase.x),u,flat,bump,sampleState)*profile.y;
+            float2 crossUV=native?float2(.8f*uv.x-.6f*uv.y,.6f*uv.x+.8f*uv.y):uv;
+            result.fine+=seaBump(float3(crossUV*2.17f+float2(.137f,.319f),phase.y),u,flat,bump,sampleState)*profile.y;
         }
     } else {
         float2 uv=seaWhirlpoolUV(o,u,o.t0.xy);
-        result.coarse=seaBump(float3(uv,phase.x),u,flat,bump,sampleState).rgb;
-        result.fine=seaBump(float3(uv*2.17f+float2(.137f,.319f),phase.y),u,flat,bump,sampleState).rgb;
+        result.coarse=seaBump(float3(uv,phase.x),u,flat,bump,sampleState);
+        float2 crossUV=native?float2(.8f*uv.x-.6f*uv.y,.6f*uv.x+.8f*uv.y):uv;
+        result.fine=seaBump(float3(crossUV*2.17f+float2(.137f,.319f),phase.y),u,flat,bump,sampleState);
     }
     return result;
 }
-float3 modernSeaCubeNormal(SeaO o,constant SeaU& u,texture2d<float> flat,texture3d<float> bump,sampler sampleState) {
+// Height-gradient superposition (GPU Gems, ch. 1). Retain world-space animated
+// waves and the asset's two actual texture fetches. Cube volumes encode raw
+// unit slopes; planar volumes are already amplified 100x by BuildVolumeTexture.
+// Never apply the raw-cube gain to the planar path.
+float2 seaDetailToWorld(float2 slope){return float2(.8f*slope.x+.6f*slope.y,-.6f*slope.x+.8f*slope.y);}
+// A crossed short gravity-wave patch on the actual surface, not a tint or a
+// screen overlay. Bending the primary train with a crossing train produces
+// compressed crest facets and wider troughs as the sun/camera move. Work in
+// world space after the native origin rebase and use its periodic wave clocks.
+float2 modernSeaShortSlope(SeaO o,constant SeaU& u) {
+    if(o.t4.x<=.001f||u.vc[2].w!=1.f)return float2(0.f);
+    // Evaluate derivatives before the per-pixel early-out. Reject the
+    // steepest harmonic before it approaches one turn per two pixels.
+    float footprint=max(length(dfdx(o.worldXZ)),length(dfdy(o.worldXZ)));
+    float signal=(1.f-smoothstep(.09f,.21f,footprint))*
+                 (1.f-smoothstep(45.f,105.f,length(o.viewToEye)));
+    if(signal<=0.f)return float2(0.f);
+    const float tau=6.2831853f;
+    float2 crossK=float2(-1.94f,3.40f),crestK=float2(4.59f,2.30f);
+    float crossPhase=dot(o.worldXZ,crossK)-tau*u.vc[2].z;
+    float crossCos=cos(crossPhase),crossSin=sin(crossPhase);
+    float crestPhase=dot(o.worldXZ,crestK)-tau*u.vc[2].y+.52f*crossSin;
+    float crestCos=cos(crestPhase),crestSin=sin(crestPhase);
+    // Analytic gradient of a sharpened crest plus the crossing train. Keep
+    // coarse wave motion/foam authored; the micro-normal only bends lighting.
+    float2 slope=.012f*crestCos*(1.f+.38f*crestSin)*(crestK+.52f*crossCos*crossK)
+                +.006f*crossCos*crossK;
+    float rough=smoothstep(.25f,7.5f,o.t4.x);
+    return slope*signal*mix(.38f,1.15f,rough)*mix(.85f,1.26f,saturate(o.t4.y));
+}
+float3 modernSeaApplyShortSlope(float3 n,float2 slope) {
+    return seaNormalize(float3(n.x+slope.x*n.y,n.y,n.z+slope.y*n.y));
+}
+float3 seaCubeFacetNormal(SeaO o,float3 broad,float3 fine){
+    if(o.t4.x<=.001f)return modernSeaNormal(o,broad,fine);
+    float rough=smoothstep(1.2f,12.f,o.t4.x);
+    float2 grad=broad.xz/max(broad.y,.32f)*mix(2.2f,3.6f,rough)
+               +seaDetailToWorld(fine.xz)/max(fine.y,.32f)*mix(.69f,1.15f,rough);
+    float3 n=seaNormalize(o.surfaceNormal);
+    // Fade *extra* ripple contrast once a pixel covers the waves. Do not put
+    // a flashing unfiltered normal lattice or a fixed LOD ring on the horizon.
+    float footprint=max(length(dfdx(o.worldXZ)),length(dfdy(o.worldXZ)));
+    grad*=1.f-smoothstep(.20f,1.30f,footprint);
+    return seaNormalize(float3(n.x+grad.x*n.y,max(n.y,.08f),n.z+grad.y*n.y));
+}
+float3 modernSeaCubeNormal(SeaO o,constant SeaU& u,texture2d<float> flat,texture3d<float> bump,sampler sampleState,thread float &cell) {
     SeaBumpSamples samples=modernSeaBumps(o,u,flat,bump,sampleState);
+    cell=.58f*samples.coarse.a+.42f*samples.fine.a; // height already present in the two normal reads
     // BuildVolumeTexture writes ARGB(blue, green, red): restore world XYZ order.
-    return modernSeaRainNormal(o,u,modernSeaNormal(o,samples.coarse.bgr*2.f-1.f,samples.fine.bgr*2.f-1.f));
+    float3 n=seaCubeFacetNormal(o,samples.coarse.bgr*2.f-1.f,samples.fine.bgr*2.f-1.f);
+    float2 shortSlope=modernSeaShortSlope(o,u);
+    if(any(shortSlope!=float2(0.f)))n=modernSeaApplyShortSlope(n,shortSlope);
+    return modernSeaRainNormal(o,u,n);
 }
 // Preserve the depth of the existing same-frame cube capture, without rendering
 // the scene again. The cube's 2D-array view shares its six R32F faces.
@@ -625,11 +753,11 @@ float3 modernSeaCubeReflection(SeaO o,constant SeaU&u,float3 ray,
     return background.sample(state,ray).rgb;
 }
 float4 sea2ModernColor(SeaO o,constant SeaU& u,array<texture2d<float>,8> t,texture3d<float> bump,texturecube<float> reflection,array<sampler,8> s,texture2d<float> scene,depth2d<float> sceneDepth,texturecube<float> reflectionDepth,texturecube<float> reflectionBackground,float4 localTransport=float4(0,0,0,1)) {
-    float3 n=modernSeaCubeNormal(o,u,t[0],bump,s[0]);
+    float cell;float3 n=modernSeaCubeNormal(o,u,t[0],bump,s[0],cell);
     float3 eye=seaNormalize(o.viewToEye);
     float3 ray=reflect(-eye,n);
     float3 env=weatherBoundedReflection(modernSeaCubeReflection(o,u,ray,reflection,reflectionDepth,reflectionBackground,s[3]),u);
-    if(u.depthRefractionEnabled)return modernSeaDepthComposite(o,u,n,env,float3(0),scene,sceneDepth,localTransport);
+    if(u.depthRefractionEnabled)return modernSeaDepthComposite(o,u,n,env,float3(0),scene,sceneDepth,cell,localTransport);
     // SunRoad is still rendered by the unchanged subsequent additive pass.
     return modernSeaComposite(modernSeaMaterial(o,u,n,eye,env),o,u,float3(0));
 }
@@ -653,7 +781,7 @@ float seaSolarVisibility(constant SeaU& u,depth2d<float> sceneDepth,texture2d<fl
     return visibility;
 }
 float4 seaSunModernColor(SeaO o,constant SeaU& u,array<texture2d<float>,8> t,texture3d<float> bump,texturecube<float> reflection,array<sampler,8> s,texture2d<float> cloudFrom,texture2d<float> cloudTo,depth2d<float> sceneDepth) {
-    float3 n=modernSeaCubeNormal(o,u,t[0],bump,s[0]);
+    float cell;float3 n=modernSeaCubeNormal(o,u,t[0],bump,s[0],cell);
     float3 eye=seaNormalize(o.viewToEye),ray=reflect(-eye,n);
     float4 sunRoad=reflection.sample(s[3],ray);
     float visibility=seaSolarVisibility(u,sceneDepth,cloudFrom,cloudTo);
@@ -670,8 +798,15 @@ float4 sea3ModernColor(SeaO o,constant SeaU& u,array<texture2d<float>,8> t,textu
     // SimpleSea packs horizontal normal X in B and Z in R (R duplicated to G).
     float3 coarse=float3(samples.coarse.b*2.f-1.f,1,samples.coarse.r*2.f-1.f);
     float3 detail=float3(samples.fine.b*2.f-1.f,1,samples.fine.r*2.f-1.f);
+    if(o.t4.x>.001f)detail.xz=seaDetailToWorld(detail.xz);
     float3 n=modernSeaNormal(o,coarse,detail);
     float2 perturb=coarse.xz*.25f+detail.xz*.06f;
+    float2 shortSlope=modernSeaShortSlope(o,u);
+    if(any(shortSlope!=float2(0.f))){
+        float3 shortNormal=modernSeaApplyShortSlope(n,shortSlope);
+        perturb+=shortNormal.xz-n.xz;
+        n=shortNormal;
+    }
     if(u.vc[244].w>=.5f&&u.vc[244].x>0.f) {
         float3 rainNormal=modernSeaRainNormal(o,u,n);
         perturb+=rainNormal.xz-n.xz;
@@ -683,7 +818,7 @@ float4 sea3ModernColor(SeaO o,constant SeaU& u,array<texture2d<float>,8> t,textu
     float3 sun=t[3].sample(s[3],screenUV+seaBumpOffset(perturb,u.bump3)).rgb;
     float visibility=seaSolarVisibility(u,sceneDepth,cloudFrom,cloudTo);
     sun=modernSeaDisplay(modernSeaLinear(sun)*(u.solarSpectrum.w>0?u.solarSpectrum.rgb:float3(1))*visibility);
-    if(u.depthRefractionEnabled)return modernSeaDepthComposite(o,u,n,env,sun,scene,sceneDepth,localTransport);
+    if(u.depthRefractionEnabled)return modernSeaDepthComposite(o,u,n,env,sun,scene,sceneDepth,.58f*samples.coarse.a+.42f*samples.fine.a,localTransport);
     float4 material=modernSeaMaterial(o,u,n,seaNormalize(o.viewToEye),env);
     // Preserve the previous linear-space sun energy without the redundant
     // display -> linear round trip, and without attenuating sun by water transmission.

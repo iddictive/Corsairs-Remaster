@@ -13,6 +13,7 @@
 #include "string_compare.hpp"
 
 #include <filesystem>
+#include <string_view>
 #include <thread>
 
 uint32_t GraphRead = 0;
@@ -329,6 +330,16 @@ IParticleSystem *ParticleManager::CreateParticleSystemEx(const char *FileName, c
     //    core.Trace("Create system '%s'", FileName);
     ParticleSystem *pSys = CreateParticleSystemFromDataSource(pDataSource);
     pSys->SetName(FileName);
+#ifdef STORM_METAL_PARTICLE_BRIDGE
+    // Classify by the actual cached system identity, not a shared atlas cell
+    // or the emitter display name (both systems call their emitter Smoke).
+    std::string_view effect(FileName);
+    if (effect.size() >= 4 && storm::iEquals(effect.substr(effect.size() - 4), ".xps"))
+        effect.remove_suffix(4);
+    pSys->SetCloseSmokeDetail(ShortProjectName == "default" &&
+                              storm::iEquals(TextureName, "particles_list.tga") &&
+                              (storm::iEquals(effect, "SmallSmoke") || storm::iEquals(effect, "large_smoke")));
+#endif
     return pSys;
 }
 

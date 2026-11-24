@@ -22,6 +22,9 @@ class ParticleSystem : public IParticleSystem
 
     // Do not emit new particles !!!
     bool EmissionPause;
+#ifdef STORM_METAL_PARTICLE_BRIDGE
+    bool closeSmokeDetail = false;
+#endif
     bool navalBudgeted = false;
     bool navalFading = false;
     bool navalHasModels = false;
@@ -60,6 +63,10 @@ class ParticleSystem : public IParticleSystem
     void Stop() override;
     void SetNavalBudgeted(bool enabled) override;
     void BeginNavalFade(float seconds) override;
+#ifdef STORM_METAL_PARTICLE_BRIDGE
+    void SetCloseSmokeDetail(bool enabled) { closeSmokeDetail = enabled; }
+    bool CloseSmokeDetail() const { return closeSmokeDetail; }
+#endif
     const float *NavalOpacity() const { return navalBudgeted ? &navalOpacity : nullptr; }
     // Find out whether emission is paused or not
     bool IsEmissionPaused() override;
