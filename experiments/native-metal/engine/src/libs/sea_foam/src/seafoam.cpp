@@ -10,6 +10,9 @@
 
 #ifdef STORM_METAL_RENDERER_CONSUMERS
 #include "ship_deck_catalog.hpp"
+#ifdef STORM_METAL_WEATHER_VISUAL_STATE
+#include "weather_base.h"
+#endif
 #include <cstdlib>
 #include <cstring>
 extern "C" void StormMetalDrawBillboards(void *device, const RS_RECT *rects, uint32_t count,
@@ -171,8 +174,10 @@ void SEAFOAM::ReleaseShipFoam()
 void SEAFOAM::ReleaseShipFoam(tShipFoamInfo &foam)
 {
 #ifdef STORM_METAL_RENDERER_CONSUMERS
-    if (foam.ship && core.GetEntityPointer(foam.shipID) == foam.ship)
+    if (foam.ship && core.GetEntityPointer(foam.shipID) == foam.ship) {
         foam.ship->SetDeckWetPatches({});
+        foam.ship->DeckRain() = {};
+    }
 #endif
     foam.carcass[0]->Uninitialize();
     delete foam.carcass[0];
@@ -752,6 +757,25 @@ void SEAFOAM::TraceDeckWetness(tShipFoamInfo &ship)
     const float upper = bounds.boxcenter.y + bounds.boxsize.y * .5f + .02f;
     const float lower = bounds.boxcenter.y + bounds.boxsize.y * .04f;
     if (!(upper > lower)) return;
+    // Trace the first solid roof from above. Store heights rather than a
+    // uniform wet flag: a cabin over a lower deck shields the latter.
+    // Smaller child rigging/sails are not represented by this root-hull map.
+    auto &rain = ship.ship->DeckRain();
+    rain = {};
+    if (bounds.boxsize.x > .01f && bounds.boxsize.z > .01f)
+    {
+        const float dx=.90f*bounds.boxsize.x/(rain.width-1), dz=.94f*bounds.boxsize.z/(rain.depth-1);
+        rain.x0=bounds.boxcenter.x-.45f*bounds.boxsize.x; rain.z0=bounds.boxcenter.z-.47f*bounds.boxsize.z;
+        rain.invX=1.f/dx; rain.invZ=1.f/dz;
+        rain.roof.fill(1.e4f); // A missing receiver must not admit a covered deck.
+        const float bottom=bounds.boxcenter.y-bounds.boxsize.y*.5f-.02f;
+        for (unsigned z=0; z<rain.depth; ++z) for (unsigned x=0; x<rain.width; ++x)
+        {
+            GEOS::VERTEX from{rain.x0+x*dx,upper,rain.z0+z*dz}, to{from.x,bottom,from.z};
+            const float hit=geo->Trace(from,to);
+            if (hit>=0.f && hit<=1.f) rain.roof[z*rain.width+x]=upper+(bottom-upper)*hit;
+        }
+    }
     for (unsigned row = 0; row < wetStations.size(); ++row)
     {
         const int station = wetStations[row];
@@ -780,6 +804,10 @@ void SEAFOAM::AdvanceDeckWetness(tShipFoamInfo &ship, uint32_t delta, float spee
                                                    resetDistance * resetDistance;
     ship.wetSampleTracked = true;
     ship.lastWetSamplePos = world.Pos();
+
+    // Positive simulation time only. Weather is sampled once for the entire
+    // sailing scene, independent of view distance, spray quota or wave hits.
+    ship.ship->DeckRain().advance(dt, deckRainRate, world.Vx().y, world.Vz().y);
 
     for (unsigned row = 0; row < wetStations.size(); ++row)
         for (unsigned side = 0; side < 2; ++side)
@@ -867,6 +895,13 @@ void SEAFOAM::Realize(uint32_t _dTime)
     RDTSC_B(ticks)
     RealizeTsunamiShore(_dTime);
 #ifdef STORM_METAL_RENDERER_CONSUMERS
+#ifdef STORM_METAL_WEATHER_VISUAL_STATE
+    if (_dTime && shipsCount) {
+        auto *weather=static_cast<WEATHER_BASE*>(core.GetEntityPointer(core.GetEntityId("weather")));
+        const float drops=weather ? weather->GetVisualRainDrops() : 0.f;
+        deckRainRate=drops>=1.f ? std::min(drops/5000.f,1.f) : 0.f;
+    }
+#endif
     if (modernBowSpray) PrepareBowSpray();
 #endif
 

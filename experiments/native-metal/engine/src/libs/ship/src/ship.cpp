@@ -2953,7 +2953,7 @@ void SHIP::Realize(uint32_t dtime)
         } deckSurface{pRS->GetNativeDevice(), false};
         const auto &patches = DeckWetPatches();
         deckSurface.active = StormMetalBeginShipDeckSurface(deckSurface.device, &pM->mtx.m[0][0],
-            cShipIniName, patches.data(), uint32_t(patches.size()));
+            cShipIniName, patches.data(), uint32_t(patches.size()), &DeckRain());
 #endif
         pM->ProcessStage(Stage::realize, dtime);
     }

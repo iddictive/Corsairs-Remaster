@@ -17,9 +17,13 @@ struct ShipDeckSurfaceUniform {
     // Four pairs: (x,y,z,wet), (radius,flowX,flowZ,film).
     simd_float4 patch[8];
     simd_uint4 counts; // patch count, admitted timber role, reserved, reserved
+    simd_float4 rainGrid, rainWater, skyLight;
+    float roof[storm::ship::deck_wetness::RainSurface::samples];
 };
 static_assert(offsetof(ShipDeckSurfaceUniform, patch) == 112);
-static_assert(sizeof(ShipDeckSurfaceUniform) == 256);
+static_assert(offsetof(ShipDeckSurfaceUniform, rainGrid) == 256);
+static_assert(offsetof(ShipDeckSurfaceUniform, roof) == 304);
+static_assert(sizeof(ShipDeckSurfaceUniform) == 544);
 
 class ShipDeckDrawScope {
     simd_float4x4 absoluteToRoot{};
@@ -44,7 +48,8 @@ class ShipDeckDrawScope {
     }
 
 public:
-    bool begin(const float *rootWorld, const char *modelName, const storm::ship::deck_wetness::Patch *patches, uint32_t count) {
+    bool begin(const float *rootWorld, const char *modelName, const storm::ship::deck_wetness::Patch *patches, uint32_t count,
+               const storm::ship::deck_wetness::RainSurface *rain) {
         // Only a successfully opened scope may be ended by its caller.
         if (!texture.empty() || !rootWorld || !modelName || (count && !patches)) return false;
         const auto expected = shipDeckTextureForModel(modelName);
@@ -73,6 +78,12 @@ public:
             const uint32_t index = material.counts.x++ * 2u;
             material.patch[index] = hit;
             material.patch[index+1u] = shape;
+        }
+        if (rain && rain->invX>0.f && rain->invZ>0.f && (rain->liquid>0.f || rain->damp>0.f)) {
+            material.rainGrid={rain->x0,rain->z0,rain->invX,rain->invZ};
+            material.rainWater={std::clamp(.60f*rain->liquid+.53f*rain->damp,0.f,1.f),
+                                std::clamp(rain->liquid,0.f,1.f),0.f,0.f};
+            std::copy(rain->roof.begin(),rain->roof.end(),material.roof);
         }
         absoluteToRoot = inverse;
         texture = expected;
@@ -108,7 +119,21 @@ struct ShipDeckSurface {
     float4 eyeRoot, sunRoot, upWorld;
     float4 patch[8];
     uint4 counts;
+    float4 rainGrid, rainWater, skyLight;
+    float roof[60];
 };
+
+float deckRainExposure(float3 root, constant ShipDeckSurface &s) {
+    if (s.rainWater.x<=0.f) return 0.f;
+    float2 uv=clamp((root.xz-s.rainGrid.xy)*s.rainGrid.zw,float2(0.f),float2(4.f,11.f));
+    uint2 ij=min(uint2(uv),uint2(3,10)); float2 f=uv-float2(ij);
+    uint k=ij.y*5u+ij.x;
+    // Interpolate four exposure tests, not four heights: averaging a tall
+    // cabin with its low neighbor would invent a diagonal roof between them.
+    float4 roof=float4(s.roof[k],s.roof[k+1],s.roof[k+5],s.roof[k+6]);
+    float4 open=smoothstep(-.64f,-.18f,float4(root.y)-roof);
+    return mix(mix(open.x,open.y,f.x),mix(open.z,open.w,f.x),f.y);
+}
 
 float2 shipDeckWetness(float3 root, constant ShipDeckSurface &surface) {
     float2 dry = 1.f;
@@ -161,10 +186,12 @@ float3 shipDeckShade(float3 rgb, float3 localPosition, float3 worldNormal,
     float band = sin(bandPhase)*bandFade, pores = sin(porePhase)*poreFade;
     if (facing <= 0.f) return rgb;
 
-    float2 wetAndFilm = shipDeckWetness(root,surface) * facing;
+    float2 wave = shipDeckWetness(root,surface);
+    float2 rain = surface.rainWater.xy * deckRainExposure(root,surface);
+    float2 wetAndFilm = (1.f-(1.f-wave)*(1.f-rain))*facing;
     // Moisture retained in timber and a separate surface film are intentionally
     // different. Low parts of the grain hold a stronger sheen, but neither
-    // detail nor the Fresnel term can create film outside a traced splash.
+    // detail nor Fresnel can add a film where splash and exposed rain are absent.
     float moisture = wetAndFilm.x;
     float film = wetAndFilm.y;
     float channel = film * saturate(.76f-.20f*band-.04f*pores);
@@ -176,6 +203,13 @@ float3 shipDeckShade(float3 rgb, float3 localPosition, float3 worldNormal,
     // tighter footprint and smooths the apparent grain-normal tilt.
     float3 delta = surface.eyeRoot.xyz-root;
     float3 eye = delta * rsqrt(max(dot(delta,delta),.000001f));
+    // A water film also reflects the broad outdoor sky on an overcast day.
+    // Fresnel grows at grazing incidence. No sky/emissive floor at night;
+    // absorbed water stays dark after the specular film drains.
+    float grazing=1.f-saturate(eye.y);
+    float fresnelSky=(.024f+.37f*grazing*grazing*grazing*grazing*grazing)*
+                     channel*smoothstep(0.f,.05f,eye.y);
+    result=mix(result,surface.skyLight.rgb,fresnelSky);
     float sunUp = surface.sunRoot.y;
     float daylight = min(saturate(sunUp*13.f),saturate(eye.y*18.f)) * saturate(sunVisibility);
     if (daylight <= 0.f) return result;

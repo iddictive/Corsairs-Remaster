@@ -3,6 +3,8 @@
 #include "core.h"
 #include "math_inlines.h"
 #include <algorithm>
+#include <cstdlib>
+#include <cstring>
 #ifdef STORM_METAL_RENDERER_CONSUMERS
 extern "C" void StormMetalDrawBillboards(void *device, const RS_RECT *rects, uint32_t count,
                                            const char *technique, uint32_t atlasX, uint32_t atlasY,
@@ -52,7 +54,15 @@ RAIN::~RAIN()
 
 void RAIN::Release()
 {
-    STORM_DELETE(pRainBlocks);
+#if defined(STORM_METAL_RENDERER_CONSUMERS) && defined(STORM_METAL_WEATHER_VISUAL_STATE)
+    fieldReady = false;
+#endif
+    aDrops.clear();
+    aRects.clear();
+    aSeaDrops.clear();
+    aShips.clear();
+    delete[] pRainBlocks;
+    pRainBlocks = nullptr;
     if (iVertexBuffer >= 0)
         rs->ReleaseVertexBuffer(iVertexBuffer);
     if (iRainbowTex >= 0)
@@ -63,6 +73,7 @@ void RAIN::Release()
         rs->TextureRelease(iSeaDropTex);
     iVertexBuffer = -1;
     iRainbowTex = -1;
+    iRainDropsTexture = -1;
     iSeaDropTex = -1;
 
     if (iIBSeaDrops >= 0)
@@ -87,47 +98,9 @@ void RAIN::SetDevice()
 {
 }
 
-void RAIN::GenerateRain()
+bool RAIN::PrepareLegacyStreaks()
 {
     uint32_t i;
-
-    entid_t ent;
-    if (!(ent = core.GetEntityId("weather")))
-        throw std::runtime_error("No found WEATHER entity!");
-    pWeather = static_cast<WEATHER_BASE *>(core.GetEntityPointer(ent));
-    Assert(pWeather);
-
-#ifdef STORM_METAL_WEATHER_VISUAL_STATE
-    pWeather->SetVisualRainDrops(static_cast<float>(dwNumDrops));
-    // Prepare capacity once for autonomous dry-to-rain transitions.
-#endif
-
-    Release();
-
-    /*STORM_DELETE(pRainBlocks);
-    if (iVertexBuffer>=0) RS->ReleaseVertexBuffer(iVertexBuffer);
-    iVertexBuffer = -1;*/
-
-    // fRainHeight = Weather->GetFloat(whf_rain_height);
-    // fRainRadius = Weather->GetFloat(whf_rain_radius);
-    // float fRainRadiusD2 = fRainRadius / 2.0f;
-    // dwNumDrops = Weather->GetInt(whi_rain_drops_num);
-
-#ifndef STORM_METAL_WEATHER_VISUAL_STATE
-    if (dwNumDrops == 0)
-        return;
-#endif
-
-    dwNumRainBlocks = 4;
-
-    dwRainR = (dwRainColor >> 0x10) & 0xFF;
-    dwRainG = (dwRainColor >> 0x8) & 0xFF;
-    dwRainB = (dwRainColor)&0xFF;
-
-    fWindPower = pWeather->GetFloat(whf_wind_speed) / 18.0f;
-    fWindAngle = pWeather->GetFloat(whf_wind_angle);
-    fRainWindSpeed = fWindPower * 0.2f;
-
     pRainBlocks = new rainblock_t[dwNumRainBlocks];
 
     pRainBlocks[0].vPos = CVECTOR(0.0f, 0.0f, 0.0f);
@@ -154,11 +127,11 @@ void RAIN::GenerateRain()
                                dwNumDrops * 2 * sizeof(RAINVERTEX), storm_render::usage::writeOnly);
 #endif
     if (iVertexBuffer < 0)
-        return;
+        return false;
 
     auto *const pVertBuf = static_cast<RAINVERTEX *>(rs->LockVertexBuffer(iVertexBuffer));
     if (!pVertBuf)
-        return;
+        return false;
 
     for (i = 0; i <
 #ifdef STORM_METAL_WEATHER_VISUAL_STATE
@@ -187,13 +160,47 @@ void RAIN::GenerateRain()
         pVertBuf[i * 2 + 1].dwColor = 0xFFFFFF;
     }
     rs->UnLockVertexBuffer(iVertexBuffer);
+    return true;
+}
+
+void RAIN::GenerateRain()
+{
+    entid_t ent;
+    if (!(ent = core.GetEntityId("weather")))
+        throw std::runtime_error("No found WEATHER entity!");
+    pWeather = static_cast<WEATHER_BASE *>(core.GetEntityPointer(ent));
+    Assert(pWeather);
+
+    Release();
+
+#ifndef STORM_METAL_WEATHER_VISUAL_STATE
+    if (dwNumDrops == 0)
+        return;
+#endif
+
+    dwNumRainBlocks = 4;
+
+    dwRainR = (dwRainColor >> 0x10) & 0xFF;
+    dwRainG = (dwRainColor >> 0x8) & 0xFF;
+    dwRainB = (dwRainColor)&0xFF;
+
+    fWindPower = pWeather->GetFloat(whf_wind_speed) / 18.0f;
+    fWindAngle = pWeather->GetFloat(whf_wind_angle);
+    fRainWindSpeed = fWindPower * 0.2f;
+
+#if defined(STORM_METAL_RENDERER_CONSUMERS) && defined(STORM_METAL_WEATHER_VISUAL_STATE)
+    const bool needLegacy=!useField;
+#else
+    const bool needLegacy=true;
+#endif
+    if (needLegacy && !PrepareLegacyStreaks()) return;
 
     iIBSeaDrops =
         rs->CreateIndexBuffer(NUM_SEA_DROPS * 2 * 3 * sizeof(uint16_t), storm_render::usage::dynamic | storm_render::usage::writeOnly);
     iVBSeaDrops = rs->CreateVertexBuffer(D3DSEADROPVERTEX_FORMAT, NUM_SEA_DROPS * 4 * sizeof(SEADROPVERTEX),
                                          storm_render::usage::dynamic | storm_render::usage::writeOnly);
 
-    auto *pI = static_cast<uint16_t *>(rs->LockIndexBuffer(iIBSeaDrops));
+    auto *pI = iIBSeaDrops<0 ? nullptr : static_cast<uint16_t *>(rs->LockIndexBuffer(iIBSeaDrops));
     if (pI)
     {
         for (int32_t i = 0; i < NUM_SEA_DROPS; i++)
@@ -208,6 +215,10 @@ void RAIN::GenerateRain()
         }
         rs->UnLockIndexBuffer(iIBSeaDrops);
     }
+    else if (iIBSeaDrops>=0) {
+        rs->ReleaseIndexBuffer(iIBSeaDrops);
+        iIBSeaDrops=-1;
+    }
 
     // rainbow
     if (bRainbowEnable)
@@ -218,6 +229,9 @@ void RAIN::GenerateRain()
     iRainDropsTexture = rs->TextureCreate(sDropsTexture.c_str());
 
     iSeaDropTex = rs->TextureCreate(sSeaDropsTexture.c_str());
+#if defined(STORM_METAL_RENDERER_CONSUMERS) && defined(STORM_METAL_WEATHER_VISUAL_STATE)
+    fieldReady = useField;
+#endif
 
     fDropsDeltaTime = 0.0f;
 }
@@ -227,6 +241,11 @@ bool RAIN::Init()
     rs = static_cast<VDX9RENDER *>(core.GetService("dx9render"));
     cs = static_cast<COLLIDE *>(core.GetService("coll"));
 
+#if defined(STORM_METAL_RENDERER_CONSUMERS) && defined(STORM_METAL_WEATHER_VISUAL_STATE)
+    const char *effects = std::getenv("STORM_METAL_MODERN_EFFECTS");
+    const char *setting = std::getenv("STORM_METAL_RAIN_FIELD");
+    useField = effects && std::strcmp(effects,"1")==0 && (!setting || std::strcmp(setting,"0")!=0);
+#endif
     SetDevice();
 
     return true;
@@ -250,6 +269,13 @@ void RAIN::Execute(uint32_t Delta_Time)
     {
         aDrops.clear(); aSeaDrops.clear(); aShips.clear(); fDropsDeltaTime = 0.f;
     }
+#ifdef STORM_METAL_RENDERER_CONSUMERS
+    else if (useField && fieldReady && Delta_Time) {
+        const float speed = storm_metal::rain::Field::wind(pWeather->GetVisualFloat(whf_wind_speed));
+        const float angle = pWeather->GetVisualFloat(whf_wind_angle);
+        if (std::isfinite(angle)) field.advance(Delta_Time, speed*std::sin(angle), speed*std::cos(angle));
+    }
+#endif
 #endif
 }
 
@@ -265,6 +291,11 @@ void RAIN::RealizeDrops(uint32_t Delta_Time)
 {
     auto fDeltaTime = static_cast<float>(Delta_Time) * 0.001f;
     const float lifetimeDeltaTime = fDeltaTime;
+#if defined(STORM_METAL_RENDERER_CONSUMERS) && defined(STORM_METAL_WEATHER_VISUAL_STATE)
+    const bool litImpacts=useField;
+#else
+    const bool litImpacts=false;
+#endif
 
     static auto dwShipName = MakeHashValue("SHIP");
 
@@ -286,7 +317,7 @@ void RAIN::RealizeDrops(uint32_t Delta_Time)
 #ifdef STORM_METAL_WEATHER_VISUAL_STATE
     fDeltaTime *= std::clamp(pWeather->GetVisualRainDrops()/5000.f,0.f,1.f);
 #endif
-    if (dwDropsNearNum + dwDropsFarNum == 0) return;
+    if (dwDropsNearNum + dwDropsFarNum == 0 || !(fDropsLifeTime > 0.f)) return;
     fDropsDeltaTime += fDeltaTime;
 
     auto iNumNewDrops1 = static_cast<int32_t>(fDropsDeltaTime * static_cast<float>(dwDropsNearNum));
@@ -359,7 +390,7 @@ void RAIN::RealizeDrops(uint32_t Delta_Time)
                 // drop_t & drop = aDrops[aDrops.Add()];
                 drop_t &drop = aDrops.back();
                 drop.vPos = vSrc + fTest * (vDst - vSrc);
-                drop.fLifeTime = fDropsLifeTime + fDeltaTime;
+                drop.fLifeTime = fDropsLifeTime + lifetimeDeltaTime;
                 drop.iShip = -1;
                 if (pShip)
                 {
@@ -384,6 +415,10 @@ void RAIN::RealizeDrops(uint32_t Delta_Time)
     }
 
     aRects.clear();
+    uint32_t ambient = 0;
+    rs->GetRenderState(storm_render::RenderAmbient, &ambient);
+    const float illumination = static_cast<float>(std::max({(ambient >> 16) & 255u,
+                                                             (ambient >> 8) & 255u, ambient & 255u})) / 255.f;
 
     for (int32_t i = 0; i < aShips.size(); i++)
     {
@@ -420,8 +455,10 @@ void RAIN::RealizeDrops(uint32_t Delta_Time)
         r.vPos.y += fK * fDropsSize;
         r.fAngle = 0.0f;
         r.fSize = fK * fDropsSize;
-        r.dwColor = dwDropsColor;
-        r.dwSubTexture = static_cast<uint32_t>(8.0f * drop.fLifeTime / fDropsLifeTime);
+        const uint32_t litAlpha=static_cast<uint32_t>(float(dwDropsColor>>24)*illumination);
+        r.dwColor=litImpacts ? (dwDropsColor & 0x00ffffffu) | (litAlpha<<24) : dwDropsColor;
+        // youngest visible frame is 7, not out-of-range atlas cell 8
+        r.dwSubTexture = std::min(7u,static_cast<uint32_t>(8.0f * drop.fLifeTime / fDropsLifeTime));
 
         aRects.push_back(r);
     }
@@ -439,7 +476,7 @@ void RAIN::RealizeDrops(uint32_t Delta_Time)
     rs->DrawRects(aRects.data(), aRects.size(), "rain_drops", 8, 1);
 #endif
 
-    if (!pSea) { aSeaDrops.clear(); return; }
+    if (!pSea || iVBSeaDrops<0 || iIBSeaDrops<0 || iSeaDropTex<0) { aSeaDrops.clear(); return; }
     if (aSeaDrops.empty()) return;
 
     // draw circles on the water
@@ -447,11 +484,6 @@ void RAIN::RealizeDrops(uint32_t Delta_Time)
     IMatrix.SetIdentity();
     rs->SetWorld(IMatrix);
     rs->TextureSet(0, iSeaDropTex);
-
-    uint32_t ambient = 0;
-    rs->GetRenderState(storm_render::RenderAmbient, &ambient);
-    const float illumination = static_cast<float>(std::max({(ambient >> 16) & 255u,
-                                                             (ambient >> 8) & 255u, ambient & 255u})) / 255.f;
 
     auto pVSeaDropBuffer = static_cast<SEADROPVERTEX *>(rs->LockVertexBuffer(iVBSeaDrops, storm_render::lock::discard));
     int32_t n = 0;
@@ -471,7 +503,11 @@ void RAIN::RealizeDrops(uint32_t Delta_Time)
             }
 
             CVECTOR v = drop.vPos;
-            v.y = pSea->WaveXZ(v.x, v.z) + 0.015f;
+            CVECTOR normal{0.f,1.f,0.f};
+            v.y = pSea->WaveXZ(v.x,v.z,litImpacts ? &normal : nullptr) + .015f;
+            const float up=std::max(.25f,normal.y);
+            const float slopeX=std::clamp(-normal.x/up,-1.6f,1.6f);
+            const float slopeZ=std::clamp(-normal.z/up,-1.6f,1.6f);
 
             SEADROPVERTEX *pV = &pVSeaDropBuffer[n * 4];
 
@@ -483,22 +519,22 @@ void RAIN::RealizeDrops(uint32_t Delta_Time)
             float du = 1.0f / 8.0f;
             float u = static_cast<float>(frame) * du;
 
-            pV[0].vPos = v + CVECTOR(-fSize, 0.0f, -fSize);
+            pV[0].vPos = v + CVECTOR(-fSize, fSize*(-slopeX-slopeZ), -fSize);
             pV[0].dwColor = rippleColor;
             pV[0].tu = u;
             pV[0].tv = 0.0f;
 
-            pV[1].vPos = v + CVECTOR(fSize, 0.0f, -fSize);
+            pV[1].vPos = v + CVECTOR(fSize, fSize*(slopeX-slopeZ), -fSize);
             pV[1].dwColor = rippleColor;
             pV[1].tu = u + du;
             pV[1].tv = 0.0f;
 
-            pV[2].vPos = v + CVECTOR(fSize, 0.0f, fSize);
+            pV[2].vPos = v + CVECTOR(fSize, fSize*(slopeX+slopeZ), fSize);
             pV[2].dwColor = rippleColor;
             pV[2].tu = u + du;
             pV[2].tv = 1.0f;
 
-            pV[3].vPos = v + CVECTOR(-fSize, 0.0f, fSize);
+            pV[3].vPos = v + CVECTOR(-fSize, fSize*(-slopeX+slopeZ), fSize);
             pV[3].dwColor = rippleColor;
             pV[3].tu = u;
             pV[3].tv = 1.0f;
@@ -522,6 +558,39 @@ void RAIN::RealizeDrops(uint32_t Delta_Time)
     }
 }
 
+#if defined(STORM_METAL_RENDERER_CONSUMERS) && defined(STORM_METAL_WEATHER_VISUAL_STATE)
+void RAIN::DrawRainField()
+{
+    CMatrix view;
+    rs->GetTransform(storm_render::TransformView,view);
+    view.Transposition();
+    const CVECTOR eye=view.Pos();
+    const float speed=storm_metal::rain::Field::wind(pWeather->GetVisualFloat(whf_wind_speed));
+    const float angle=pWeather->GetVisualFloat(whf_wind_angle);
+    if (!std::isfinite(eye.x)||!std::isfinite(eye.y)||!std::isfinite(eye.z)||!std::isfinite(angle)) return;
+    auto draw=field.draw(eye.x,eye.y,eye.z,speed*std::sin(angle),speed*std::cos(angle));
+    // The active weather supplies actual sky and directional light; no
+    // emissive white rain when both are dark.
+    const auto ambient=pWeather->GetVisualColor(whc_sun_ambient);
+    const auto haze=pWeather->GetVisualColor(whc_fog_color);
+    draw.sky[3]=std::clamp(pWeather->GetVisualFloat(whf_fog_density),0.f,.5f);
+    for (unsigned i=0;i<3;++i) {
+        const unsigned shift=16-8*i;
+        draw.sky[i]=(.64f*float((ambient>>shift)&255u)+.36f*float((haze>>shift)&255u))/255.f;
+    }
+    BOOL enabled=FALSE;
+    rs->GetLightEnable(0,&enabled);
+    storm_render::Light sun{};
+    if (enabled && rs->GetLight(0,&sun) && sun.Type==storm_render::LightKind::Directional) {
+        draw.sun[0]=sun.Diffuse.r; draw.sun[1]=sun.Diffuse.g; draw.sun[2]=sun.Diffuse.b;
+        draw.towardSun[0]=-sun.Direction.x; draw.towardSun[1]=-sun.Direction.y; draw.towardSun[2]=-sun.Direction.z;
+    }
+    if (rs->TechniqueExecuteStart("rain")) do {
+        StormMetalDrawRainField(rs->GetNativeDevice(),&draw,pWeather->GetVisualRainDrops());
+    } while (rs->TechniqueExecuteNext());
+}
+#endif
+
 void RAIN::Realize(uint32_t Delta_Time)
 {
     if (!bShow)
@@ -543,6 +612,14 @@ void RAIN::Realize(uint32_t Delta_Time)
 
     rs->GetCamera(vCamPos, vCamAng, fFov);
 
+#if defined(STORM_METAL_RENDERER_CONSUMERS) && defined(STORM_METAL_WEATHER_VISUAL_STATE)
+    if (useField) {
+        if (fieldReady) {
+            DrawRainField();
+            RealizeDrops(Delta_Time);
+        }
+    } else
+#endif
     if (iVertexBuffer >= 0)
     {
         bool bDraw = rs->TechniqueExecuteStart("rain");
@@ -644,10 +721,6 @@ uint32_t RAIN::AttributeChanged(ATTRIBUTES *pAttribute)
         Release();
         bRainbowEnable = false;
         dwNumDrops = 0;
-#ifdef STORM_METAL_WEATHER_VISUAL_STATE
-        if (pWeather)
-            pWeather->SetVisualRainDrops(0.f);
-#endif
         fDropsDeltaTime = 0.0f;
         return 0;
     }

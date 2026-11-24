@@ -5,6 +5,9 @@
 #include "ship_base.h"
 #include "typedef.h"
 #include <string>
+#if defined(STORM_METAL_RENDERER_CONSUMERS) && defined(STORM_METAL_WEATHER_VISUAL_STATE)
+#include "rain_field.hpp"
+#endif
 #include <vector>
 
 #define NUM_SEA_DROPS 500
@@ -64,6 +67,11 @@ class RAIN : public Entity
     std::vector<ship_t> aShips;
 
     bool bShow;
+#if defined(STORM_METAL_RENDERER_CONSUMERS) && defined(STORM_METAL_WEATHER_VISUAL_STATE)
+    storm_metal::rain::Field field;
+    bool useField = false, fieldReady = false;
+    void DrawRainField();
+#endif
 
     WEATHER_BASE *pWeather;
 
@@ -101,6 +109,7 @@ class RAIN : public Entity
 
     void GenerateRandomDrop(CVECTOR *vPos) const;
     void GenerateRain();
+    bool PrepareLegacyStreaks();
     void InitialSomeBlockParameters(int32_t iIdx) const;
     void Release();
     void RealizeDrops(uint32_t Delta_Time);

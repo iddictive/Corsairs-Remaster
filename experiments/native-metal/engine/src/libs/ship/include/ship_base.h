@@ -216,8 +216,11 @@ class SHIP_BASE : public VAI_OBJBASE
 #ifdef STORM_METAL_RENDERER_CONSUMERS
   private:
     storm::ship::deck_wetness::Patches deckWetPatches{};
+    storm::ship::deck_wetness::RainSurface deckRain{};
 
   public:
+    auto &DeckRain() { return deckRain; }
+    const auto &DeckRain() const { return deckRain; }
     const auto &DeckWetPatches() const { return deckWetPatches; }
     void SetDeckWetPatches(const storm::ship::deck_wetness::Patches &patches) { deckWetPatches = patches; }
 #endif

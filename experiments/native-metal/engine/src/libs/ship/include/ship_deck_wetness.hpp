@@ -18,6 +18,33 @@ struct Patch
 static_assert(sizeof(Patch) == 8 * sizeof(float));
 using Patches = std::array<Patch, 4>;
 
+// A root-local height query is prepared once, at hull admission. The four
+// edge-splash patches retain their old meaning; a downpour can also wet
+// the broad, highest exposed timber aft and amidships. No per-frame rays.
+struct RainSurface
+{
+    static constexpr unsigned width = 5, depth = 12, samples = width * depth;
+    float x0 = 0.f, z0 = 0.f, invX = 0.f, invZ = 0.f;
+    std::array<float,samples> roof{};
+    float liquid = 0.f, damp = 0.f;
+    void advance(float dt, float rain, float slopeX, float slopeZ)
+    {
+        if (!(dt > 0.f) || !(invX > 0.f) || !(invZ > 0.f)) return;
+        rain = std::isfinite(rain) ? std::clamp(rain,0.f,1.f) : 0.f;
+        if (!rain && !liquid && !damp) return;
+        const float slope = std::hypot(slopeX,slopeZ);
+        const float drain = .19f + .64f*(std::isfinite(slope) ? std::min(slope,1.f) : 0.f);
+        auto fill = [dt](float old, float input, float out) {
+            const float equilibrium = input/(input+out);
+            return equilibrium+(old-equilibrium)*std::exp(-(input+out)*dt);
+        };
+        liquid = fill(liquid,.72f*rain,drain);
+        damp = fill(damp,.15f*rain,.016f);
+        if (liquid < .0003f && !rain) liquid = 0.f;
+        if (damp < .0003f && !rain) damp = 0.f;
+    }
+};
+
 struct Cell
 {
     float liquid = 0.f, damp = 0.f, flowX = 0.f, flowZ = 0.f;
@@ -80,6 +107,7 @@ inline void advance(Cell &cell, Patch &patch, float dt, float flux, float slopeX
 
 #ifdef STORM_METAL_RENDERER_CONSUMERS
 extern "C" bool StormMetalBeginShipDeckSurface(void* device, const float* rootWorld, const char* modelName,
-                                              const storm::ship::deck_wetness::Patch* patches, uint32_t count);
+                                              const storm::ship::deck_wetness::Patch* patches, uint32_t count,
+                                              const storm::ship::deck_wetness::RainSurface* rain);
 extern "C" void StormMetalEndShipDeckSurface(void* device);
 #endif

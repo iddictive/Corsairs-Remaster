@@ -12,17 +12,25 @@ root = Path(sys.argv[1]) if len(sys.argv) > 1 else Path(__file__).parent / "engi
 source = "\n".join((root / relative).read_text() for relative in (
     "src/libs/weather/include/weather_base.h", "src/libs/weather/src/weather.h",
     "src/libs/weather/src/weather.cpp", "src/libs/weather/src/rain.cpp"))
-need("SetVisualRainDrops(static_cast<float>(dwNumDrops))" in source,
-     "RAIN::dwNumDrops is the authoritative visual rain target")
-need("GetVisualRainDrops()" in source and "DrawPrimitive" in source,
-     "actual rain draw count consumes the smoothed visual state")
-need("SetVisualRainDrops(0.f)" in source and "RAIN::AttributeChanged" in source and "Release();" in source,
-     "hard Clear resets the rain target as well as renderer resources")
+rain = (root / "src/libs/weather/src/rain.cpp").read_text()
+integration = (root.parent / "weather_engine_integration.hpp").read_text()
+need("visualRainTarget=WeatherRainIntensity(c.rain)*5000.f" in integration and
+     "weatherOutside ? visualState.rainIntensity : 0.f" in source and
+     "SetVisualRainDrops(" not in rain,
+     "native WEATHER owns the outdoor rain target, not a Clear/NumDrops script write")
+need("field.advance(" in rain.split("void RAIN::Execute(",1)[1].split("void RAIN::",1)[0] and
+     "field.advance(" not in rain.split("void RAIN::DrawRainField()",1)[1] and
+     "StormMetalDrawRainField(rs->GetNativeDevice(),&draw,pWeather->GetVisualRainDrops())" in rain and
+     "DrawPrimitive" in rain and "PrepareLegacyStreaks()" in rain,
+     "active weather drives the field; drawing another view does not simulate time; legacy path retained")
+need("fieldReady = false" in rain and "aDrops.clear();" in rain and "aSeaDrops.clear();" in rain and
+     "Release();" in rain.split('if (*pAttribute == "Clear")',1)[1].split("return 0;",1)[0],
+     "hard Clear retires displayed precipitation without overwriting the weather front")
 need("GetVisualFloat(whf_wind_speed)" in source and "GetVisualFloat(whf_wind_angle)" in source,
      "rain rendering consumes smoothed wind")
 need("GetVisualFloat(uint32_t)" in source and "whf_time_counter) return visualState.timeOfDay" in source
-     and "whf_sun_height_angle) return visualState.sunHeight" in source,
-     "time and sun geometry come from the visual snapshot")
+     and "GetVisualVector(whv_sun_pos,&sun)" in source,
+     "time comes from the visual snapshot and angles use the same sky vector as rendered light")
 need("GetVisualVector(uint32_t" in source and "visualState.sunAzimuth" in source,
      "sun overlays can consume the visual directional snapshot")
 weather = (root / "src/libs/weather/src/weather.cpp").read_text()
@@ -37,4 +45,4 @@ need(source.count("#ifdef STORM_METAL_WEATHER_VISUAL_STATE") >= 8,
      "all engine behavior changes remain Metal-build guarded")
 need("virtual float GetVisualRainDrops() { return 0.f; }" in source,
      "base fallback remains inert")
-print("PASS authoritative rain bridge, visual consumers, reset and non-Metal guard")
+print("PASS native outdoor rain ownership, view-independent field updates, display reset and legacy fallback")

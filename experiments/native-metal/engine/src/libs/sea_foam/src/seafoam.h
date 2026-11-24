@@ -113,6 +113,7 @@ class SEAFOAM : public Entity
     int32_t bowTextures[2] = {-1,-1};
     CVECTOR sprayCamera{};
     uint32_t sprayAmbient = 0;
+    float deckRainRate = 0.f;
     storm_render::Light spraySun{};
     std::vector<RS_RECT> sprayBatch[2];
     void PrepareBowSpray();

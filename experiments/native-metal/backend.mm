@@ -25,6 +25,7 @@ extern "C" void StormMetalLandLocation(void*pointer,bool active);
 #include "sky_irradiance.hpp"
 #include "authored_sea_fill.hpp"
 #include "ship_deck_surface.hpp"
+#include "rain_field.hpp"
 #include "particles_shaders.hpp"
 #include "particle_atlas_msl.hpp"
 #include "particle_presentation.hpp"
@@ -275,7 +276,7 @@ vertex O bridge_compact_vs(uint id [[vertex_id]],const device uchar*bytes [[buff
  O o=bridgeVertex(position,tint,uv[0],u,(b.fvf&0x400e)==4);
  o.uv01=float4(uv[0],uv[1]);o.uv23=float4(uv[2],uv[3]);o.specular=specular;return o;
 }
-)MSL";
+)MSL"+std::string(storm_metal::rain::shader);
 struct Vertex {float p[4],c[4],uv[8],specular[4],cameraNormal[4],cameraPosition[4];};
 static_assert(sizeof(Vertex)==112,"dynamic sky and fixed-function vertex layouts must remain identical");
 struct BridgeGlyph {float x1,y1,x2,y2,u1,v1,u2,v2;uint32_t color;};
@@ -1272,6 +1273,7 @@ storm_render::Result applyStateLegacy(uint64_t shaderKey,id<MTLLibrary> shaderLi
     const auto&dir=lights[0].Direction;toSun={-dir.x,-dir.y,-dir.z,0};
    }
    auto surface=shipDeck.uniform(model,eye,toSun);
+   surface.skyLight=color(rs[storm_render::RenderAmbient])*.64f+color(rs[storm_render::RenderFogColor])*.36f;
    [encoder setFragmentBytes:&surface length:sizeof(surface) atIndex:11];
    pixelName=@"fs_deck";shaderKey|=1ull<<40;
   }
@@ -2256,6 +2258,17 @@ extern "C" void StormMetalCaptureSeaReflectionDepth(void*pointer,void*texture,ui
  simd_float4x4 projection;memcpy(&projection,cube->reflectionProjection,64);auto inverse=simd_inverse(projection);
  [compute setComputePipelineState:d->seaReflectionDepthKernel];[compute setTexture:d->zbuffer->gpu atIndex:0];[compute setTexture:cube->reflectionDepthArray atIndex:1];[compute setBytes:&inverse length:64 atIndex:0];[compute setBytes:&face length:4 atIndex:1];[compute dispatchThreads:MTLSizeMake(cube->gpu().width,cube->gpu().height,1) threadsPerThreadgroup:MTLSizeMake(8,8,1)];[compute endEncoding];cube->reflectionDepthMask|=1u<<face;
 }
+extern "C" bool StormMetalDrawRainField(void*pointer,const storm_metal::rain::Draw*draw,float drops){
+ if(!pointer||!draw||!(drops>0.f))return false;
+ drops=std::min(drops,float(storm_metal::rain::Field::limit));
+ auto*d=static_cast<Device*>(static_cast<storm_render::Device*>(pointer));
+ const auto vp=d->screenViewport(); // real raster size, also under MetalFX
+ const float depth=d->target==d->back ? storm::sea_camera_medium::depth() : NAN;
+ const float air=std::isfinite(depth)?std::clamp((.18f-depth)*2.f,0.f,1.f):1.f;
+ if(air<=0.f)return true;
+ return d->drawBridge(draw,sizeof(*draw),size_t(std::ceil(drops))*6,@"rain_field_vs",31,0,
+                      {drops,vp.z,vp.w,air},MTLPrimitiveTypeTriangle,@"rain_field_fs");
+}
 extern "C" void StormMetalDrawBillboards(void*pointer,const BridgeBillboard*rects,uint32_t count,const char*technique,uint32_t atlasX,uint32_t atlasY,float scaleX,float scaleY){if(!pointer||!rects||!count||!technique)return;auto*d=static_cast<Device*>(static_cast<storm_render::Device*>(pointer));if(std::strcmp(technique,"stars")==0&&d->drawSkyStars(rects,count,scaleX,scaleY))return;d->drawBridge(rects,size_t(count)*sizeof(*rects),size_t(count)*6,@"bridge_billboard_vs",1,0,{float(std::max(1u,atlasX)),float(std::max(1u,atlasY)),scaleX,scaleY});}
 extern "C" void StormMetalBeginShipFireSurface(void*pointer,const float*world,const StormMetalShipFirePoint*points,uint32_t count){
  if(!pointer)return;auto*d=static_cast<Device*>(static_cast<storm_render::Device*>(pointer));
@@ -2398,11 +2411,12 @@ extern "C" bool StormMetalBeginAimWater(void*pointer){return pointer&&static_cas
 extern "C" void StormMetalEndAimWater(void*pointer){if(pointer)static_cast<Device*>(static_cast<storm_render::Device*>(pointer))->endAimReceiver(1);}
 extern "C" void StormMetalSetAimRenderedReceivers(void*pointer,const storm::sea_ai::manual_aim::AimRenderedReceiver*receivers,uint32_t count){if(pointer){auto*d=static_cast<Device*>(static_cast<storm_render::Device*>(pointer));d->aimModelScope={};d->aimVolume.setReceivers(receivers,count);}}
 extern "C" bool StormMetalBeginAimModel(void*pointer,uint64_t modelId){return pointer&&static_cast<Device*>(static_cast<storm_render::Device*>(pointer))->beginAimModel(modelId);}
-extern "C" bool StormMetalBeginShipDeckSurface(void*pointer,const float*world,const char*model,const storm::ship::deck_wetness::Patch*patches,uint32_t count){
+extern "C" bool StormMetalBeginShipDeckSurface(void*pointer,const float*world,const char*model,const storm::ship::deck_wetness::Patch*patches,uint32_t count,
+                                            const storm::ship::deck_wetness::RainSurface*rain){
  if(!pointer)return false;
  auto*d=static_cast<Device*>(static_cast<storm_render::Device*>(pointer));
  return storm_metal::shipDeckSurfaceEnabled()&&d->modernLighting&&d->target==d->back&&d->zbuffer==d->depth&&
-        d->shipDeck.begin(world,model,patches,count);
+        d->shipDeck.begin(world,model,patches,count,rain);
 }
 extern "C" void StormMetalEndShipDeckSurface(void*pointer){
  if(pointer)static_cast<Device*>(static_cast<storm_render::Device*>(pointer))->shipDeck.end();
