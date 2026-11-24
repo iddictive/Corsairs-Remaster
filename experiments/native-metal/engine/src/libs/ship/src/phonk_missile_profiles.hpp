@@ -517,7 +517,16 @@ template<class Emit> inline void geometry(Type type, Emit emit)
             const uint32_t nearColor = shades[side], nextColor = shades[(side+1)%sides];
             const Vertex a{point(ring,side),nearColor}, b{point(ring,side+1),nextColor};
             const Vertex c{point(ring+1,side+1),nextColor}, d{point(ring+1,side),nearColor};
-            emit(a,b,c); emit(a,c,d);
+            emit(a,b,c);
+            if (ring+2 < z.size()) {
+                emit(a,c,d);
+            } else {
+                // At the tip c and d coincide. Spend that redundant triangle
+                // on the open rear rim so the follow camera sees a solid shell.
+                constexpr uint32_t capColor = 0xff42494bu;
+                emit(Vertex{{0.f,0.f,z.front()},capColor},
+                     Vertex{point(0,side+1),capColor}, Vertex{point(0,side),capColor});
+            }
         }
     for (unsigned fin=0; fin<(ballistic ? 0u : 4u); ++fin) {
         const float a = tau * float(fin) / 4.f;
