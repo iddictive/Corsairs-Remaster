@@ -187,6 +187,16 @@ float4 shadeFixedFunction(O v,constant U& u,array<texture2d<float>,8> t,array<sa
    if(d2>.75f*.75f){
     islandOpacity=1.f-smoothstep(.75f,1.f,sqrt(d2));
     if(islandOpacity<=0.f)discard_fragment();
+    if(u.baseCoverage&&islandOpacity<1.f){
+     // Pre-water foliage has a depth write. A blended pixel would still
+     // reject all water behind it; fade its color and depth coverage together.
+     // Pixel-stable thresholds have no repeating grid or frame/random phase.
+     uint2 pixel=uint2(v.p.xy);
+     uint h=pixel.x*0x8da6b343u^pixel.y*0xd8163841u;
+     h^=h>>16;h*=0x7feb352du;h^=h>>15;h*=0x846ca68bu;h^=h>>16;
+     if(islandOpacity<=(float(h>>8)+.5f)*(1.f/16777216.f))discard_fragment();
+     islandOpacity=1.f;
+    }
    }
   }
  }
