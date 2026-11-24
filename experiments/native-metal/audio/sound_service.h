@@ -66,6 +66,8 @@ class SoundService final : public VSoundService
         float volume{1.0f};
         float mixGain{1.0f};
         float pitchVariation{1.0f};
+        float distanceGain{1.f};
+        float fadeNear{-1.f}, fadeFar{-1.f};
         storm::metal::audio::VoiceClass voiceClass{storm::metal::audio::VoiceClass::ordinary};
         uint16_t stamp{};
         bool initialized{};
@@ -119,6 +121,7 @@ class SoundService final : public VSoundService
         float minDistance{-1}, maxDistance{-1}, volume{-1};
         int priority{128};
         bool variation{};
+        bool authoredDistanceFade{};
         storm::metal::audio::VariationState variationState{}, tailVariationState{};
         storm::metal::audio::EnvironmentCueProfile environmentProfile{};
     };
@@ -133,6 +136,7 @@ class SoundService final : public VSoundService
     bool AdvanceEnvironmentArrival(Slot &, ma_uint64 frame, uint64_t pauseRevision, bool sceneRunning);
     bool AttachEnvironmentFilter(ma_sound &, uint8_t band);
     void ApplyEnvironmentCue(Slot &, storm::metal::audio::EnvironmentCueProcessing);
+    bool RefreshAuthoredDistance(Slot &, const ma_vec3f &listener);
     float EffectiveVolume(const Slot &) const;
     void ApplyVolumeLifecycle(Slot &, bool allowOneShotStart = false);
     void PrepareChargeReplacement();

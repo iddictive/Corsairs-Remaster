@@ -108,14 +108,19 @@ void SoundService::RunStart()
     const auto audioFrame = pendingEnvironmentCues_ ? ma_engine_get_time_in_pcm_frames(&engine_) : 0;
     const auto pauseRevision = pendingEnvironmentCues_ ? core.GetScenePauseRevision() : 0;
     const bool sceneRunning = !pendingEnvironmentCues_ || (active_ && core.GetTimeScale() > 0.0f);
+    const auto listener = ma_engine_listener_get_position(&engine_, 0);
     for (auto &slot : slots_)
     {
         if (!slot.initialized) continue;
-        if (slot.environmentArrivalFrame && !AdvanceEnvironmentArrival(slot, audioFrame, pauseRevision, sceneRunning))
-            continue;
+        const bool distanceChanged = RefreshAuthoredDistance(slot, listener);
+        if (slot.environmentArrivalFrame)
+        {
+            if (distanceChanged) ma_sound_set_volume(&slot.sound, EffectiveVolume(slot));
+            if (!AdvanceEnvironmentArrival(slot, audioFrame, pauseRevision, sceneRunning)) continue;
+        }
         if (slot.terminalStopping && !ma_sound_is_playing(&slot.sound)) { Release(slot); continue; }
         if (!slot.looped && !slot.paused && !slot.focusSuspended && ma_sound_at_end(&slot.sound)) { Release(slot); continue; }
-        if (mediumChanged && !slot.underwaterAmbience)
+        if ((mediumChanged || distanceChanged) && !slot.underwaterAmbience)
         {
             if (slot.volumeSuspended && !soundsStopped_) ApplyVolumeLifecycle(slot);
             else ma_sound_set_volume(&slot.sound, EffectiveVolume(slot));
@@ -176,13 +181,24 @@ std::string SoundService::ResolvePath(const char *name) const
     return path.lexically_normal().string();
 }
 
+bool SoundService::RefreshAuthoredDistance(Slot &slot, const ma_vec3f &listener)
+{
+    if (!storm::metal::audio::ValidAuthoredFade(slot.fadeNear, slot.fadeFar)) return false;
+    const auto p = ma_sound_get_position(&slot.sound);
+    const float distance = std::sqrt(ListenerDistanceSquared(CVECTOR(p.x, p.y, p.z), listener));
+    const float gain = storm::metal::audio::AuthoredFadeGain(distance, slot.fadeNear, slot.fadeFar);
+    if (gain == slot.distanceGain) return false;
+    slot.distanceGain = gain;
+    return true;
+}
+
 float SoundService::EffectiveVolume(const Slot &slot) const
 {
     float group = fxVolume_;
     if (slot.volumeType == VOLUME_MUSIC) group = musicVolume_;
     else if (slot.volumeType == VOLUME_SPEECH) group = speechVolume_;
     const float mediumGain = slot.underwaterAmbience ? 1.0f : 1.0f - 0.65f * underwaterBlend_;
-    return enabled_ ? slot.volume * slot.mixGain * group * mediumGain : 0.0f;
+    return enabled_ ? slot.volume * slot.mixGain * group * mediumGain * slot.distanceGain : 0.0f;
 }
 
 size_t SoundService::ActiveVoiceCount(storm::metal::audio::VoiceClass voiceClass) const
@@ -448,7 +464,10 @@ TSD_ID SoundService::Play(const char *name, eSoundType type, eVolumeType volumeT
     const bool cinematic = authoredAlias && !authoredAlias->cinematicTails.empty() &&
         storm::metal::audio::AllowsEnvironmentCue(storm::metal::audio::EnvironmentCueProfile::transient,
             spatial && position && volumeType == VOLUME_FX, looped, simpleCache || cached);
-    const bool needsListener = localLinear || environmentCue || cinematic;
+    const bool authoredFade = authoredAlias && authoredAlias->authoredDistanceFade &&
+        storm::metal::audio::ValidAuthoredFade(minDistance, maxDistance) &&
+        spatial && position && !looped && !simpleCache && volumeType == VOLUME_FX && !cinematicTail;
+    const bool needsListener = localLinear || environmentCue || cinematic || authoredFade;
     const auto listener = needsListener ? storm::metal::audio::ReflectAudioZ(ma_engine_listener_get_position(&engine_, 0)) :
                                        ma_vec3f{};
     const float distanceSquared = needsListener ? ListenerDistanceSquared(*position, listener) : 0.0f;
@@ -486,7 +505,10 @@ TSD_ID SoundService::Play(const char *name, eSoundType type, eVolumeType volumeT
             return SOUND_INVALID_ID; // Detached one-shot: no decoder/voice handle until arrival.
         }
     }
-    if (localLinear && distanceSquared >= maxDistance * maxDistance) return SOUND_INVALID_ID;
+    const float distanceGain = authoredFade
+        ? storm::metal::audio::AuthoredFadeGain(std::sqrt(distanceSquared), minDistance, maxDistance) : 1.f;
+    if (distanceGain <= 0.f || (localLinear && distanceSquared >= maxDistance * maxDistance))
+        return SOUND_INVALID_ID;
     storm::metal::audio::VariationChoice take;
     if (variation) {
         take = storm::metal::audio::PlanEnvironmentVariation(authoredAlias->choices, authoredAlias->variationState, aliasKey);
@@ -617,6 +639,11 @@ TSD_ID SoundService::Play(const char *name, eSoundType type, eVolumeType volumeT
     it->type = type;
     it->volumeType = volumeType;
     it->volume = volume;
+    if (authoredFade) {
+        it->fadeNear = minDistance;
+        it->fadeFar = maxDistance;
+        it->distanceGain = distanceGain;
+    }
     it->voiceClass = voiceClass;
     if (voiceClass == storm::metal::audio::VoiceClass::cannon)
     {
@@ -637,9 +664,11 @@ TSD_ID SoundService::Play(const char *name, eSoundType type, eVolumeType volumeT
     if (spatial && maxDistance >= 0) ma_sound_set_max_distance(&it->sound, maxDistance);
     if (spatial)
     {
-        ma_sound_set_attenuation_model(&it->sound, spatialPolicy.linearFalloff ?
+        // miniaudio NONE also bypasses spatial direction. An exponential
+        // curve with zero rolloff is unity gain while preserving panning.
+        ma_sound_set_attenuation_model(&it->sound, !authoredFade && spatialPolicy.linearFalloff ?
             ma_attenuation_model_linear : ma_attenuation_model_exponential);
-        ma_sound_set_rolloff(&it->sound, spatialPolicy.rolloff);
+        ma_sound_set_rolloff(&it->sound, authoredFade ? 0.f : spatialPolicy.rolloff);
         ApplySpatialRange(it->sound);
     }
     FadeVoiceIn(it->sound, fadeMs);
@@ -852,6 +881,8 @@ void SoundService::AddAlias(INIFILE &ini, const char *section)
     char value[COMMON_STRING_LENGTH]{};
     if (ini.ReadString(section, "perception_profile", value, sizeof(value), ""))
         alias.environmentProfile = storm::metal::audio::ParseEnvironmentCueProfile(Lower(value));
+    if (ini.ReadString(section, "distance_fade", value, sizeof(value), ""))
+        alias.authoredDistanceFade = Lower(value) == "smooth";
     alias.cinematicStart = ini.GetFloat(section, "cinematic_tail_start", -1.0f);
     alias.cinematicEnd = ini.GetFloat(section, "cinematic_tail_end", -1.0f);
     alias.cinematicGain = ini.GetFloat(section, "cinematic_tail_gain", .27f);

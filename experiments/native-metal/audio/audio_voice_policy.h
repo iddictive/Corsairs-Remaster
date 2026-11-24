@@ -100,6 +100,21 @@ constexpr float ImpactMixGain(std::size_t activeVoices)
     return activeVoices > 1 ? 1.0f / static_cast<float>(activeVoices) : 1.0f;
 }
 
+constexpr bool ValidAuthoredFade(float nearDistance, float farDistance)
+{
+    return nearDistance >= 0.f && farDistance > nearDistance && farDistance <= 1000000.f;
+}
+
+constexpr float AuthoredFadeGain(float distance, float nearDistance, float farDistance)
+{
+    if (!ValidAuthoredFade(nearDistance, farDistance)) return 1.f;
+    if (!(distance >= 0.f) || distance >= farDistance) return 0.f;
+    if (distance <= nearDistance) return 1.f;
+    const float t = (distance - nearDistance) / (farDistance - nearDistance);
+    // Flat derivatives at both endpoints; no sudden edge when the listener moves.
+    return (1.f - t) * (1.f - t) * (1.f + 2.f * t);
+}
+
 constexpr float LinearVoiceAudibility(float distance, float nearDistance, float farDistance, float gain)
 {
     if (!(gain > 0.0f)) return 0.0f;
