@@ -365,11 +365,10 @@ public:
             color.w*=.35f+.65f*throttle;
         }
         if(type==MissileVfxType::Patriot) color={1.f,.53f,.15f,.96f};
-        if(type==MissileVfxType::Fragment) {
+        // One fading streak reads as a fragment. A second bright point on
+        // top of every streak made the debris look like a spray of sparks.
+        if(type==MissileVfxType::Fragment)
             color.w *= std::clamp(1.f-phase/2.5f,0.f,1.f);
-            heads[headCount++]={simd_make_float4(tail,.38f),simd_make_float4(0,1,0,.38f),{0,1,2,phase},color};
-            if(headCount>=maxHeads) return;
-        }
         // Extend the near edge slightly into the nozzle; depth testing clips
         // the overlap against the missile body rather than leaving a seam.
         constexpr float overlap=.25f;
