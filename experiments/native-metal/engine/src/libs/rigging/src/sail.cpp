@@ -872,6 +872,11 @@ void SAIL::Realize(uint32_t Delta_Time)
                     }
                     if (fireRecord && fireRecord->GetAttributeAsDword("available",1)) {
                         const float heat=fireRecord->GetAttributeAsFloat("heat"),fuel=fireRecord->GetAttributeAsFloat("fuel",1.f);
+                        // Once both ledgers agree there is no cloth left, do
+                        // not keep drawing a full sail of perforated texture.
+                        // A repaired sail returns through the ordinary path.
+                        if (fuel<=0.f && fireRecord->GetAttributeAsFloat("charred")>0.f &&
+                            slist[i]->clothDamage>=.9999f) continue;
                         CVECTOR center=0.f;const unsigned corners=slist[i]->ss.eSailType==SAIL_TREANGLE?3u:4u;
                         for (unsigned corner=0;corner<corners;++corner) center+=slist[i]->ss.hardPoints[corner];
                         center*=1.f/float(corners);CVECTOR local;

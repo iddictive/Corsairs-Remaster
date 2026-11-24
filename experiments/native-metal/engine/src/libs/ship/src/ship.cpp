@@ -815,8 +815,7 @@ BOOL SHIP::Move(uint32_t DeltaTime, BOOL bCollision, GroundMotion *groundMotion)
 {
     const auto dtime = DELTA_TIME(DeltaTime);
     auto waveRate = sailingWaveRate;
-    const auto previousSupport = waveSupport;
-    auto entryRecovery = waveEntryRecovery;
+    const auto entryRecovery = waveEntryRecovery;
     if (AdvancePhonkJet(DeltaTime, bCollision != 0))
     {
         if (!bCollision) { vPos = State.vPos; vAng = State.vAng; }
@@ -899,7 +898,8 @@ BOOL SHIP::Move(uint32_t DeltaTime, BOOL bCollision, GroundMotion *groundMotion)
         ApplyStrength(dtime, bCollision, State.vPos.y > seaSample.surfaceY + .35f && !bGroundSupported);
         // Horizontal translational displacement along heading
         const SHIP_STATE beforeTranslation = State;
-        if (PhonkMotionAllowed() && phonkDrift.initialized)
+        const bool drifting = phonkDrift.initialized && PhonkMotionAllowed();
+        if (drifting)
         {
             // Full phonk drift: worldX and worldZ carry lateral slides and powerslides
             State.vPos.x += KNOTS2METERS(phonkDrift.worldX) * dtime;
@@ -928,19 +928,16 @@ BOOL SHIP::Move(uint32_t DeltaTime, BOOL bCollision, GroundMotion *groundMotion)
                 !pSea->GetWhirlpoolSample(State.vPos.x + fXOffset, State.vPos.z + fZOffset).serial;
             const bool waveHull = pSea && !seaSample.terrainValid && !bGroundSupported && !bLandContact;
             const bool wet = supportedBySwell || clearance <= .35f;
-            if (waveHull && wet && previousSupport == WaveSupport::Air)
+            // Crossing the water threshold changes support, not angular
+            // momentum. At speed the sampled height jumps between crests;
+            // treating that as vertical impact repeatedly kicked the bow.
+            storm::ship::physics::PlaningAttitude planing;
+            if (waveHull && wet)
             {
-                auto angles = State.vAng;
-                angles.x += tsunamiMotion.pitch + floodAngles.x;
-                angles.z += tsunamiMotion.roll + floodAngles.z + windHeelAngle;
-                const float waterRiseSpeed = (seaSample.surfaceY - waveSurfaceHeight) / dtime;
-                const auto entry = storm::ship::physics::WaveEntryRates(angles, seaSample.surfaceAngle, hull,
-                    waterRiseSpeed - State.vSpeed.y);
-                if (~entry > 0.f)
-                {
-                    waveRate += entry;
-                    entryRecovery = storm::ship::physics::waveEntryRecovery;
-                }
+                const auto drift = drifting ? phonkDrift.projection(State.vAng.y, 0.f, 0.f) :
+                    storm::ship::phonk::Velocity{State.vSpeed.x, State.vSpeed.z};
+                planing = storm::ship::physics::SailingPlaningAttitude(
+                    KNOTS2METERS(drift.x), KNOTS2METERS(drift.z));
             }
             if (!bCollision && waveHull)
             {
@@ -954,7 +951,7 @@ BOOL SHIP::Move(uint32_t DeltaTime, BOOL bCollision, GroundMotion *groundMotion)
                 // 36-sample pass blended by dt twice and flattened waves at
                 // high display rates, while pulling heave directly to water.
                 storm::ship::physics::StepSailingSwell(State.vPos.y, State.vSpeed.y, State.vAng, waveRate,
-                    hull, seaSample, fRockingY, fRockingAZ, KNOTS2METERS(State.vSpeed.z), State.vRotate.y, dtime);
+                    hull, seaSample, fRockingY, fRockingAZ, KNOTS2METERS(State.vSpeed.z), State.vRotate.y, planing, dtime);
                 if (!bCollision) sailingWaveRate = waveRate;
             }
             else if (clearance > 0.35f)
@@ -988,9 +985,9 @@ BOOL SHIP::Move(uint32_t DeltaTime, BOOL bCollision, GroundMotion *groundMotion)
                 State.vSpeed.y += buoyantAccel * dtime;
                 State.vPos.y += State.vSpeed.y * dtime;
                 const auto rock = ShipRocking(dtime);
-                if (waveHull && entryRecovery > 0.f)
+                if (waveHull && (entryRecovery > 0.f || planing.load > 0.f))
                 {
-                    storm::ship::physics::FollowWaterEntry(State.vAng, waveRate, seaSample.surfaceAngle, hull, dtime);
+                    storm::ship::physics::FollowWaterEntry(State.vAng, waveRate, seaSample.surfaceAngle, hull, planing, dtime);
                     if (!bCollision) sailingWaveRate = waveRate;
                 }
                 else
@@ -1619,6 +1616,11 @@ void SHIP::ApplyWreckContact(const CVECTOR &displacement)
     vCurDeadDir.y += displacement.y;
 }
 
+static float ResolveWreckSinkRate(float rate, float fallback = 0.35f)
+{
+    return std::isfinite(rate) && rate > 0.f ? rate : fallback;
+}
+
 void SHIP::SetDead()
 {
     if (!isDead())
@@ -1660,7 +1662,7 @@ void SHIP::SetDead()
         // Assert(pASinkSpeed);
 
         vDeadDir.x = pASinkSpeed->GetAttributeAsFloat("x");
-        vDeadDir.y = pASinkSpeed->GetAttributeAsFloat("y");
+        vDeadDir.y = ResolveWreckSinkRate(pASinkSpeed->GetAttributeAsFloat("y"));
         vDeadDir.z = pASinkSpeed->GetAttributeAsFloat("z");
 
         // Transfer the actual live event pose into the existing saved sink pose.
@@ -1938,6 +1940,14 @@ bool SHIP::ReconcileFireSails()
             c.fuel=storm_ship_fire::unit(c.fuel+restored);c.charred=std::max(0.f,c.charred-restored*3.3f);
             c.heat=std::max(0.f,c.heat-restored*.8f);
         }
+        // Other sail damage also removes cloth. Never turn a perforated
+        // or exhausted panel into fresh fuel when first seen or reloaded.
+        if (sail && power>0.f) {
+            const float remaining=1.f-storm_sail_damage::loss(damage,maximum,
+                sail->GetAttributeAsDword("hc"),sail->GetAttributeAsDword("mhc"));
+            if (remaining<c.fuel) { c.fuel=remaining;changed=true; }
+            if (c.fuel<=0.f && c.heat>0.f) { c.heat=0.f;changed=true; }
+        }
         if (damage!=link.lastDamage) changed=true;
         link.lastDamage=damage;
     }
@@ -1949,14 +1959,14 @@ void SHIP::ExecuteShipFire(uint32_t deltaTime)
     const float frameSeconds=std::min(1.f,float(deltaTime)*.001f);
     const float rise=1.f-std::exp(-frameSeconds/1.2f);
     const float fall=1.f-std::exp(-frameSeconds/.35f);
-    bool thermal=false,charredCloth=false;
+    bool thermal=false,damagedCloth=false;
     for (std::size_t i=0;i<shipFire.count;++i) {
         auto &c=shipFire.cells[i];
         const float intensity=c.intensity();
         c.visualIntensity+=(intensity-c.visualIntensity)*(intensity>c.visualIntensity?rise:fall);
         c.visualHeat+=(c.heat-c.visualHeat)*(c.heat>c.visualHeat?rise:fall);
         thermal|=c.heat>.0001f || c.burned>.000001f;
-        charredCloth|=c.cloth && c.charred>.001f;
+        damagedCloth|=c.cloth && (c.charred>.001f || c.fuel<1.f);
     }
     if (!thermal && firePendingHull==0.f && firePendingCrew==0.f) {
         if (fireRunning) {
@@ -1966,9 +1976,9 @@ void SHIP::ExecuteShipFire(uint32_t deltaTime)
             }
             fireRunning=false;fireStateDirty=true;
         }
-        // Cold hulls cross no script/attribute boundary. Charred cloth alone
+        // Cold hulls cross no script/attribute boundary. Damaged cloth alone
         // gets one read-only repair check per second; only a real change writes.
-        if (charredCloth) {
+        if (damagedCloth) {
             fireClothClock+=frameSeconds;
             if (fireClothClock>=1.f) { fireClothClock=0.f;fireStateDirty|=ReconcileFireSails(); }
         }
@@ -2014,7 +2024,10 @@ void SHIP::ExecuteShipFire(uint32_t deltaTime)
         if (!isDead()) for (auto &link:fireSails) {
             auto &c=shipFire.cells[link.cell];
             if (c.burned>0.f && c.available && core.Send_Message(sail_id,"llslf",MSG_SHIP_FIRE_BURN_SAIL,
-                GetIndex(GetACharacter()),link.node.c_str(),link.group,c.burned)) {
+                GetIndex(GetACharacter()),link.node.c_str(),link.group,
+                // Fractional script writes round independently of the native
+                // fuel ledger. Let the script clamp its final hole at capacity.
+                c.burned+(c.fuel==0.f ? .0001f : 0.f))) {
                 c.burned=0.f;
                 const std::string path="Ship.Sails."+link.node+"."+std::to_string(link.group);
                 if (auto *sail=GetACharacter()->FindAClass(GetACharacter(),path.c_str())) link.lastDamage=sail->GetAttributeAsFloat("dmg");
@@ -4253,8 +4266,16 @@ void SHIP::Load(CSaveLoad *pSL)
     }
 
     bVisible = pSL->LoadDword() != 0;
+    const float initializedSinkRate = bDead ? vDeadDir.y : 0.f;
     vDeadDir = pSL->LoadVector();
     vCurDeadDir = pSL->LoadVector();
+    if (bDead)
+    {
+        // Older saves may carry a missing/invalid rate even after SetDead
+        // initialized the corresponding character attributes this load.
+        vDeadDir.y = ResolveWreckSinkRate(vDeadDir.y, initializedSinkRate);
+        if (!std::isfinite(vCurDeadDir.y)) vCurDeadDir.y = 0.f;
+    }
     pSL->Load2Buffer(&vKeelContour[0]);
     bShip2Strand = pSL->LoadDword() != 0;
     if (bShip2Strand && !bDead)

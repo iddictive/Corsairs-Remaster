@@ -41,37 +41,38 @@ inline void FollowWaterplane(float &position, float &rate, float target, float f
     rate = (rate - frequency * correction * dt) * decay;
 }
 
-// First compression at the lowest part of the hull's footprint. Wetting a
-// bow/stern produces opposite pitch rates; wetting a side acts mostly on roll.
-// This is the bounded sailing-body approximation; a rigid hull uses its real
-// submerged-volume center and torque, not this additional impulse.
-inline CVECTOR WaveEntryRates(const CVECTOR &angles, const CVECTOR &surface,
-                              const HullProperties &hull, float closingMS)
+struct PlaningAttitude
 {
-    if (!(closingMS > .75f) || !std::isfinite(closingMS)) return CVECTOR(0.f);
-    const CMatrix body(angles), water(surface);
-    const auto up = water.Vy();
-    const float bowLow = -(body.Vz() | up) * .5f * hull.dimensions.z;
-    const float sideLow = -(body.Vx() | up) * .5f * hull.dimensions.x;
-    const float offset = std::max(std::max(.5f, hull.draft), std::hypot(bowLow, sideLow));
-    const float impulse = std::min(1.3f, .09f * (closingMS - .75f));
-    return CVECTOR(-bowLow * impulse / offset, 0.f, sideLow * impulse / offset);
+    float load = 0.f;
+    float heel = 0.f;
+};
+
+inline PlaningAttitude SailingPlaningAttitude(float lateralMS, float forwardMS)
+{
+    // Water can support a sideways lean only while the hull is planing.
+    // Use hull-local motion, not the rudder or wave slope. Positive local X
+    // is starboard and positive Euler Z raises it, hence the opposite sign.
+    const float speed = std::hypot(lateralMS, forwardMS);
+    const float t = std::clamp((speed - 12.f) / 20.f, 0.f, 1.f);
+    const float load = t * t * (3.f - 2.f * t);
+    const float slip = std::max(0.f, std::abs(lateralMS) - 1.f);
+    return {load, -std::copysign(.105f * load * std::min(slip / 9.f, 1.f), lateralMS)};
 }
 
 constexpr float waveEntryRecovery = .55f;
 
 inline void FollowWaterEntry(CVECTOR &angles, CVECTOR &rates, const CVECTOR &surface,
-                             const HullProperties &hull, float dt)
+                             const HullProperties &hull, PlaningAttitude planing, float dt)
 {
     const float pitchFrequency = std::clamp(4.8f * std::sqrt(9.81f / std::max(4.f, hull.dimensions.z)), 1.3f, 3.6f);
     const float rollFrequency = std::clamp(4.8f * std::sqrt(9.81f / std::max(2.f, hull.dimensions.x)), 1.8f, 4.8f);
-    FollowWaterplane(angles.x, rates.x, std::clamp(surface.x, -.55f, .55f), pitchFrequency, dt);
-    FollowWaterplane(angles.z, rates.z, std::clamp(surface.z, -.65f, .65f), rollFrequency, dt);
+    FollowWaterplane(angles.x, rates.x, std::clamp(surface.x, -.55f, .55f) * (1.f - .9f * planing.load), pitchFrequency, dt);
+    FollowWaterplane(angles.z, rates.z, std::clamp(surface.z + planing.heel, -.65f, .65f), rollFrequency, dt);
 }
 
 inline void StepSailingSwell(float &height, float &heaveRate, CVECTOR &angle, CVECTOR &waveRate,
                              const HullProperties &hull, const HydrodynamicsSample &sea,
-                             float rockingY, float rockingAngle, float forwardMS, float yawRate, float dt)
+                             float rockingY, float rockingAngle, float forwardMS, float yawRate, PlaningAttitude planing, float dt)
 {
     if (!(dt > 0.f)) return;
     const float beam = std::max(2.f, hull.dimensions.x);
@@ -87,8 +88,8 @@ inline void StepSailingSwell(float &height, float &heaveRate, CVECTOR &angle, CV
     // A turn underway loads the outside of the hull. No artificial yaw,
     // sideways drift or perpetual rocking on still water at rest.
     const float turnHeel = std::clamp(.5f * forwardMS * yawRate / 9.81f, -.10f, .10f);
-    FollowWaterplane(angle.x, waveRate.x, std::clamp(sea.surfaceAngle.x, -.23f, .23f), pitch, dt);
-    FollowWaterplane(angle.z, waveRate.z, std::clamp(sea.surfaceAngle.z + turnHeel, -.32f, .32f), roll, dt);
+    FollowWaterplane(angle.x, waveRate.x, std::clamp(sea.surfaceAngle.x, -.23f, .23f) * (1.f - .9f * planing.load), pitch, dt);
+    FollowWaterplane(angle.z, waveRate.z, std::clamp(sea.surfaceAngle.z + turnHeel + planing.heel, -.32f, .32f), roll, dt);
 }
 
 // 6DOF Wave Jumps, True Ballistics, Aerial Banking & High-Speed Inertia

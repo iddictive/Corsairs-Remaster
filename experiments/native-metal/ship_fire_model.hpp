@@ -22,6 +22,8 @@ struct Cell {
     float burned = 0.f; // unconsumed cloth damage; checkpointed with the cell
     int32_t owner = -1;
     bool cloth = false, available = true;
+    // External heat and autonomous spread share the same finite receiver.
+    float receptivity() const { return fuel > 0.f ? (.55f+.45f*unit(fuel))*(1.f-.25f*unit(charred)) : 0.f; }
     float intensity() const { return available ? unit((heat - .32f) / .62f) * std::sqrt(unit(fuel)) : 0.f; }
 };
 
@@ -73,11 +75,11 @@ public:
     }
 
     void ignite(std::size_t i, float energy, int32_t owner) {
-        if (i >= count || !cells[i].available) return;
+        if (i >= count || !cells[i].available || cells[i].fuel <= 0.f) return;
         auto &c = cells[i];
         // Repeated shells at the same place fill a finite heat budget, never
         // create another independent damage timer or replenish consumed wood.
-        c.heat = std::min(1.25f, c.heat + unit(energy) * (1.f - c.heat/1.5f));
+        c.heat = std::min(1.25f, c.heat + unit(energy) * c.receptivity() * (1.f - c.heat/1.5f));
         if (owner >= 0 || c.owner < 0) c.owner = owner;
     }
 
@@ -86,6 +88,7 @@ public:
         auto &c = cells[i];
         c.heat = std::isfinite(heat) ? std::clamp(heat, 0.f, 1.25f) : 0.f;
         c.fuel = unit(fuel); c.charred = unit(charred); c.burned = unit(burned); c.owner = owner;
+        if (c.fuel<=0.f) c.heat=0.f;
         c.visualIntensity = c.intensity(); c.visualHeat = c.heat;
     }
 
@@ -119,7 +122,7 @@ public:
             const auto &a = cells[i];
             for (std::size_t j = 0; j < count; ++j) {
                 const auto &b = cells[j];
-                if (i == j || !b.available || b.fuel <= .005f) continue;
+                if (i == j || !b.available || b.fuel <= 0.f) continue;
                 const float dx=b.x-a.x, dy=b.y-a.y, dz=b.z-a.z;
                 const float vertical = b.cloth && dy > 0.f ? .16f : .8f;
                 const float distance = std::sqrt(dx*dx+dz*dz+dy*dy*vertical);
@@ -143,8 +146,12 @@ public:
         struct CoolingDemand { float ambientRain, heating, crew; };
         const auto coolingDemand = [&](std::size_t i) {
             const auto &c = cells[i];
-            const float ambientRain = .010f*c.heat+rain*(c.cloth ? .23f : .16f);
-            const float heating = flame[i]*(.028f+.018f*wind)+std::min(.08f,incoming[i]);
+            // Even unstaffed sites lose their last warmth. A scorched deck
+            // needs new outside heat to sustain another serious outbreak.
+            const float burnout = c.cloth ? 0.f : .045f*c.charred;
+            const float ambientRain = .004f+.010f*c.heat+burnout+rain*(c.cloth ? .23f : .16f);
+            const float heating = (flame[i]*(.028f+.018f*wind)+std::min(.08f,incoming[i])*c.receptivity())
+                *(c.cloth ? 1.f : 1.f-.90f*c.charred);
             return CoolingDemand{ambientRain,heating,
                 std::min(perSiteCooling,std::max(0.f,c.heat/dt+heating-ambientRain))};
         };
@@ -175,12 +182,20 @@ public:
             // Developed wood spends its finite material capacity faster;
             // fresh ignition retains the original low burn rate/recovery window.
             const float developed = unit((c.heat-.80f)/.45f);
-            const float woodRate = .0013f+(1.f/120.f-.0013f)*developed;
-            const float burned = std::min(c.fuel, dt*flame[i]*(c.cloth ? .0032f : woodRate));
+            const float woodRate = .0013f+(1.f/120.f-.0013f)*std::max(developed,c.charred);
+            float burned = std::min(c.fuel, dt*flame[i]*(c.cloth ? .018f : woodRate));
+            // Finish the last singed scraps as one real cloth debit rather
+            // than keeping an almost-empty panel warm but short of its last hole.
+            if (c.cloth && burned>0.f && c.fuel-burned<.025f) burned=c.fuel;
             c.fuel -= burned; c.charred = unit(c.charred+burned*3.3f);
             if (c.cloth) c.burned += burned;
-            else burnedWood += c.radius*c.radius*burned;
-            if (c.fuel <= .005f) c.heat = std::max(0.f,c.heat-dt*.10f);
+            else {
+                // Deep loss of already-scorched structure costs more HP, but
+                // only while more wood is actually consumed (never idle DOT).
+                const float deep = unit((.70f-c.fuel)/.40f);
+                burnedWood += c.radius*c.radius*burned*(1.f+deep);
+            }
+            if (c.fuel <= 0.f) c.heat = 0.f;
         }
         if (!ctx.dead && woodArea > 0.f) {
             // Crew are partitioned across deck areas; flames cannot each charge
