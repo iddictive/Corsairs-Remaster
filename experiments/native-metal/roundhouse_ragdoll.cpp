@@ -832,6 +832,34 @@ CVECTOR ReactiveWorld::AngularTorque(const CVECTOR &localAcceleration, float mas
     return CVECTOR(torque.GetX(), torque.GetY(), torque.GetZ());
 }
 
+static float WaterEntryBlend(float begin, float end, float value)
+{
+    const float t = std::clamp((value - begin) / (end - begin), 0.f, 1.f);
+    return t * t * (3.f - 2.f * t);
+}
+
+// A convex displacement hull can balance at exactly 180 degrees: the
+// buoyancy line goes through its mass center, so more lift alone cannot roll
+// it. Recover by a bounded angular drive, not by replacing its pose.
+static JPH::Vec3 WaterEntryAngularAcceleration(JPH::Vec3Arg up, JPH::Vec3Arg forward,
+    JPH::Vec3Arg normal, JPH::Vec3Arg angular, float alignment, float waterWeight)
+{
+    const float authority = WaterEntryBlend(.02f, .60f, waterWeight) *
+        (1.f - WaterEntryBlend(.82f, .955f, alignment));
+    if (authority <= 0.f) return JPH::Vec3::sZero();
+    const auto tilt = angular - normal * angular.Dot(normal); // preserve yaw momentum
+    const auto error = up.Cross(normal);
+    const float sine = error.Length();
+    auto axis = forward - normal * forward.Dot(normal);
+    axis = axis.NormalizedOr(JPH::Vec3::sAxisZ());
+    if (axis.Dot(tilt) < 0.f) axis = -axis;
+    if (sine > .0001f) axis = error / sine;
+    const float angle = std::atan2(sine, alignment);
+    const auto acceleration = (axis * std::min(1.15f, 1.5f * angle) - tilt) * (2.0f * authority);
+    const float speedSq = acceleration.LengthSq();
+    return speedSq > 6.25f ? acceleration * (2.5f / std::sqrt(speedSq)) : acceleration;
+}
+
 bool ReactiveWorld::Step(ReactiveBody &state, const std::vector<ReactiveForce> &forces,
                          const ReactiveFluid &fluid, float seconds,
                          std::vector<ReactiveNeighbor> *neighbors, const ReactiveDrive &drive)
@@ -869,6 +897,8 @@ bool ReactiveWorld::Step(ReactiveBody &state, const std::vector<ReactiveForce> &
     // 60 Hz cadence. LinearCast CCD remains enabled for fast translation.
     const unsigned steps = std::max(1u, unsigned(std::ceil(seconds * 60.f)));
     const float dt = seconds / steps;
+    auto inertia = w.hullMass;
+    if (drive.recoverWaterAttitude) inertia.ScaleToMass(state.mass);
     w.wet = false;
     for (unsigned step = 0; step < steps; ++step)
     {
@@ -880,8 +910,7 @@ bool ReactiveWorld::Step(ReactiveBody &state, const std::vector<ReactiveForce> &
             force += f;
             torque += (q * (Vec(jet.point) - w.hull->GetCenterOfMass())).Cross(f);
         }
-        force += Vec(drive.airForce);
-        float waterWeight = 0.f;
+        float waterWeight = 0.f, driveAuthority = 1.f;
         const auto surface = JPH::RVec3(state.pose.v.pos.x, fluid.height, state.pose.v.pos.z);
         const auto normal = Vec(fluid.normal);
         // Transform the entire retained bound, including attitude, each step.
@@ -907,14 +936,27 @@ bool ReactiveWorld::Step(ReactiveBody &state, const std::vector<ReactiveForce> &
                 );
                 waterWeight = total > 0.f && drive.referenceSubmerged > 0.f ?
                     std::clamp(submerged / (total*drive.referenceSubmerged), 0.f, 1.f) : 0.f;
+                if (drive.recoverWaterAttitude && waterWeight > 0.f)
+                {
+                    const auto up = q * JPH::Vec3::sAxisY();
+                    const float alignment = std::clamp(up.Dot(normal), -1.f, 1.f);
+                    driveAuthority = WaterEntryBlend(.05f, .55f, alignment);
+                    const auto acceleration = WaterEntryAngularAcceleration(up, q * JPH::Vec3::sAxisZ(),
+                        normal, body.GetAngularVelocity(), alignment, waterWeight);
+                    torque += q * inertia.mInertia.Multiply3x3(q.Conjugated() * acceleration);
+                }
                 auto dragReference = Vec(fluid.velocity);
                 if (drive.nativeHorizontal)
                 {
                     // Selective drag adapter, not a physical fluid velocity:
                     // native sailing owns translational XZ resistance once.
-                    // Jolt retains vertical/rotational water response.
+                    // Jolt retains vertical/rotational water response, and
+                    // resumes ordinary water drag during a tipped recovery.
                     const auto atBuoyancy = body.GetLinearVelocity() + body.GetAngularVelocity().Cross(center);
-                    dragReference.SetX(atBuoyancy.GetX()); dragReference.SetZ(atBuoyancy.GetZ());
+                    dragReference.SetX(driveAuthority >= 1.f ? atBuoyancy.GetX() :
+                        dragReference.GetX() + (atBuoyancy.GetX() - dragReference.GetX()) * driveAuthority);
+                    dragReference.SetZ(driveAuthority >= 1.f ? atBuoyancy.GetZ() :
+                        dragReference.GetZ() + (atBuoyancy.GetZ() - dragReference.GetZ()) * driveAuthority);
                 }
                 // The enclosing hull includes empty interior. At its normal
                 // draft retain the established drag; progressively damp rapid
@@ -930,7 +972,10 @@ bool ReactiveWorld::Step(ReactiveBody &state, const std::vector<ReactiveForce> &
             if (applied) bodies.ActivateBody(w.moving);
             w.wet |= applied;
         }
-        force += waterWeight * Vec(drive.waterForce);
+        // On dry frames the airborne motor is unchanged. As a tipped hull
+        // immerses, restore horizontal drag instead of powering it on its roof.
+        force += (1.f - waterWeight * (1.f - driveAuthority)) * Vec(drive.airForce);
+        force += (waterWeight * driveAuthority) * Vec(drive.waterForce);
         if (force.LengthSq() > 0.f || torque.LengthSq() > 0.f)
             bodies.AddForceAndTorque(w.moving, force, torque, JPH::EActivation::Activate);
         w.updateError = w.physics.Update(dt, 1, &w.allocator, &w.jobs);

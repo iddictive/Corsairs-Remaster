@@ -35,6 +35,7 @@ struct ReactiveDrive
     CVECTOR airForce = CVECTOR(0.f), waterForce = CVECTOR(0.f); // world newtons
     float referenceSubmerged = 1.f;
     bool nativeHorizontal = false;
+    bool recoverWaterAttitude = false; // live hull, thrust released; never affects dry flight
 };
 
 class ReactiveWorld

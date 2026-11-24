@@ -439,6 +439,7 @@ bool SHIP::AdvancePhonkJet(uint32_t milliseconds, bool prediction)
     roundhouse::ReactiveDrive drive;
     drive.nativeHorizontal = true;
     drive.referenceSubmerged = 1.f / fluid.buoyancy;
+    drive.recoverWaterAttitude = !thrust && !isDead();
     CVECTOR targetSpeed(0.f), targetRotate(0.f), driveSpeed(0.f), response = sailingSpeed, rotation(0.f);
     CalculateNewSpeedVector(&targetSpeed, &targetRotate, false);
     SailingInertia(1.f, targetSpeed, targetRotate, driveSpeed, rotation);
