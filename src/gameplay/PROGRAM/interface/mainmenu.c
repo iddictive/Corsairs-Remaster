@@ -229,7 +229,6 @@ void MainMenu_CreateBackEnvironment()
 	LayerAddObject(REALIZE, &InterfaceBackScene, 1000);
 
 	SendMessage(&InterfaceBackScene, "ls", 0, "MainMenu\MainMenu"); // set model
-	InterfaceBackScene.cameraFov = 1.12; // Tighter tavern framing; keep the authored camera locator.
 	SendMessage(&InterfaceBackScene, "ls", 1, "camera"); // set camera
 	
 	// MainMenu_CreateShip(); // Hokkins: в оригинальной сцене главного меню ГПК нет смысла генерировать корабль, он там не нужен!

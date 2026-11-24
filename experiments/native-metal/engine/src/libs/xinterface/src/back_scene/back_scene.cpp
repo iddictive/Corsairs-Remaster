@@ -12,6 +12,7 @@
 
 #ifdef STORM_METAL_INTERFACE_BACK_SCENE
 extern "C" void StormMetalInterfaceBackScene(void *, bool);
+extern "C" bool StormMetalSetMenuWindowRoom(void *, bool);
 #endif
 
 InterfaceBackScene::LightParam::~LightParam()
@@ -289,7 +290,20 @@ void InterfaceBackScene::Realize(uint32_t Delta_Time)
     {
         SetLight();
         m_pRS->SetRenderState(storm_render::RenderLighting, true);
-        m_pModel->ProcessStage(Stage::realize, Delta_Time);
+#ifdef STORM_METAL_INTERFACE_BACK_SCENE
+        struct MenuWindowRoomScope {
+            void* device;
+            bool previous;
+            ~MenuWindowRoomScope() { StormMetalSetMenuWindowRoom(device, previous); }
+        };
+        {
+            auto* device = m_pRS->GetNativeDevice();
+            MenuWindowRoomScope room{device, StormMetalSetMenuWindowRoom(device, m_menuWindowRoom)};
+#endif
+            m_pModel->ProcessStage(Stage::realize, Delta_Time);
+#ifdef STORM_METAL_INTERFACE_BACK_SCENE
+        }
+#endif
         for (n = 0; n < m_aLights.size(); n++) // show all lights
             if (m_aLights[n]->pModel)
             {
@@ -338,11 +352,6 @@ uint64_t InterfaceBackScene::ProcessMessage(MESSAGE &message)
         // set camera
         const std::string &param = message.String();
         SetCameraPosition(param.c_str());
-        // Preserve the locator and default lens for scenes without an optional FOV.
-        constexpr float defaultFov = 1.287f;
-        const float sceneFov = AttributesPointer ? AttributesPointer->GetAttributeAsFloat("cameraFov", defaultFov)
-                                                : defaultFov;
-        m_fCamPerspective = sceneFov >= 0.75f && sceneFov <= 1.55f ? sceneFov : defaultFov;
         break;
     }
 
@@ -419,6 +428,8 @@ uint64_t InterfaceBackScene::ProcessMessage(MESSAGE &message)
 
 void InterfaceBackScene::LoadModel(const char *pcModelName)
 {
+    m_menuWindowRoom = pcModelName && (storm::iEquals(pcModelName, "MainMenu\\MainMenu") ||
+                                       storm::iEquals(pcModelName, "MainMenu/MainMenu"));
     // delete all
     if (m_pModel)
     {

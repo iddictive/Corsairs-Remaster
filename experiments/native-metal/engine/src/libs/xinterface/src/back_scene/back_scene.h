@@ -83,6 +83,7 @@ class InterfaceBackScene : public Entity
 
     entid_t m_eiModel;
     MODEL *m_pModel;
+    bool m_menuWindowRoom = false;
     entid_t m_eiLocators;
     MODEL *m_pLocators;
 
