@@ -11,6 +11,7 @@ int DebugMenuGroup = 0;
 bool PhonkMissileSettings = false;
 bool DebugWeatherManual = false;
 int DebugWeatherStrength = 75;
+int DebugStormWind = 75;
 
 void DebugWeather_Restore()
 {
@@ -21,8 +22,13 @@ void DebugWeather_Restore()
 		DebugWeatherManual = sti(InterfaceStates.DebugWeather.Manual) != 0;
 	if (CheckAttribute(&InterfaceStates,"DebugWeather.Strength"))
 		DebugWeatherStrength = makeint(Clampf(stf(InterfaceStates.DebugWeather.Strength) * 0.01) * 100.0 + 0.5);
-	// Seed the real slider before the interface creates its native node.
+	// Preserve the old coupled value until a separate wind setting is chosen.
+	DebugStormWind = DebugWeatherStrength;
+	if (CheckAttribute(&InterfaceStates,"DebugWeather.Wind"))
+		DebugStormWind = makeint(Clampf(stf(InterfaceStates.DebugWeather.Wind) * 0.01) * 100.0 + 0.5);
+	// Seed both controls before the interface creates its native nodes.
 	GameInterface.nodes.WEATHER_STRENGTH.value = DebugWeatherStrength * 0.01 + 0.000001;
+	GameInterface.nodes.WEATHER_WIND.value = DebugStormWind * 0.01 + 0.000001;
 }
 
 void DebugWeather_RememberStrength(float normalized)
@@ -39,6 +45,19 @@ float DebugWeather_SelectedStrength()
 	return DebugWeatherStrength * 0.01;
 }
 
+void DebugWeather_RememberWind(float normalized)
+{
+	DebugStormWind = makeint(Clampf(normalized) * 100.0 + 0.5);
+	InterfaceStates.DebugWeather.Wind = DebugStormWind;
+}
+
+float DebugWeather_SelectedWind()
+{
+	if (CheckAttribute(&GameInterface,"nodes.WEATHER_WIND.value"))
+		DebugWeather_RememberWind(stf(GameInterface.nodes.WEATHER_WIND.value));
+	return DebugStormWind * 0.01;
+}
+
 void DebugWeather_Show()
 {
 	bool visible = DebugMenuGroup == 0 && !PhonkMissileSettings;
@@ -47,11 +66,15 @@ void DebugWeather_Show()
 	SetNodeUsing("WEATHER_STRENGTH",visible && DebugWeatherManual);
 	SetSelectable("WEATHER_STRENGTH",visible && DebugWeatherManual);
 	SetNodeUsing("WEATHER_VALUE",visible && DebugWeatherManual);
+	SetNodeUsing("WEATHER_WIND",visible && DebugWeatherManual);
+	SetSelectable("WEATHER_WIND",visible && DebugWeatherManual);
+	SetNodeUsing("WEATHER_WIND_VALUE",visible && DebugWeatherManual);
 	if (!visible) return;
-	string caption = "Сила: авто";
-	if (DebugWeatherManual) caption = "Сила: вручную";
+	string caption = "Погода: авто";
+	if (DebugWeatherManual) caption = "Вручную";
 	SendMessage(&GameInterface,"lsls",MSG_INTERFACE_MSG_TO_NODE,"WEATHER_MODE",0,"#" + caption);
-	SetFormatedText("WEATHER_VALUE","" + DebugWeatherStrength + "%");
+	SetFormatedText("WEATHER_VALUE","Сила " + DebugWeatherStrength + "%");
+	SetFormatedText("WEATHER_WIND_VALUE","Ветер " + DebugStormWind + "%");
 }
 
 void DebugWeather_Slide()
@@ -59,9 +82,17 @@ void DebugWeather_Slide()
 	string node = GetEventData();
 	int step = GetEventData();
 	float value = GetEventData();
-	if (node != "WEATHER_STRENGTH" || DebugMenuGroup != 0 || !DebugWeatherManual || PhonkMissileSettings) return;
-	DebugWeather_RememberStrength(value);
-	SetFormatedText("WEATHER_VALUE","" + DebugWeatherStrength + "%");
+	if (DebugMenuGroup != 0 || !DebugWeatherManual || PhonkMissileSettings) return;
+	if (node == "WEATHER_STRENGTH")
+	{
+		DebugWeather_RememberStrength(value);
+		SetFormatedText("WEATHER_VALUE","Сила " + DebugWeatherStrength + "%");
+	}
+	if (node == "WEATHER_WIND")
+	{
+		DebugWeather_RememberWind(value);
+		SetFormatedText("WEATHER_WIND_VALUE","Ветер " + DebugStormWind + "%");
+	}
 }
 
 bool DebugWeather_Tsunami(int shape)
@@ -703,8 +734,13 @@ void DebugEffects_Run(string node)
 		case "TSUNAMI_RING": resume = DebugWeather_Tsunami(1); break;
 		case "WEATHER_STORM":
 			float strength = 1.0;
-			if (DebugWeatherManual) strength = DebugWeather_SelectedStrength();
-			Whr_RequestWeather(strength, strength, 30.0 * strength, 600.0, false, false);
+			float wind = 1.0;
+			if (DebugWeatherManual)
+			{
+				strength = DebugWeather_SelectedStrength();
+				wind = DebugWeather_SelectedWind();
+			}
+			Whr_RequestWeather(strength, strength, 30.0 * wind, 600.0, false, false);
 			resume = true;
 		break;
 		case "WEATHER_TORNADO": resume = Whr_DebugTornado(); break;
@@ -775,6 +811,8 @@ void InitInterface(string iniName)
 	SetNodeUsing("WEATHER_MODE",false); SetSelectable("WEATHER_MODE",false);
 	SetNodeUsing("WEATHER_STRENGTH",false); SetSelectable("WEATHER_STRENGTH",false);
 	SetNodeUsing("WEATHER_VALUE",false);
+	SetNodeUsing("WEATHER_WIND",false); SetSelectable("WEATHER_WIND",false);
+	SetNodeUsing("WEATHER_WIND_VALUE",false);
 	for (int slide = 0; slide < 3; slide++) { SetNodeUsing("PHONK_SLIDE" + slide,false); SetSelectable("PHONK_SLIDE" + slide,false); }
 	SetNodeUsing("PHONK_RANGE_SLIDE",false); SetSelectable("PHONK_RANGE_SLIDE",false);
 	PhonkMissileSettings = CheckAttribute(&Sea,"Phonk.MissileSettings") && sti(Sea.Phonk.MissileSettings) != 0;
@@ -1102,6 +1140,12 @@ void ProcCommand()
 	if (nodName == "WEATHER_STRENGTH")
 	{
 		if (comName == "upstep") DebugMenu_FirstAction();
+		if (comName == "downstep") SetCurrentNode("WEATHER_WIND");
+		return;
+	}
+	if (nodName == "WEATHER_WIND")
+	{
+		if (comName == "upstep") SetCurrentNode("WEATHER_STRENGTH");
 		if (comName == "downstep") SetCurrentNode("WEATHER_MODE");
 		return;
 	}
