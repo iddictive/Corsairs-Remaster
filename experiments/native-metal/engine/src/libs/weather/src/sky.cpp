@@ -223,7 +223,7 @@ void SKY::UpdateFogSphere(const bool initialize)
         if (iFogVertsID < 0)
         {
             iFogVertsID =
-                pRS->CreateVertexBuffer(FOGVERTEX_FORMAT, kFogVertsNum * sizeof(SKYVERTEX), storm_render::usage::writeOnly);
+                pRS->CreateVertexBuffer(FOGVERTEX_FORMAT, kFogVertsNum * sizeof(FOGVERTEX), storm_render::usage::writeOnly);
         }
         if (iFogIndexID < 0)
         {
@@ -241,17 +241,35 @@ void SKY::UpdateFogSphere(const bool initialize)
     uint16_t indices[kFogTrgsNum];
     auto *pIndices = indices;
 
+    float cosAngles[kNumAngles], sinAngles[kNumAngles];
+    for (size_t x = 0; x < kNumAngles; ++x)
+    {
+        const auto angle = static_cast<float>(x) / static_cast<float>(kNumAngles) * PIm2;
+        cosAngles[x] = cosf(angle);
+        sinAngles[x] = sinf(angle);
+    }
+#ifdef STORM_METAL_DYNAMIC_SKY_BRIDGE
+    // The authored opacity is linear in height, but viewed along camera rays.
+    // Spend the rings across the active angular fade and put its zero on a
+    // ring. If it extends to the zenith, the pole supplies the final endpoint.
+    const auto fadeElevation = std::asin(std::min(1.0, static_cast<double>(fogHeight) / kR));
+    const auto fadeIntervals = fogHeight < kR ? kNumLevels - 1U : kNumLevels;
+#endif
     int32_t idx = 0;
     for (size_t y = 0; y < kNumLevels; y++)
     {
+#ifdef STORM_METAL_DYNAMIC_SKY_BRIDGE
+        const auto h = y == fadeIntervals
+                           ? fogHeight
+                           : static_cast<float>(kR * std::sin(fadeElevation * y / fadeIntervals));
+        const auto R1 = sqrtf((kR - h) * (kR + h));
+#else
         const auto h = y * kR / kNumLevels;
         const auto R1 = sqrtf(SQR(kR) - SQR(h));
+#endif
         for (size_t x = 0; x < kNumAngles; x++)
         {
-            const auto fCos = cosf(static_cast<float>(x) / static_cast<float>(kNumAngles) * PIm2);
-            const auto fSin = sinf(static_cast<float>(x) / static_cast<float>(kNumAngles) * PIm2);
-
-            vertices[idx] = CreateFogVertex(CVECTOR(R1 * fCos, h, R1 * fSin), fogHeight);
+            vertices[idx] = CreateFogVertex(CVECTOR(R1 * cosAngles[x], h, R1 * sinAngles[x]), fogHeight);
 
             if (initialize)
             {
@@ -390,10 +408,10 @@ void SKY::GenerateSky(const bool initialize)
     {
         Verts[i].diffuse = 0xFFFFFFFF;
         Verts[i].pos *= fSkySize;
-        Verts[i + 20] = Verts[i];
-        Verts[i + 20].pos.y = -Verts[i + 20].pos.y;
         Verts[i].tu2 = Verts[i].tu;
         Verts[i].tv2 = Verts[i].tv;
+        Verts[i + 20] = Verts[i];
+        Verts[i + 20].pos.y = -Verts[i + 20].pos.y;
     }
 
     auto *pVertBuf = static_cast<SKYVERTEX *>(pRS->LockVertexBuffer(iSkyVertsID));
@@ -950,6 +968,45 @@ float SKY::CalculateAlphaForSun(const CVECTOR &vSunPos, float fSunSize)
     // calculate where we end up
     if (fSkySize > 0.f)
     {
+#ifdef STORM_METAL_DYNAMIC_SKY_BRIDGE
+        // The late flare must see the same joined cloud alpha as the sky's
+        // astronomy redraw, including on the wrap and at three-face corners.
+        const auto &p=vLocalSunPos;
+        const auto w=storm_metal::authoredSkyFaceWeights(p.x,p.y,p.z);
+        if(w.x+w.y+w.z==0.f)return 1.f;
+        const float clearBlend=aSkyDirArray.size()>1?std::round(std::clamp(fTimeFactor-std::floor(fTimeFactor),0.f,1.f)*255.f)/255.f:0.f;
+        const auto faceAlpha=[&](int face) {
+            const auto c=storm_metal::authoredSkyInset(storm_metal::authoredSkyFaceCoordinate(face,p.x,p.y,p.z));
+            auto alpha=[&](int id) {
+                auto *texture=static_cast<storm_render::Texture *>(pRS->GetTextureFromID(id));
+                storm_render::SurfaceDesc d{};
+                if(!texture || pRS->GetLevelDesc(texture,0,&d)!=storm_render::result::ok ||
+                   d.Format!=storm_render::AssetFormat::A8R8G8B8 || !d.Width || !d.Height)return 1.f;
+                storm_render::LockedRect lock{};
+                if(pRS->LockRect(texture,0,&lock,nullptr,storm_render::lock::readOnly)!=storm_render::result::ok)return 1.f;
+                // These authored images retain their CPU bytes. One read-only
+                // lock covers all four taps; no texture readback or duplication.
+                const float x=std::clamp(c.u*d.Width-.5f,0.f,float(d.Width-1));
+                const float y=std::clamp(c.v*d.Height-.5f,0.f,float(d.Height-1));
+                const uint32_t x0=uint32_t(x),y0=uint32_t(y),x1=std::min(x0+1,d.Width-1),y1=std::min(y0+1,d.Height-1);
+                const auto row=[&](uint32_t yy){return reinterpret_cast<const uint32_t *>(
+                    static_cast<const uint8_t *>(lock.pBits)+yy*lock.Pitch);};
+                const float a=std::lerp(float(row(y0)[x0]>>24),float(row(y0)[x1]>>24),x-x0);
+                const float b=std::lerp(float(row(y1)[x0]>>24),float(row(y1)[x1]>>24),x-x0);
+                pRS->UnlockRect(texture,0);
+                return std::lerp(a,b,y-y0)/255.f;
+            };
+            float clear=alpha(TexturesID[face]);
+            if(clearBlend>0.f)clear=std::lerp(clear,alpha(TexturesNextID[face]),clearBlend);
+            if(!stormTexturesReady||stormAmount<=0.f)return clear;
+            return std::lerp(clear,std::lerp(alpha(StormTexturesID[face]),alpha(StormTexturesNextID[face]),stormTextureBlend),stormAmount);
+        };
+        float opacity=0.f;
+        if(w.x>0.f)opacity+=w.x*faceAlpha(p.x>0.f?1:3);
+        if(w.y>0.f)opacity+=w.y*faceAlpha(4);
+        if(w.z>0.f)opacity+=w.z*faceAlpha(p.z<0.f?0:2);
+        return opacity;
+#else
         const auto coordinate=storm_metal::authoredSkyCoordinate(vLocalSunPos.x,vLocalSunPos.y,vLocalSunPos.z);
         const int32_t nTexNum=coordinate.face;
         const float fu=coordinate.u,fv=coordinate.v;
@@ -964,24 +1021,9 @@ float SKY::CalculateAlphaForSun(const CVECTOR &vSunPos, float fSunSize)
 
             const auto fK = fTimeFactor - static_cast<int32_t>(fTimeFactor);
             auto fAlpha = (1.f - fK) * (dwCol1 >> 24) / 255.f + fK * (dwCol2 >> 24) / 255.f;
-#ifdef STORM_METAL_DYNAMIC_SKY_BRIDGE
-            // Flares are drawn after the panorama's astronomy mask. Sample the
-            // same original RGBA pair here, including its current storm mix.
-            // Static sky textures retain CPU bytes; these locks do not download
-            // a rendered GPU texture or introduce a second cloud march.
-            if (stormTexturesReady && stormAmount > 0.f)
-            {
-                const auto first = GetPixelColor(static_cast<storm_render::Texture *>(
-                    pRS->GetTextureFromID(StormTexturesID[nTexNum])), fu, fv);
-                const auto next = GetPixelColor(static_cast<storm_render::Texture *>(
-                    pRS->GetTextureFromID(StormTexturesNextID[nTexNum])), fu, fv);
-                const float alpha = ((1.f - stormTextureBlend) * (first >> 24) +
-                                     stormTextureBlend * (next >> 24)) / 255.f;
-                fAlpha += (alpha - fAlpha) * stormAmount;
-            }
-#endif
             return fAlpha;
         }
+#endif
     }
 
     return 1.f;

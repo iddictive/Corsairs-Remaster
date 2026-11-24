@@ -2159,8 +2159,25 @@ if(profile.enabled)profile.conversionMs[conversionKind]+=FrameProfile::now()-con
 if(fan)t=storm_render::PrimitiveTriangleList;
  if(dynamicSkyActive&&t==storm_render::PrimitiveTriangleList&&!declaration&&fvf==(storm_render::vertexFormat::xyz|storm_render::vertexFormat::diffuse|storm_render::vertexFormat::tex2|storm_render::vertexFormat::texCoord2)){
   auto*current=boundTextures[0].flat;auto*next=boundTextures[1].flat;auto stateResult=applyState(0x40ull,dynamicSkyLibrary,@"dynamic_sky_vs",@"authored_sky_fs");if(storm_render::failed(stateResult)){dynamicSkyActive=false;dynamicSkyEnabled=false;return draw(t,n,data,st,indices,fmt,base,indexed,boundIndexed);}
-  Uniform fixed=prepareFixedFunction();storm_metal::DynamicSkyDrawUniform drawUniform{};drawUniform.mvp=fixed.m;simd_float4x4 skyView;memcpy(&skyView,&matrices[storm_render::TransformView],64);memcpy(&drawUniform.rayFromLocal,&matrices[storm_render::TransformWorld],64);drawUniform.rayFromLocal.columns[3].xyz-=inverseViewForDraw(skyView).columns[3].xyz;drawUniform.hasCurrentTexture=current?1u:0u;drawUniform.hasNextTexture=next&&ts[1][storm_render::StageColorOp]!=storm_render::TextureOpDisable?1u:0u;drawUniform.textureBlend=drawUniform.hasNextTexture?fixed.factor.w:0.f;drawUniform.authored=authoredSky;auto weather=storm_metal::makeDynamicSkyUniform(dynamicSkyInput,dynamicSkyFog);invalidateMaterialResources();bindSkyFog();
-  [encoder setVertexBuffer:vertexSlice.buffer offset:vertexSlice.offset atIndex:0];[encoder setVertexBytes:&drawUniform length:sizeof(drawUniform) atIndex:1];[encoder setFragmentBytes:&drawUniform length:sizeof(drawUniform) atIndex:1];[encoder setFragmentBytes:&weather length:sizeof(weather) atIndex:2];bindMaterialTexture(current?current->gpu():nil,0);bindMaterialTexture(next?next->gpu():nil,1);bindMaterialTexture(boundTextures[2].flat?boundTextures[2].flat->gpu():nil,2);bindMaterialTexture(boundTextures[3].flat?boundTextures[3].flat->gpu():nil,3);bindMaterialSampler(samplerFor(0),0);
+  Uniform fixed=prepareFixedFunction(false);storm_metal::DynamicSkyDrawUniform drawUniform{};drawUniform.mvp=fixed.m;simd_float4x4 skyView;memcpy(&skyView,&matrices[storm_render::TransformView],64);memcpy(&drawUniform.rayFromLocal,&matrices[storm_render::TransformWorld],64);drawUniform.rayFromLocal.columns[3].xyz-=inverseViewForDraw(skyView).columns[3].xyz;drawUniform.hasCurrentTexture=current?1u:0u;drawUniform.hasNextTexture=next&&ts[1][storm_render::StageColorOp]!=storm_render::TextureOpDisable?1u:0u;drawUniform.textureBlend=drawUniform.hasNextTexture?fixed.factor.w:0.f;drawUniform.authored=authoredSky;auto weather=storm_metal::makeDynamicSkyUniform(dynamicSkyInput,dynamicSkyFog);bindSkyFog();
+  // The fog producer already holds all five RGBA faces of each weather set.
+  // Reuse their handles, including for cube reflections. Unknown/partial sets
+  // must still draw the original per-face inputs, never a stale neighbor.
+  id<MTLTexture> active[4]{};
+  for(unsigned i=0;i<4;++i)if(auto *flat=boundTextures[i].flat)active[i]=flat->gpu();
+  for(unsigned face=0;face<5&&active[0];++face){
+   if(authoredFogTextures[face]!=active[0] ||
+      (drawUniform.hasNextTexture&&authoredFogTextures[5+face]!=active[1]) ||
+      (authoredSky.y>.5f&&authoredSky.z>0.f&&(authoredFogTextures[10+face]!=active[2]||authoredFogTextures[15+face]!=active[3])))continue;
+   drawUniform.panoramaFace=face;break;
+  }
+  if(drawUniform.panoramaFace<5){
+   for(unsigned i=0;i<16;++i)bindMaterialTexture(authoredFogTextures[i],i);
+   for(unsigned i=16;i<20;++i)bindShadowTexture(authoredFogTextures[i],i);
+  }else{
+   for(unsigned set=0;set<4;++set)bindMaterialTexture(active[set],set*5);
+  }
+  [encoder setVertexBuffer:vertexSlice.buffer offset:vertexSlice.offset atIndex:0];[encoder setVertexBytes:&drawUniform length:sizeof(drawUniform) atIndex:1];[encoder setFragmentBytes:&drawUniform length:sizeof(drawUniform) atIndex:1];[encoder setFragmentBytes:&weather length:sizeof(weather) atIndex:2];bindMaterialSampler(samplerFor(0),0);
   if(indexed)[encoder drawIndexedPrimitives:MTLPrimitiveTypeTriangle indexCount:drawCount indexType:MTLIndexTypeUInt32 indexBuffer:indexSlice.buffer indexBufferOffset:indexSlice.offset];else [encoder drawPrimitives:MTLPrimitiveTypeTriangle vertexStart:0 vertexCount:num];return storm_render::result::ok;
  }
  if(depthPass){

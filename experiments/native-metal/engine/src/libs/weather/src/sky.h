@@ -56,8 +56,14 @@ class SKY : public Entity
     };
 
     static constexpr float kR = 2000.0f;
+#ifdef STORM_METAL_DYNAMIC_SKY_BRIDGE
+    // Keep the same vertex budget while replacing the eight visible fog facets.
+    static constexpr uint32_t kNumLevels = 8U;
+    static constexpr uint32_t kNumAngles = 64U;
+#else
     static constexpr uint32_t kNumLevels = 64U;
     static constexpr uint32_t kNumAngles = 8U;
+#endif
 
     static constexpr uint32_t kFogVertsNum = kNumAngles *kNumLevels + 1;
     static constexpr uint32_t kFogTrgsNum = 3 * (kNumAngles + (kNumLevels - 1) * kNumAngles * 2);

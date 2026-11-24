@@ -11,19 +11,40 @@ inline AuthoredSkyFrame authoredSkyFrame(float cameraY, float /*skyHalfExtent*/,
 // SKY's five authored faces share this mapping for astronomy opacity and the
 // atmospheric field. The same tokens compile as C++ and shader source, so the
 // GPU cannot grow a second face/UV convention. Inputs are local to SKY.
+// Shipped side faces are 2048 x 1024. A 1/256 major-axis overlap is four
+// source texels at an edge. Keep the authored inset (some outer texels are
+// damaged); both sides of each edge, and all three faces at a corner, must
+// resolve to the same RGBA before the hourly/storm and lighting operations.
 #define STORM_AUTHORED_SKY_COORDINATES \
 struct AuthoredSkyCoordinate {int face;float u,v;}; \
+inline AuthoredSkyCoordinate authoredSkyFaceCoordinate(int face,float x,float y,float z) { \
+    const float ax=x<0.f?-x:x,az=z<0.f?-z:z; \
+    if(face==4&&y>0.f)return {4,.5f-x/(2.f*y),.5f+z/(2.f*y)}; \
+    if((face==0||face==2)&&az>0.f)return {face,.5f+(face==0?x:-x)/(2.f*az),1.f-y/az}; \
+    if((face==1||face==3)&&ax>0.f)return {face,.5f+(face==1?z:-z)/(2.f*ax),1.f-y/ax}; \
+    return {-1,0,0}; \
+} \
 inline AuthoredSkyCoordinate authoredSkyCoordinate(float x,float y,float z) { \
     if(y<0.f)y=0.f; \
     const float ax=x<0.f?-x:x,az=z<0.f?-z:z; \
-    if(y>0.f&&y>=ax&&y>=az)return {4,.5f-x/(2.f*y),.5f+z/(2.f*y)}; \
-    if(az>0.f&&az>=ax)return z<0.f? \
-        AuthoredSkyCoordinate{0,.5f+x/(2.f*az),1.f-y/az}: \
-        AuthoredSkyCoordinate{2,.5f-x/(2.f*az),1.f-y/az}; \
-    if(ax>0.f)return x>0.f? \
-        AuthoredSkyCoordinate{1,.5f+z/(2.f*ax),1.f-y/ax}: \
-        AuthoredSkyCoordinate{3,.5f-z/(2.f*ax),1.f-y/ax}; \
-    return {-1,0,0}; \
+    const int face=y>0.f&&y>=ax&&y>=az?4:az>=ax?(z<0.f?0:2):(x>0.f?1:3); \
+    return authoredSkyFaceCoordinate(face,x,y,z); \
+} \
+inline float authoredSkyUnit(float v){return v<0.f?0.f:v>1.f?1.f:v;} \
+inline AuthoredSkyCoordinate authoredSkyInset(AuthoredSkyCoordinate c){ \
+    const float inset=1.f/1024.f; \
+    return {c.face,inset+authoredSkyUnit(c.u)*(1.f-2.f*inset), \
+                   inset+authoredSkyUnit(c.v)*(1.f-(c.face==4?2.f:1.f)*inset)}; \
+} \
+struct AuthoredSkyFaceWeights {float x,y,z;}; \
+inline float authoredSkyJoinRamp(float t){t=authoredSkyUnit(t);return t*t*(3.f-2.f*t);} \
+inline AuthoredSkyFaceWeights authoredSkyFaceWeights(float x,float y,float z){ \
+    const float a=x<0.f?-x:x,b=y<0.f?-y:y,c=z<0.f?-z:z; \
+    const float m=a>b?(a>c?a:c):(b>c?b:c); \
+    if(!(m>0.f))return {0,0,0}; \
+    const float scale=256.f/m; \
+    const float wx=authoredSkyJoinRamp(1.f-(m-a)*scale),wy=authoredSkyJoinRamp(1.f-(m-b)*scale),wz=authoredSkyJoinRamp(1.f-(m-c)*scale); \
+    const float sum=wx+wy+wz;return {wx/sum,wy/sum,wz/sum}; \
 }
 STORM_AUTHORED_SKY_COORDINATES
 #define STORM_SKY_STRING_LITERAL_(...) #__VA_ARGS__

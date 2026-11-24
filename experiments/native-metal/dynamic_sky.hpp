@@ -43,7 +43,7 @@ struct alignas(16) DynamicSkyDrawUniform {
     uint32_t hasCurrentTexture = 0;
     uint32_t hasNextTexture = 0;
     float textureBlend = 0.f;
-    uint32_t padding = 0;
+    uint32_t panoramaFace = 5; // 0..4: all twenty source handles available; 5: bound-face fallback.
     simd_float4x4 rayFromLocal = matrix_identity_float4x4;
     simd_float4 authored{}; // storm pair blend, pair present; original RGBA owns astronomy.
 };

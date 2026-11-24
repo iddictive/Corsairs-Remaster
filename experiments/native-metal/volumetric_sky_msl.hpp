@@ -61,15 +61,16 @@ using namespace metal;
 // frame upload cache instead of decoding raw D3D9 memory a second time.
 struct SkyVertex { packed_float4 p; packed_float4 tint; packed_float4 uv01; packed_float4 uv23;
                    packed_float4 specular; packed_float4 cameraNormal; packed_float4 cameraPosition; };
-struct SkyDraw { float4x4 mvp; uint hasCurrentTexture; uint hasNextTexture; float textureBlend; uint padding; float4x4 rayFromLocal; float4 authored; };
+struct SkyDraw { float4x4 mvp; uint hasCurrentTexture; uint hasNextTexture; float textureBlend; uint panoramaFace; float4x4 rayFromLocal; float4 authored; };
 struct SkyWeather { float4 sunDirection_hour; float4 moonDirection_time; float4 wind_coverage_density; float4 options; float4 horizonFog; float4 panoramaLight; };
-struct SkyOut { float4 position [[position]]; float3 direction; float2 uv; float4 tint; };
+struct SkyOut { float4 position [[position]]; float3 direction; float2 uv; float4 tint; float3 localDirection; };
 
 vertex SkyOut dynamic_sky_vs(uint id [[vertex_id]], const device SkyVertex *vertices [[buffer(0)]],
                              constant SkyDraw &draw [[buffer(1)]]) {
     SkyVertex v = vertices[id];
     SkyOut o;
     float3 p = v.p.xyz;
+    o.localDirection = p;
     o.uv = v.uv01.xy;
     o.tint = v.tint;
     // Interpolate the unnormalized ray. Normalizing unequal cube corners here
@@ -716,13 +717,49 @@ float3 lightAuthoredPanorama(float4 sky,float3 direction,constant SkyWeather& we
         moon*forward*(.40f*transmission+.70f*veil)*float3(.122f,.169f,.230f));
     return saturate(c);
 }
-fragment float4 authored_sky_fs(SkyOut in [[stage_in]],constant SkyDraw&draw [[buffer(1)]],constant SkyWeather&weather [[buffer(2)]],texture2d<float>current [[texture(0)]],texture2d<float>next [[texture(1)]],texture2d<float>stormCurrent [[texture(2)]],texture2d<float>stormNext [[texture(3)]],sampler skySampler [[sampler(0)]],constant SkyFogDraw&fogDraw [[buffer(9)]],texture2d<float>fogEnvironment [[texture(26)]],texture3d<float>localVolume [[texture(27)]]) {
-    float4 rgba=draw.hasCurrentTexture?current.sample(skySampler,in.uv):float4(1);
-    if(draw.hasNextTexture&&draw.textureBlend>0.f)rgba=mix(rgba,next.sample(skySampler,in.uv),draw.textureBlend);
-    if(draw.authored.y>.5f&&draw.authored.z>0.f){
-        float4 storm=mix(stormCurrent.sample(skySampler,in.uv),stormNext.sample(skySampler,in.uv),draw.authored.x);
-        rgba=mix(rgba,storm,draw.authored.z);
-    }
+template<typename Filter>
+float4 skyPhotoLayers(array<texture2d<float>,20> faces,uint face,float2 uv,sampler state,float3 blends,Filter filter,bool hasCurrent=true) {
+    float4 rgba=hasCurrent?faces[face].sample(state,uv,filter):float4(1);
+    if(blends.x>0.f)rgba=mix(rgba,faces[5+face].sample(state,uv,filter),blends.x);
+    if(blends.z>0.f)rgba=mix(rgba,mix(faces[10+face].sample(state,uv,filter),
+        faces[15+face].sample(state,uv,filter),blends.y),blends.z);
+    return rgba;
+}
+template<bool baseMip>
+float4 skyPhotoFace(array<texture2d<float>,20> faces,int face,float3 p,float3 dx,float3 dy,sampler state,float3 blends) {
+    auto c=authoredSkyFaceCoordinate(face,p.x,p.y,p.z);
+    auto inset=authoredSkyInset(c);float2 uv=float2(inset.u,inset.v);
+    if(baseMip)return skyPhotoLayers(faces,uint(face),uv,state,blends,level(0.f));
+    // Project the pixel footprint onto THIS face before clamping the sample
+    // to its clean border. Never differentiate a face ID or a clamped UV.
+    auto cx=authoredSkyFaceCoordinate(face,p.x+dx.x,p.y+dx.y,p.z+dx.z);
+    auto cy=authoredSkyFaceCoordinate(face,p.x+dy.x,p.y+dy.y,p.z+dy.z);
+    float2 scale=float2(1.f-2.f/1024.f,1.f-(face==4?2.f:1.f)/1024.f);
+    return skyPhotoLayers(faces,uint(face),uv,state,blends,gradient2d(float2(cx.u-c.u,cx.v-c.v)*scale,float2(cy.u-c.u,cy.v-c.v)*scale));
+}
+template<bool baseMip>
+float4 skyPhotoJoin(array<texture2d<float>,20> faces,float3 p,float3 dx,float3 dy,AuthoredSkyFaceWeights w,sampler state,float3 blends) {
+    float4 rgba=0;
+    if(w.x>0.f)rgba+=w.x*skyPhotoFace<baseMip>(faces,p.x>0.f?1:3,p,dx,dy,state,blends);
+    if(w.y>0.f)rgba+=w.y*skyPhotoFace<baseMip>(faces,4,p,dx,dy,state,blends);
+    if(w.z>0.f)rgba+=w.z*skyPhotoFace<baseMip>(faces,p.z<0.f?0:2,p,dx,dy,state,blends);
+    return rgba;
+}
+fragment float4 authored_sky_fs(SkyOut in [[stage_in]],constant SkyDraw&draw [[buffer(1)]],constant SkyWeather&weather [[buffer(2)]],array<texture2d<float>,20> faces [[texture(0)]],sampler skySampler [[sampler(0)]],constant SkyFogDraw&fogDraw [[buffer(9)]],texture2d<float>fogEnvironment [[texture(26)]],texture3d<float>localVolume [[texture(27)]]) {
+    const uint face=draw.panoramaFace<5?draw.panoramaFace:0;
+    float3 blends=float3(draw.hasNextTexture?draw.textureBlend:0.f,draw.authored.x,draw.authored.y>.5f?draw.authored.z:0.f);
+    float3 p=in.localDirection;p.y=abs(p.y);
+    float3 dx=dfdx(p),dy=dfdy(p);float2 du=dfdx(in.uv),dv=dfdy(in.uv);
+    // The ordinary interior takes exactly its old texture taps. Side-face
+    // V=1 is the mirrored equator, not another photographic face.
+    constexpr float margin=5.f/1024.f;
+    bool nearJoin=in.uv.x<margin||in.uv.x>1.f-margin||in.uv.y<margin||(face==4&&in.uv.y>1.f-margin);
+    float4 rgba;
+    if(draw.panoramaFace<5&&nearJoin){
+        auto w=authoredSkyFaceWeights(p.x,p.y,p.z);
+        rgba=skyPhotoJoin<false>(faces,p,dx,dy,w,skySampler,blends);
+    }else
+        rgba=skyPhotoLayers(faces,face,in.uv,skySampler,blends,gradient2d(du,dv),draw.hasCurrentTexture!=0);
     // Preserve texture alpha: inverse-alpha redraw masks stars and the disc.
     rgba.rgb=lightAuthoredPanorama(rgba,in.direction,weather,draw.authored.z)*in.tint.rgb;
     // The finite sea is clipped before the angular horizon when viewed from
@@ -758,18 +795,9 @@ kernel void sky_fog_environment(texture2d<float,access::write> output [[texture(
         // SKY mirrors its cube below the camera; intersect that lower cap too.
         float cap=abs(ray.y)>1.e-6f?((ray.y>0.f?1.f:-1.f)-cameraHeight)/ray.y:1.e10f;
         float3 point=float3(0,cameraHeight,0)+ray*min(side,cap);
-        auto coordinate=authoredSkyCoordinate(point.x,abs(point.y),point.z);
-        uint face=uint(coordinate.face);float2 skyUV=float2(coordinate.u,coordinate.v);
-        // Match GenerateSky's existing texture-edge inset, including its side
-        // faces' full lower V endpoint and the top face's symmetric border.
-        skyUV.x=mix(1.f/1024.f,1.f-1.f/1024.f,skyUV.x);
-        skyUV.y=mix(1.f/1024.f,face==4?1.f-1.f/1024.f:1.f,skyUV.y);
-        float4 sky=authored[face].sample(s,skyUV);
-        if(panorama.x>0.f)sky=mix(sky,authored[5+face].sample(s,skyUV),panorama.x);
-        if(panorama.z>0.f){
-            float4 storm=mix(authored[10+face].sample(s,skyUV),authored[15+face].sample(s,skyUV),panorama.y);
-            sky=mix(sky,storm,panorama.z);
-        }
+        point.y=abs(point.y);
+        auto weights=authoredSkyFaceWeights(point.x,point.y,point.z);
+        float4 sky=skyPhotoJoin<true>(authored,point,float3(0),float3(0),weights,s,panorama.xyz);
         // The lookup ray above was rotated into the photographic cube. Lighting,
         // moon and sun stay in world coordinates when the panorama advances.
         float worldPhi=6.28318530718f*(uv.x-.5f);
