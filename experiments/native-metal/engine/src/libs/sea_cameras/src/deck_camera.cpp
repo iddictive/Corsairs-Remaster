@@ -1199,6 +1199,8 @@ float DECK_CAMERA::MultiTrace(const CVECTOR &cvUp, const CVECTOR &cvDown, float 
     if (pathNode == nullptr)
         return 2.f;
 
+    const bool exactTread = deckFall.phase != deck_fall::Phase::falling &&
+        AttributesPointer && AttributesPointer->GetAttributeAsDword("WalkMode") != 0;
     auto fRet = 2.f;
 
     float fTmp;
@@ -1214,15 +1216,18 @@ float DECK_CAMERA::MultiTrace(const CVECTOR &cvUp, const CVECTOR &cvDown, float 
 
     while ((fTmp = pathNode->geo->Trace(curUp, curDown)) <= 1.f)
     {
-        fTmp += 0.00001f;
-        curUp.y += fTmp * (cvDown.y - curUp.y);
-        if ((curUp.y - fHBase <= fDist) && (fHBase - curUp.y <= fDist))
+        const float span = cvDown.y - curUp.y;
+        const float hitY = curUp.y + fTmp * span;
+        curUp.y += (fTmp + 0.00001f) * span;
+        // Advance the ray past this triangle, but don't use that epsilon as
+        // the player's floor height. A 1000 m ray biases the first hit by
+        // 1 cm: a legal descent is rejected and an over-height ascent passes.
+        const float floorY = exactTread ? hitY : curUp.y;
+        const float distance = fabsf(floorY - fHBase);
+        if (distance <= fDist)
         {
-            if (curUp.y > fHBase)
-                fDist = curUp.y - fHBase;
-            else
-                fDist = fHBase - curUp.y;
-            fRet = (curUp.y - cvUp.y) / (cvDown.y - cvUp.y);
+            fDist = distance;
+            fRet = (floorY - cvUp.y) / (cvDown.y - cvUp.y);
 
             GEOS::TRACE_INFO ti;
             pathNode->geo->GetCollisionDetails(ti);

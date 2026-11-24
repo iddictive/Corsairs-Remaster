@@ -816,6 +816,7 @@ BOOL SHIP::Move(uint32_t DeltaTime, BOOL bCollision, GroundMotion *groundMotion)
     const auto dtime = DELTA_TIME(DeltaTime);
     auto waveRate = sailingWaveRate;
     const auto entryRecovery = waveEntryRecovery;
+    const auto previousWaveSupport = waveSupport;
     if (AdvancePhonkJet(DeltaTime, bCollision != 0))
     {
         if (!bCollision) { vPos = State.vPos; vAng = State.vAng; }
@@ -928,6 +929,11 @@ BOOL SHIP::Move(uint32_t DeltaTime, BOOL bCollision, GroundMotion *groundMotion)
                 !pSea->GetWhirlpoolSample(State.vPos.x + fXOffset, State.vPos.z + fZOffset).serial;
             const bool waveHull = pSea && !seaSample.terrainValid && !bGroundSupported && !bLandContact;
             const bool wet = supportedBySwell || clearance <= .35f;
+            // A real fall must keep its carried attitude across water entry
+            // even without speed/planing. Ignore small crest threshold flips.
+            const bool fallingEntry = waveHull && wet && previousWaveSupport == WaveSupport::Air &&
+                State.vSpeed.y < -1.25f;
+            const float recovery = fallingEntry ? storm::ship::physics::waveEntryRecovery : entryRecovery;
             // Crossing the water threshold changes support, not angular
             // momentum. At speed the sampled height jumps between crests;
             // treating that as vertical impact repeatedly kicked the bow.
@@ -943,7 +949,7 @@ BOOL SHIP::Move(uint32_t DeltaTime, BOOL bCollision, GroundMotion *groundMotion)
             {
                 waveSupport = wet ? WaveSupport::Water : WaveSupport::Air;
                 waveSurfaceHeight = seaSample.surfaceY;
-                waveEntryRecovery = wet ? std::max(0.f, entryRecovery - dtime) : 0.f;
+                waveEntryRecovery = wet ? std::max(0.f, recovery - dtime) : 0.f;
             }
             if (supportedBySwell)
             {
@@ -985,7 +991,7 @@ BOOL SHIP::Move(uint32_t DeltaTime, BOOL bCollision, GroundMotion *groundMotion)
                 State.vSpeed.y += buoyantAccel * dtime;
                 State.vPos.y += State.vSpeed.y * dtime;
                 const auto rock = ShipRocking(dtime);
-                if (waveHull && (entryRecovery > 0.f || planing.load > 0.f))
+                if (waveHull && (recovery > 0.f || planing.load > 0.f))
                 {
                     storm::ship::physics::FollowWaterEntry(State.vAng, waveRate, seaSample.surfaceAngle, hull, planing, dtime);
                     if (!bCollision) sailingWaveRate = waveRate;

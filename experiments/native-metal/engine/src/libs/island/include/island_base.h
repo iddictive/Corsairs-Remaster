@@ -16,6 +16,9 @@ class ISLAND_BASE : public CANNON_TRACE_BASE
     virtual std::vector<WorldSurface> GetWorldSurfaces() const { return {}; }
     virtual entid_t GetModelEID() = 0;
     virtual std::vector<entid_t> GetIslandModels() { return {GetModelEID()}; }
+    // Static obstructions along the requested chase-camera boom.
+    virtual std::vector<entid_t> GetCameraObstacles(const CVECTOR &, const CVECTOR &, float)
+    { return GetIslandModels(); }
     virtual std::vector<entid_t> GetSeabedModels() { return {GetSeabedEID()}; }
     virtual bool IsWithinRange(const CVECTOR &, float) const { return true; }
     virtual CMatrix GetSelectedRegionMatrix() const { return CMatrix(); }

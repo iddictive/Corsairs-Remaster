@@ -149,6 +149,11 @@ bool Held(const char *name)
         {
             return core.Controls->GetAsyncKeyState(0x11) < 0 || core.Controls->GetDebugAsyncKeyState(0x11) < 0;
         }
+        if (std::strcmp(name, "Phonk_BankLeft") == 0 || std::strcmp(name, "Phonk_BankRight") == 0)
+        {
+            const int key = std::strcmp(name, "Phonk_BankLeft") == 0 ? 'Q' : 'E';
+            return core.Controls->GetAsyncKeyState(key) < 0 || core.Controls->GetDebugAsyncKeyState(key) < 0;
+        }
         if (std::strcmp(name, "Ship_SailUp") == 0 || std::strcmp(name, "Ship_SailUp1") == 0)
         {
             return core.Controls->GetAsyncKeyState('W') < 0 || core.Controls->GetDebugAsyncKeyState('W') < 0 ||
@@ -480,9 +485,10 @@ bool SHIP::AdvancePhonkJet(uint32_t milliseconds, bool prediction)
     }
     const float pitchInput = float(Held("Ship_SailUp") || Held("Ship_SailUp1")) -
                              float(Held("Ship_SailDown") || Held("Ship_SailDown1"));
-    const float pitch = pitchInput == 0.f ? 0.f :
-        std::clamp(2.f * (pitchInput * .35f - State.vAng.x), -.65f, .65f);
-    const float roll = (Held("Ship_TurnLeft") ? .65f : 0.f) - (Held("Ship_TurnRight") ? .65f : 0.f);
+    // Powered pitch and bank request body rates, not an absolute world
+    // attitude. A/D remain independent yaw controls.
+    const float pitch = pitchInput * .65f;
+    const float roll = (Held("Phonk_BankLeft") ? .65f : 0.f) - (Held("Phonk_BankRight") ? .65f : 0.f);
     phonkJet.forces.clear();
     if (thrust)
     {
@@ -495,14 +501,21 @@ bool SHIP::AdvancePhonkJet(uint32_t milliseconds, bool prediction)
         // Neither the controller nor neutral keys request a level/hover pose.
         const auto torque = phonkJet.world->AngularTorque(
             CVECTOR(4.f*(pitch-omega.x), 0.f, 4.f*(roll-omega.z)), body.mass);
-        const float armX = State.vBoxSize.x*.3f, armZ = State.vBoxSize.z*.3f;
+        const float armX = std::max(.01f, State.vBoxSize.x*.3f);
+        const float armZ = std::max(.01f, State.vBoxSize.z*.3f);
+        const float quarter = force * .25f;
+        const float offsetX = (force*center.x+torque.z)/(4.f*armX);
+        const float offsetZ = (force*center.z-torque.x)/(4.f*armZ);
+        const float span = std::abs(offsetX) + std::abs(offsetZ);
+        // Opposite nozzles share a collective budget. Scale the requested
+        // differential as a pair instead of clipping the four independently.
+        const float scale = span > quarter ? quarter / span : 1.f;
         for (unsigned i = 0; i < 4; ++i)
         {
             const float x = i & 1 ? 1.f : -1.f, z = i & 2 ? 1.f : -1.f;
-            const float thrust = force*.25f + x*(force*center.x+torque.z)/(4.f*armX) +
-                z*(force*center.z-torque.x)/(4.f*armZ);
+            const float nozzle = quarter + scale*(x*offsetX + z*offsetZ);
             phonkJet.forces.push_back({CVECTOR(x*armX, phonkJet.hullBottom-.1f, z*armZ),
-                CVECTOR(0.f, std::clamp(thrust, 0.f, force*.5f), 0.f)});
+                CVECTOR(0.f, std::clamp(nozzle, 0.f, 2.f*quarter), 0.f)});
         }
     }
     std::vector<roundhouse::ReactiveNeighbor> neighbors;
@@ -516,22 +529,47 @@ bool SHIP::AdvancePhonkJet(uint32_t milliseconds, bool prediction)
             std::sqrt(~body.velocity)*seconds + 8.f;
         if (~(ship->GetPos()-GetPos()) > range*range) continue;
         HULL_CONTACT_MATERIAL material;
-        if (!ship->GetHullContactMaterial(material) || !material.prepared)
-        {
-            if (phonkJet.nativeHullStamp) return holdFlight("nearby ship collision material unavailable");
-            continue;
-        }
         auto &cached = phonkJet.neighbors[id];
-        if (cached.material != material.prepared || cached.revision != material.revision)
+        bool admitted = false;
+        if (ship->GetHullContactMaterial(material) && material.prepared)
         {
-            if (!phonkJet.world->SetNeighborHull(uint64_t(id), HullParts(material),
-                CollisionParts(ship->GetModel(), uint64_t(ship->blots_id), material)))
+            admitted = cached.material == material.prepared && cached.revision == material.revision;
+            if (!admitted && phonkJet.world->SetNeighborHull(uint64_t(id), HullParts(material),
+                    CollisionParts(ship->GetModel(), uint64_t(ship->blots_id), material)))
             {
-                if (phonkJet.nativeHullStamp) return holdFlight("nearby ship collider rejected");
-                continue;
+                cached = {material.prepared, material.revision};
+                admitted = true;
             }
-            cached = {material.prepared, material.revision};
         }
+#ifdef STORM_METAL_SHIP_HULL_DAMAGE
+        // Optional fine material is not a prerequisite for ordinary rigid
+        // contact. Use the same published retained surface as own-hull restore,
+        // never pristine bounds or a collider from a stale revision.
+        if (!admitted)
+        {
+            auto *model = ship->GetModel();
+            auto *root = model ? model->GetNode(0) : nullptr;
+            if (root && root->geo && root->geo->HullMaterialReady())
+            {
+                auto stamp = SurfaceStamp(1469598103934665603ULL, root);
+                stamp = HashWord(stamp, root->geo->HullMaterialRevision()) | 1;
+                admitted = cached.nativeStamp == stamp;
+                if (!admitted)
+                {
+                    const auto native = PublishedRetainedHull(*root);
+                    if (!native.empty() && phonkJet.world->SetNeighborHull(uint64_t(id), native))
+                    {
+                        cached = {{}, 0, stamp};
+                        admitted = true;
+                    }
+                }
+            }
+        }
+        if (!admitted) return holdFlight(material.prepared ? "nearby ship collider rejected" :
+                                                            "nearby ship collision material unavailable");
+#else
+        if (!admitted) continue;
+#endif
         roundhouse::ReactiveBody other;
         other.pose = CMatrix(ship->GetAng(), ship->GetPos() - CVECTOR(0.f, ship->State.fShipImmersion+ship->SP.fWaterLine, 0.f));
         other.velocity = WorldSpeed(ship->State);

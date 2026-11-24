@@ -159,6 +159,21 @@ std::vector<entid_t> ISLAND::GetIslandModels()
     return result;
 }
 
+std::vector<entid_t> ISLAND::GetCameraObstacles(const CVECTOR &from, const CVECTOR &to, float radius)
+{
+    std::vector<entid_t> models;
+    const auto append = [&](const ISLAND &region) {
+        // Standalone location shells have collision models but no terrain
+        // box. Their own model hierarchy applies the next broad-phase.
+        if (region.bForeignModels || region.RegionIntersects(from, to, radius))
+            models.insert(models.end(), region.traceModels.begin(), region.traceModels.end());
+    };
+    append(*this);
+    for (const auto id : residentRegions)
+        if (const auto *region = Region(id)) append(*region);
+    return models;
+}
+
 std::vector<entid_t> ISLAND::GetSeabedModels()
 {
     std::vector<entid_t> result;

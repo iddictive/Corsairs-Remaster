@@ -33,8 +33,6 @@ class SHIP_CAMERA : public COMMON_CAMERA
 
   private:
     SEA_BASE *pSea;
-    ISLAND_BASE *pIsland;
-    int32_t lIlsInitCnt;
     VDX9RENDER *pRS;
 
     void Move(float fDeltaTime);

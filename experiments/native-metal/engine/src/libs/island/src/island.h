@@ -254,6 +254,7 @@ class ISLAND : public ISLAND_BASE
         return seabed_id;
     };
     std::vector<entid_t> GetIslandModels() override;
+    std::vector<entid_t> GetCameraObstacles(const CVECTOR &from, const CVECTOR &to, float radius) override;
     std::vector<entid_t> GetSeabedModels() override;
     bool IsWithinRange(const CVECTOR &point, float range) const override;
     CMatrix GetSelectedRegionMatrix() const override

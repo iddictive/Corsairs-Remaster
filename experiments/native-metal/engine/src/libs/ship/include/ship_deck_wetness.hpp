@@ -23,8 +23,8 @@ using Patches = std::array<Patch, 4>;
 // the broad, highest exposed timber aft and amidships. No per-frame rays.
 struct RainSurface
 {
-    // A 5x12 hull map lets a sparse cabin/mast or a missed edge mask a
-    // whole stretch of walkable boards. Sample once; fragments still use four taps.
+    // Sample once; the finer grid bounds the shadow from sparse geometry.
+    // Fragments still use four taps.
     static constexpr unsigned width = 9, depth = 24, samples = width * depth;
     float x0 = 0.f, z0 = 0.f, invX = 0.f, invZ = 0.f;
     std::array<float,samples> roof{};
@@ -39,6 +39,10 @@ struct RainSurface
         for (unsigned z=0; z<depth; ++z) for (unsigned x=0; x<width; ++x) {
             const float hit=trace(x0+x*dx,z0+z*dz,upper,bottom);
             if (hit>=0.f && hit<=1.f) roof[z*width+x]=upper+(bottom-upper)*hit;
+            // GEOS returns 2 for a ray with no collision. Open samples at
+            // deck edges or above render-only timber must not invent a roof.
+            // Invalid samples retain the conservative initialization.
+            else if (hit==2.f) roof[z*width+x]=-1.e4f;
         }
     }
     // Head-level rain deposition on the moving crew. The nearest four

@@ -11,7 +11,7 @@
 
 SHIP_CAMERA::SHIP_CAMERA()
     // A fresh voyage looks ahead from above the aft quarter. Load restores both angles.
-    : vAng(-0.53f, PI + 0.23f, 0.f), fModelAy(0.0f), pSea(nullptr), pIsland(nullptr), lIlsInitCnt(0), pRS(nullptr)
+    : vAng(-0.53f, PI + 0.23f, 0.f), fModelAy(0.0f), pSea(nullptr), pRS(nullptr)
 {
     SetOn(false);
     SetActive(false);
@@ -181,15 +181,9 @@ void SHIP_CAMERA::SetCharacter(ATTRIBUTES *_pACharacter)
     // Deck/exterior hand-offs and save restores resume the visible zoom, not
     // an unseen wheel destination from before the switch.
     zoomTarget = -1.f;
-    const auto previousModel = GetEID();
     pACharacter = _pACharacter;
-    auto *const currentSea = static_cast<SEA_BASE *>(core.GetEntityPointer(core.GetEntityId("sea")));
-    if ((_pACharacter && FindShip() && previousModel != GetEID()) || pSea != currentSea)
-    {
-        pIsland = nullptr;
-        lIlsInitCnt = 0;
-    }
-    pSea = currentSea;
+    if (_pACharacter) FindShip();
+    pSea = static_cast<SEA_BASE *>(core.GetEntityPointer(core.GetEntityId("sea")));
 }
 
 uint32_t SHIP_CAMERA::AttributeChanged(ATTRIBUTES *pAttr)
@@ -273,39 +267,33 @@ void SHIP_CAMERA::ShipsCollision(CVECTOR &pos)
 bool SHIP_CAMERA::IslandCollision(CVECTOR &pos)
 {
     constexpr auto camRadius = 0.4f;
-    // Island
-    if (pIsland == nullptr)
-    {
-        if (lIlsInitCnt < 10)
-        {
-            if (const auto island_id = core.GetEntityId("island"))
-                pIsland = static_cast<ISLAND_BASE *>(core.GetEntityPointer(island_id));
-            lIlsInitCnt++;
-            if (pIsland == nullptr)
-                return false;
-        }
-        else
-            return false;
-    }
-    // Model
-    const auto islandModels = pIsland->GetIslandModels();
-    if (islandModels.empty())
+    // Resolve the current scene, including atlas arrivals, without retaining a
+    // stale island pointer or retiring collision in the first ten frames.
+    auto *island = dynamic_cast<ISLAND_BASE *>(core.GetEntityPointer(core.GetEntityId("island")));
+    if (!island)
         return false;
-    const auto traceIsland = [&](const CVECTOR &from, const CVECTOR &to) {
-        float nearest = 2.f;
-        for (const auto id : islandModels) if (auto *model = dynamic_cast<MODEL *>(core.GetEntityPointer(id)))
-            nearest = std::min(nearest, model->Trace(from, to));
-        return nearest;
-    };
-    // Find direction, distance
     auto dir = pos - vCenter;
     auto dist = ~dir;
-    if (dist <= 0.0f)
+    if (!(dist > 0.f))
         return false;
     dist = sqrtf(dist);
-    dir *= 1.0f / dist;
-    const auto dr = dir * (dist + camRadius);
-    // First check
+    dir *= 1.f / dist;
+    const float traceDistance = dist + camRadius;
+    const auto dr = dir * traceDistance;
+    const auto candidates = island->GetCameraObstacles(vCenter, vCenter + dr, camRadius);
+    if (candidates.empty())
+        return false;
+
+    const auto traceIsland = [&](const CVECTOR &from, const CVECTOR &to) {
+        float nearest = 2.f;
+        for (const auto id : candidates)
+            if (auto *model = dynamic_cast<MODEL *>(core.GetEntityPointer(id)))
+                nearest = std::min(nearest, model->Trace(from, to));
+        return nearest;
+    };
+    const auto placeBefore = [&](float hit) {
+        pos = vCenter + dir * std::clamp(hit * traceDistance - camRadius, 0.f, dist);
+    };
     float kArr[5];
     kArr[0] = traceIsland(vCenter, vCenter + dr);
     // Basis
@@ -314,7 +302,7 @@ bool SHIP_CAMERA::IslandCollision(CVECTOR &pos)
     if (l <= 0.0f)
     {
         if (kArr[0] < 1.0f)
-            pos = vCenter + (pos - vCenter) * kArr[0] - dir * camRadius;
+            placeBefore(kArr[0]);
         return kArr[0] < 1.0f;
     }
     left *= 1.0f / sqrtf(l);
@@ -334,7 +322,7 @@ bool SHIP_CAMERA::IslandCollision(CVECTOR &pos)
             kRes = k;
     }
     if (kRes < 1.0f)
-        pos = vCenter + (pos - vCenter) * kRes - dir * camRadius;
+        placeBefore(kRes);
     return kRes < 1.0f;
 }
 
@@ -368,7 +356,7 @@ void SHIP_CAMERA::Save(CSaveLoad *pSL)
     pSL->SaveVector(vCenter);
     pSL->SaveVector(vAng);
     pSL->SaveFloat(fModelAy);
-    pSL->SaveLong(lIlsInitCnt);
+    pSL->SaveLong(0); // retired island-probe count; preserve the save slot
 
     pSL->SaveDword(isOn());
     pSL->SaveDword(isActive());
@@ -404,7 +392,7 @@ void SHIP_CAMERA::Load(CSaveLoad *pSL)
     vCenter = pSL->LoadVector();
     vAng = pSL->LoadVector();
     fModelAy = pSL->LoadFloat();
-    lIlsInitCnt = pSL->LoadLong();
+    (void)pSL->LoadLong(); // retired island-probe count
 
     SetOn(pSL->LoadDword() != 0);
     SetActive(pSL->LoadDword() != 0);

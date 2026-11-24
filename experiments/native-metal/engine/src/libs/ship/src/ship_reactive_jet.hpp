@@ -9,6 +9,7 @@ struct JetHullCache
 {
     std::shared_ptr<const contact::MaterialSnapshot> material;
     uint64_t revision = 0;
+    uint64_t nativeStamp = 0;
 };
 struct ReactiveJet
 {
