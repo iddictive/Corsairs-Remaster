@@ -1795,7 +1795,17 @@ void SHIP::ExecutePhonkMissilesForOwner(SHIP *sourceShip, entid_t fortModel, uin
             // damage, never the explosive warhead impact path.
             const auto velocity = missile.interceptedVelocity;
             const float speed = std::sqrt(~velocity);
-            if (std::isfinite(speed) && speed > .001f) {
+            // Arcade pacing: a hit before the carrier has built speed is
+            // one existing impact, never a screenful of slow child objects.
+            // The floor is derived only from these fictional in-game profiles.
+            static const float breakupFloor = .5f * std::min({
+                missile::profile(missile::Type::Kinzhal).speed,
+                missile::profile(missile::Type::Kalibr).speed,
+                missile::profile(missile::Type::Shtorm).speed,
+                missile::profile(missile::Type::Oreshnik).speed});
+            const bool allowBreakup = std::isfinite(speed) && speed >= breakupFloor;
+            if (!allowBreakup) missile.split = false; // skip only intercepted child release
+            if (allowBreakup) {
                 const auto forward = velocity * (1.f / speed);
                 auto side = forward ^ CVECTOR(0.f, 1.f, 0.f);
                 if ((~side) < .001f) side = forward ^ CVECTOR(1.f, 0.f, 0.f);
