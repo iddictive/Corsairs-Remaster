@@ -589,7 +589,6 @@ void BillBoardProcessor::Draw()
     return;
 #else
     pRS->UnLockVertexBuffer(pVBuffer);
-#endif
 
     Vector4 const1(0.0416666f, 1.0f, 0.0f, -0.5f);
     Vector4 const2(0.159155f, 0.5f, 0.25f, 6.28319f);
@@ -623,6 +622,7 @@ void BillBoardProcessor::Draw()
     pRS->SetTransform(storm_render::TransformView, matOldView);
 
     // pRS->Print(20, 20, "PSYS 2.0 : Draw %d billboard particles", ParticlesCount);
+#endif
 }
 
 uint32_t BillBoardProcessor::GetCount() const
