@@ -9,7 +9,7 @@ inline float menuWindowRoomSunCutoff(float mode){return mode==menuWindowRoomPlan
 inline float menuWindowRoomUnit(float x){return x<0.f?0.f:x>1.f?1.f:x;} \
 inline float menuWindowRoomRamp(float x){x=menuWindowRoomUnit(x);return x*x*(3.f-2.f*x);} \
 inline bool menuWindowRoomReceiver(float mode,float z){return mode==menuWindowRoomPlane()&&z>=menuWindowRoomPlane();} \
-inline float menuWindowRoomWeight(float z){return menuWindowRoomRamp((z-menuWindowRoomPlane())/1.4f);} \
+inline float menuWindowRoomWeight(float z){return menuWindowRoomRamp((z-menuWindowRoomPlane())/.85f);} \
 inline float menuWindowRoomFill(float x,float y,float z,float nx,float ny,float nz){ \
     /* Wide opening faces into the room from the harbor facade. A minimum */ \
     /* distance models its area, avoiding a bright point on the sill. */ \
@@ -18,10 +18,13 @@ inline float menuWindowRoomFill(float x,float y,float z,float nx,float ny,float 
     const float dz=menuWindowRoomPlane()-z-1.75f; \
     const float d2=dx*dx+dy*dy+dz*dz; \
     const float facing=menuWindowRoomUnit((nx*dx+ny*dy+nz*dz)/sqrt(d2)); \
+    const float depth=z-menuWindowRoomPlane(); \
+    /* Retain the hit around the opening; take the broad window column and */ \
+    /* indirect floor bounce out of the timbers deeper in the room. */ \
+    const float penetration=1.f-.44f*menuWindowRoomRamp((depth-2.5f)/5.f); \
     const float window=facing*menuWindowRoomRamp(-dz/4.f)/(1.f+.125f*d2); \
-    /* Timbers receive a little return from the floor; the base never dominates. */ \
-    const float bounce=(.24f+.76f*menuWindowRoomUnit(-ny))/(1.f+.045f*d2); \
-    return .085f+.78f*window+.13f*bounce; \
+    const float bounce=(.16f+.84f*menuWindowRoomUnit(-ny))/(1.f+.085f*d2); \
+    return .038f+penetration*(.78f*window+.10f*bounce); \
 }
 
 namespace storm_metal {
