@@ -6,6 +6,8 @@
 #include "math3d.h"
 #include "shared/sea_ai/script_defines.h"
 #include "sea_atlas.hpp"
+#include <algorithm>
+#include <cmath>
 
 CoastFoam::CoastFoam()
 {
@@ -88,12 +90,12 @@ void CoastFoam::Realize(uint32_t Delta_Time)
 {
     pFrustumPlanes = rs->GetPlanes();
 
-    if (pSea == nullptr)
-    {
-        pSea = static_cast<SEA_BASE *>(core.GetEntityPointer(core.GetEntityId("sea")));
-        if (pSea == nullptr)
-            return;
-    }
+    // The coast is a separate entity/layer. Resolve the current surface, not a
+    // stale pointer from a previous scene, and don't render foam without water.
+    pSea = static_cast<SEA_BASE *>(core.GetEntityPointer(core.GetEntityId("sea")));
+    if (!pSea || !pSea->HasActiveSurface()) return;
+
+    RefreshCoastDepth(Delta_Time);
 
     auto fDeltaTime = static_cast<float>(Delta_Time) * 0.001f;
     storm_render::Viewport vp;
@@ -532,12 +534,13 @@ void CoastFoam::ExecuteFoamType2(Foam *pF, float fDeltaTime)
                     fAlpha1 = static_cast<float>(x) / 4.0f;
                 if (x >= iLen - 5)
                     fAlpha1 = static_cast<float>((iLen - 1) - x) / 4.0f;
+                const float crossStrip = pF->fMove[k] * dy;
+                auto vPos = pWP->v[0] + crossStrip * (pWP->v[1] - pWP->v[0]);
+                const float seaHeight = pSea->WaveXZ(vPos.x, vPos.z);
+                const float coverage = ShoreCoverage(*pWP, crossStrip, seaHeight);
                 const auto dwColor =
-                    ARGB(static_cast<uint32_t>(pF->fAlphaColor[k] * fAlpha * fAlpha1 * 255.0f), 255, 255, 255);
-
-                auto vPos = pWP->v[0] + (pF->fMove[k] * static_cast<float>(y) / 7.0f) * (pWP->v[1] - pWP->v[0]);
-                vPos.y = fFoamDeltaY + pSea->WaveXZ(vPos.x, vPos.z);
-                // vPos.y += 3.0f * fAmp * sinf(float(y) / 7.0f * PI);
+                    ARGB(static_cast<uint32_t>(pF->fAlphaColor[k] * fAlpha * fAlpha1 * coverage * 255.0f), 255, 255, 255);
+                vPos.y = fFoamDeltaY + seaHeight;
                 pFV[x + y * iLen].vPos = vPos;
                 pFV[x + y * iLen].dwColor = dwColor;
                 pFV[x + y * iLen].tu = pF->fSX[k] + pWP->tu;
@@ -643,7 +646,6 @@ void CoastFoam::ExecuteFoamType1(Foam *pF, float fDeltaTime)
     {
         const auto dy = y / 7.0f;
         const auto fAlpha = Clampf(2.5f * (1.0f - dy) * dy);
-        auto dwColor = ARGB(static_cast<uint32_t>(fAlpha * 255.0f), 255, 255, 255);
         for (int32_t x = 0; x < iLen; x++)
         {
             auto *pWP = &pF->aWorkParts[x];
@@ -661,9 +663,6 @@ void CoastFoam::ExecuteFoamType1(Foam *pF, float fDeltaTime)
             if (x >= iLen - 4)
                 fAlpha1 *= static_cast<float>((iLen - 1) - x) / 4.0f;
 
-            const auto dwColor = ARGB(static_cast<uint32_t>(fAlpha1 * 255.0f), 255, 255, 255);
-
-            auto fAmp = (1.0f - pWP->p[y].fPos) / 4.0f;
             if (y == 0 && pWP->p[y].fPos >= 0.6f)
             {
                 // pWP->p[y].fSpeed *= 0.95f;
@@ -671,9 +670,12 @@ void CoastFoam::ExecuteFoamType1(Foam *pF, float fDeltaTime)
                     pWP->p[k].fSpeed *= (1.0f - Clampf(fDeltaTime * 2.0f));
             }
 
-            auto vPos = pWP->v[0] + pWP->p[y].fPos * (pWP->v[1] - pWP->v[0]);
-            vPos.y = fFoamDeltaY + pSea->WaveXZ(vPos.x, vPos.z);
-            // vPos.y += 3.0f * fAmp * sinf(float(y) / 7.0f * PI);
+            const float crossStrip = pWP->p[y].fPos;
+            auto vPos = pWP->v[0] + crossStrip * (pWP->v[1] - pWP->v[0]);
+            const float seaHeight = pSea->WaveXZ(vPos.x, vPos.z);
+            const float coverage = ShoreCoverage(*pWP, crossStrip, seaHeight);
+            const auto dwColor = ARGB(static_cast<uint32_t>(fAlpha1 * coverage * 255.0f), 255, 255, 255);
+            vPos.y = fFoamDeltaY + seaHeight;
             pFV[x + y * iLen].vPos = vPos;
             pFV[x + y * iLen].dwColor = dwColor;
             pFV[x + y * iLen].tu = pWP->tu;
@@ -825,6 +827,97 @@ void CoastFoam::Save()
 #endif
 }
 
+void CoastFoam::RefreshCoastDepth(uint32_t delta)
+{
+    const auto islandID = core.GetEntityId("island");
+    if (islandID != coastDepthIsland)
+    {
+        coastDepthIsland = islandID;
+        coastDepthStrip = coastDepthColumn = coastDepthRetryMs = 0;
+        for (auto *foam : aFoams)
+            for (auto &column : foam->aWorkParts)
+                column.ground = {};
+    }
+    auto *island = static_cast<ISLAND_BASE *>(core.GetEntityPointer(islandID));
+    if (!island) return;
+
+    if (coastDepthRetryMs > delta)
+    {
+        coastDepthRetryMs -= delta;
+        return;
+    }
+    coastDepthRetryMs = 0;
+
+    // Cache terrain across the authored strip, not at the animated vertices.
+    // Budget across the entire entity and refresh slowly to pick up streamed
+    // island regions even when the aggregate island entity ID preserves itself.
+    constexpr unsigned ColumnsPerFrame = 4;
+    unsigned columns = 0;
+    while (coastDepthStrip < aFoams.size() && columns < ColumnsPerFrame)
+    {
+        auto &parts = aFoams[coastDepthStrip]->aWorkParts;
+        if (coastDepthColumn >= parts.size())
+        {
+            ++coastDepthStrip;
+            coastDepthColumn = 0;
+            continue;
+        }
+        auto &column = parts[coastDepthColumn++];
+        for (size_t i = 0; i < ShoreSamples; ++i)
+        {
+            const float t = float(i) / float(ShoreSamples - 1);
+            const auto p = column.v[0] + t * (column.v[1] - column.v[0]);
+            float ground = 0.f;
+            const bool known = std::isfinite(p.x) && std::isfinite(p.z) &&
+                               island->GetDepthFast(p.x, p.z, &ground) && std::isfinite(ground);
+            // The bathymetry encodes above-water land as zero. Resolve those
+            // ambiguous shallow cells against the solid coast once per sweep.
+            if (known && ground >= -.25f && island->GetCurrentImmersion() == 0.f)
+            {
+                constexpr float traceTop = 12.f, traceBottom = -2.f;
+                const float hit = island->Trace(CVECTOR(p.x, traceTop, p.z), CVECTOR(p.x, traceBottom, p.z));
+                if (std::isfinite(hit) && hit >= 0.f && hit < 1.f)
+                    ground = traceTop + (traceBottom - traceTop) * hit;
+            }
+            column.ground[i] = {ground, known};
+        }
+        ++columns;
+    }
+    if (coastDepthStrip >= aFoams.size())
+    {
+        coastDepthStrip = coastDepthColumn = 0;
+        coastDepthRetryMs = 1200;
+    }
+}
+
+float CoastFoam::ShoreCoverage(const WorkPart &part, float crossStrip, float seaHeight)
+{
+    if (!std::isfinite(crossStrip) || !std::isfinite(seaHeight)) return 0.f;
+    const float at = std::clamp(crossStrip, 0.f, 1.f) * float(ShoreSamples - 1);
+    const auto lo = static_cast<size_t>(at);
+    const auto hi = std::min(lo + 1, ShoreSamples - 1);
+    const float blend = at - float(lo);
+    const auto smooth = [](float low, float high, float value) {
+        const float t = std::clamp((value - low) / (high - low), 0.f, 1.f);
+        return t * t * (3.f - 2.f * t);
+    };
+    const auto wet = [&](float ground) {
+        const float depth = seaHeight - ground;
+        // Vanish on dry terrain and under deep water. A passing wave can
+        // wet a higher sample without drawing an overlay over dry land.
+        return smooth(.02f, .28f, depth) * (1.f - smooth(2.f, 8.f, depth));
+    };
+    const auto &a = part.ground[lo], &b = part.ground[hi];
+    if (a.known && b.known)
+        return wet(a.height + (b.height - a.height) * blend);
+
+    // A location may have no bathymetry (e.g. title). A known sample still
+    // contributes its coverage without treating unavailable data as dry.
+    const float left = a.known ? wet(a.height) : 1.f;
+    const float right = b.known ? wet(b.height) : 1.f;
+    return left + (right - left) * blend;
+}
+
 void CoastFoam::ResetTsunamiShore()
 {
     tsunamiShoreContacts.clear();
@@ -923,6 +1016,8 @@ void CoastFoam::clear()
             rs->TextureRelease(foam->iTexture);
         delete foam;
     }
+    aFoams.clear();
+    coastDepthStrip = coastDepthColumn = coastDepthRetryMs = 0;
 }
 
 void CoastFoam::Load()

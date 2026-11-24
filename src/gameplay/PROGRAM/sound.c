@@ -4,6 +4,7 @@
 #define SOUNDS_FADE_TIME   200
 
 #event_handler ("LoadSceneSound", "LoadSceneSound")
+#event_handler ("frame", "Sound_UpdateSailingMix")
 // PLAY
 int Play3DSound(string name, float x, float y, float z)
 {
@@ -101,9 +102,196 @@ void ReleaseSound(int id)
 // SOUND SCHEMES
 string SoundWeatherSchemeBase = "";
 string SoundWeatherSchemeKey = "";
+bool SoundSailingSuspended = false;
+bool SoundSailingTried = false;
+int SoundSailingWindID = 0;
+int SoundSailingWaterID = 0;
+int SoundSailingRainID = 0;
+int SoundSailingDetailID = 0;
+int SoundSailingElapsed = 0;
+int SoundSailingDetailWait = 0;
+float SoundSailingWind = 0.0;
+float SoundSailingWater = 0.0;
+float SoundSailingRain = 0.0;
+float SoundSailingLastWind = 0.0;
+bool SoundSailingWoodNext = false;
+bool SoundSailingPortNext = false;
+
+void Sound_ForgetSailingMix()
+{
+	SoundSailingWindID = 0;
+	SoundSailingWaterID = 0;
+	SoundSailingRainID = 0;
+	SoundSailingDetailID = 0;
+	SoundSailingTried = false;
+	SoundSailingElapsed = 0;
+	SoundSailingDetailWait = 1800;
+	SoundSailingWoodNext = false;
+	SoundSailingPortNext = false;
+}
+
+void Sound_EndSailingMix()
+{
+	if (Sound_IsVoice(SoundSailingWindID)) StopSound(SoundSailingWindID, SOUNDS_FADE_TIME);
+	if (Sound_IsVoice(SoundSailingWaterID)) StopSound(SoundSailingWaterID, SOUNDS_FADE_TIME);
+	if (Sound_IsVoice(SoundSailingRainID)) StopSound(SoundSailingRainID, SOUNDS_FADE_TIME);
+	if (Sound_IsVoice(SoundSailingDetailID)) StopSound(SoundSailingDetailID, SOUNDS_FADE_TIME);
+	Sound_ForgetSailingMix();
+}
+
+int Sound_CacheSailingBed(string primary, string fallback)
+{
+	int voice = PlayStereoSoundLooped_JustCache(primary);
+	if (!Sound_IsVoice(voice)) voice = PlayStereoSoundLooped_JustCache(fallback);
+	return voice;
+}
+
+bool Sound_BeginSailingMix()
+{
+	SoundSailingTried = true;
+	int wind = Sound_CacheSailingBed("Weather\Sea_Wind_01.wav", "Weather\Wind_for_Sea_01.WAV");
+	int water = Sound_CacheSailingBed("Weather\Sea_for_menu_01.WAV", "Ambient\LAND\Sea_for_menu_01.WAV");
+	int rain = Sound_CacheSailingBed("Weather\Sea_rain_01.WAV", "Weather\Storm_sea_rain_01.WAV");
+	if (!Sound_IsVoice(wind) || !Sound_IsVoice(water) || !Sound_IsVoice(rain))
+	{
+		// Restore stock even after a paused custom mix already retired it.
+		if (Sound_IsVoice(wind)) ReleaseSound(wind);
+		if (Sound_IsVoice(water)) ReleaseSound(water);
+		if (Sound_IsVoice(rain)) ReleaseSound(rain);
+		SetWeatherScheme("sea");
+		SoundSailingTried = true;
+		return false;
+	}
+
+	// Keep the script's sea ownership, but retire the stock fixed-gain beds.
+	SendMessage(Sound, "l", MSG_SOUND_SCHEME_RESET);
+	SoundSailingWindID = wind;
+	SoundSailingWaterID = water;
+	SoundSailingRainID = rain;
+	SoundSailingWind = 0.0;
+	SoundSailingWater = 0.0;
+	SoundSailingRain = 0.0;
+	Sound_SetVolume(wind, 0.0);
+	Sound_SetVolume(water, 0.0);
+	Sound_SetVolume(rain, 0.0);
+	Sound_ResumeTrack(wind, 0);
+	Sound_ResumeTrack(water, 0);
+	Sound_ResumeTrack(rain, 0);
+	SoundSailingLastWind = Sound_SailingUnit(Whr_GetWindSpeed() / 23.0);
+	return true;
+}
+
+float Sound_SailingUnit(float value)
+{
+	if (!(value > 0.0)) return 0.0;
+	if (value > 1.0) return 1.0;
+	return value;
+}
+
+float Sound_SetSailingGain(int voice, float current, float target)
+{
+	float next = current + 0.20 * (target - current);
+	if (abs(target - next) < 0.005) next = target;
+	if (next != current) Sound_SetVolume(voice, next);
+	return next;
+}
+
+int Sound_CacheSailingDetail(string cue, float x, float y, float z)
+{
+	return SendMessage(Sound, "lsllllllfff", MSG_SOUND_PLAY, cue, SOUND_WAV_3D, VOLUME_FX,
+		true, false, false, 0, x, y, z);
+}
+
+void Sound_PlaySailingDetail(float wind, float rain, float speed, float storm)
+{
+	if (!CheckAttribute(pchar, "Ship.BoxSize.z") || !CheckAttribute(pchar, "Ship.Ang.y") ||
+	    !CheckAttribute(pchar, "Ship.Pos.z")) return;
+	if (Sound_IsVoice(SoundSailingDetailID) &&
+	    SendMessage(Sound, "ll", MSG_SOUND_IS_PLAYING, SoundSailingDetailID)) return;
+
+	bool sail = !SoundSailingWoodNext && Ship_GetSailState(pchar) > 0.25 && wind > 0.20;
+	float yaw = stf(pchar.Ship.Ang.y);
+	float side = 0.37;
+	if (SoundSailingPortNext) side = -side;
+	SoundSailingPortNext = !SoundSailingPortNext;
+	float fore = -0.22;
+	float height = 0.8;
+	float minimum = 13.0;
+	float gain = (0.42 + 0.25 * speed + 0.12 * storm) * (1.0 - 0.20 * rain);
+	string cue = "squeak_sea";
+	string fallback = "Ship\Just_creak_01.WAV";
+	if (storm > 0.55) cue = "squeak_sea_storm";
+	if (sail)
+	{
+		if (sin(Whr_GetWindAngle() - yaw) < 0.0) side = -0.37;
+		else side = 0.37;
+		fore = 0.26;
+		height = 0.38 * stf(pchar.Ship.BoxSize.y);
+		minimum = 18.0;
+		gain = (0.34 + 0.37 * wind) * (1.0 - 0.30 * rain);
+		cue = "sails_ambient";
+		fallback = "Ships\parusa_hlp_004.wav";
+	}
+	float x = side * stf(pchar.Ship.BoxSize.x);
+	float z = fore * stf(pchar.Ship.BoxSize.z);
+	RotateAroundY(&x, &z, cos(yaw), sin(yaw));
+	x += stf(pchar.Ship.Pos.x);
+	float y = stf(pchar.Ship.Pos.y) + height;
+	z += stf(pchar.Ship.Pos.z);
+	int voice = Sound_CacheSailingDetail(cue, x, y, z);
+	if (!Sound_IsVoice(voice)) voice = Sound_CacheSailingDetail(fallback, x, y, z);
+	if (!Sound_IsVoice(voice)) return;
+	// Give the deck texture a useful near field without changing shared aliases.
+	SendMessage(Sound, "lllf", MSG_SOUND_SET_3D_PARAM, voice, SOUND_PARAM_MIN_DISTANCE, minimum);
+	Sound_SetVolume(voice, gain);
+	Sound_ResumeTrack(voice, 60);
+	SoundSailingDetailID = voice;
+	SoundSailingWoodNext = sail;
+}
+
+void Sound_UpdateSailingMix()
+{
+	if (SoundSailingSuspended || SoundWeatherSchemeBase != "sea") return;
+	if (!bSeaActive || bAbordageStarted || bCabinStarted || bSeaReloadStarted ||
+	    IsEntity(&worldMap) || !IsEntity(&Sea) || !IsEntity(&Weather))
+	{
+		if (Sound_IsVoice(SoundSailingWindID)) Sound_EndSailingMix();
+		return;
+	}
+	int elapsed = GetDeltaTime();
+	if (elapsed <= 0) return;
+	if (elapsed > 150) elapsed = 150;
+	if (!SoundSailingTried && !Sound_BeginSailingMix()) return;
+	if (!Sound_IsVoice(SoundSailingWindID)) return;
+	SoundSailingElapsed += elapsed;
+	if (SoundSailingElapsed < 120) return;
+	SoundSailingDetailWait -= SoundSailingElapsed;
+	SoundSailingElapsed = 0;
+
+	float wind = Sound_SailingUnit(Whr_GetWindSpeed() / 23.0);
+	float rain = 0.0;
+	if (Whr_isRainEnable()) rain = Sound_SailingUnit(Whr_NativeValue(2));
+	float storm = Sound_SailingUnit(Whr_NativeValue(3));
+	float speed = 0.0;
+	if (CheckAttribute(pchar, "Ship.Speed.z")) speed = Sound_SailingUnit(abs(stf(pchar.Ship.Speed.z)) / 12.0);
+	float gust = Sound_SailingUnit(5.0 * (wind - SoundSailingLastWind));
+	SoundSailingLastWind = wind;
+	float windTarget = (0.32 + 0.44 * wind + 0.12 * gust) * (1.0 - 0.30 * rain);
+	if (Whr_IsNight()) windTarget *= 0.86;
+	float waterTarget = (0.32 + 0.17 * speed + 0.13 * storm + 0.04 * wind) * (1.0 - 0.22 * rain);
+	SoundSailingWind = Sound_SetSailingGain(SoundSailingWindID, SoundSailingWind, windTarget);
+	SoundSailingWater = Sound_SetSailingGain(SoundSailingWaterID, SoundSailingWater, waterTarget);
+	SoundSailingRain = Sound_SetSailingGain(SoundSailingRainID, SoundSailingRain, 0.72 * rain);
+	if (SoundSailingDetailWait <= 0)
+	{
+		Sound_PlaySailingDetail(wind, rain, speed, storm);
+		SoundSailingDetailWait = 7600 - MakeInt(2800.0 * wind + 1300.0 * storm);
+	}
+}
 
 void Sound_ClearWeatherScheme()
 {
+	Sound_EndSailingMix();
 	SoundWeatherSchemeBase = "";
 	SoundWeatherSchemeKey = "";
 }
@@ -153,6 +341,7 @@ void Sound_RefreshWeatherScheme(bool rain, bool night, bool storm)
 	// Indoor/deck/map profiles are fixed; only a scene already bound to
 	// weather can change its ambience when the weather or time changes.
 	if (SoundWeatherSchemeBase == "") return;
+	if (SoundWeatherSchemeBase == "sea" && (SoundSailingSuspended || Sound_IsVoice(SoundSailingWindID))) return;
 	Sound_SelectWeatherScheme(SoundWeatherSchemeBase, rain, night, storm, true);
 }
 
@@ -533,7 +722,7 @@ void SetStaticSounds(ref loc)
 
 void SetSchemeForSea()
 {
-	SetWeatherScheme("sea");
+	if (SoundWeatherSchemeBase != "sea" || !Sound_IsVoice(SoundSailingWindID)) SetWeatherScheme("sea");
 	string music = "sea_day";
 	if (Whr_IsStorm()) music = "storm";
 	else if (pchar.Ship.POS.Mode == SHIP_WAR) music = "sea_battle";
@@ -632,12 +821,15 @@ void FadeOutMusic(int _time)
 // RELOAD
 void PauseAllSounds()
 {
+	SoundSailingSuspended = true;
+	Sound_ForgetSailingMix(); // The existing master stop owns these live handles now.
 	//Trace("PauseAllSounds");
 	SendMessage(Sound,"lll",MSG_SOUND_STOP, 0, SOUNDS_FADE_TIME);
 }
 
 void ResumeAllSounds()
 {
+	SoundSailingSuspended = false;
 	//Trace("ResumeAllSounds");
 	SendMessage(Sound,"lll",MSG_SOUND_RESUME, 0, SOUNDS_FADE_TIME);
 }

@@ -8,6 +8,7 @@ class SEA_BASE : public CANNON_TRACE_BASE
 {
   public:
     virtual float WaveXZ(float x, float z, CVECTOR *vNormal = nullptr) = 0;
+    virtual bool HasActiveSurface() const { return true; }
 
     // Same contact used by Cannon_Trace, without sending a splash event.
     float QueryCannonContact(const CVECTOR &vSrc, const CVECTOR &vDst)

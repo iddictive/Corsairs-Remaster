@@ -6,6 +6,7 @@
 #include "model.h"
 #include "sea_base.h"
 #include "vma.hpp"
+#include <array>
 
 enum FOAMTYPE
 {
@@ -64,11 +65,18 @@ class CoastFoam : public Entity
         // float fA;
     };
 
+    static constexpr size_t ShoreSamples = 5;
+    struct ShoreHeight
+    {
+        float height = 0.f;
+        bool known = false;
+    };
     struct WorkPart
     {
         SubPart p[8];
         CVECTOR v[2];
         float tu;
+        std::array<ShoreHeight, ShoreSamples> ground{};
         // FOAMMODE    Mode;
     };
 
@@ -103,6 +111,9 @@ class CoastFoam : public Entity
     float fCursorPosX, fCursorPosY;
     int32_t iFoamTexture, iCursorTex;
     SEA_BASE *pSea;
+    entid_t coastDepthIsland = 0;
+    size_t coastDepthStrip = 0, coastDepthColumn = 0;
+    uint32_t coastDepthRetryMs = 0;
     std::vector<Foam *> aFoams;
     struct TsunamiShoreContact
     {
@@ -130,6 +141,8 @@ class CoastFoam : public Entity
     void Save();
     void Load();
     void clear();
+    void RefreshCoastDepth(uint32_t delta);
+    static float ShoreCoverage(const WorkPart &part, float crossStrip, float seaHeight);
     void ResetTsunamiShore();
     void RealizeTsunamiShore(uint32_t delta);
 

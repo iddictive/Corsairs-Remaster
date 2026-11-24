@@ -392,6 +392,7 @@ bool SEA_CAMERAS::RealizeMissileView()
     }
     const bool fireHeld = core.Controls->GetAsyncKeyState(VK_LBUTTON) < 0;
     const bool releaseHeld = core.Controls->GetAsyncKeyState(VK_RBUTTON) < 0;
+    int spectatorWheel = 0;
     if (sequence != missileViewSequence) {
         if (auto *control = view->GetAttributeClass("Control")) control->SetAttributeUseDword("release", 0);
         missileManual = false;
@@ -403,6 +404,7 @@ bool SEA_CAMERAS::RealizeMissileView()
         const auto direction = target - projectile;
         missileOrbitOffset = CVECTOR(.48f, std::atan2(direction.x, direction.z), 0.f);
         missileZoom = 1.f;
+        spectatorDollyTarget = spectatorDolly = 0.f;
         missileSmoothFocus = projectile;
         missileSmoothRadius = 220.f;
         missileSmoothTime = now;
@@ -413,10 +415,13 @@ bool SEA_CAMERAS::RealizeMissileView()
         core.Controls->GetControlState("FreeCamera_Turn_V", input);
         missileOrbitOffset.x = std::clamp(missileOrbitOffset.x + .0015f * input.fValue, -1.50f, 1.50f);
         core.Controls->GetControlState("ShipCamera_Forward", input);
-        if (input.state == CST_ACTIVATED) missileZoom *= .83f;
+        const bool wheelIn = input.state == CST_ACTIVATED;
+        if (wheelIn) missileZoom *= .83f;
         core.Controls->GetControlState("ShipCamera_Backward", input);
-        if (input.state == CST_ACTIVATED) missileZoom *= 1.20f;
+        const bool wheelOut = input.state == CST_ACTIVATED;
+        if (wheelOut) missileZoom *= 1.20f;
         missileZoom = std::clamp(missileZoom, .25f, 8.f);
+        spectatorWheel = int(wheelOut) - int(wheelIn);
     }
     auto *control = view->VerifyAttributeClass("Control");
     // The flight integrator rebases age while manually steered. Once acquired,
@@ -480,13 +485,28 @@ bool SEA_CAMERAS::RealizeMissileView()
         missileSmoothFocus = focus;
         missileSmoothRadius = baseRadius;
     }
+    const float spectatorDt = std::clamp(std::chrono::duration<float>(now - missileSmoothTime).count(), 0.f, .1f);
     missileSmoothTime = now;
-    const float radius = std::clamp(baseRadius * missileZoom, 45.f, 3000.f);
-    CVECTOR position = focus + radius * CVECTOR(-std::sin(azimuth)*std::cos(elevation), std::sin(elevation),
-                                                 -std::cos(azimuth)*std::cos(elevation));
+    const bool controlView = aimHeld || mouseCapture;
+    float radius = std::clamp(baseRadius * missileZoom, 45.f, 3000.f);
+    float pitch = elevation;
+    if (!controlView) {
+        // Spectator framing is display-only. Never feed a dolly or overview pose back to the control ray.
+        const int keys = int(core.Controls->GetAsyncKeyState('X') < 0) -
+                         int(core.Controls->GetAsyncKeyState('Z') < 0);
+        spectatorDollyTarget = std::clamp(spectatorDollyTarget + 2.f * spectatorDt * keys + .18f * spectatorWheel,
+                                          -1.25f, 1.25f);
+        spectatorDolly += (spectatorDollyTarget - spectatorDolly) * (1.f - std::exp(-14.f * spectatorDt));
+        const float neutralRadius = viewMode == 1 ? std::max(baseRadius, 130.f) : baseRadius;
+        radius = std::min(neutralRadius * std::exp(spectatorDolly), 6000.f);
+        pitch = viewMode == 2 ? std::clamp(elevation + .62f, -1.50f, 1.50f) : elevation;
+        targetPerspective = .9f;
+    }
+    CVECTOR position = focus + radius * CVECTOR(-std::sin(azimuth)*std::cos(pitch), std::sin(pitch),
+                                                -std::cos(azimuth)*std::cos(pitch));
     if (auto *water = static_cast<SEA_BASE *>(sea))
         position.y = std::max(position.y, water->WaveXZ(position.x, position.z) + 2.f);
-    if (aimHeld || mouseCapture) {
+    if (controlView) {
         // The actual camera ray includes water-height correction and zoom.
         const CVECTOR aim = !(focus - position);
         control->SetAttributeUseFloat("aimX", aim.x);

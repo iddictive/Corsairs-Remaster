@@ -75,6 +75,54 @@ Parts SplitOuterHull(const Parts &physical)
     return result;
 }
 
+#ifdef STORM_METAL_SHIP_HULL_DAMAGE
+struct RetainedHullCapture
+{
+    CMatrix local;
+    std::vector<roundhouse::ReactivePoint> vertices;
+    bool valid = true;
+};
+thread_local RetainedHullCapture *retainedHullCapture = nullptr;
+
+bool CollectRetainedHull(const GEOS::VERTEX *vertices, int32_t count)
+{
+    auto &capture = *retainedHullCapture;
+    for (int32_t i = 0; i < count; ++i)
+    {
+        const auto p = capture.local * CVECTOR(vertices[i].x, vertices[i].y, vertices[i].z);
+        if (!std::isfinite(p.x) || !std::isfinite(p.y) || !std::isfinite(p.z))
+        {
+            capture.valid = false;
+            return false;
+        }
+        capture.vertices.push_back({p.x, p.y, p.z});
+    }
+    return true;
+}
+
+Parts PublishedRetainedHull(NODE &root)
+{
+    GEOS::INFO info{};
+    root.geo->GetInfo(info);
+    if (!(info.radius > 0.f) || !std::isfinite(info.radius)) return {};
+    RetainedHullCapture capture{root.loc_mtx};
+    struct RestoreCapture
+    {
+        RetainedHullCapture *previous;
+        ~RestoreCapture() { retainedHullCapture = previous; }
+    } restore{retainedHullCapture};
+    retainedHullCapture = &capture;
+    root.geo->Clip(nullptr, 0, info.boxcenter, info.radius + .01f, CollectRetainedHull);
+    if (!capture.valid || capture.vertices.empty()) return {};
+    Parts surface;
+    surface.push_back(std::move(capture.vertices));
+    // A conservative envelope of the *published retained collision*, not GM
+    // bounds or pristine hull. Jolt still requires a valid positive-volume
+    // collider. Damage still belongs to the authoritative material owner.
+    return roundhouse::ReactiveOuterHull(surface);
+}
+#endif
+
 CVECTOR Angles(const CMatrix &m)
 {
     const float pitch = std::asin(std::clamp(-m.m[2][1], -1.f, 1.f));
@@ -165,19 +213,59 @@ const char *SHIP::PreparePhonkJetWorld()
     phonkJet.installedThrust = (State.fWeight+std::max(0,SP.iCapacity))*50.f*9.81f*1.6f;
     if (!phonkJet.world) phonkJet.world = std::make_shared<roundhouse::ReactiveWorld>();
     HULL_CONTACT_MATERIAL material;
-    if (!GetHullContactMaterial(material) || !material.prepared)
+    bool hasFineMaterial = GetHullContactMaterial(material) && material.prepared;
+    if (!hasFineMaterial)
     {
         EnsureHullMaterial();
-        if (!GetHullContactMaterial(material) || !material.prepared) return "retained hull material not ready";
+        hasFineMaterial = GetHullContactMaterial(material) && material.prepared;
     }
-    if (phonkJet.hull.material != material.prepared || phonkJet.hull.revision != material.revision)
+    if (hasFineMaterial)
     {
-        const auto physical = HullParts(material);
-        const auto collision = SplitOuterHull(physical);
-        if ((collision.empty() || !phonkJet.world->SetHull(physical, collision)) &&
-            !phonkJet.world->SetHull(physical, CollisionParts(GetModel(), uint64_t(blots_id), material)))
-            return "retained hull collider rejected";
-        phonkJet.hull = {material.prepared, material.revision};
+        if (phonkJet.hull.material != material.prepared || phonkJet.hull.revision != material.revision)
+        {
+            const auto physical = HullParts(material);
+            const auto collision = SplitOuterHull(physical);
+            if ((collision.empty() || !phonkJet.world->SetHull(physical, collision)) &&
+                !phonkJet.world->SetHull(physical, CollisionParts(GetModel(), uint64_t(blots_id), material)))
+                return "retained hull collider rejected";
+            phonkJet.hull = {material.prepared, material.revision};
+            phonkJet.nativeHullStamp = 0;
+            phonkJet.hullBottom = 0.f;
+            for (const auto &piece : storm::ship::contact::materialRoot(*material.prepared).pieces)
+                phonkJet.hullBottom = std::min(phonkJet.hullBottom, float(piece.lowerY));
+        }
+    }
+    else
+    {
+#ifdef STORM_METAL_SHIP_HULL_DAMAGE
+        auto *model = bMounted ? GetModel() : nullptr;
+        auto *root = model ? model->GetNode(0) : nullptr;
+        if (!root || !root->geo) return "retained hull root missing";
+        // Reconstruction can commit the native collision surface with no
+        // optional fine contact projection. Never fly an unrestored save's
+        // authored mesh instead of its current physical surface.
+        if (!root->geo->HullMaterialReady())
+            return root->geo->HasPendingHullRebuild() ? "retained hull restore pending" : "retained hull restore did not publish";
+        uint64_t nativeStamp = HashWord(1469598103934665603ULL, reinterpret_cast<uintptr_t>(root->geo));
+        nativeStamp = HashWord(nativeStamp, root->geo->GeometryGeneration());
+        nativeStamp = HashWord(nativeStamp, root->geo->CollisionRevision());
+        nativeStamp = HashWord(nativeStamp, root->geo->HullMaterialRevision());
+        for (float v : root->loc_mtx.matrix) nativeStamp = HashWord(nativeStamp, std::bit_cast<uint32_t>(v));
+        nativeStamp |= 1;
+        if (phonkJet.nativeHullStamp != nativeStamp)
+        {
+            const auto native = PublishedRetainedHull(*root);
+            if (native.empty() || !phonkJet.world->SetHull(native))
+                return "published retained hull has no valid rigid collider";
+            phonkJet.hull = {};
+            phonkJet.nativeHullStamp = nativeStamp;
+            phonkJet.hullBottom = 0.f;
+            for (const auto &part : native) for (const auto &vertex : part)
+                phonkJet.hullBottom = std::min(phonkJet.hullBottom, float(vertex.y));
+        }
+#else
+        return "retained hull material unavailable in build";
+#endif
     }
     if (State.fWeight <= 0.f && SP.iCapacity <= 0) return "ship has no positive displacement";
     // Draft can change after cargo/flood reconciliation without a material
@@ -399,9 +487,6 @@ bool SHIP::AdvancePhonkJet(uint32_t milliseconds, bool prediction)
     if (thrust)
     {
         const float force = phonkJet.installedThrust;
-        const auto &root = storm::ship::contact::materialRoot(*phonkJet.hull.material);
-        float bottom = 0.f;
-        for (const auto &piece : root.pieces) bottom = std::min(bottom, float(piece.lowerY));
         const auto center = phonkJet.world->CenterOfMass();
         const auto dot = [](const CVECTOR &a, const CVECTOR &b) { return a.x*b.x+a.y*b.y+a.z*b.z; };
         const CVECTOR omega(dot(body.angularVelocity, body.pose.Vx()),
@@ -416,7 +501,7 @@ bool SHIP::AdvancePhonkJet(uint32_t milliseconds, bool prediction)
             const float x = i & 1 ? 1.f : -1.f, z = i & 2 ? 1.f : -1.f;
             const float thrust = force*.25f + x*(force*center.x+torque.z)/(4.f*armX) +
                 z*(force*center.z-torque.x)/(4.f*armZ);
-            phonkJet.forces.push_back({CVECTOR(x*armX, bottom-.1f, z*armZ),
+            phonkJet.forces.push_back({CVECTOR(x*armX, phonkJet.hullBottom-.1f, z*armZ),
                 CVECTOR(0.f, std::clamp(thrust, 0.f, force*.5f), 0.f)});
         }
     }
@@ -431,12 +516,20 @@ bool SHIP::AdvancePhonkJet(uint32_t milliseconds, bool prediction)
             std::sqrt(~body.velocity)*seconds + 8.f;
         if (~(ship->GetPos()-GetPos()) > range*range) continue;
         HULL_CONTACT_MATERIAL material;
-        if (!ship->GetHullContactMaterial(material) || !material.prepared) continue;
+        if (!ship->GetHullContactMaterial(material) || !material.prepared)
+        {
+            if (phonkJet.nativeHullStamp) return holdFlight("nearby ship collision material unavailable");
+            continue;
+        }
         auto &cached = phonkJet.neighbors[id];
         if (cached.material != material.prepared || cached.revision != material.revision)
         {
             if (!phonkJet.world->SetNeighborHull(uint64_t(id), HullParts(material),
-                CollisionParts(ship->GetModel(), uint64_t(ship->blots_id), material))) continue;
+                CollisionParts(ship->GetModel(), uint64_t(ship->blots_id), material)))
+            {
+                if (phonkJet.nativeHullStamp) return holdFlight("nearby ship collider rejected");
+                continue;
+            }
             cached = {material.prepared, material.revision};
         }
         roundhouse::ReactiveBody other;

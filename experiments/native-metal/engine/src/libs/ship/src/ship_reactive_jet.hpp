@@ -14,6 +14,8 @@ struct ReactiveJet
 {
     std::shared_ptr<roundhouse::ReactiveWorld> world;
     JetHullCache hull;
+    uint64_t nativeHullStamp = 0;
+    float hullBottom = 0.f;
     std::unordered_map<entid_t, JetHullCache> neighbors;
     std::vector<roundhouse::ReactiveForce> forces;
     bool active = false, wet = false, preparationReported = false;

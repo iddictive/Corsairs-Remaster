@@ -219,6 +219,7 @@ class SEA : public SEA_BASE
 
     void SSE_WaveXZ(SeaVertex **pArray);
     float WaveXZ(float x, float z, CVECTOR *pNormal = nullptr) override;
+    bool HasActiveSurface() const override { return !bStop; }
 
     void AddBlock(int32_t iTX, int32_t iTY, int32_t iSize, int32_t iLOD);
     void BuildTree(int32_t iTX, int32_t iTY, int32_t iLev, uint32_t viewDimension);

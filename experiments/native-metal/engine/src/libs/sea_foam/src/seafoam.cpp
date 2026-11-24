@@ -13,6 +13,8 @@
 #ifdef STORM_METAL_WEATHER_VISUAL_STATE
 #include "weather_base.h"
 #endif
+#include <algorithm>
+#include <cmath>
 #include <cstdlib>
 #include <cstring>
 extern "C" void StormMetalDrawBillboards(void *device, const RS_RECT *rects, uint32_t count,
@@ -43,6 +45,7 @@ SEAFOAM::~SEAFOAM()
 
     ReleaseShipFoam();
 #ifdef STORM_METAL_RENDERER_CONSUMERS
+    if (renderer && rippleTexture >= 0) renderer->TextureRelease(rippleTexture);
     for (int texture : bowTextures)
         if (renderer && texture >= 0) renderer->TextureRelease(texture);
 #endif
@@ -74,6 +77,7 @@ bool SEAFOAM::Init()
     psIni = fio->OpenIniFile("resource\\ini\\particles.ini");
 
 #ifdef STORM_METAL_RENDERER_CONSUMERS
+    if (sea) rippleTexture = renderer->TextureCreate("ring.tga");
     const char *effects = std::getenv("STORM_METAL_MODERN_EFFECTS");
     if (effects && std::strcmp(effects, "1") == 0)
     {
@@ -538,6 +542,17 @@ void SEAFOAM::RealizeShipFoam_Particles(tShipFoamInfo &_shipFoamInfo, uint32_t _
             _shipFoamInfo.frontEmitter[2]->ClearParticles();
         _shipFoamInfo.emergenceSplashOwned = false;
     }
+#ifdef STORM_METAL_RENDERER_CONSUMERS
+    if (generation != _shipFoamInfo.emergenceGeneration || !emerging)
+        _shipFoamInfo.emergenceRippleEmitted = false;
+    // Use the authored emergence splash, not a physics impulse or a weapon cue.
+    if (_dTime && entrySplash > .14f && !_shipFoamInfo.emergenceRippleEmitted)
+    {
+        const auto hullCenter = _shipFoamInfo.shipModel->mtx.Pos();
+        AddSurfaceRipple(hullCenter.x, hullCenter.z, _shipFoamInfo.hullInfo.boxsize.x);
+        _shipFoamInfo.emergenceRippleEmitted = true;
+    }
+#endif
     _shipFoamInfo.emergenceGeneration = generation;
     _shipFoamInfo.whirlpoolSerial = vortex.serial;
     if (wave.serial != _shipFoamInfo.tsunamiSerial)
@@ -946,6 +961,79 @@ void SEAFOAM::DrawBowSpray()
             } while (renderer->TechniqueExecuteNext());
     }
 }
+
+void SEAFOAM::AddSurfaceRipple(float x, float z, float hullWidth)
+{
+    if (rippleTexture < 0 || !std::isfinite(x) || !std::isfinite(z) || !std::isfinite(hullWidth))
+        return;
+    auto slot = std::find_if(surfaceRipples.begin(), surfaceRipples.end(),
+        [](const SurfaceRipple &r) { return !r.active; });
+    // Keep earlier rings coherent during bursts; never grow or churn the pool.
+    if (slot != surfaceRipples.end())
+        *slot = {x, z, std::clamp(hullWidth, 3.f, 22.f), 0u, true};
+}
+
+void SEAFOAM::DrawSurfaceRipples(uint32_t delta)
+{
+    if (!sea || rippleTexture < 0 || std::none_of(surfaceRipples.begin(), surfaceRipples.end(),
+        [](const SurfaceRipple &r) { return r.active; })) return;
+    constexpr uint32_t lifetime = 1800;
+    constexpr int side = 7;
+    struct Vertex
+    {
+        CVECTOR pos;
+        uint32_t color;
+        float u, v;
+    };
+    std::array<Vertex, surfaceRippleCapacity * (side - 1) * (side - 1) * 6> vertices;
+    uint32_t count = 0;
+    for (auto &ring : surfaceRipples)
+    {
+        if (!ring.active) continue;
+        if (delta >= lifetime - ring.age)
+        {
+            ring.active = false;
+            continue;
+        }
+        const float t = static_cast<float>(ring.age) / lifetime;
+        ring.age += delta;
+        const float r = ring.radius * (.58f + 1.7f * t);
+        const float fade = std::min(1.f, t * 12.f) * (1.f - t) * (1.f - t);
+        const auto color = (static_cast<uint32_t>(fade * 142.f) << 24) | 0x00ffffffu;
+        if (!(color >> 24)) continue;
+
+        std::array<Vertex, side * side> grid;
+        for (int z = 0; z < side; ++z)
+            for (int x = 0; x < side; ++x)
+            {
+                const float u = static_cast<float>(x) / (side - 1);
+                const float v = static_cast<float>(z) / (side - 1);
+                const float wx = ring.x + (2.f * u - 1.f) * r;
+                const float wz = ring.z + (2.f * v - 1.f) * r;
+                grid[z * side + x] = {CVECTOR(wx, sea->WaveXZ(wx, wz) + .045f, wz),
+                    color, .5f * u, v};
+            }
+        for (int z = 0; z + 1 < side; ++z)
+            for (int x = 0; x + 1 < side; ++x)
+            {
+                const int a = z * side + x, b = a + side;
+                vertices[count++] = grid[a];
+                vertices[count++] = grid[b];
+                vertices[count++] = grid[b + 1];
+                vertices[count++] = grid[a];
+                vertices[count++] = grid[b + 1];
+                vertices[count++] = grid[a + 1];
+            }
+    }
+    if (!count) return;
+
+    renderer->TextureSet(0, rippleTexture);
+    renderer->DrawPrimitiveUP(storm_render::PrimitiveTriangleList,
+        storm_render::vertexFormat::xyz | storm_render::vertexFormat::diffuse |
+            storm_render::vertexFormat::tex1 | storm_render::vertexFormat::texCoord2,
+        count / 3, vertices.data(), sizeof(Vertex), "waterring");
+}
+
 #endif
 
 void SEAFOAM::Realize(uint32_t _dTime)
@@ -984,6 +1072,9 @@ void SEAFOAM::Realize(uint32_t _dTime)
     static CMatrix wMatrix;
     renderer->SetTransform(storm_render::TransformWorld, static_cast<storm_render::Matrix *>(wMatrix));
 
+#ifdef STORM_METAL_RENDERER_CONSUMERS
+    DrawSurfaceRipples(_dTime);
+#endif
     renderer->TextureSet(0, carcassTexture);
     const auto techniqueStarted = renderer->TechniqueExecuteStart("new_seafoam");
     for (ship = 0; ship < shipsCount; ship++)

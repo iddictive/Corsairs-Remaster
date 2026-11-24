@@ -53,6 +53,9 @@ struct tShipFoamInfo
     bool tsunamiSplashOwned = false;
     unsigned whirlpoolSerial = 0, emergenceGeneration = 0;
     bool emergenceSplashOwned = false;
+#ifdef STORM_METAL_RENDERER_CONSUMERS
+    bool emergenceRippleEmitted = false;
+#endif
     unsigned waterImpactGeneration = 0;
     bool waterImpactOwned = false;
 };
@@ -121,6 +124,17 @@ class SEAFOAM : public Entity
     void AdvanceDeckWetness(tShipFoamInfo &ship, uint32_t delta, float speed, float waveSplash, bool waterContact);
     void CollectBowSpray(tShipFoamInfo &ship, uint32_t delta);
     void DrawBowSpray();
+    void AddSurfaceRipple(float x, float z, float hullWidth);
+    void DrawSurfaceRipples(uint32_t delta);
+    struct SurfaceRipple
+    {
+        float x = 0.f, z = 0.f, radius = 0.f;
+        uint32_t age = 0;
+        bool active = false;
+    };
+    static constexpr std::size_t surfaceRippleCapacity = 8;
+    std::array<SurfaceRipple, surfaceRippleCapacity> surfaceRipples{};
+    int32_t rippleTexture = -1;
 #endif
     VDX9RENDER *renderer;
     entid_t seaID;
