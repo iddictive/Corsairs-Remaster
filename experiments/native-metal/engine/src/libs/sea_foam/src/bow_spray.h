@@ -52,7 +52,7 @@ inline Tints lightTints(uint32_t ambient, const storm_render::Light &light, CVEC
 struct Packet
 {
     CVECTOR origin, drift;
-    float age, life, rise, size, rotation, spin, strength, texturePhase;
+    float age, life, rise, size, rotation, spin, strength, texturePhase, aeration;
 };
 using Edges = std::array<std::array<CVECTOR,2>,2>; // [stem/shoulder][port/starboard]
 struct State
@@ -149,6 +149,9 @@ inline void simulate(State &s, uint32_t ms, const Edges &edge, const std::array<
             p.spin=(b-.5f)*1.2f;
             p.strength=std::sqrt(load[k])*(.70f+.30f*a);
             p.texturePhase=d;
+            // Steep crests throw a thin intermittent fringe, not a second
+            // opaque copy of every low packet.
+            p.aeration=roughWater ? smooth((s.compression[k]-.12f)/.72f) : 0.f;
             p.age=(1.f-framePhase)*dt;
         }
     }
@@ -170,18 +173,19 @@ inline void append(const State &s, float visibility, Tints tint, std::vector<RS_
         auto &body=out[0].emplace_back();
         body.vPos=p.origin+travel;
         body.vPos.y += p.rise*arch*.37f;
-        body.fSize=p.size*(.68f+.68f*u);
+        body.fSize=p.size*(.68f+.68f*u)*(1.f-.24f*p.aeration);
         body.fAngle=p.rotation+p.spin*p.age;
-        body.dwColor=tint.water|(uint32_t(150.f*fade)<<24); body.dwSubTexture=0;
+        body.dwColor=tint.water|(uint32_t(150.f*fade*(1.f-.19f*p.aeration))<<24); body.dwSubTexture=0;
 
         const float fringe=fade*smooth(u/.21f)*(.70f+.30f*p.texturePhase)*tint.fringeScale;
+        if (p.aeration>.0f && p.texturePhase<.42f*p.aeration) continue;
         if (fringe < .015f) continue;
         auto &mist=out[1].emplace_back();
         mist.vPos=p.origin+travel*(1.12f+.32f*p.texturePhase);
         mist.vPos.y+=p.rise*arch*(1.1f+.29f*p.texturePhase);
-        mist.fSize=p.size*(.52f+.69f*u);
+        mist.fSize=p.size*(.52f+.69f*u)*(1.f-p.aeration*(.47f-.20f*p.texturePhase));
         mist.fAngle=-p.rotation+.35f*p.spin*p.age;
-        mist.dwColor=tint.mist|(uint32_t(123.f*fringe)<<24); mist.dwSubTexture=0;
+        mist.dwColor=tint.mist|(uint32_t(123.f*fringe*(1.f-.34f*p.aeration))<<24); mist.dwSubTexture=0;
     }
 }
 }

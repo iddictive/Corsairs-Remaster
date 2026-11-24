@@ -94,8 +94,11 @@ float3 seaNormalize(float3 v) {return v*rsqrt(max(dot(v,v),1.e-20f));}
 // Physical wave layers use positive, uncentered height samples. Their amplitudes
 // already include the weather blend and shoreline limit. Read the native range
 // instead of assuming a fixed tide, wind preset or world-height zero.
+bool seaHasOrdinaryWaveFields(constant SeaU& u) {
+    return u.vc[225].z==1.f&&u.stride>=60u&&u.vc[240].x>.5f;
+}
 float seaOrdinaryRange(constant SeaU& u) {
-    if(u.vc[225].z!=1.f||u.stride<60u||u.vc[240].x<=.5f)return 0.f;
+    if(!seaHasOrdinaryWaveFields(u))return 0.f;
     const uint count=uint(clamp(u.vc[225].x,0.f,7.f));
     float range=0.f;for(uint i=0;i<count;++i)range+=u.vc[226+i].z+u.vc[226+i].w;
     return range;
@@ -481,14 +484,23 @@ fragment SeaAimOutput sea3_fs_aim(SeaO o [[stage_in]],constant SeaU& u [[buffer(
 // No depth texture exists: attenuation below is angular, not a depth estimate.
 // Wind-scale patches stay in world space across camera moves. In calm
 // water the low part has true glassy gaps, not just quieter frog-skin detail.
-float modernSeaRippleEnvelope(SeaO o) {
-    if(o.t4.x<=.001f)return 1.f; // legacy/static fixture
+float modernSeaRippleEnvelope(SeaO o,constant SeaU& u) {
+    // Native amplitude can legitimately be zero. Only an absent vertex ABI
+    // uses the uniformly rippled compatibility material.
+    if(!seaHasOrdinaryWaveFields(u))return 1.f;
     const float2 p=o.worldXZ;
+    const float footprint=max(length(dfdx(p)),length(dfdy(p)));
     const float patch=.57f*sin(dot(p,float2(.121f,.081f)))+
                       .43f*sin(dot(p,float2(.039f,-.173f))+1.41f);
     const float quiet=smoothstep(-.28f,.58f,patch);
     const float weather=smoothstep(3.5f,13.f,o.t4.x);
-    return mix(quiet,mix(.62f,1.f,quiet),weather);
+    const float base=mix(quiet,mix(.62f,1.f,quiet),weather);
+    // In calm water the small slopes should not turn each distant texture
+    // repeat into a distinct reflected pinprick. Fade only the added ripple,
+    // leaving the geometric surface, rain and authored reflection untouched.
+    const float breeze=smoothstep(.5f,3.5f,o.t4.x);
+    const float resolved=1.f-smoothstep(.20f,.85f,footprint);
+    return base*mix(.68f*resolved,1.f,breeze);
 }
 float3 modernSeaNormal(SeaO o,float3 coarse,float3 detail,float envelope) {
     float3 n=seaNormalize(o.surfaceNormal);
@@ -734,7 +746,7 @@ float3 modernSeaCubeNormal(SeaO o,constant SeaU& u,texture2d<float> flat,texture
     SeaBumpSamples samples=modernSeaBumps(o,u,flat,bump,sampleState);
     cell=.58f*samples.coarse.a+.42f*samples.fine.a; // height already present in the two normal reads
     // BuildVolumeTexture writes ARGB(blue, green, red): restore world XYZ order.
-    const float envelope=modernSeaRippleEnvelope(o);
+    const float envelope=modernSeaRippleEnvelope(o,u);
     float3 n=seaCubeFacetNormal(o,samples.coarse.bgr*2.f-1.f,samples.fine.bgr*2.f-1.f,envelope);
     float2 shortSlope=modernSeaShortSlope(o,u,envelope);
     if(any(shortSlope!=float2(0.f)))n=modernSeaApplyShortSlope(n,shortSlope);
@@ -853,7 +865,7 @@ float4 sea3ModernColor(SeaO o,constant SeaU& u,array<texture2d<float>,8> t,textu
     float3 coarse=float3(samples.coarse.b*2.f-1.f,1,samples.coarse.r*2.f-1.f);
     float3 detail=float3(samples.fine.b*2.f-1.f,1,samples.fine.r*2.f-1.f);
     if(o.t4.x>.001f)detail.xz=seaDetailToWorld(detail.xz);
-    const float envelope=modernSeaRippleEnvelope(o);
+    const float envelope=modernSeaRippleEnvelope(o,u);
     float3 n=modernSeaNormal(o,coarse,detail,envelope);
     float2 perturb=(coarse.xz*.25f+detail.xz*.06f)*envelope;
     float2 shortSlope=modernSeaShortSlope(o,u,envelope);

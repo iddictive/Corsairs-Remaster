@@ -39,7 +39,7 @@ struct AuthoredSkyFaceWeights {float x,y,z;}; \
 inline float authoredSkyJoinRamp(float t){t=authoredSkyUnit(t);return t*t*(3.f-2.f*t);} \
 inline float authoredSkyToneScale(){return 16.f;} \
 inline unsigned authoredSkyToneMip(){return 4u;} \
-inline AuthoredSkyFaceWeights authoredSkyFaceWeights(float x,float y,float z,float inverseBand=256.f){ \
+inline AuthoredSkyFaceWeights authoredSkyFaceWeights(float x,float y,float z,float inverseBand=128.f){ \
     const float a=x<0.f?-x:x,b=y<0.f?-y:y,c=z<0.f?-z:z; \
     const float m=a>b?(a>c?a:c):(b>c?b:c); \
     if(!(m>0.f))return {0,0,0}; \

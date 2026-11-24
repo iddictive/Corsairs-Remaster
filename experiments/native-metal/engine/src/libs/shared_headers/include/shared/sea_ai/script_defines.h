@@ -10,6 +10,7 @@
 #define MSG_SEA_WHIRLPOOL_CONTACT 50204 // "lae": character; cumulative fraction of maximum hull, capped .5
 #define MSG_SEA_TSUNAMI_CONTACT 50202 // "laeeee": character; exposure, damage fraction, capsize int, signed beam
 #define MSG_SEA_TSUNAMI_SHORE_SPLASH 50203 // "llfffffff": serial; hit xyz, seaward xyz, strength; serial0 clears owned pool
+#define MSG_SEAFOAM_HULL_CONTACT_RIPPLE 50209 // "lfff": world x, world z, hull beam
 
 //
 #define EVENT_SEA_LOGIN "EventSeaLogin"

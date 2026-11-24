@@ -326,15 +326,25 @@ void ShipTracks::ShipTrack::Execute(float fDeltaTime)
         // Retain the authored fore/aft offset when sailing straight; project
         // the hull dimensions onto the flow so broadside release uses the beam.
         const float trailHull = std::hypot(vBoxSize.z * headingAlignment, vBoxSize.x * crossAlignment);
-        const float t = std::clamp((std::abs(crossAlignment)-.18f)/.62f,0.f,1.f);
-        const float across = headingAlignment < 0.f ? 1.f : t*t*(3.f-2.f*t);
+        const float cross = std::abs(crossAlignment);
+        const auto smooth = [](float x) {
+            x = std::clamp(x, 0.f, 1.f);
+            return x*x*(3.f-2.f*x);
+        };
+        // Once the hull slides across its course, emit behind the actual
+        // cross-flow footprint rather than carrying a bow offset sideways.
+        const float slip = smooth((cross-.08f)/.17f);
+        const float aperture = smooth((cross-.18f)/.62f);
+        const float across = headingAlignment < 0.f ? 1.f : slip;
         const auto releaseOffset = [&](float authored) {
-            // The stock inner line starts slightly ahead in ordinary forward
-            // sailing. At broadside/reverse both visual rows release aft.
-            return trailHull * std::lerp(authored,-std::abs(authored),across);
+            const float straight = trailHull * authored;
+            const float aft = -std::max(trailHull*std::abs(authored), .28f*trailHull*aperture);
+            return std::lerp(straight, aft, across);
         };
         const float beamGain = std::hypot(headingAlignment, crossAlignment *
             std::clamp(vBoxSize.z / std::max(vBoxSize.x, .1f), 1.f, 2.5f));
+        const float lateralSpan = std::hypot(vBoxSize.x*headingAlignment, vBoxSize.z*crossAlignment);
+        const float keelAlpha = 1.f - aperture;
         const float previousSpeed = std::abs(pShip->GetCurrentSpeed());
         const float measuredSpeed = fDeltaTime > .0001f ? fCurrentDistance / (unemittedTime + fDeltaTime) : previousSpeed;
         const auto fSpeed = std::clamp(std::lerp(measuredSpeed, previousSpeed,
@@ -353,7 +363,8 @@ void ShipTracks::ShipTrack::Execute(float fDeltaTime)
             aTrack1[0].fSin = vDir.x;
             aTrack1[0].fTime = 0.0f;
             aTrack1[0].fTV = fCurTV;
-            aTrack1[0].fWidth = RRnd(fWidth11, fWidth12) * beamGain;          // 3.0f;
+            const float foamWidth = RRnd(fWidth11, fWidth12) * beamGain;
+            aTrack1[0].fWidth = std::lerp(foamWidth, std::max(foamWidth, lateralSpan*.66f), aperture);
             aTrack1[0].fSpeed = fSpeed * RRnd(fSpeed11, fSpeed12); // 4.5f + (FRAND(1.0f) - 0.5f);
             aTrack1[0].fInitialAlpha = fSpeed;
             aTrack1[0].segment = segment;
@@ -366,7 +377,7 @@ void ShipTracks::ShipTrack::Execute(float fDeltaTime)
             aTrack2[0].fTV = fCurTV;
             aTrack2[0].fWidth = RRnd(fWidth21, fWidth22) * beamGain;          // 12.0f;
             aTrack2[0].fSpeed = fSpeed * RRnd(fSpeed21, fSpeed22); // 1.5f + (FRAND(0.4f) - 0.2f);
-            aTrack2[0].fInitialAlpha = fSpeed;
+            aTrack2[0].fInitialAlpha = fSpeed * keelAlpha;
             aTrack2[0].segment = segment;
 
             fCurTV += 0.05f;

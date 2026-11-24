@@ -585,8 +585,15 @@ void SEAFOAM::RealizeShipFoam_Particles(tShipFoamInfo &_shipFoamInfo, uint32_t _
     {
         _shipFoamInfo.frontEmitter[2]->ClearParticles();
         _shipFoamInfo.waterImpactOwned = true;
+#ifdef STORM_METAL_RENDERER_CONSUMERS
+        // A landing already publishes a world-space water-entry witness.
+        // Reuse the bounded, wave-following ring pool exactly once per event.
+        if (impact.strength > .14f)
+            AddSurfaceRipple(impact.position.x, impact.position.z,
+                _shipFoamInfo.hullInfo.boxsize.x * (.65f + .35f * std::clamp(impact.strength, 0.f, 1.f)));
+#endif
     }
-    _shipFoamInfo.waterImpactGeneration = impact.generation;
+    if (_dTime) _shipFoamInfo.waterImpactGeneration = impact.generation;
     if (!impactSplash && _shipFoamInfo.waterImpactOwned &&
         !_shipFoamInfo.frontEmitter[2]->HasLivingParticles())
         _shipFoamInfo.waterImpactOwned = false;
@@ -675,6 +682,23 @@ uint64_t SEAFOAM::ProcessMessage(MESSAGE &message)
 
     switch (code)
     {
+#ifdef STORM_METAL_RENDERER_CONSUMERS
+    case MSG_SEAFOAM_HULL_CONTACT_RIPPLE: {
+        const float x = message.Float(), z = message.Float(), beam = message.Float();
+        if (!sea || !std::isfinite(x) || !std::isfinite(z) || !std::isfinite(beam) || beam <= 0.f)
+            return 0;
+        // Consecutive solver updates can report the same slow-sliding contact.
+        // Leave its existing ring alone, including mounted-ship landing rings.
+        const float repeatDistance = std::clamp(.32f * beam, 2.f, 6.f);
+        for (const auto &ring : surfaceRipples) {
+            if (!ring.active || ring.age >= 450u) continue;
+            const float dx = x-ring.x, dz = z-ring.z;
+            if (dx*dx+dz*dz < repeatDistance*repeatDistance) return 0;
+        }
+        AddSurfaceRipple(x, z, beam);
+        return 0;
+    }
+#endif
     case MSG_SEA_TSUNAMI_SHORE_SPLASH: {
         const auto serial = static_cast<unsigned>(message.Long());
         if (serial == 0) { ResetTsunamiShore(); return 0; }

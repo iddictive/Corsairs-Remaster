@@ -861,8 +861,32 @@ void TOUCH::ResolveShips()
     limits.positionIterations = 4;
     limits.materialCandidates = 64;
     limits.fracturePasses = structuralContact ? 1 : 0;
-    const auto result = integrateFrame(bodies, seconds, limits,
-        structuralContact ? FractureCallback(fracture) : FractureCallback{});
+    const auto result = [&] {
+        storm_ship_damage_trace::Phase timing("contact-ship-solve", uint64_t(GetId()), int(bodies.size()));
+        return integrateFrame(bodies, seconds, limits,
+            structuralContact ? FractureCallback(fracture) : FractureCallback{});
+    }();
+    // One cosmetic ripple at the strongest ordinary wet hull contact.
+    // SEAFOAM owns spatial deduplication and the bounded effect lifetime.
+    const Impact *ripple = nullptr;
+    float rippleBeam = 0.f;
+    for (const auto &impact : result.impacts)
+    {
+        if (!(impact.normalClosing >= 0.75) || (ripple && impact.normalClosing <= ripple->normalClosing) ||
+            bodies[impact.a].wreck || bodies[impact.b].wreck) continue;
+        auto *shipA = currentShip(impact.a);
+        auto *shipB = currentShip(impact.b);
+        if (!shipA || !shipB || !shipA->HasWaterContact() || !shipB->HasWaterContact() ||
+            shipA->GetHullContactHandling().arcade || shipB->GetHullContactHandling().arcade) continue;
+        const float beam = std::min(shipA->GetBoxsize().x, shipB->GetBoxsize().x);
+        if (!std::isfinite(beam) || !(beam > 0.f)) continue;
+        rippleBeam = beam;
+        ripple = &impact;
+    }
+    if (ripple)
+        if (const auto foam = core.GetEntityId("seafoam"))
+            core.Send_Message(foam, "lfff", MSG_SEAFOAM_HULL_CONTACT_RIPPLE,
+                              float(ripple->point.x), float(ripple->point.z), rippleBeam);
     // Publish material loss at the actual local contact, using the currently
     // presented model transform. A fast TOI may be far from that old transform.
     for (const auto &impact : result.impacts)

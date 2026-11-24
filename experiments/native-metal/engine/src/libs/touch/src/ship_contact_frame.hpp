@@ -172,27 +172,54 @@ inline double releaseInterval(const Proxy &a, const Proxy &b, Pose pa, Pose pb, 
     const Vec2 velocityA = a.blocked ? Vec2{} : a.velocity, velocityB = b.blocked ? Vec2{} : b.velocity;
     const Vec2 relativePosition = pb.position - pa.position, relativeVelocity = velocityB - velocityA;
     const Vec2 normalDerivative{normal.z, -normal.x};
-    for (double planeAngular : {0.0, angularA, angularB})
+    // Scalar scratch has no default member initializers; only the live hull
+    // slots are written, including when this path is used by material leaves.
+    struct Pair
     {
+        double x, z;
+        Vec2 vector() const { return {x, z}; }
+    };
+    struct Arm { Pair position; double radius; };
+    std::array<Arm, detail::maxHullPoints> armsA, armsB;
+    const auto prepareArms = [](const Proxy &p, Pose pose, auto &arms)
+    {
+        for (std::size_t i = 0; i < p.hull.points.size(); ++i)
+        {
+            const auto arm = detail::rotate(p.hull.points[i], pose.yaw);
+            arms[i] = {{arm.x, arm.z}, length(arm)};
+        }
+    };
+    prepareArms(a, pa, armsA);
+    prepareArms(b, pb, armsB);
+    const std::array<double, 3> planes{0., angularA, angularB};
+    for (std::size_t plane = 0; plane < planes.size(); ++plane)
+    {
+        const double planeAngular = planes[plane];
+        if ((plane > 0 && planeAngular == 0) || (plane == 2 && angularA == angularB)) continue;
         double safe = std::numeric_limits<double>::infinity();
         const double positionalRate = dot(relativeVelocity, normal) +
                                       planeAngular * dot(relativePosition, normalDerivative);
-        const double positionalCurvature = planeAngular * planeAngular *
-            (length(relativePosition) + length(relativeVelocity) * horizon) +
+        const double positionalCurvature = planeAngular == 0 ? 0 :
+            planeAngular * planeAngular * (length(relativePosition) + length(relativeVelocity) * horizon) +
             2 * std::abs(planeAngular) * length(relativeVelocity);
-        for (auto la : a.hull.points)
+        const double relativeAngularA = angularA - planeAngular, relativeAngularB = angularB - planeAngular;
+        const double curvatureA = std::pow(relativeAngularA, 2), curvatureB = std::pow(relativeAngularB, 2);
+        std::array<Pair, detail::maxHullPoints> velocityArmsB;
+        for (std::size_t j = 0; j < b.hull.points.size(); ++j)
         {
-            const Vec2 ra = detail::rotate(la, pa.yaw);
-            for (auto lb : b.hull.points)
+            const auto velocity = detail::pointVelocity({}, relativeAngularB, armsB[j].position.vector());
+            velocityArmsB[j] = {velocity.x, velocity.z};
+        }
+        for (std::size_t i = 0; i < a.hull.points.size(); ++i)
+        {
+            const auto &ra = armsA[i];
+            const auto velocityArmA = detail::pointVelocity({}, relativeAngularA, ra.position.vector());
+            const double partialCurvature = positionalCurvature + curvatureA * ra.radius;
+            for (std::size_t j = 0; j < b.hull.points.size(); ++j)
             {
-                const Vec2 rb = detail::rotate(lb, pb.yaw);
-                const double gap = dot(relativePosition + rb - ra, normal) + slack;
-                const double rate = positionalRate + dot(
-                    detail::pointVelocity({}, angularB - planeAngular, rb) -
-                    detail::pointVelocity({}, angularA - planeAngular, ra), normal);
-                const double curvature = positionalCurvature +
-                    std::pow(angularA - planeAngular, 2) * length(ra) +
-                    std::pow(angularB - planeAngular, 2) * length(rb);
+                const double gap = dot(relativePosition + armsB[j].position.vector() - ra.position.vector(), normal) + slack;
+                const double rate = positionalRate + dot(velocityArmsB[j].vector() - velocityArmA, normal);
+                const double curvature = partialCurvature + curvatureB * armsB[j].radius;
                 if (!(gap > 0)) return 0;
                 double root = std::numeric_limits<double>::infinity();
                 if (curvature > 0)
@@ -256,10 +283,19 @@ inline Event nextConvexPair(const FrameBody &fa, const FrameBody &fb, const Prox
         const double left = remaining * (hi - at);
         const double release = releaseInterval(a, b, pa, pb, c.normal, left);
         if (release >= left || !(left > 0)) return {};
-        if (iteration >= limits.maxPairAdvances || !(release > 0) || !std::isfinite(release) ||
-            at + release / remaining == at)
+        if (!(release > 0) || !std::isfinite(release))
             return {true, true, at, 0, 0, c, {}};
-        lo = at + release / remaining;
+        // The interval is already certified even when there is no budget to
+        // query what follows. Schedule the barrier at its end, not at its
+        // start: the frame still compares all other pairs against that time.
+        const double next = at + release / remaining;
+        if (next <= at) return {true, true, at, 0, 0, c, {}};
+        if (iteration >= limits.maxPairAdvances)
+        {
+            const double releasedUntil = std::nextafter(std::min(hi, next), at);
+            return {true, true, releasedUntil, 0, 0, c, {}};
+        }
+        lo = next;
     }
 }
 inline Event nextPair(const FrameBody &fa, const FrameBody &fb, const Proxy &a, const Proxy &b,
@@ -381,12 +417,13 @@ inline Event nextPair(const FrameBody &fa, const FrameBody &fb, const Proxy &a, 
             // so do not repeat exact CCD for the rest of the overlapping timber.
             if (first.hit && first.time == 0)
             {
-                first.response = resolve(a.sweep, b.sweep, first.contact, remaining > 0 ? remaining : 1.0);
+                if (!first.barrier)
+                    first.response = resolve(a.sweep, b.sweep, first.contact, remaining > 0 ? remaining : 1.0);
                 return first;
             }
         }
     }
-    if (first.hit)
+    if (first.hit && !first.barrier)
     {
         // Contact pieces locate the witness; the complete body's existing
         // inertia and mass still own the resulting impulse and torque.
@@ -484,13 +521,19 @@ inline FrameResult integrateFrame(const std::vector<FrameBody> &bodies, double s
     {
         for (auto &p : proxies) frame_detail::predict(p, remaining);
         frame_detail::Event event;
-        for (std::size_t a = 0; a < proxies.size(); ++a)
+        // Candidate times are nonnegative and equal times retain the first pair.
+        // Later queries cannot beat an immediate contact and their sweeps may
+        // change when this event is applied. Query them on the next substep.
+        for (std::size_t a = 0; a < proxies.size() && !(event.hit && event.time == 0); ++a)
             for (std::size_t b = a + 1; b < proxies.size(); ++b)
             {
                 auto candidate = frame_detail::nextPair(bodies[a], bodies[b], proxies[a], proxies[b],
                                                         elapsed, remaining, seconds, limits);
                 if (candidate.hit && (!event.hit || candidate.time < event.time))
-                { event = candidate; event.a = a; event.b = b; }
+                {
+                    event = candidate; event.a = a; event.b = b;
+                    if (event.time == 0) break;
+                }
             }
         if (!event.hit)
         { frame_detail::advance(proxies, remaining); elapsed = seconds; remaining = 0; break; }
