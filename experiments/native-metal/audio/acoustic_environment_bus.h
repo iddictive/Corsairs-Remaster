@@ -37,13 +37,16 @@ public:
     AcousticEnvironmentBus(const AcousticEnvironmentBus &) = delete;
     AcousticEnvironmentBus &operator=(const AcousticEnvironmentBus &) = delete;
 
-    void SetScene(AcousticSpace space, uint64_t location)
+    void SetScene(AcousticSpace space, uint64_t location, float reflection = 1.f)
     {
         if (location != location_) { location_ = location; ++generation_; }
+        reflection_.store(reflection, std::memory_order_relaxed);
         scene_.store((generation_ << 3) | static_cast<uint32_t>(space), std::memory_order_relaxed);
     }
 
-    bool Attach(ma_engine &engine, ma_sound &voice)
+    bool Attach(ma_engine &engine, ma_sound &voice) { return AttachOutput(engine, &voice); }
+
+    bool AttachOutput(ma_engine &engine, ma_node *upstream)
     {
         if (!attached_)
         {
@@ -70,7 +73,7 @@ public:
             }
             attached_ = true;
         }
-        return ma_node_attach_output_bus(&voice, 0, this, 0) == MA_SUCCESS;
+        return ma_node_attach_output_bus(upstream, 0, this, 0) == MA_SUCCESS;
     }
 
     // Call after releasing upstream voices and before destroying the engine.
@@ -98,12 +101,14 @@ private:
             std::memcpy(output[0], input[0], frames * 2 * sizeof(float));
         else
             std::fill_n(output[0], frames * 2, 0.f);
-        bus.effect_->Process(output[0], frames, static_cast<AcousticSpace>(scene & 7u));
+        bus.effect_->Process(output[0], frames, static_cast<AcousticSpace>(scene & 7u),
+            bus.reflection_.load(std::memory_order_relaxed));
         *read = *written = frames;
     }
 
     std::optional<AcousticEnvironment> effect_;
     std::atomic<uint32_t> scene_{0};
+    std::atomic<float> reflection_{1.f};
     uint64_t location_ = 0; // Game-thread-only.
     uint32_t generation_ = 0, observedGeneration_ = 0;
     bool attached_ = false;

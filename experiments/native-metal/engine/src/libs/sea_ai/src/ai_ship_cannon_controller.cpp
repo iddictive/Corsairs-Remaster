@@ -10,6 +10,7 @@
 #include "sea_base.h"
 #include "island_base.h"
 #include "shared/sea_ai/manual_aim_geometry.hpp"
+#include "shared/sea_ai/broadside_cadence.hpp"
 #include "shared/sea_ai/manual_aim_volume_bridge.hpp"
 #include "shared/sea_ai/script_defines.h"
 #include "math_inlines.h"
@@ -25,12 +26,6 @@ float CannonHeightAboveWater(const CVECTOR &shipPos)
     return shipPos.y - (sea ? sea->WaveXZ(shipPos.x, shipPos.z) : 0.f);
 }
 
-float SalvoWindowForCount(float qualityWindow, size_t count)
-{
-    // Two firing guns take half a second; 108 reach the full quality window.
-    const float fraction = float(std::clamp(count, size_t(2), size_t(108)) - 2) / 106.f;
-    return .5f + (qualityWindow - .5f) * fraction * fraction;
-}
 }
 
 float AIShipCannonController::fMaxCannonDamageDistance = 1.0f;
@@ -145,7 +140,6 @@ bool AIShipCannonController::Fire2Position(AISHIP_BORT &bort, const CVECTOR &vFi
     for (;;)
     {
         const size_t count = firing.guns.size();
-        const float step = count > 1 ? SalvoWindowForCount(window, count) / float(count - 1) : 0.f;
         delays.clear();
         targets = firing.gunTargets;
         bool rejected = false;
@@ -166,12 +160,7 @@ bool AIShipCannonController::Fire2Position(AISHIP_BORT &bort, const CVECTOR &vFi
             }
             else
             {
-                // Every gun, including both endpoints, has independent small jitter.
-                // Positive jitter <=20% of a stratum keeps >=80% adjacent spacing;
-                // the battery span stays within 0.15 seconds of its count window.
-                delay = .05f + FRAND(count > 1 ? std::min(.15f, .2f * step) : .15f);
-                if (count > 1)
-                    delay += float(i) * step;
+                delay = storm::sea_broadside::GunDelay(window, i, count, FRAND(1.f));
             }
             delays.push_back(delay);
             if (targetShip && targetFlightTime >= 0.f && delay != targetLeadDelay)
@@ -485,19 +474,6 @@ bool AIShipCannonController::HasReadyFire() const
     return false;
 }
 
-void AIShipCannonController::FinishQueuedFireNow()
-{
-    for (auto &bort : aShipBorts)
-    {
-        for (auto &cannon : bort.aCannons) cannon.FinishQueuedFireNow();
-        const auto intact = GetBortIntactCannonsNum(bort);
-        bort.fChargePercent = 0.f;
-        if (!intact) continue;
-        for (auto &cannon : bort.aCannons)
-            if (!cannon.isDamaged()) bort.fChargePercent += cannon.GetRechargePercent();
-        bort.fChargePercent /= intact;
-    }
-}
 
 float AIShipCannonController::GetBortMaxFireAngle(const AISHIP_BORT &bort) const
 {

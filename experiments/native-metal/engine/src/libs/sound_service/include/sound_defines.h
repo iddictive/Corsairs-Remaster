@@ -60,7 +60,8 @@ enum eSoundMessage
     SM_MAX_DISTANCE = 1,
     SM_MIN_DISTANCE = 2,
     SM_POSITION = 3,
-    SM_FLYBY_DIRECTION = 4
+    SM_FLYBY_DIRECTION = 4,
+    SM_TRACK_MOTOR = 5
 };
 
 ///////////////////////////////////////////////////////////////////

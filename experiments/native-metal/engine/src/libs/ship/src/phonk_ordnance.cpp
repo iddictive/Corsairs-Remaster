@@ -747,6 +747,33 @@ void missileSound(const char *name, const CVECTOR &position)
     if (sound) core.Send_Message(sound, "lsllllllfff", MSG_SOUND_PLAY, name, SOUND_WAV_3D,
         VOLUME_FX, false, false, false, 0, position.x, position.y, position.z);
 }
+void updateMissileMotor(NuclearMissile &missile, const CVECTOR &listener)
+{
+    const bool cruise = missile.type == missile::Type::Kalibr;
+    if (!missile.active || missile.intercepted || missile.coasting || missile.interceptionFragment ||
+        isBallisticSubmunition(missile) || (cruise && !missile.ignitionPlayed)) {
+        // The service plays the last already emitted portion, then fades the lease.
+        missile.audioMotorToken = 0;
+        return;
+    }
+    const auto head = nuclearPosition(missile, missile.age);
+    const auto velocity = nuclearVelocity(missile, missile.age);
+    const auto axis = missileVisualAxis(missile, missile.age, velocity);
+    const auto tail = head - axis*(cruise ? 4.f : 5.f);
+    const bool heavy = missile.type == missile::Type::Oreshnik || missile.type == missile::Type::Shtorm;
+    const float observe = heavy ? 1050.f : 720.f;
+    if (!std::isfinite(~(tail-listener)) || (~(tail-listener)) >= observe*observe) {
+        missile.audioMotorToken = 0;
+        return;
+    }
+    const auto service = core.GetEntityId("sound");
+    if (!service) return;
+    if (missile.audioMotorToken && core.Send_Message(service, "lllfff", MSG_SOUND_SET_3D_PARAM,
+        static_cast<int32_t>(missile.audioMotorToken), SOUND_PARAM_TRACK_MOTOR, tail.x, tail.y, tail.z)) return;
+    missile.audioMotorToken = static_cast<uint32_t>(core.Send_Message(service, "lsllllllfff", MSG_SOUND_PLAY,
+        heavy ? "phonk_motor_heavy" : "phonk_motor_light", SOUND_WAV_3D, VOLUME_FX, false, true,
+        false, 80, tail.x, tail.y, tail.z));
+}
 bool movingFlybySound(const CVECTOR &point, const CVECTOR &direction)
 {
     const auto sound = core.GetEntityId("sound");
@@ -2369,6 +2396,9 @@ void SHIP::ExecutePhonkMissilesForOwner(SHIP *sourceShip, entid_t fortModel, uin
             if (missile.split && (clusterRelease || (!missile.cluster && missile.warhead != PHONK_WARHEAD_TANDEM && hit > 1.f && missile.age >= missile.duration * .7f)))
             {
                 const auto burstPosition = clusterRelease ? before + (after-before)*release : after;
+                missileSound("phonk_missile_separation", burstPosition);
+                if (!sourceLive()) return;
+
                 if (isPayloadCarrier(missile) && (missile.manualFlight || missile.coasting || missile.intercepted)) {
                     const auto velocity = missile.intercepted ? missile.interceptedVelocity : nuclearVelocity(missile, missile.age);
                     const float height = std::max(0.f, burstPosition.y - pSea->WaveXZ(burstPosition.x, burstPosition.z));
@@ -2759,6 +2789,7 @@ void SHIP::ExecutePhonkMissilesForOwner(SHIP *sourceShip, entid_t fortModel, uin
                 std::abs(impact.y - simulationSea->WaveXZ(impact.x, impact.z)) <= blast->yield.radius,
                 float(blast->yield.tier));
         }
+        if (!planning) updateMissileMotor(missile, listener);
     }
     if (planning) {
         state.missileFramePlanByIndex.assign(state.missiles.size(), std::numeric_limits<std::size_t>::max());

@@ -142,32 +142,13 @@ void AIShip::Execute(float fDeltaTime)
                 if (!canRepeat) heldFireArmed = false;
                 else if (fire.state == CST_ACTIVATED) { heldFireArmed = true; heldFireMode = mode; }
                 else if (heldFireMode != mode) heldFireArmed = false;
-                else if (heldFireArmed && instant)
-                {
-                    // Complete the ordinary press's already queued salvo through each
-                    // gun's normal shot/load lifecycle before scheduling repeats.
-                    auto *controller = GetCannonController();
-                    controller->FinishQueuedFireNow();
-                    if (!character->FindAClass(character, "DebugCheats.Pending"))
-                    {
-                        AdvanceHeldFireRamp(heldFireSeconds, heldFireDebt, fDeltaTime);
-                        // Preserve excess debt for the next frame if a long frame stalls.
-                        for (int n = 0; n < 120 && heldFireDebt + 1e-9 >= 1.0; ++n)
-                        {
-                            if (!controller->HasReadyFire()) { heldFireDebt = 0.0; break; }
-                            Fire(pCameraController->isCameraOutside());
-                            if (!controller->HasPendingFire()) { heldFireDebt = 0.0; break; }
-                            controller->FinishQueuedFireNow();
-                            heldFireDebt -= 1.0;
-                        }
-                    }
-                }
+                // Even instant reload may only supply the next resolved
+                // salvo. Never flush time-stratified physics and reports in one frame.
                 else if (heldFireArmed && !GetCannonController()->HasPendingFire() && GetCannonController()->HasReadyFire())
                     Fire(pCameraController->isCameraOutside());
             }
         }
         else heldFireArmed = false;
-        if (!heldFireArmed) { heldFireSeconds = 0.0; heldFireDebt = 0.0; }
         if (!GetMoveController()->ExecuteTsunami(fDeltaTime))
         {
             GetTaskController()->Execute(fDeltaTime);
@@ -184,7 +165,7 @@ void AIShip::Execute(float fDeltaTime)
                 Fire(true);
         }
     }
-    else { heldFireArmed = false; heldFireSeconds = 0.0; heldFireDebt = 0.0; }
+    else heldFireArmed = false;
     auto *pShip = static_cast<SHIP_BASE *>(GetShipPointer());
     Assert(pShip);
 

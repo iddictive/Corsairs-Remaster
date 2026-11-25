@@ -39,7 +39,6 @@ void CreateBallsEnvironment()
 	AIBalls.CurrentBallDistance = 0.0;
 	AIBalls.CurrentMaxBallDistance = 0.0;
 	AIBalls.BallFlySoundDistance = 15.0;
-	AIBalls.BallFlySoundStereoMultiplyer = 2.0;
 	AIBalls.AirburstFxBusy = false;
 	AIBalls.CurrentAirburstDetonated = false;
 	AIBalls.CurrentAirburstDistance = 0.0;
@@ -144,13 +143,21 @@ void Ball_AirburstExplosion()
 	}
 }
 
+string Ball_AcousticRound(int ammo)
+{
+	if (ammo == GOOD_BOMBS || ammo == GOOD_AIRBURST) return "bomb";
+	if (ammo == GOOD_GRAPES) return "grape";
+	if (ammo == GOOD_KNIPPELS) return "chain";
+	return "round";
+}
+
 void Ball_FlyNearCamera()
 {
 	float x = GetEventData();
 	float y = GetEventData();
 	float z = GetEventData();
 
-	Play3DSound("fly_ball", x, y, z);
+	Play3DSound("naval_pass_" + Ball_AcousticRound(sti(AIBalls.CurrentBallType)), x, y, z);
 }
 
 int ballNumber;
@@ -218,6 +225,9 @@ void Ball_PlayMuzzleReport(aref aCharacter, ref rCannon, float fX, float fY, flo
 		if (sti(aCharacter.Index) == GetMainCharacterIndex()) shotCue = "player_" + shotCue;
 		Play3DSound(shotCue, fX, fY, fZ);
 	}
+	string detail = "naval_muzzle_" + Ball_AcousticRound(sti(aCharacter.Ship.Cannons.Charge.Type));
+	if (sti(aCharacter.Index) == GetMainCharacterIndex()) detail = "player_" + detail;
+	Play3DSound(detail, fX, fY, fZ);
 }
 
 void Ball_AddBall(aref aCharacter, float fX, float fY, float fZ, float fSpeedV0, float fDirAng, float fHeightAng, float fCannonDirAng, float fMaxFireDistance, float fAngle)
@@ -383,8 +393,20 @@ void Ball_WaterHitEvent()
 
 	Ball_RenderWaterSplash(iCharacterIndex, x, y, z);
 	string splashAlias = "ball_splash";
-	if (iCharacterIndex < 0) splashAlias = "debris_splash";
+	if (iCharacterIndex < 0 || sti(AIBalls.CurrentAirburstFragment)) splashAlias = "debris_splash";
+	else
+	{
+		string ammo = Ball_AcousticRound(sti(AIBalls.CurrentBallType));
+		if (ammo == "grape" || ammo == "chain") splashAlias = "naval_water_" + ammo;
+	}
 	Play3DSound(splashAlias, x, y, z);
+}
+
+string Ball_GroundReport()
+{
+	string ammo = Ball_AcousticRound(sti(AIBalls.CurrentBallType));
+	if (ammo == "grape" || ammo == "chain") return "naval_ground_" + ammo;
+	return "ball_land_hit"; // A detonated bomb separately contributes its blast.
 }
 
 void Ball_FortHit()
@@ -403,7 +425,7 @@ void Ball_FortHit()
 	{
 		Ball_CreateNavalEffect("blast_inv", x, y, z, 0.0, 0.0, 0.0, 0, 10);
 	}
-	Play3DSound("ball_land_hit", x, y, z);
+	Play3DSound(Ball_GroundReport(), x, y, z);
 	SendMessage(&AIFort, "llfff", AI_MESSAGE_FORT_HIT, iCharacterIndex, x, y, z);
 }
 
@@ -418,7 +440,7 @@ void Ball_IslandHit()
 	z = GetEventData();
 
 	Ball_CreateNavalEffect("blast_inv", x, y, z, 0.0, 0.0, 0.0, 0, 10);
-	Play3DSound("ball_land_hit", x, y, z);
+	Play3DSound(Ball_GroundReport(), x, y, z);
 }
 
 void Ball_OnFlyUpdate()

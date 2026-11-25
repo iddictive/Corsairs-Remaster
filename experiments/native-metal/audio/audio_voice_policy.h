@@ -160,7 +160,7 @@ constexpr float MissileEventGain(std::uint32_t sequence)
 
 constexpr bool IsClusteredImpactAlias(std::string_view lowerAlias)
 {
-    return lowerAlias.starts_with("phonk_missile_") || IsWaterBlastCue(lowerAlias) || lowerAlias == "ball_splash" || lowerAlias == "ball_land_hit" || lowerAlias == "debris_splash" || lowerAlias == "fly_ball" || lowerAlias == "fly_ball_misc" ||
+    return lowerAlias.starts_with("phonk_missile_") || lowerAlias.starts_with("naval_") || IsWaterBlastCue(lowerAlias) || lowerAlias == "ball_splash" || lowerAlias == "ball_land_hit" || lowerAlias == "debris_splash" || lowerAlias == "fly_ball" || lowerAlias == "fly_ball_misc" ||
            lowerAlias == "ball2bort" || lowerAlias == "bomb2bort" || lowerAlias == "grapes2bort" ||
            lowerAlias == "ball2sail" || lowerAlias == "knippel2sail" || lowerAlias == "grapes2sail" ||
            lowerAlias == "mast_fall" || lowerAlias == "coll_ship2rock" || lowerAlias == "coll_ship2ship" ||
@@ -232,6 +232,16 @@ constexpr Point ReflectAudioZ(Point point)
     // its own inverse and preserves distance for world-space policy.
     point.z = -point.z;
     return point;
+}
+
+constexpr bool IsSeaCombatReport(std::string_view key)
+{
+    return key.starts_with("naval_") || key.starts_with("phonk_missile_") ||
+           key.starts_with("cannon_fire") || key == "fort_cannon_fire" ||
+           key == "fort_aa_autocannon" || key == "bomb2bort" || key == "ball2bort" ||
+           key == "grapes2bort" || key == "ball_land_hit" || key == "ball_splash" ||
+           key == "bomb_water_impact" || key == "phonk_water_payload_impact" ||
+           key == "phonk_laser_fire" || key == "thunder" || key == "ship_explosion";
 }
 
 constexpr VoiceClass ClassifyAlias(std::string_view lowerAlias)

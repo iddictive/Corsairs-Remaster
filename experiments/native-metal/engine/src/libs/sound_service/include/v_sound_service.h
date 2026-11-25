@@ -117,6 +117,8 @@ class VSoundService : public SERVICE
     virtual void SetActiveWithFade(bool active) = 0;
 
     tSoundStatistics soundStatistics;
+    // Game-only tracked emitter lease. Other backends retain their existing behavior.
+    virtual bool SoundTrackMotor(TSD_ID, const CVECTOR &) { return false; }
 };
 
 /*

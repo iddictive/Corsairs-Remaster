@@ -30,6 +30,12 @@ AICannon::~AICannon()
 
 void AICannon::Execute(float fDeltaTime)
 {
+    if (!(fDeltaTime > 0.f)) return;
+    if (isFired() && (isDamaged() || isEmpty())) {
+        bFired = false; // A lost gun cannot fire an old queue when later repaired.
+        return;
+    }
+
     if (fTime2Action >= 0.0f)
     {
         if (isRecharged() && (!bCanRecharge || isEmpty()))
@@ -54,13 +60,6 @@ void AICannon::Execute(float fDeltaTime)
     }
 }
 
-void AICannon::FinishQueuedFireNow()
-{
-    if (!isFired() || isDamaged() || isEmpty()) return;
-    RealFire();
-    // Zero-time reload still goes through the ordinary ammunition load event.
-    Execute(0.f);
-}
 
 bool AICannon::UsesFixedBallisticFrame(ATTRIBUTES *character)
 {
@@ -162,6 +161,17 @@ void AICannon::RealFire()
     // calculate real world cannon position and direction,
     // calculate fire height and azimuth angle, and call script
     auto *pAIObj = GetAIObjPointer();
+    auto *character = pAHolder ? pAHolder->GetACharacter() : nullptr;
+    auto *ship = dynamic_cast<SHIP_BASE *>(pAIObj);
+    // eidParent is a generation-bearing handle. Do not consume or release a
+    // queued round on a removed, substituted or sinking ship.
+    if (!pAIObj || !ATTRIBUTES::IsLive(character) ||
+        (ship && (ship->GetACharacter() != character || ship->isDead()))) {
+        bFired = false;
+        return;
+    }
+    const auto parent = eidParent;
+
     const auto vPosTemp = *pAIObj->GetMatrix() * vPos;
     (*pAIObj->GetMatrix()).Get3X3(mRot);
 
@@ -204,9 +214,10 @@ void AICannon::RealFire()
         shot->SetAttributeUseDword("TargetIndex", targetCharacter);
         shot->SetAttributeUseDword("TargetValid", !directLaunch && (!fixedFrame || dartCameraTargetValid));
     }
-    core.Event(CANNON_FIRE, "afffffffff", pAHolder->GetACharacter(), vPosTemp.x, vPosTemp.y, vPosTemp.z, fSpeedV0,
+    core.Event(CANNON_FIRE, "afffffffff", character, vPosTemp.x, vPosTemp.y, vPosTemp.z, fSpeedV0,
                fFireDirection, fFireHeightAngle, fDirY, fMaxFireDistance, fAngle);
 
+    if (core.GetEntityPointer(parent) != pAIObj || !ATTRIBUTES::IsLive(character)) return;
     pAIObj->Fire(*pAIObj->GetMatrix() * (vPos + vDir));
 
     bFired = false;

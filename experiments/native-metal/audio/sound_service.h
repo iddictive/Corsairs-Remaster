@@ -10,6 +10,7 @@
 #include <array>
 #include <chrono>
 #include <optional>
+#include <memory>
 #include <string>
 #include <unordered_map>
 #include <vector>
@@ -31,6 +32,7 @@ class SoundService final : public VSoundService
                      float, int32_t, float, int32_t) override;
     TSD_ID SoundDuplicate(TSD_ID) override;
     void SoundSet3DParam(TSD_ID, eSoundMessage, const void *) override;
+    bool SoundTrackMotor(TSD_ID, const CVECTOR &) override;
     void SoundStop(TSD_ID, int32_t) override;
     void SoundRelease(TSD_ID) override;
     void SoundSetVolume(TSD_ID, float) override;
@@ -53,8 +55,17 @@ class SoundService final : public VSoundService
 
   private:
     using AudioClock = std::chrono::steady_clock;
+    struct MotorTrace {
+        struct Emission { CVECTOR world; AudioClock::time_point time; };
+        std::array<Emission, 48> samples{};
+        size_t head{}, count{};
+        uint64_t revision{};
+        AudioClock::time_point refreshed{};
+        bool arrived{};
+    };
     struct Slot {
         ma_sound sound{};
+        std::unique_ptr<MotorTrace> motor;
         std::string path;
         std::string impactAlias;
         std::string cannonAlias;
@@ -92,8 +103,9 @@ class SoundService final : public VSoundService
     std::array<Slot, kSlots> slots_{};
     storm::metal::audio::HullContactEpisodes<CVECTOR> hullContactEpisodes_;
     struct EnvironmentBus { ma_lpf_node node{}; bool attempted{}; bool attached{}; };
-    std::array<EnvironmentBus, storm::metal::audio::kEnvironmentLowPassHz.size()> environmentBuses_{};
+    std::array<EnvironmentBus, storm::metal::audio::kEnvironmentLowPassHz.size()*2> environmentBuses_{};
     size_t pendingEnvironmentCues_{};
+    size_t motorVoices_{};
     struct PendingCinematicTail {
         std::string alias, path;
         CVECTOR position{};
@@ -126,7 +138,8 @@ class SoundService final : public VSoundService
     TSD_ID Play(const char *, eSoundType, eVolumeType, bool, bool, bool, int32_t,
                 const CVECTOR *, float, float, float, bool cinematicTail, float pitchVariation = 1.f, bool arrived = false);
     ma_engine engine_{};
-    storm::metal::audio::AcousticEnvironmentBus acousticBus_;
+    storm::metal::audio::AcousticEnvironmentBus acousticBus_, seaCombatBus_;
+    bool seaCombatScene_{};
     storm::metal::audio::AcousticSpace acousticSpace_{};
     bool initialized_{};
     bool enabled_{true};
@@ -167,8 +180,9 @@ class SoundService final : public VSoundService
     void StopVoice(Slot &, int32_t fadeMs);
     void ClearEnvironmentArrival(Slot &);
     bool AdvanceEnvironmentArrival(Slot &, AudioClock::time_point now, uint64_t pauseRevision, bool sceneRunning);
-    bool AttachEnvironmentFilter(ma_sound &, uint8_t band);
-    void ApplyEnvironmentCue(Slot &, storm::metal::audio::EnvironmentCueProcessing);
+    bool AttachEnvironmentFilter(ma_sound &, uint8_t band, bool seaCombat = false);
+    void ApplyEnvironmentCue(Slot &, storm::metal::audio::EnvironmentCueProcessing, bool seaCombat);
+    bool AdvanceMotorVoice(Slot &, AudioClock::time_point now, const ma_vec3f &worldListener);
     bool RefreshAuthoredDistance(Slot &, const ma_vec3f &listener);
     float EffectiveVolume(const Slot &) const;
     void ApplyVolumeLifecycle(Slot &, bool allowOneShotStart = false);

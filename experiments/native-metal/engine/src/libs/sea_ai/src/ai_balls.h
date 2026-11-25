@@ -35,6 +35,7 @@ struct BALL_PARAMS
     CVECTOR dartTarget{};
     int32_t dartTargetIndex = -1;
     bool dartViewLaunch = false;
+    bool closestPassReported = false;
 };
 
 // ============================================================================
@@ -65,7 +66,6 @@ class AIBalls : public Entity
 
     float fDeltaTimeMultiplier;
     float fBallFlySoundDistance;
-    float fBallFlySoundStereoMultiplier{};
 
     std::string sTextureName;          // texture name
     uint32_t dwTextureIndex{};         // texture index

@@ -1,3 +1,4 @@
+#include "shared/sea_observer_listener.hpp"
 #include "ai_balls.h"
 #include "sea_atlas.hpp"
 #include "ai_fort.h"
@@ -965,7 +966,10 @@ void AIBalls::Execute(uint32_t Delta_Time)
 
     // if (!pVWForts) pVWForts = (VIDWALKER*)core.LayerGetWalker("fort_cannon_trace");
 
-    auto mView = rs->GetView();
+    CVECTOR listener{}, listenerAngles{};
+    float listenerFov{};
+    if (!storm::sea_observer_listener::read(listener, listenerAngles, core.GetScenePauseRevision()))
+        rs->GetCamera(listener, listenerAngles, listenerFov);
 
     auto fDeltaTime = 0.001f * static_cast<float>(Delta_Time);
     AdvanceBlastWaves(fDeltaTime);
@@ -1138,24 +1142,6 @@ void AIBalls::Execute(uint32_t Delta_Time)
                 if (pBall->fTime > 3.0f) fRes = 0.0f;
             }
 
-            CVECTOR v1 = mView * vSrc;
-            CVECTOR v2 = mView * vDst;
-
-            if (SIGN(v1.z) != SIGN(v2.z))
-            {
-                float fDelta = fabsf(v1.z / (v2.z - v1.z));
-                float x = v1.x + (v2.x - v1.x) * fDelta;
-                float y = v1.y + (v2.y - v1.y) * fDelta;
-
-                if (Sqr(x) + Sqr(y) <= Sqr(fBallFlySoundDistance))
-                {
-                    CVECTOR vRes, v = fBallFlySoundStereoMultiplier * CVECTOR(x, y, 0.0f);
-                    mView.MulToInv(v, vRes);
-
-                    core.Event(BALL_FLY_NEAR_CAMERA, "fff", vRes.x, vRes.y, vRes.z);
-                }
-            }
-
             // sail trace
             // Volumetric rigging hits: the traces below are zero-radius rays, so
             // thin mast poles and cloth gaps let balls through untouched. Knippels
@@ -1252,6 +1238,24 @@ void AIBalls::Execute(uint32_t Delta_Time)
                     storm::ship::debris::Impact(debrisHit, BallWorldVelocity(*pBall, hitTime, timeRate),
                                                BallShotMass(*pBall), pBall->iBallOwner);
                     fRes = debrisHit.fraction;
+                }
+            }
+
+            if (!fragment && !burst && !pBall->closestPassReported)
+            {
+                // Closest audible point on the real, contact-truncated world
+                // segment. Camera rotation must not manufacture more passes.
+                const CVECTOR segment = (vDst-vSrc)*std::min(fRes, 1.f);
+                const float lengthSquared = ~segment;
+                if (lengthSquared > 1.e-6f) {
+                    const float along = ((listener-vSrc) | segment) / lengthSquared;
+                    if (along > 0.f && along <= 1.f) {
+                        const CVECTOR closest = vSrc + segment*along;
+                        if ((~(closest-listener)) <= fBallFlySoundDistance*fBallFlySoundDistance) {
+                            pBall->closestPassReported = true;
+                            core.Event(BALL_FLY_NEAR_CAMERA, "fff", closest.x, closest.y, closest.z);
+                        }
+                    }
                 }
             }
 
@@ -1561,7 +1565,6 @@ uint32_t AIBalls::AttributeChanged(ATTRIBUTES *pAttributeChanged)
     {
         // load common parameters
         fBallFlySoundDistance = AttributesPointer->GetAttributeAsFloat("BallFlySoundDistance");
-        fBallFlySoundStereoMultiplier = AttributesPointer->GetAttributeAsFloat("BallFlySoundStereoMultiplyer");
         fDeltaTimeMultiplier = AttributesPointer->GetAttributeAsFloat("SpeedMultiply");
         sTextureName = to_string(AttributesPointer->GetAttribute("Texture"));
         dwSubTexX = AttributesPointer->GetAttributeAsDword("SubTexX");

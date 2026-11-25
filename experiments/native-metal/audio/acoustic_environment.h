@@ -9,7 +9,7 @@ namespace storm::metal::audio
 {
 // Route only explicitly tagged, spatial ambience/FX. Speech can also be
 // positional, so a 3D flag alone is not an admission signal.
-enum class AcousticSpace : uint8_t { unknown, openWater, shoreline, interior, submerged };
+enum class AcousticSpace : uint8_t { unknown, openWater, shoreline, interior, submerged, seaCombatWater };
 enum class AcousticVoice : uint8_t { bypass, worldAmbience, worldEffect };
 
 constexpr bool AllowsAcousticSend(AcousticVoice voice, bool spatial)
@@ -43,12 +43,14 @@ public:
         filterL_ = filterR_ = earlyGain_ = tailGain_ = 0.f;
     }
 
-    void Process(float *stereo, size_t frames, AcousticSpace space)
+    void Process(float *stereo, size_t frames, AcousticSpace space, float waterGain = 1.f)
     {
         if (!enabled_ || !stereo) return;
-        const float early = space == AcousticSpace::interior ? .16f : space == AcousticSpace::shoreline ? .095f : 0.f;
-        const float tail = space == AcousticSpace::interior ? .15f : space == AcousticSpace::shoreline ? .045f : 0.f;
-        const float feedback = space == AcousticSpace::interior ? .47f : .26f;
+        const float early = space == AcousticSpace::interior ? .16f : space == AcousticSpace::shoreline ? .095f :
+                            space == AcousticSpace::seaCombatWater ? .064f * waterGain : 0.f;
+        const float tail = space == AcousticSpace::interior ? .15f : space == AcousticSpace::shoreline ? .045f :
+                           space == AcousticSpace::seaCombatWater ? .030f * waterGain : 0.f;
+        const float feedback = space == AcousticSpace::interior ? .47f : space == AcousticSpace::seaCombatWater ? .19f : .26f;
         const bool excluded = space == AcousticSpace::submerged || space == AcousticSpace::unknown;
         if (excluded && !history_) return;
         if (excluded)

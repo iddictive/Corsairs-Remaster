@@ -3811,7 +3811,7 @@ void Ship_HullHitEvent()
 		break;
 		case GOOD_KNIPPELS:
 			bSeriousBoom = false;
-			Play3DSound("ball2bort", x, y, z);
+			Play3DSound("naval_hull_chain", x, y, z);
 		break;
 		case GOOD_DARTS:
 			bSeriousBoom = false;

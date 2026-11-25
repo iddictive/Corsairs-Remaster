@@ -134,6 +134,7 @@ struct NuclearMissile
     bool cluster = false;
     bool tandemChild = false;
     uint32_t warhead = 0;
+    uint32_t audioMotorToken = 0; // Transient leased emitter, never persisted.
     bool flybyPlayed = false;
     bool sonicBoomPlayed = false;
     bool ignitionPlayed = false;
