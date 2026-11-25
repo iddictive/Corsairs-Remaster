@@ -56,9 +56,9 @@
       "url": "https://commons.wikimedia.org/wiki/File:USS_Barry_fires_Tomahawk_for_Operation_Odyssey_Dawn.ogv", "license_url": "https://creativecommons.org/licenses/by/2.0/"
     },
     "RESOURCE/Sounds/Phonk/missile-impact.wav": {
-      "source": "missile-impact.wav", "source_sha256": "80f48ba39bb86f66534d479b3ba16a78f06fcb69fde6d4910b740767f802b086",
-      "prepared": "missile-impact.wav", "sha256": "80f48ba39bb86f66534d479b3ba16a78f06fcb69fde6d4910b740767f802b086",
-      "consumer": "phonk_missile_impact", "provenance": "State Emergency Service of Ukraine, disposal of explosive objects in Mykolaiv Oblast (2024), CC BY 4.0; explosion excerpt 2.17-4.67s, converted to mono 22050 Hz with fades. Original SHA-256 a024dc5b37679c8640b9eb76f9420285e1daf969bc5896afbe54f01bbe98f13c.",
+      "source": "missile-impact.wav", "source_sha256": "e9792aba6a40a2246cbe1733fddc927807ef66774ca0e86af8ea2830e30845f3",
+      "prepared": "missile-impact.wav", "sha256": "e9792aba6a40a2246cbe1733fddc927807ef66774ca0e86af8ea2830e30845f3",
+      "consumer": "phonk_missile_impact", "provenance": "Impact synchronized for playback: removed 57 ms of low-level lead-in and faded the first 1 ms. State Emergency Service of Ukraine, disposal of explosive objects in Mykolaiv Oblast (2024), CC BY 4.0; explosion excerpt 2.17-4.67s, converted to mono 22050 Hz with fades. Original SHA-256 a024dc5b37679c8640b9eb76f9420285e1daf969bc5896afbe54f01bbe98f13c.",
       "url": "https://commons.wikimedia.org/wiki/File:Disposal_of_explosive_objects_in_Mykolaiv_Oblast_(2024-04-11).webm", "license_url": "https://creativecommons.org/licenses/by/4.0/"
     },
     "RESOURCE/Sounds/Phonk/missile-heavy-trident-2014.wav": {
@@ -74,9 +74,9 @@
       "url": "https://commons.wikimedia.org/wiki/File:230520-N-UD253-915_-_USS_Oscar_Austin_(DDG-79)_Completes_an_SM-2_Engagement_In_Support_of_Exercise_Formidable_Shield_2023.webm"
     },
     "RESOURCE/Sounds/Phonk/missile-impact-festival.wav": {
-      "source": "missile-impact-festival.wav", "source_sha256": "717d238ae3e9b0055a9c112b20f1cbba2af8ec93aa8c45c048873006febb88c4",
-      "prepared": "missile-impact-festival.wav", "sha256": "717d238ae3e9b0055a9c112b20f1cbba2af8ec93aa8c45c048873006febb88c4",
-      "consumer": "phonk_missile_impact", "provenance": "Fg2, single explosion recorded at Nikko Toshogu Spring Festival (2009), released to the public domain worldwide by the author. Converted to mono 22050 Hz PCM, 5ms fade-in and 200ms fade-out starting 1.35s; original recording peaks at full scale. Original Ogg SHA-256 d61096c83e7d63867e9f26f8d1a5e029bdda00e60a333d07b0fd1ca2093dc71e.",
+      "source": "missile-impact-festival.wav", "source_sha256": "47e68b981c46d6881e96edf6de62d7105ccd0246f9c47f2fb0f5b1bee38d1772",
+      "prepared": "missile-impact-festival.wav", "sha256": "47e68b981c46d6881e96edf6de62d7105ccd0246f9c47f2fb0f5b1bee38d1772",
+      "consumer": "phonk_missile_impact", "provenance": "Impact synchronized for playback: removed 595 ms of low-level lead-in and faded the first 1 ms. Fg2, single explosion recorded at Nikko Toshogu Spring Festival (2009), released to the public domain worldwide by the author. Converted to mono 22050 Hz PCM, 5ms fade-in and 200ms fade-out starting 1.35s; original recording peaks at full scale. Original Ogg SHA-256 d61096c83e7d63867e9f26f8d1a5e029bdda00e60a333d07b0fd1ca2093dc71e.",
       "url": "https://commons.wikimedia.org/wiki/File:Explosion-LS100155.ogg"
     },
     "RESOURCE/Sounds/AMBIENT/SEA/cinematic-rumble-tail-a.wav": {

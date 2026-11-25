@@ -118,6 +118,7 @@ class SoundService final : public VSoundService
     };
     std::array<AirReport, 192> airReports_{};
     size_t airReportCount_{};
+    void SyncListener();
     void ClearAirReports();
     void QueueAirReport(AirReport);
     void AdvanceAirReports(AudioClock::time_point);

@@ -6,6 +6,7 @@
 #include "dx9render.h"
 #include "math3d/matrix.h"
 #include "shared/sea_camera_medium.hpp"
+#include "shared/sea_observer_listener.hpp"
 
 #include <algorithm>
 #include <atomic>
@@ -47,6 +48,19 @@ static float ListenerDistanceSquared(const CVECTOR &source, const ma_vec3f &list
     return dx * dx + dy * dy + dz * dz;
 }
 
+// Near-simultaneous splashes in one patch can share a sound. Separate
+// bearings right beside the listener must remain audible in both channels.
+static bool SameAcousticPatch(const CVECTOR &a, const CVECTOR &b, const ma_vec3f &ear, float radiusSquared)
+{
+    if ((~(a-b)) > radiusSquared) return false;
+    const CVECTOR listener(ear.x, ear.y, ear.z);
+    const auto u = a-listener, v = b-listener;
+    const float uu = ~u, vv = ~v;
+    if (uu < 1.f || vv < 1.f) return true; // No stable direction directly at the ear.
+    const float dot = u | v;
+    return dot > 0.f && dot*dot >= .64f*uu*vv;
+}
+
 SoundService::SoundService() = default;
 
 SoundService::~SoundService()
@@ -65,6 +79,22 @@ bool SoundService::Init()
     core.Trace(initialized_ ? "Native audio: miniaudio initialized" : "Native audio: device initialization failed");
     if (initialized_) InitAliases();
     return initialized_;
+}
+
+void SoundService::SyncListener()
+{
+    CVECTOR pos{}, angles{};
+    if (!storm::sea_observer_listener::read(pos, angles, core.GetScenePauseRevision())) {
+        auto *rs = static_cast<VDX9RENDER *>(core.GetService("dx9render"));
+        if (!rs) return;
+        float perspective{};
+        rs->GetCamera(pos, angles, perspective);
+    }
+    if (!std::isfinite(~pos) || !std::isfinite(~angles)) return;
+    SetCameraPosition(pos);
+    CMatrix camera;
+    camera.BuildMatrix(angles);
+    SetCameraOrientation(camera.Vz(), camera.Vy());
 }
 
 void SoundService::RunStart()
@@ -90,25 +120,7 @@ void SoundService::RunStart()
     else
         underwaterBlend_ += std::clamp(target - underwaterBlend_, -step, step);
     const bool mediumChanged = oldBlend != underwaterBlend_;
-    if (auto *rs = static_cast<VDX9RENDER *>(core.GetService("dx9render")))
-    {
-        // Positional sound events carry world coordinates. Render passes may
-        // temporarily replace the view matrix or shift its origin; use the
-        // renderer's published world camera, not a render-pass matrix.
-        CVECTOR pos{}, angles{};
-        float perspective{};
-        rs->GetCamera(pos, angles, perspective);
-        if (std::isfinite(pos.x) && std::isfinite(pos.y) && std::isfinite(pos.z))
-        {
-            SetCameraPosition(pos);
-            if (std::isfinite(angles.x) && std::isfinite(angles.y) && std::isfinite(angles.z))
-            {
-                CMatrix camera;
-                camera.BuildMatrix(angles);
-                SetCameraOrientation(camera.Vz(), camera.Vy());
-            }
-        }
-    }
+    SyncListener();
     const auto now = AudioClock::now();
     AdvanceAirReports(now);
     AdvanceCinematicTails(now);
@@ -301,6 +313,7 @@ void SoundService::PrepareChargeReplacement()
 void SoundService::RebalanceImpactVoices(const Slot *excluded)
 {
     std::array<Slot *, kSlots> active;
+    const auto listener = storm::metal::audio::ReflectAudioZ(ma_engine_listener_get_position(&engine_, 0));
     size_t count = 0;
     for (auto &slot : slots_)
     {
@@ -317,10 +330,8 @@ void SoundService::RebalanceImpactVoices(const Slot *excluded)
         {
             const auto &other = *active[j];
             if (slot.type != other.type || slot.impactAlias != other.impactAlias) continue;
-            const float dx = slot.impactPosition.x - other.impactPosition.x;
-            const float dy = slot.impactPosition.y - other.impactPosition.y;
-            const float dz = slot.impactPosition.z - other.impactPosition.z;
-            if (dx * dx + dy * dy + dz * dz <= storm::metal::audio::kSpatialRepeatRadiusSquared)
+            if (SameAcousticPatch(slot.impactPosition, other.impactPosition, listener,
+                                  storm::metal::audio::kSpatialRepeatRadiusSquared))
                 ++localCopies;
         }
         slot.mixGain = slot.impactAlias == "phonk_missile_flyby"
@@ -445,12 +456,13 @@ void SoundService::ClearAirReports()
 void SoundService::QueueAirReport(AirReport cue)
 {
     const bool aggregate = cue.name.starts_with("phonk_missile_impact") || cue.name == "ball_splash";
+    const auto listener = storm::metal::audio::ReflectAudioZ(ma_engine_listener_get_position(&engine_, 0));
     if (aggregate)
         for (size_t i=0; i<airReportCount_; ++i) {
             auto &other = airReports_[i];
             if (cue.name == other.name && cue.revision == other.revision &&
                 std::chrono::abs(cue.emitted-other.emitted) < std::chrono::milliseconds(100) &&
-                (~(cue.position-other.position)) < 55.f * 55.f) {
+                SameAcousticPatch(cue.position, other.position, listener, 55.f * 55.f)) {
                 if (cue.rank > other.rank) other = std::move(cue);
                 return;
             }
@@ -761,11 +773,8 @@ TSD_ID SoundService::Play(const char *name, eSoundType type, eVolumeType volumeT
                     quietCollision = &slot;
                 }
             }
-            const float dx = slot.impactPosition.x - position->x;
-            const float dy = slot.impactPosition.y - position->y;
-            const float dz = slot.impactPosition.z - position->z;
-            if (dx * dx + dy * dy + dz * dz > storm::metal::audio::kSpatialRepeatRadiusSquared)
-                continue;
+            if (!SameAcousticPatch(slot.impactPosition, *position, listener,
+                                   storm::metal::audio::kSpatialRepeatRadiusSquared)) continue;
             ++localImpacts;
             if (aliasKey != "phonk_missile_flyby" && impactStarted - slot.impactStarted <
                 std::chrono::milliseconds(storm::metal::audio::kSpatialRepeatIntervalMs))
@@ -951,9 +960,13 @@ TSD_ID SoundService::Play(const char *name, eSoundType type, eVolumeType volumeT
         storm::metal::audio::IsForegroundCombatCue(aliasKey, ownShipCannon)) {
         const auto ear = storm::metal::audio::ReflectAudioZ(ma_engine_listener_get_position(&engine_, 0));
         const float distance = std::sqrt(ListenerDistanceSquared(*position, ear));
-        // Do not make a long-range explosion duck local wind and water.
+        // Briefly carve space in the continuous beds for an audible report.
+        // Local shots get the original headroom; mid-distance impacts only
+        // clear their attack, never extend the sound range or duck a far tail.
         const float close = storm::metal::audio::AuthoredFadeGain(distance, 45.f, 210.f);
-        NoteForegroundCombat(close * std::min(volume, 1.f));
+        const float mid = aliasKey.starts_with("phonk_missile_impact") || aliasKey == "bomb2bort"
+            ? .32f * distanceGain * storm::metal::audio::AuthoredFadeGain(distance, 800.f, 2900.f) : 0.f;
+        NoteForegroundCombat(std::max(close, mid) * std::min(volume, 1.f));
     }
     if (quietCollision) Release(*quietCollision, false);
     if (hullContact != storm::metal::audio::HullContactKind::none)

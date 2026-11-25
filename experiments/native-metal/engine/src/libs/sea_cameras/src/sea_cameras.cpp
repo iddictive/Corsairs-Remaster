@@ -1,4 +1,5 @@
 #include "sea_cameras.h"
+#include "shared/sea_observer_listener.hpp"
 #include "sea_map_transition.hpp"
 #include "world_map_ship_visual.hpp"
 #include "world_map_resources.hpp"
@@ -117,6 +118,7 @@ SEA_CAMERAS::SEA_CAMERAS()
 
 SEA_CAMERAS::~SEA_CAMERAS()
 {
+    storm::sea_observer_listener::clear();
     ClearMissileControl();
     RestoreDartView();
 #ifdef STORM_METAL_RENDERER_CONSUMERS
@@ -181,6 +183,7 @@ void SEA_CAMERAS::ProcessStage(Stage stage, uint32_t)
 void SEA_CAMERAS::RealizeDartView()
 {
     if (RealizeMissileView()) return;
+    storm::sea_observer_listener::clear();
     // Prevent remote impact camera from disconnecting player perspective to horizon
     CancelDartView();
     return;
@@ -521,6 +524,7 @@ bool SEA_CAMERAS::RealizeMissileView()
     render->SetPerspective(targetPerspective, -1.f, 1.f);
     CVECTOR renderedAngles;
     render->GetCamera(dartPosition, renderedAngles, dartPerspective);
+    storm::sea_observer_listener::publish(dartPosition, renderedAngles, core.GetScenePauseRevision());
     dartViewApplied = true;
     return true;
 }

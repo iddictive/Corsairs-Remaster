@@ -1,6 +1,7 @@
 #include "ship.h"
 #include "phonk_ordnance.hpp"
 #include "flyby_audio_geometry.hpp"
+#include "shared/sea_observer_listener.hpp"
 #include "phonk_air_defense.hpp"
 #include "phonk_air_intercept_batch.hpp"
 #include "phonk_targeting.hpp"
@@ -1808,7 +1809,8 @@ void SHIP::ExecutePhonkMissilesForOwner(SHIP *sourceShip, entid_t fortModel, uin
     }
     std::vector<NuclearMissile> separated;
     CVECTOR listener, listenerAngles; float listenerPerspective = 0.f;
-    if (!state.missiles.empty()) pRS->GetCamera(listener, listenerAngles, listenerPerspective);
+    if (!state.missiles.empty() && !storm::sea_observer_listener::read(listener, listenerAngles, core.GetScenePauseRevision()))
+        pRS->GetCamera(listener, listenerAngles, listenerPerspective);
     auto *cameraPhonk = sourceShip && sourceShip->PhonkActive() ? simulationSea->AttributesPointer->GetAttributeClass("Phonk") : nullptr;
     auto *steeringView = cameraPhonk ? cameraPhonk->GetAttributeClass("MissileView") : nullptr;
     auto *cameraControl = steeringView ? steeringView->GetAttributeClass("Control") : nullptr;
@@ -2586,6 +2588,10 @@ void SHIP::ExecutePhonkMissilesForOwner(SHIP *sourceShip, entid_t fortModel, uin
                     ((missile.manualCluster || missile.intercepted) && missile.age < clusterFollowSeconds))
                     state.cameraTarget = impact;
             }
+            // Register the audible contact at the same point as the visible
+            // hit, before synchronous damage/VFX callbacks can retire its owner.
+            missileSound(missileImpactSound(missile.type), impact);
+            if (!sourceLive()) return;
             if (missile.conventional)
             {
                 const float radius = conventionalMissileRadius(missile.type, missile.cluster, missile.warhead) * missile.blastScale;
@@ -2725,7 +2731,6 @@ void SHIP::ExecutePhonkMissilesForOwner(SHIP *sourceShip, entid_t fortModel, uin
                         if (!sourceLive()) return;
                     }
                 }
-                missileSound(missileImpactSound(missile.type), impact);
                 if (!sourceLive()) return;
                 continue;
             }
@@ -2736,7 +2741,6 @@ void SHIP::ExecutePhonkMissilesForOwner(SHIP *sourceShip, entid_t fortModel, uin
             blast->seed = float(++state.blastSerial); blast->owner = missile.owner;
             blast->surrenderEpoch = missile.surrenderEpoch;
             blast->yield = missile.yield;
-            missileSound(missileImpactSound(missile.type), impact);
             const float seed = blast->seed;
             if (!sourceShip) return; // Fort ordnance is conventional.
             sourceShip->ApplyPhonkNuclearImpact(impact, blast->yield.radius, missile.owner, *blast);
@@ -3075,7 +3079,8 @@ void SHIP::ExecutePhonkOrdnance(uint32_t deltaTime)
     state.flybySoundCooldown = std::max(0.f, state.flybySoundCooldown - seconds);
     state.sonicSoundCooldown = std::max(0.f, state.sonicSoundCooldown - seconds);
     CVECTOR sonicListener, sonicAngles; float sonicPerspective = 0.f;
-    if (active) pRS->GetCamera(sonicListener, sonicAngles, sonicPerspective);
+    if (active && !storm::sea_observer_listener::read(sonicListener, sonicAngles, core.GetScenePauseRevision()))
+        pRS->GetCamera(sonicListener, sonicAngles, sonicPerspective);
 
     // The projectile owner performs hostility, incoming-motion and scan-budget
     // checks. A missing adapter is a disabled system, never guessed ownership.
