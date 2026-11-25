@@ -83,9 +83,34 @@ int main()
             "departing flyby has a continuous terminal fade");
     using storm::metal::audio::GameSoundPropagationMs;
     require(GameSoundPropagationMs(20.f,35.f)==0 &&
-            GameSoundPropagationMs(1500.f,35.f)>4200 &&
-            GameSoundPropagationMs(20000.f,35.f)>58000 &&
-            GameSoundPropagationMs(20000.f,35.f)<59000,
-            "close onset stays immediate and distant world impacts propagate by distance");
+            GameSoundPropagationMs(1500.f,35.f)==1068 &&
+            GameSoundPropagationMs(20000.f,35.f)==14552,
+            "close onset stays immediate and far audio follows the authored game time");
+    using storm::metal::audio::ClusteredCombatVoiceKey;
+    using storm::metal::audio::SpatialReportGain;
+    using storm::metal::audio::WorldReportPerspective;
+    const auto key = [](std::string_view s, bool own=false, bool water=false) {
+        return ClusteredCombatVoiceKey(s, own, water);
+    };
+    const auto dry = key("phonk_missile_impact_oreshnik");
+    const auto wet = key("phonk_missile_impact_oreshnik", false, true);
+    const auto splash = key("phonk_missile_water_splash");
+    const auto hit = key("phonk_missile_intercept_hit");
+    const auto expire = key("phonk_missile_self_destruct");
+    const auto launch = key("phonk_missile_launch_oreshnik", true);
+    require(dry!=wet && dry!=hit && wet!=splash && hit!=expire && hit!=launch && expire!=splash &&
+            dry==key("phonk_missile_impact_kalibr") && wet==key("phonk_missile_impact_kalibr",false,true),
+            "same-phase salvos share a budget but a different visible event retains its voice");
+    using storm::metal::audio::AdmitRecordedMotor;
+    require(AdmitRecordedMotor(12,3,true) && !AdmitRecordedMotor(14,4,true) &&
+            AdmitRecordedMotor(14,4,false) && !AdmitRecordedMotor(16,4,false),
+            "new interceptor loops cannot consume the original continuous voices");
+    const auto shot = WorldReportPerspective("phonk_missile_launch_kalibr", false, true, 4000);
+    const auto gain = [&](float distance) {
+        return SpatialReportGain(distance, shot.nearCap, 4000, shot.spread);
+    };
+    require(gain(30)>gain(700) && gain(700)>gain(1500) && gain(1500)>gain(3900) &&
+            gain(3999)>0.f && gain(4000)==0.f,
+            "launch remains audible mid-range and reaches silence without a hard range step");
     std::puts("PASS: bounded voice policies and continuous distant cue admission at the near cutoff");
 }

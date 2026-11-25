@@ -60,6 +60,7 @@ class SoundService final : public VSoundService
         std::array<Emission, 48> samples{};
         size_t head{}, count{};
         uint64_t revision{};
+        bool interceptor{};
         AudioClock::time_point refreshed{};
         bool arrived{};
     };
@@ -106,6 +107,7 @@ class SoundService final : public VSoundService
     std::array<EnvironmentBus, storm::metal::audio::kEnvironmentLowPassHz.size()*2> environmentBuses_{};
     size_t pendingEnvironmentCues_{};
     size_t motorVoices_{};
+    size_t interceptorMotorVoices_{};
     struct PendingCinematicTail {
         std::string alias, path;
         CVECTOR position{};

@@ -135,6 +135,22 @@ constexpr std::string_view ClusteredVoiceKey(std::string_view alias)
     return alias;
 }
 
+constexpr std::string_view ClusteredCombatVoiceKey(std::string_view alias, bool ownLaunch, bool waterBlast)
+{
+    if (ownLaunch) return "phonk_player_launch";
+    // Water aliases are resolved through a dry recording; they still belong
+    // to a different acoustic event and must not suppress a dry hit.
+    if (waterBlast) return "phonk_missile_water_blast";
+    return ClusteredVoiceKey(alias);
+}
+
+constexpr bool AdmitRecordedMotor(std::size_t active, std::size_t defensive, bool interceptor)
+{
+    // The four new defensive loops never consume all of the existing motor
+    // budget during a salvo. One-shots have their original independent paths.
+    return active < 16 && (!interceptor || defensive < 4);
+}
+
 constexpr std::size_t MaxClusteredVoices(std::string_view key)
 {
     if (key == "hull_contact" || key == "debris_splash") return 3;
@@ -276,7 +292,11 @@ constexpr ReportPerspective WorldReportPerspective(std::string_view key, bool ow
     if (key == "phonk_missile_cruise") return {20.f, 370.f};
     if (key == "phonk_motor_light") return {24.f, 290.f};
     if (key == "phonk_motor_heavy") return {35.f, 450.f};
+    if (key == "phonk_motor_interceptor") return {24.f, 270.f};
     if (key == "phonk_missile_sonic" || key == "phonk_missile_separation") return {55.f, 650.f};
+    if (key == "phonk_missile_intercept_hit") return {60.f, 1160.f};
+    if (key == "phonk_missile_self_destruct") return {55.f, 760.f};
+    if (key == "phonk_missile_water_splash") return {25.f, 185.f};
     if (key == "fort_aa_autocannon") return {45.f, 760.f};
     if (key.starts_with("naval_muzzle_")) return {26.f, std::clamp(far * .42f, 185.f, 790.f)};
     if (key == "thunder") return {265.f, 1650.f};

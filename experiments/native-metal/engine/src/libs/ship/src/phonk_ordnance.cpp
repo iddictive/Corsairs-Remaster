@@ -747,6 +747,20 @@ void missileSound(const char *name, const CVECTOR &position)
     if (sound) core.Send_Message(sound, "lsllllllfff", MSG_SOUND_PLAY, name, SOUND_WAV_3D,
         VOLUME_FX, false, false, false, 0, position.x, position.y, position.z);
 }
+void updateMotorAudio(uint32_t &token, const char *alias, const CVECTOR &position, const CVECTOR &listener, float observe)
+{
+    const float distanceSquared = ~(position-listener);
+    if (!std::isfinite(distanceSquared) || distanceSquared >= observe*observe) {
+        token = 0;
+        return;
+    }
+    const auto service = core.GetEntityId("sound");
+    if (!service) return;
+    if (token && core.Send_Message(service, "lllfff", MSG_SOUND_SET_3D_PARAM,
+            static_cast<int32_t>(token), SOUND_PARAM_TRACK_MOTOR, position.x, position.y, position.z)) return;
+    token = static_cast<uint32_t>(core.Send_Message(service, "lsllllllfff", MSG_SOUND_PLAY, alias, SOUND_WAV_3D,
+        VOLUME_FX, false, true, false, 80, position.x, position.y, position.z));
+}
 void updateMissileMotor(NuclearMissile &missile, const CVECTOR &listener)
 {
     const bool cruise = missile.type == missile::Type::Kalibr;
@@ -761,18 +775,8 @@ void updateMissileMotor(NuclearMissile &missile, const CVECTOR &listener)
     const auto axis = missileVisualAxis(missile, missile.age, velocity);
     const auto tail = head - axis*(cruise ? 4.f : 5.f);
     const bool heavy = missile.type == missile::Type::Oreshnik || missile.type == missile::Type::Shtorm;
-    const float observe = heavy ? 1050.f : 720.f;
-    if (!std::isfinite(~(tail-listener)) || (~(tail-listener)) >= observe*observe) {
-        missile.audioMotorToken = 0;
-        return;
-    }
-    const auto service = core.GetEntityId("sound");
-    if (!service) return;
-    if (missile.audioMotorToken && core.Send_Message(service, "lllfff", MSG_SOUND_SET_3D_PARAM,
-        static_cast<int32_t>(missile.audioMotorToken), SOUND_PARAM_TRACK_MOTOR, tail.x, tail.y, tail.z)) return;
-    missile.audioMotorToken = static_cast<uint32_t>(core.Send_Message(service, "lsllllllfff", MSG_SOUND_PLAY,
-        heavy ? "phonk_motor_heavy" : "phonk_motor_light", SOUND_WAV_3D, VOLUME_FX, false, true,
-        false, 80, tail.x, tail.y, tail.z));
+    updateMotorAudio(missile.audioMotorToken, heavy ? "phonk_motor_heavy" : "phonk_motor_light",
+                     tail, listener, heavy ? 1050.f : 720.f);
 }
 bool movingFlybySound(const CVECTOR &point, const CVECTOR &direction)
 {
@@ -2626,6 +2630,8 @@ void SHIP::ExecutePhonkMissilesForOwner(SHIP *sourceShip, entid_t fortModel, uin
                 else {
                     const auto waterCue = std::string("water_") + missileImpactSound(missile.type);
                     missileSound(waterCue.c_str(), impact);
+                    if (!sourceLive()) return;
+                    missileSound("phonk_missile_water_splash", impact);
                 }
             } else missileSound(missileImpactSound(missile.type), impact);
             if (!sourceLive()) return;
@@ -2922,13 +2928,26 @@ bool SHIP::FinishPhonkInterceptorForOwner(SHIP *sourceShip, entid_t fortModel, u
                 }
             }
             const bool contact = i.frameContact || bridgedContact;
-            if (!contact && !water && (i.finished || i.age < i.duration)) return true;
+            if (!contact && !water && (i.finished || i.age < i.duration)) {
+                auto &token = interceptors[index].audioMotorToken;
+                const bool powered = !i.finished && i.duration > 0.f &&
+                    (i.patriot ? patriotMotor(i.age) : i.age < arcInterceptorArrivalAge(i));
+                if (powered) {
+                    CVECTOR listener, angles; float perspective = 0.f;
+                    if (!storm::sea_observer_listener::read(listener, angles, core.GetScenePauseRevision()))
+                        pRS->GetCamera(listener, angles, perspective);
+                    const auto where = interceptorPosition(i, i.age / i.duration);
+                    updateMotorAudio(token, "phonk_motor_interceptor", where, listener, 690.f);
+                } else token = 0; // The sound service decays the emitted tail.
+                return true;
+            }
             // A natural arc timeout is a self-destruct effect, not an area hit
             // at the new position. Contact and water impacts keep their behavior.
             const bool visualTimeout = interceptorVisualTimeout(i, contact, water);
             interceptors[index].frameContact = false;
             interceptors[index].frameSeconds = 0.f;
             interceptors[index].finished = true;
+            interceptors[index].audioMotorToken = 0;
             const auto position = bridgedContact ? i.target : contact ? i.frameContactPosition :
                 water ? i.frameWaterPosition : interceptorPosition(i, 1.f);
             if (water) pSea->StartImpactWave(position.x, position.z, 5.f);
@@ -2986,9 +3005,10 @@ bool SHIP::FinishPhonkInterceptorForOwner(SHIP *sourceShip, entid_t fortModel, u
                 core.Event("Ball_BombExplosion", "fffl", position.x, position.y, position.z, 0);
                 if (!live()) return false;
             }
-            missileSound(water ? "phonk_water_payload_impact" : "phonk_missile_impact", position);
-            if (!live()) return false;
-            if (hit && !water) missileSound("bomb2bort", position);
+            // An airborne hit is not a second hull explosion. Let its own
+            // short report survive alongside the eventual surface impact.
+            missileSound(water ? "phonk_water_payload_impact" :
+                         hit ? "phonk_missile_intercept_hit" : "phonk_missile_self_destruct", position);
             if (!live()) return false;
             if (!test) state.airDefenseScanCooldown = 0.f;
     return live();

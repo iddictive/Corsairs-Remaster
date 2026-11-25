@@ -356,6 +356,7 @@ struct OrdnanceState
         float visualHeat = 0.f;
         bool missileFort = false;
         uint64_t missileGeneration = 0;
+        uint32_t audioMotorToken = 0; // Leased by the 3D mixer, not gameplay state.
     };
     std::vector<Interceptor> interceptors;
     std::vector<Interceptor> testInterceptors;

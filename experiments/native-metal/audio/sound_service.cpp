@@ -653,7 +653,9 @@ TSD_ID SoundService::Play(const char *name, eSoundType type, eVolumeType volumeT
     const auto voiceClass = storm::metal::audio::ClassifyAlias(aliasKey);
     const bool spatial = type == PCM_3D || type == MP3_3D;
     const bool motor = spatial && looped && position && aliasKey.starts_with("phonk_motor_");
-    if (motor && (motorVoices_ >= 16 || !active_ || !enabled_ || soundsStopped_ ||
+    const bool interceptorMotor = aliasKey == "phonk_motor_interceptor";
+    if (motor && (!storm::metal::audio::AdmitRecordedMotor(motorVoices_, interceptorMotorVoices_, interceptorMotor) ||
+                  !active_ || !enabled_ || soundsStopped_ ||
                   core.GetTimeScale() <= 0.f || !std::isfinite(~(*position)))) return SOUND_INVALID_ID;
     const bool seaReflection = seaCombatScene_ && spatial && position && !looped && !simpleCache &&
         !cached && !cinematicTail && volumeType == VOLUME_FX && storm::metal::audio::IsSeaCombatReport(aliasKey);
@@ -744,7 +746,7 @@ TSD_ID SoundService::Play(const char *name, eSoundType type, eVolumeType volumeT
             if (take.next.previous != storm::metal::audio::VariationState::noChoice) {
                 auto path = authoredAlias->cinematicTails[take.next.previous].name;
                 if (path.find_first_of("/\\") != std::string::npos &&
-                    QueueCinematicTail({aliasKey, std::move(path), *position,
+                    QueueCinematicTail({missileWater ? "water_" + aliasKey : aliasKey, std::move(path), *position,
                         volume*cue.rumble*take.gain * (reportSpread > 0.f ?
                             std::max(missileWater ? 0.f : .55f, reportSpread/
                                 (reportSpread+std::max(0.f,authoredAlias->cinematicStart-minDistance))) : 1.f),
@@ -791,8 +793,7 @@ TSD_ID SoundService::Play(const char *name, eSoundType type, eVolumeType volumeT
         !storm::metal::audio::CanQueueEnvironmentCue(environmentProcessing, pendingEnvironmentCues_,
                                                      core.GetTimeScale() > 0.0f))
         return SOUND_INVALID_ID;
-    const auto impactKey = ownLaunch ? std::string_view("phonk_player_launch")
-                                     : storm::metal::audio::ClusteredVoiceKey(aliasKey);
+    const auto impactKey = storm::metal::audio::ClusteredCombatVoiceKey(aliasKey, ownLaunch, missileWater);
     Slot *quietCollision = nullptr;
     if (clusteredImpact)
     {
@@ -963,7 +964,9 @@ TSD_ID SoundService::Play(const char *name, eSoundType type, eVolumeType volumeT
     if (motor) {
         it->motor = std::make_unique<MotorTrace>();
         it->motor->revision = core.GetScenePauseRevision();
+        it->motor->interceptor = interceptorMotor;
         ++motorVoices_;
+        if (interceptorMotor) ++interceptorMotorVoices_;
         SoundTrackMotor(id, *position);
     }
     it->looped = looped;
@@ -1047,7 +1050,10 @@ void SoundService::Release(Slot &slot, bool rebalance)
     const bool rebalanceCannons = slot.initialized &&
         slot.voiceClass == storm::metal::audio::VoiceClass::cannon;
     if (slot.initialized) ma_sound_uninit(&slot.sound);
-    if (slot.motor) --motorVoices_;
+    if (slot.motor) {
+        if (slot.motor->interceptor) --interceptorMotorVoices_;
+        --motorVoices_;
+    }
     ClearEnvironmentArrival(slot);
     slot = {};
     if (rebalanceCannons) RebalanceCannonVoices();
