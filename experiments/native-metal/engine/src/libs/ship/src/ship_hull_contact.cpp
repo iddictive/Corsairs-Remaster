@@ -205,12 +205,19 @@ void SHIP::ApplyHullContactMotion(const CVECTOR &deltaWorldVelocity, float delta
     TOUCH_PARAMS predicted{};
     if (!TouchMove(milliseconds, nullptr, &predicted)) return;
     const float turn = endYaw - predicted.vAng.y;
-    if (!phonk)
-        RotateAroundY(State.vSpeed.x, State.vSpeed.z, std::cos(-turn), std::sin(-turn));
-    State.vAng.y += turn;
+    // TouchMove already ran with the post-impulse velocity. A centred
+    // contact often needs no yaw correction: its endpoint is that exact
+    // prediction. Replaying the native buoyancy/ground step adds no evidence.
+    // Use exact equality only; glancing contact must still repredict.
+    if (turn != 0.f)
+    {
+        if (!phonk)
+            RotateAroundY(State.vSpeed.x, State.vSpeed.z, std::cos(-turn), std::sin(-turn));
+        State.vAng.y += turn;
+        if (!TouchMove(milliseconds, nullptr, &predicted)) return;
+    }
     // Keep native controls, currents and damping. Offset the starting pose so
     // the next native step ends at the solved continuous-contact trajectory.
-    if (!TouchMove(milliseconds, nullptr, &predicted)) return;
     const float dx = std::clamp(endWorldPosition.x - predicted.vPos.x, -15.0f, 15.0f);
     const float dz = std::clamp(endWorldPosition.z - predicted.vPos.z, -15.0f, 15.0f);
     State.vPos.x += dx;
