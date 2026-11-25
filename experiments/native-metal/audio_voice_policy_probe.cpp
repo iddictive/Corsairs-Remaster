@@ -55,9 +55,9 @@ int main()
             "shore hit is a bounded positional transient, not a contact loop");
     require(SpatialPolicyForAlias("phonk_missile_launch_kinzhal").preferNearby &&
             SpatialPolicyForAlias("phonk_missile_impact").preferNearby &&
-            !SpatialPolicyForAlias("phonk_missile_flyby").preferNearby &&
+            SpatialPolicyForAlias("phonk_missile_flyby").preferNearby &&
             !SpatialPolicyForAlias("ball_splash").preferNearby,
-            "nearby launches and impacts can displace quiet ones without changing splash or flyby");
+            "nearby launches and impacts can displace quiet ones including flybys, without changing splash");
     using storm::metal::audio::IsForegroundCombatCue;
     using storm::metal::audio::CombatBedTarget;
     require(IsForegroundCombatCue("cannon_fire_cannon_24", true) &&
@@ -65,15 +65,21 @@ int main()
             !IsForegroundCombatCue("fly_ball", false) &&
             CombatBedTarget(0.f) == 1.f && CombatBedTarget(1.f) < .5f,
             "only audible foreground combat ducks sustained local beds");
-    const auto tail = [](float distance, float pick) {
-        return storm::metal::audio::CinematicTailAt(distance, 900.f, 38000.f, .14f, pick, 1400.f);
+    const auto tail = [](float distance) {
+        return storm::metal::audio::ImpactAcoustics(distance,900.f,1400.f,38000.f,.52f);
     };
-    require(!tail(899.f, 0.f).selected && !tail(900.f, 0.f).selected,
-            "near source retains only the original recording");
-    require(tail(1400.f, 1.f).selected && tail(1400.f, 1.f).gain > 0.f,
-            "long range tail is guaranteed at the original cutoff regardless of the take roll");
-    require(tail(20000.f, 1.f).gain > 0.f && tail(20000.f, 1.f).gain < tail(1400.f, 1.f).gain &&
-            tail(20000.f, 1.f).delayMs > tail(1400.f, 1.f).delayMs && tail(38000.f, 1.f).gain == 0.f,
-            "far source is quieter and later, with zero gain at the outer edge");
+    require(tail(899.f).direct==1.f && tail(899.f).rumble==0.f,
+            "near source retains the original recording");
+    require(tail(1150.f).direct==.5f && tail(1150.f).rumble>.25f &&
+            tail(1400.f).direct==0.f && tail(1400.f).rumble>.5f,
+            "handoff is deterministic and continuous at the close boundary");
+    require(tail(20000.f).rumble>.18f && tail(20000.f).rumble<tail(1400.f).rumble &&
+            tail(20000.f).delayMs>tail(1400.f).delayMs && tail(38000.f).rumble==0.f,
+            "far source has an audible middle and fades continuously to zero");
+    require(storm::metal::audio::FlybyTailGain(.4f)==1.f &&
+            storm::metal::audio::FlybyTailGain(.8f)>0.f &&
+            storm::metal::audio::FlybyTailGain(.8f)<1.f &&
+            storm::metal::audio::FlybyTailGain(1.f)==0.f,
+            "departing flyby has a continuous terminal fade");
     std::puts("PASS: bounded voice policies and continuous distant cue admission at the near cutoff");
 }

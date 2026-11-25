@@ -106,6 +106,7 @@ constexpr SpatialVoicePolicy SpatialPolicyForAlias(std::string_view lowerAlias)
     // The authored maximum is a silence boundary for these positional effects.
     if (lowerAlias == "debris_splash" || lowerAlias == "mast_fall" ||
         lowerAlias == "ball_land_hit" || lowerAlias == "phonk_missile_impact" ||
+        lowerAlias == "phonk_missile_flyby" ||
         lowerAlias == "phonk_missile_heavy" || lowerAlias.starts_with("phonk_missile_launch_") ||
         lowerAlias == "phonk_missile_interceptor" || lowerAlias == "phonk_missile_interceptor_patriot")
         return {true, 1.0f, 1.0f, true};
@@ -133,7 +134,7 @@ constexpr std::size_t MaxClusteredVoices(std::string_view key)
     if (key == "mast_fall") return 2;
     if (key == "phonk_missile_launch") return 6;
     if (key == "phonk_missile_cruise" || key == "phonk_missile_sonic") return 4;
-    if (key == "phonk_missile_flyby") return 3;
+    if (key == "phonk_missile_flyby") return 6;
     return kMaxImpactVoicesPerAlias;
 }
 

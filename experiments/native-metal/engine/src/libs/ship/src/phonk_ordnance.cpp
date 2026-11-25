@@ -1,5 +1,6 @@
 #include "ship.h"
 #include "phonk_ordnance.hpp"
+#include "flyby_audio_geometry.hpp"
 #include "phonk_air_defense.hpp"
 #include "phonk_air_intercept_batch.hpp"
 #include "phonk_targeting.hpp"
@@ -744,6 +745,17 @@ void missileSound(const char *name, const CVECTOR &position)
     const auto sound = core.GetEntityId("sound");
     if (sound) core.Send_Message(sound, "lsllllllfff", MSG_SOUND_PLAY, name, SOUND_WAV_3D,
         VOLUME_FX, false, false, false, 0, position.x, position.y, position.z);
+}
+bool movingFlybySound(const CVECTOR &point, const CVECTOR &direction)
+{
+    const auto sound = core.GetEntityId("sound");
+    if (!sound) return false;
+    const auto id = core.Send_Message(sound, "lsllllllfff", MSG_SOUND_PLAY, "phonk_missile_flyby",
+        SOUND_WAV_3D, VOLUME_FX, false, false, false, 35, point.x, point.y, point.z);
+    if (!id) return false;
+    core.Send_Message(sound, "lllfff", MSG_SOUND_SET_3D_PARAM, static_cast<int32_t>(id),
+        SOUND_PARAM_FLYBY_DIRECTION, direction.x, direction.y, direction.z);
+    return true;
 }
 bool sonicBoom(bool &played, float &cooldown, const CVECTOR &before, const CVECTOR &after,
                float seconds, const CVECTOR &listener)
@@ -1631,6 +1643,7 @@ void SHIP::ResolvePhonkAirFrame(const std::vector<entid_t> &ships, uint32_t delt
 
 void SHIP::ExecutePhonkAirFrame(const std::vector<entid_t> &ships, uint32_t deltaTime)
 {
+    const float audioSeconds = deltaTime * .001f;
     using namespace storm::ship::phonk;
     struct Task {
         double time;
@@ -1667,8 +1680,14 @@ void SHIP::ExecutePhonkAirFrame(const std::vector<entid_t> &ships, uint32_t delt
     if (AIFort::pAIFort)
         for (unsigned n = 0; n < AIFort::pAIFort->GetNumForts(); ++n) {
             auto *fort = AIFort::pAIFort->GetFort(n);
-            if (fort && fort->GetPhonkOrdnance())
-                addTasks(*fort->GetPhonkOrdnance(), fort->GetModelEID(), fort->GetPhonkOrdnanceGeneration(), true);
+            if (fort && fort->GetPhonkOrdnance()) {
+                // Shared owner logic consumes the ignition/sonic audio gates.
+                // A fort does not run SHIP::ExecutePhonkOrdnance.
+                auto &fortAudio = *fort->GetPhonkOrdnance();
+                fortAudio.ignitionSoundCooldown = std::max(0.f, fortAudio.ignitionSoundCooldown - audioSeconds);
+                fortAudio.sonicSoundCooldown = std::max(0.f, fortAudio.sonicSoundCooldown - audioSeconds);
+                addTasks(fortAudio, fort->GetModelEID(), fort->GetPhonkOrdnanceGeneration(), true);
+            }
         }
     const auto ownerState = [&](entid_t id, uint64_t generation, bool isFort, ATTRIBUTES **character) -> OrdnanceState * {
         if (isFort) {
@@ -2239,13 +2258,15 @@ void SHIP::ExecutePhonkMissilesForOwner(SHIP *sourceShip, entid_t fortModel, uin
                         missile.visualHeat = advanceReentryHeat(missile.visualHeat, velocity, altitude, visualDt, true);
                 }
             }
-            if (visualFraction > 0.f && !missile.interceptionFragment && !isBallisticSubmunition(missile) &&
-                substepStartAge + (missile.age-substepStartAge)*visualFraction > 1.f && !missile.flybyPlayed &&
-                state.flybySoundCooldown <= 0.f && (~(visualEnd-listener)) < 150.f*150.f) {
-                missile.flybyPlayed = true;
-                state.flybySoundCooldown = .2f;
-                missileSound("phonk_missile_flyby", visualEnd);
-                if (!sourceLive()) return;
+            if (visualFraction > 0.f && !missile.intercepted && !missile.interceptionFragment &&
+                !isBallisticSubmunition(missile) && !missile.flybyPlayed &&
+                substepStartAge + (missile.age-substepStartAge)*visualFraction > 1.f) {
+                CVECTOR nearest{}, direction{};
+                if (storm::ship::audio::sweptFlyby(before, visualEnd, listener, 150.f, nearest, direction) &&
+                    movingFlybySound(nearest, direction)) {
+                    missile.flybyPlayed = true;
+                    if (!sourceLive()) return;
+                }
             }
 #ifdef STORM_METAL_SCENE_HUD_BOUNDARY
             if (visualFraction > 0.f && missile.interceptionFragment && missile.age < 5.f && (steps-n-1)*seconds/float(steps) <= .20f)
@@ -2686,11 +2707,8 @@ void SHIP::ExecutePhonkMissilesForOwner(SHIP *sourceShip, entid_t fortModel, uin
                         if (!sourceLive()) return;
                     }
                 }
-                if (state.conventionalFxCooldown <= 0.f) {
-                    state.conventionalFxCooldown = .12f;
-                    missileSound("phonk_missile_impact", impact);
-                    if (!sourceLive()) return;
-                }
+                missileSound("phonk_missile_impact", impact);
+                if (!sourceLive()) return;
                 continue;
             }
             state.blasts.emplace_back();
@@ -2700,10 +2718,7 @@ void SHIP::ExecutePhonkMissilesForOwner(SHIP *sourceShip, entid_t fortModel, uin
             blast->seed = float(++state.blastSerial); blast->owner = missile.owner;
             blast->surrenderEpoch = missile.surrenderEpoch;
             blast->yield = missile.yield;
-            if (state.conventionalFxCooldown <= 0.f) {
-                state.conventionalFxCooldown = .12f;
-                missileSound("phonk_missile_impact", impact);
-            }
+            missileSound("phonk_missile_impact", impact);
             const float seed = blast->seed;
             if (!sourceShip) return; // Fort ordnance is conventional.
             sourceShip->ApplyPhonkNuclearImpact(impact, blast->yield.radius, missile.owner, *blast);

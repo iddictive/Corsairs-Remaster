@@ -80,6 +80,10 @@ class SoundService final : public VSoundService
         bool underwaterAmbience{};
         bool cinematicTail{};
         bool ownShipCannon{};
+        bool movingFlyby{};
+        CVECTOR flybyCenter{}, flybyDirection{};
+        float flybySeconds{1.5f}, flybyGain{1.f};
+        ma_uint64 flybyStartFrame{};
     };
 
     static constexpr size_t kSlots = 4095;
@@ -95,10 +99,12 @@ class SoundService final : public VSoundService
         ma_uint64 frame{};
         uint64_t pauseRevision{};
     };
-    std::array<PendingCinematicTail, 16> cinematicTails_{};
+    std::array<PendingCinematicTail, 24> cinematicTails_{};
     size_t cinematicTailCount_{};
     void ClearCinematicTails();
     void AdvanceCinematicTails();
+    bool QueueCinematicTail(PendingCinematicTail);
+    void UpdateFlyby(Slot &, ma_uint64 frame);
     TSD_ID Play(const char *, eSoundType, eVolumeType, bool, bool, bool, int32_t,
                 const CVECTOR *, float, float, float, bool cinematicTail, float pitchVariation = 1.f);
     ma_engine engine_{};

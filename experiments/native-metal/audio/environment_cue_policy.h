@@ -60,24 +60,23 @@ constexpr EnvironmentCueProcessing EnvironmentCueAtDistance(EnvironmentCueProfil
     return {delay, band};
 }
 
-// Cinematic one-shots use game-authored distances and timing, not a
-// propagation model. An overlap selects one recording, never two attacks.
-struct CinematicTailMix { float gain{}; uint16_t delayMs{}; bool selected{}; };
-constexpr CinematicTailMix CinematicTailAt(float distance, float start, float end, float gain, float pick, float nearEnd)
+// The impact rumble is an authored game-space layer. Hand it off
+// continuously instead of randomly choosing a close or distant recording.
+struct ImpactAcousticMix { float direct{1.f}; float rumble{}; uint16_t delayMs{}; };
+constexpr ImpactAcousticMix ImpactAcoustics(float distance, float nearStart, float nearEnd, float farEnd, float gain)
 {
-    if (!(start>0.f && end>start && end<std::numeric_limits<float>::max() &&
-          distance>=start && gain>0.f && gain<=1.f)) return {};
+    if (!(distance >= nearStart && nearStart > 0.f && nearEnd > nearStart && farEnd > nearEnd &&
+          farEnd <= 1000000.f && gain > 0.f && gain <= 1.f)) return {};
     const auto smooth=[](float t) { t=std::clamp(t,0.f,1.f); return t*t*(3.f-2.f*t); };
-    const float normalized=(distance-start)/(end-start);
-    // End the overlap at the original near cue's reach, not a percentage
-    // of the far range. Otherwise the near cutoff creates a silent annulus.
-    const float authoredHandoff=nearEnd>start && nearEnd<end ? nearEnd : start;
-    const bool selected=distance>=authoredHandoff ||
-                        pick<smooth((distance-start)/(authoredHandoff-start));
-    if (!selected) return {};
-    if (normalized>=1.f) return {0.f,0,true};
-    const float fade=1.f-smooth(normalized);
-    return {gain*fade*fade, static_cast<uint16_t>(180.f + 1220.f*smooth(normalized)), true};
+    const float blend=smooth((distance-nearStart)/(nearEnd-nearStart));
+    const float far=std::clamp((distance-nearEnd)/(farEnd-nearEnd),0.f,1.f);
+    const float rolloff=(1.f-smooth(std::clamp((far-.72f)/.28f,0.f,1.f)))/(1.f+2.8f*far);
+    return {1.f-blend, gain*blend*rolloff, static_cast<uint16_t>(120.f+1380.f*smooth(far))};
+}
+constexpr float FlybyTailGain(float phase)
+{
+    const float t=std::clamp((phase-.48f)/.52f,0.f,1.f);
+    return (1.f-t)*(1.f-t)*(1.f+2.f*t);
 }
 
 constexpr uint64_t EnvironmentDelayFrames(uint16_t delayMs, uint32_t sampleRate)

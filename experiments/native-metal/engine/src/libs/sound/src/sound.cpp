@@ -186,6 +186,12 @@ uint64_t SOUND::ProcessMessage(MESSAGE &message)
             // memcpy(&(vector.x) ,message.Pointer(), sizeof(float));
             soundService->SoundSet3DParam(id, SM_MIN_DISTANCE, &(vector.x));
             break;
+        case SM_FLYBY_DIRECTION:
+            vector.x = message.Float();
+            vector.y = message.Float();
+            vector.z = message.Float();
+            soundService->SoundSet3DParam(id, SM_FLYBY_DIRECTION, &vector);
+            break;
         case SOUND_PARAM_POSITION:
             vector.x = message.Float();
             vector.y = message.Float();
