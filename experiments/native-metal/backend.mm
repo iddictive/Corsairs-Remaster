@@ -2555,6 +2555,10 @@ extern "C" void StormMetalMissileVfxBurst(void*pointer,const float*position,unsi
  if(!pointer||!position||type>7)return;auto*d=static_cast<Device*>(static_cast<storm_render::Device*>(pointer));
  d->missileVfx.burst({position[0],position[1],position[2]},static_cast<storm_metal::MissileVfxType>(type));
 }
+extern "C" void StormMetalMissileVfxContactFlash(void*pointer,const float*position,unsigned type){
+ if(!pointer||!position||type>7)return;auto*d=static_cast<Device*>(static_cast<storm_render::Device*>(pointer));
+ d->missileVfx.burstFlash({position[0],position[1],position[2]},static_cast<storm_metal::MissileVfxType>(type));
+}
 extern "C" void StormMetalMissileVfxSegment(void*pointer,const float*from,const float*to,float dt,unsigned type){
  if(!pointer||!from||!to||type>8)return;auto*d=static_cast<Device*>(static_cast<storm_render::Device*>(pointer));
  d->missileVfx.emitSegment({from[0],from[1],from[2]},{to[0],to[1],to[2]},dt,static_cast<storm_metal::MissileVfxType>(type));

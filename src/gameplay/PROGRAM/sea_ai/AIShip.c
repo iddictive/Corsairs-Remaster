@@ -1383,7 +1383,7 @@ void Ship_SetExplosion(ref rCharacter, ref	rShipObject)
 	//}
 	//PostEvent(SHIP_ACTIVATE_FIRE_PLACE, 100, "ialsfl", rShipObject, rCharacter, i, "ship_onfire", 3, -1);  // даёт вылет
 	PostEvent(SHIP_BRANDER_DETONATE, 800, "l", sti(rCharacter.index));
-    PlaySound("BlastFort");
+    Play3DSound("BlastFort", stf(rCharacter.Ship.Pos.x), stf(rCharacter.Ship.Pos.y), stf(rCharacter.Ship.Pos.z));
 	Ship_SetTaskNone(SECONDARY_TASK, sti(rCharacter.index));
 }
 // boal <--

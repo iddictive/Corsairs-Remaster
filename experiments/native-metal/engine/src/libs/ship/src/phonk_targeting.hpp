@@ -11,8 +11,6 @@
 
 namespace storm::ship::phonk
 {
-inline constexpr float laserRange = 3500.f;
-
 inline bool outsideCamera()
 {
     const auto *crosshair = AIHelper::pASeaCameras ?
@@ -57,6 +55,7 @@ struct LaserHullContext
 {
     CMatrix world;
     CVECTOR muzzle;
+    float rangeSquared;
     LaserHullCandidates &output;
 };
 inline thread_local LaserHullContext *laserHullContext = nullptr;
@@ -80,7 +79,7 @@ inline bool collectLaserHullPolygon(const GEOS::VERTEX *vertices, int32_t count)
         const auto point = closest + ((a + b + c) * (1.f / 3.f) - closest) * .001f;
         const float distance = ~(point - context->muzzle);
         if (!manual_aim::finite(point) || !std::isfinite(distance) ||
-            distance <= .001f || distance > laserRange * laserRange) continue;
+            distance <= .001f || distance > context->rangeSquared) continue;
         bool duplicate = false;
         for (size_t i = 0; i < out.count; ++i)
             if ((~(out.points[i] - point)) < .01f) { duplicate = true; break; }
@@ -100,7 +99,7 @@ inline bool collectLaserHullPolygon(const GEOS::VERTEX *vertices, int32_t count)
 
 // Fallback only: scan the root hull's current collision polygons, retaining a
 // fixed nearest set. Caller validates muzzle reach/occlusion after Clip returns.
-inline LaserHullCandidates laserHullCandidates(AIShip *ship, const CVECTOR &muzzle)
+inline LaserHullCandidates laserHullCandidates(AIShip *ship, const CVECTOR &muzzle, float range)
 {
     LaserHullCandidates result;
     auto *model = ship ? ship->GetModel() : nullptr;
@@ -109,7 +108,7 @@ inline LaserHullCandidates laserHullCandidates(AIShip *ship, const CVECTOR &muzz
     GEOS::INFO info{}; root->geo->GetInfo(info);
     const float radius = .5f * std::sqrt(~CVECTOR(info.boxsize.x, info.boxsize.y, info.boxsize.z)) + .01f;
     if (!std::isfinite(radius) || radius <= .01f) return result;
-    detail::LaserHullContext context{root->glob_mtx, muzzle, result};
+    detail::LaserHullContext context{root->glob_mtx, muzzle, range * range, result};
     struct RestoreContext
     {
         detail::LaserHullContext *previous = detail::laserHullContext;

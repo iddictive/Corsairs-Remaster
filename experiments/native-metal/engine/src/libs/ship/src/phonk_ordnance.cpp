@@ -2330,7 +2330,7 @@ void SHIP::ExecutePhonkMissilesForOwner(SHIP *sourceShip, entid_t fortModel, uin
                     missile.target.z += std::sin(deflectAngle) * deflectRadius;
                     missile.guidedShip = 0;
 #ifdef STORM_METAL_SCENE_HUD_BOUNDARY
-                    StormMetalMissileVfxBurst(pRS->GetNativeDevice(), &visualEnd.x, 2);
+                    StormMetalMissileVfxContactFlash(pRS->GetNativeDevice(), &visualEnd.x, 2);
 #endif
                     continue;
                 }
@@ -2548,7 +2548,7 @@ void SHIP::ExecutePhonkMissilesForOwner(SHIP *sourceShip, entid_t fortModel, uin
                 // One visual-only flash at carrier separation; impact sounds
                 // continue to use the existing shared cooldown.
                 if ((missile.cluster || tandemCarrier) && separated.size() > separatedBefore)
-                    StormMetalMissileVfxBurst(pRS->GetNativeDevice(), &burstPosition.x, 2);
+                    StormMetalMissileVfxContactFlash(pRS->GetNativeDevice(), &burstPosition.x, 2);
 #else
                 (void)separatedBefore;
 #endif
@@ -2710,7 +2710,7 @@ void SHIP::ExecutePhonkMissilesForOwner(SHIP *sourceShip, entid_t fortModel, uin
                                 visualImpact -= !direction * std::max(2.f, radius * .2f);
                                 visualRadius *= .7f;
                             }
-                            StormMetalMissileVfxBurst(pRS->GetNativeDevice(), &visualImpact.x, 2);
+                            StormMetalMissileVfxContactFlash(pRS->GetNativeDevice(), &visualImpact.x, 2);
                         }
                         rendered = StormMetalClusterImpact(pRS->GetNativeDevice(), &visualImpact.x, &direction.x,
                                                            unsigned(surface), visualRadius,
@@ -2918,7 +2918,7 @@ bool SHIP::FinishPhonkInterceptorForOwner(SHIP *sourceShip, entid_t fortModel, u
             if ((~direction) < .001f) direction = CVECTOR(0.f, 1.f, 0.f);
             bool rendered = false;
 #ifdef STORM_METAL_SCENE_HUD_BOUNDARY
-            StormMetalMissileVfxBurst(pRS->GetNativeDevice(), &position.x, i.patriot ? 7 : 2);
+            StormMetalMissileVfxContactFlash(pRS->GetNativeDevice(), &position.x, i.patriot ? 7 : 2);
             rendered = StormMetalClusterImpact(pRS->GetNativeDevice(), &position.x, &direction.x, water ? 2 : 3, hit ? 7.f : 5.f, 1);
 #endif
             if (!rendered) {
@@ -3046,7 +3046,7 @@ void SHIP::ExecutePhonkOrdnance(uint32_t deltaTime)
 #ifdef STORM_METAL_SCENE_HUD_BOUNDARY
         auto direction = position - interceptor.launch;
         if ((~direction) < .001f) direction = CVECTOR(0.f, 1.f, 0.f);
-        StormMetalMissileVfxBurst(pRS->GetNativeDevice(), &position.x, interceptor.patriot ? 7 : 2);
+        StormMetalMissileVfxContactFlash(pRS->GetNativeDevice(), &position.x, interceptor.patriot ? 7 : 2);
         rendered = StormMetalClusterImpact(pRS->GetNativeDevice(), &position.x, &direction.x, 3, 5.f, 1);
 #endif
         if (!rendered) core.Event("Ball_BombExplosion", "fffl", position.x, position.y, position.z, 0);
@@ -3290,7 +3290,7 @@ void SHIP::ExecutePhonkOrdnance(uint32_t deltaTime)
                     if ((~(targetPos-contact)) > shell.hitRadius*shell.hitRadius) return false;
                     ++it->aaBulletHits;
 #ifdef STORM_METAL_SCENE_HUD_BOUNDARY
-                    StormMetalMissileVfxBurst(pRS->GetNativeDevice(), &targetPos.x, 2);
+                    StormMetalMissileVfxContactFlash(pRS->GetNativeDevice(), &targetPos.x, 2);
 #endif
                     const uint8_t requiredHits = it->type == missile::Type::Oreshnik ? 8 : (it->type == missile::Type::Kinzhal ? 4 : 3);
                     if (it->aaBulletHits < requiredHits) return true;
@@ -3498,7 +3498,7 @@ void SHIP::ExecutePhonkOrdnance(uint32_t deltaTime)
                         interceptor.duration = std::max(.001f, interceptor.age);
                         interceptor.age = interceptor.duration;
 #ifdef STORM_METAL_SCENE_HUD_BOUNDARY
-                        StormMetalMissileVfxBurst(pRS->GetNativeDevice(), &interceptor.position.x, 7);
+                        StormMetalMissileVfxContactFlash(pRS->GetNativeDevice(), &interceptor.position.x, 7);
                         StormMetalClusterImpact(pRS->GetNativeDevice(), &interceptor.position.x, &interceptor.velocity.x, 3, 7.f, 1);
 #endif
                     }
@@ -4061,7 +4061,7 @@ void SHIP::ExecutePhonkOrdnance(uint32_t deltaTime)
                     interceptor.duration = std::max(.001f, interceptor.age);
                     interceptor.age = interceptor.duration;
 #ifdef STORM_METAL_SCENE_HUD_BOUNDARY
-                    StormMetalMissileVfxBurst(pRS->GetNativeDevice(), &interceptor.position.x, 7);
+                    StormMetalMissileVfxContactFlash(pRS->GetNativeDevice(), &interceptor.position.x, 7);
                     StormMetalClusterImpact(pRS->GetNativeDevice(), &interceptor.position.x, &interceptor.velocity.x, 3, 7.f, 1);
 #endif
                 }

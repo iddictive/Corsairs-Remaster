@@ -29,101 +29,9 @@ vertex float4 cluster_impact_vs(uint i [[vertex_id]]) {
     constexpr float2 p[3]={float2(-1,-1),float2(3,-1),float2(-1,3)};
     return float4(p[i],0,1);
 }
-float ciNoise(float3 p,texture3d<float> noise) {
-    constexpr sampler s(coord::normalized,address::repeat,filter::linear);
-    float3 i=floor(p), f=fract(p); f=f*f*(3-2*f);
-    return noise.sample(s,(i+f+.5)/64.).r;
-}
 float3 ciUnproject(float2 pixel,float d,constant ClusterImpactUniforms &u) {
     float2 ndc=(pixel-u.viewport.xy)/u.viewport.zw*float2(2,-2)+float2(-1,1);
     float4 p=u.inverseVP*float4(ndc,d,1); return p.xyz/p.w;
-}
-float ciRand(float x) { return fract(sin(x*91.733+17.17)*43758.5453); }
-// Exact ray/sphere coverage avoids stacked integration slices. Each fragment
-// evaluates the same finite set of ballistic 3D clumps and small droplets.
-float4 ciEject(float3 origin,float3 ray,float stop,float age,float land,float seed,float3 incoming,texture3d<float> noise) {
-    float optical=0.,spark=0.;
-    float fade=1-smoothstep(1.3,2.5,age);
-    // Continuous, oblique cores have analytic ray/segment coverage: no ray
-    // marching slices can produce rings. Surface detail comes from 3D noise.
-    for(uint j=0;j<5;j++) {
-        if(land<.5 && j>=4)break;
-        float id=float(j)+seed*13., a=ciRand(id+2.)*6.2831853;
-        float growth=1-exp(-age*(4.+ciRand(id+6.)));
-        float3 start=float3(cos(a)*.09,.03,sin(a)*.09);
-        float lateral=land>.5?.32+ciRand(id+4.)*.35:.40+ciRand(id+4.)*.42;
-        float height=land>.5?1.45+ciRand(id+5.)*.95:.70+ciRand(id+5.)*.70;
-        float3 axis=float3(cos(a)*lateral+incoming.x*.4,height,sin(a)*lateral+incoming.z*.4)*growth;
-        float3 w=origin-start;float b=dot(ray,axis),c=dot(axis,axis),d=dot(ray,w),e=dot(axis,w);
-        float denom=max(c-b*b,1e-5),along=(b*e-c*d)/denom;
-        float h=clamp((e+b*along)/max(c,1e-5),0.,1.);
-        along=dot(start+axis*h-origin,ray);
-        if(along>0. && along<stop) {
-            float3 q=origin+ray*along;float n=ciNoise(q*8.+float3(seed*9,-age,3),noise);
-            float detail=ciNoise(q*19.+float3(seed*7,age*1.3,11),noise);
-            float radius=(.055+.07*(1.-h))*(.55+.95*n)*(land>.5?1.:.60);
-            float dist=length(q-(start+axis*h));
-            float shape=1.-smoothstep(radius*.55,radius*1.35,dist);
-            float breakup=smoothstep(.58,.73,detail*.65+n*.35);
-            optical+=shape*breakup*.56*growth*fade*smoothstep(0.,.10,h)*(1.-smoothstep(.80,1.,h));
-        }
-    }
-    for(uint j=0;j<32;j++) {
-        float id=float(j)+seed*37.;
-        float a=ciRand(id+2.)*6.2831853;
-        float k=ciRand(id+7.), z=ciRand(id+13.);
-        float t=max(0.,age-ciRand(id+19.)*.20);
-        float radial=(land>.5?.25+1.15*k:.40+1.35*k)*t;
-        float height=(land>.5?2.1+2.4*z:.85+1.85*z)*t-(land>.5?1.15:1.65)*t*t;
-        float2 drift=incoming.xz*(.35*t+.1*t*t);
-        float3 c=float3(cos(a)*radial+drift.x,height+.06,sin(a)*radial+drift.y);
-        float r=land>.5?(j<10 ? .025+.025*ciRand(id+23.) : .009+.018*ciRand(id+23.)):(.011+.016*ciRand(id+23.));
-        r*=smoothstep(0.,.10,age)*(1.+t*.17);
-        float along=dot(c-origin,ray);
-        if(along>0. && along<stop && c.y>0.) {
-            float3 delta=origin+ray*along-c;
-            float rr=length(delta)/max(r,1e-4);
-            if(rr<1.35) {
-                float n=ciNoise((origin+ray*along)*8.+float3(seed*11.,-age*1.2,id),noise);
-                float shape=1.-smoothstep(.75,1.04,rr+(n-.5)*.18);
-                float light=.65+.35*n;
-                optical+=shape*light*(j<10?.65:.45)*fade;
-                if(j>=28) spark+=shape*.20*(1.-smoothstep(.45,1.2,age));
-            }
-        }
-    }
-    float opacity=(1.-exp(-optical))*(land>.5?1.:.8);
-    float3 tint=mix(float3(.80,.87,.90),float3(.44,.32,.21),land);
-    return float4(tint*opacity+float3(2.2,.9,.15)*spark,opacity);
-}
-// Small ballistic surface fragments; no opaque disks or projected rings.
-float4 ciSurfaceSpray(float3 origin,float3 ray,float stop,float age,float seed,float3 incoming,float land) {
-    if(age>1.6)return 0;
-    float optical=0.;
-    for(uint j=0;j<12;j++) {
-        float id=float(j)+seed*31.,a=ciRand(id+4.)*6.2831853;
-        float t=max(0.,age-ciRand(id+7.)*.12);
-        float lateral=(land>.5?.35:.45)+ciRand(id+9.)*(land>.5?1.05:.8);
-        float up=(land>.5?.45:.6)+ciRand(id+11.)*(land>.5?1.0:.8);
-        float2 radial=float2(cos(a),sin(a));
-        float3 velocity=float3(radial.x*lateral+incoming.x*.22,up-1.5*t,radial.y*lateral+incoming.z*.22);
-        float3 point=float3(radial.x*lateral*t+incoming.x*.22*t,.03+up*t-.75*t*t,radial.y*lateral*t+incoming.z*.22*t);
-        if(point.y<=0.)continue;
-        float streakLength=.025+.065*ciRand(id+13.);
-        float3 axis=normalize(velocity+float3(1e-5))*streakLength,start=point-axis;
-        float3 w=origin-start;float b=dot(ray,axis),c=dot(axis,axis),d=dot(ray,w),e=dot(axis,w);
-        float along=(b*e-c*d)/max(c-b*b,1e-6),h=clamp((e+b*along)/max(c,1e-6),0.,1.);
-        along=dot(start+axis*h-origin,ray);
-        if(along>0. && along<stop) {
-            float distance=length(origin+ray*along-(start+axis*h));
-            float width=(land>.5?.003:.004)+(land>.5?.004:.005)*ciRand(id+15.);
-            optical+=(1.-smoothstep(width*.5,width*1.4,distance))*(.5+.5*sin(h*3.14159265))*
-                smoothstep(0.,.08,age)*(1.-smoothstep(.9,1.6,age));
-        }
-    }
-    float opacity=min(land>.5?.35:.25,1.-exp(-optical*(land>.5?.45:.35)));
-    float3 tint=mix(float3(.57,.68,.72),float3(.38,.25,.13),land);
-    return float4(tint*opacity,opacity);
 }
 // Brief velocity-aligned sparks, emitted into free space or above a surface.
 uint ciBits(uint x) { x^=x>>16;x*=0x7feb352du;x^=x>>15;x*=0x846ca68bu;x^=x>>16;return x; }
@@ -251,13 +159,7 @@ fragment float4 cluster_impact_fs(float4 pixel [[position]],constant ClusterImpa
         color+=trans*alpha*light/max(density,1e-4); trans*=1-alpha;
         if(trans<.025)break;
     }
-    float4 eject=!thermo && u.params.y>.5 && u.params.y<1.5 ? ciSurfaceSpray(origin,ray,stop,age,u.params.z,u.incoming.xyz,u.params.y) : float4(0.);
-    float4 volume=float4(color,1-trans);
-    float4 spray=eject;
-    // Ejecta is a separate approximate layer, so it has no per-droplet sort
-    // against the volume. Keep spray away from pixels occupied by hot fire.
-    spray*=1.-smoothstep(.12,.50,color.r);
-    float4 combined=spray+volume*(1-spray.a);
+    float4 combined=float4(color,1-trans);
     // A brief, depth-tested compression shell. It adds no sampled image, so it
     // cannot project a shifted rectangular piece of the background.
     if(thermo && age<.30) {

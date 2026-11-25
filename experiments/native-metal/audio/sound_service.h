@@ -106,9 +106,24 @@ class SoundService final : public VSoundService
     void ClearCinematicTails();
     void AdvanceCinematicTails(AudioClock::time_point now);
     bool QueueCinematicTail(PendingCinematicTail);
+    struct AirReport {
+        std::string name;
+        CVECTOR position{};
+        eSoundType type{};
+        int32_t fadeMs{};
+        float nearRange{}, farRange{}, volume{}, rank{};
+        AudioClock::time_point emitted{}, arrival{};
+        uint64_t revision{};
+        float freeNear{};
+    };
+    std::array<AirReport, 192> airReports_{};
+    size_t airReportCount_{};
+    void ClearAirReports();
+    void QueueAirReport(AirReport);
+    void AdvanceAirReports(AudioClock::time_point);
     void UpdateFlyby(Slot &, ma_uint64 frame);
     TSD_ID Play(const char *, eSoundType, eVolumeType, bool, bool, bool, int32_t,
-                const CVECTOR *, float, float, float, bool cinematicTail, float pitchVariation = 1.f);
+                const CVECTOR *, float, float, float, bool cinematicTail, float pitchVariation = 1.f, bool arrived = false);
     ma_engine engine_{};
     storm::metal::audio::AcousticEnvironmentBus acousticBus_;
     storm::metal::audio::AcousticSpace acousticSpace_{};

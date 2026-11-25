@@ -259,9 +259,14 @@ public:
     bool hasVisible() const { return headCount || (count && clock-lastEmission<8.f) || (flashCount && clock-lastEmission<.45f); }
     // One-shot launch/ignition cloud. The cloud stays in world space and is
     // independent of the missile; call flash() separately while the flash lives.
-    void burst(simd_float3 position, MissileVfxType type) {
+    // Contact/separation flashes have no exhaust. Only ignition makes launch smoke.
+    void burstFlash(simd_float3 position, MissileVfxType type) {
         if(!finite(position)) return;
         lastEmission=clock; flashes[flashNext]={position,clock,type}; flashNext=(flashNext+1)%flashes.size(); flashCount=std::min(flashes.size(),flashCount+1);
+    }
+    void burst(simd_float3 position, MissileVfxType type) {
+        if(!finite(position)) return;
+        burstFlash(position,type);
         const int puffCount = type==MissileVfxType::Interceptor ? 6 : type==MissileVfxType::Kalibr ? 8 : 12;
         for(int i=0;i<puffCount;i++) { float a=random()*6.2831853f, speed=2.f+random()*5.f; Puff p{};
             p.origin=position+simd_make_float3(std::cos(a),random()*.5f,std::sin(a))*(random()*3.f);

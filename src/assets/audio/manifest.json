@@ -1,6 +1,12 @@
 {
   "version": 1,
   "files": {
+    "RESOURCE/Sounds/Phonk/laser-discharge.wav": {
+      "source": "laser-discharge.wav", "source_sha256": "09851f88a1e3fe3bea4041b21dc0b2ca6ecb4d56c7f65185adf9802af24b4d40",
+      "prepared": "laser-discharge.wav", "sha256": "09851f88a1e3fe3bea4041b21dc0b2ca6ecb4d56c7f65185adf9802af24b4d40",
+      "consumer": "phonk_laser_fire",
+      "provenance": "Original synthesized fictional laser report: broadband transient, decaying pitch sweep, soft low tail. Mono PCM, 44100 Hz; no external recording."
+    },
     "RESOURCE/Sounds/Phonk/missile-patriot-launch.wav": {
       "source": "missile-patriot-source.wav", "source_sha256": "80b67598d5b49fc8cc299f7c5b0315453b8e0b58a3a930c934b2326992dc552f",
       "prepared": "missile-patriot-launch.wav", "sha256": "f617974275fa0543ff5f6d51326be202f24920037ff6c85cee89088bfc5e2858",

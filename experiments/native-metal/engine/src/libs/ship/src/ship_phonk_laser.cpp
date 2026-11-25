@@ -11,6 +11,7 @@
 #include "../../sea_ai/src/ai_ship.h"
 #include "shared/sea_ai/script_defines.h"
 #include "shared/messages.h"
+#include "shared/sound.h"
 #include "shared/sea_ai/manual_aim_geometry.hpp"
 #include <algorithm>
 #include <cmath>
@@ -23,6 +24,10 @@ extern "C" bool StormMetalSceneLight(void *, uint64_t, const storm_render::Light
 
 namespace
 {
+constexpr float beamCutRadius = .24f;
+constexpr float beamDepthPerSecond = 48.f;
+constexpr float beamClothDose = 2.f;
+
 // One receiver snapshot is shared by every fragment/event in this frame. It is
 // captured through the ordinary Clip owner, so released nodes, collision flags
 // and retained cannon/laser topology keep their existing admission semantics.
@@ -1541,6 +1546,7 @@ bool SHIP_CUT_FRAGMENTS::Position(const Hit &hit,CVECTOR &point)
 bool SHIP_CUT_FRAGMENTS::Beam(const Hit &hit,const CVECTOR &worldDirection,float depth)
 {
     storm_hull_damage::BeamSample beam;
+    beam.radius = beamCutRadius;
     if (!storm_hull_damage::validPhysicalBeamDimensions(beam.radius, depth)) return false;
     auto *piece=Find(hit);if(!piece||!finite(worldDirection))return false;
     const float scale=fragmentScale(piece->world);if(!scale)return false;
@@ -2142,7 +2148,9 @@ void SHIP::ExecutePhonkLaser(uint32_t deltaTime)
         (fire.state == CST_ACTIVE || fire.state == CST_ACTIVATED);
     // The player requested an unlimited beam for destruction acceptance.
     phonkLaser.charge = 1.f;
-    pSea->AttributesPointer->VerifyAttributeClass("Phonk")->SetAttributeUseFloat("LaserCharge", phonkLaser.charge);
+    auto *mode = pSea->AttributesPointer->VerifyAttributeClass("Phonk");
+    mode->SetAttributeUseFloat("LaserCharge", phonkLaser.charge);
+    if (!held) phonkLaser.triggerAge = 0.f;
     if (!held&&!phonkLaser.stroke)
     {
         commitBeam();
@@ -2153,11 +2161,10 @@ void SHIP::ExecutePhonkLaser(uint32_t deltaTime)
         return;
     }
     if (!phonkLaser.rays.empty()) phonkLaser.beamAge = 0.f;
-    phonkLaser.triggerAge += seconds;
     // A new hit is admitted on this frame; batching only subsequent motion
     // must not add a fixed warm-up delay to the first visible wound.
     const float sampleTime = phonkLaser.stroke||(phonkLaser.sampledRay&&phonkLaser.sampleClock<laserSampleTime)?0.f:
-        std::min(phonkLaser.sampleClock,storm_hull_damage::MaxBeamDepth/4.f);
+        std::min(phonkLaser.sampleClock,storm_hull_damage::MaxBeamDepth/beamDepthPerSecond);
     auto previousRay=phonkLaser.sampledRay;
     CMatrix view;
     pRS->GetTransform(storm_render::TransformView, view);
@@ -2165,7 +2172,10 @@ void SHIP::ExecutePhonkLaser(uint32_t deltaTime)
     const auto camera = view.Pos(), direction = !view.Vz();
     if (!finite(camera) || !finite(direction)) return;
     const bool automatic = automaticLaserCamera();
-    const auto end = camera + direction * laserRange;
+    const float laserRange = missileRange(mode->GetAttributeAsFloat("MissileRange", nuclearRange));
+    // The camera selects the point, but neither camera distance nor zoom
+    // changes the maximum reach from the firing ship.
+    const auto end = camera + direction * (laserRange + std::sqrt(~(camera - GetPos())));
     float nearest = 1.f;
     SHIP *target = nullptr;
     entid_t worldTarget = 0;
@@ -2219,7 +2229,8 @@ void SHIP::ExecutePhonkLaser(uint32_t deltaTime)
         if (origin) *origin = muzzle;
         if (!finite(picked) || (~(picked - muzzle)) < .001f ||
             (automatic && (~(picked - muzzle)) > laserRange * laserRange)) return false;
-        const auto rayEnd = picked + !(picked - muzzle) * .5f;
+        const auto aim = picked - muzzle;
+        const auto rayEnd = muzzle + !aim * std::min(laserRange, std::sqrt(~aim) + .5f);
         float fraction = 1.f;
         receiver = nullptr;
         worldReceiver = 0;
@@ -2277,11 +2288,11 @@ void SHIP::ExecutePhonkLaser(uint32_t deltaTime)
             if((special||(hitTarget&&(phonkLaser.pendingContact!=hitTarget||phonkLaser.pendingWorld!=bool(hitWorld))))&&!commitBeam())return false;
             if(!special&&hitTarget&&phonkLaser.pendingBeam.size()>=storm_hull_damage::MaxBeamSamples&&!commitBeam())return false;
             const int32_t owner=int32_t(GetACharacter()->GetAttributeAsDword("index"));
-            if(traced&&physical.fragment){auto*pieces=static_cast<SHIP_CUT_FRAGMENTS*>(core.GetEntityPointer(core.GetEntityId("ship_cut_fragments")));if(pieces)pieces->Beam(physical.fragment,!(physical.endpoint-muzzle),delivered*24.f);}
-            else if(traced&&physical.cloth){if(storm::ship::laser_cloth::Apply(physical.cloth,delivered,owner))if(auto*ship=dynamic_cast<SHIP*>(core.GetEntityPointer(physical.target));ship&&ship->bMounted)ship->IgniteShipFire(physical.endpoint,delivered*2.f,owner,true);}
+            if(traced&&physical.fragment){auto*pieces=static_cast<SHIP_CUT_FRAGMENTS*>(core.GetEntityPointer(core.GetEntityId("ship_cut_fragments")));if(pieces)pieces->Beam(physical.fragment,!(physical.endpoint-muzzle),delivered*beamDepthPerSecond);}
+            else if(traced&&physical.cloth){if(storm::ship::laser_cloth::Apply(physical.cloth,delivered*beamClothDose,owner))if(auto*ship=dynamic_cast<SHIP*>(core.GetEntityPointer(physical.target));ship&&ship->bMounted)ship->IgniteShipFire(physical.endpoint,delivered*2.f,owner,true);}
             else if(traced&&hitTarget&&(!hitShip||!hitShip->PhonkActive())){
                 const auto directionWorld=!(physical.endpoint-muzzle);auto directionLocal=directionWorld;if(hitShip)hitShip->GetModel()->mtx.MulToInvNorm(directionWorld,directionLocal);directionLocal=!directionLocal;
-                storm_hull_damage::BeamSample sample;sample.start={physical.localHit.x,physical.localHit.y,physical.localHit.z};sample.direction={directionLocal.x,directionLocal.y,directionLocal.z};const auto tangent=storm_ship_laser::beamTangent(sample);sample.tangent={tangent.x,tangent.y,tangent.z};sample.depth=delivered*24.f;
+                storm_hull_damage::BeamSample sample;sample.start={physical.localHit.x,physical.localHit.y,physical.localHit.z};sample.direction={directionLocal.x,directionLocal.y,directionLocal.z};const auto tangent=storm_ship_laser::beamTangent(sample);sample.tangent={tangent.x,tangent.y,tangent.z};sample.radius=beamCutRadius;sample.depth=delivered*beamDepthPerSecond;
                 if(storm_ship_laser::valid(sample)){
                     phonkLaser.pendingContact=hitTarget;phonkLaser.pendingWorld=bool(hitWorld);storm_ship_laser::continueBeamDose(sample,phonkLaser.pendingBeam);phonkLaser.pendingBeam.push_back(std::move(sample));phonkLaser.burn+=delivered;
                 }
@@ -2320,7 +2331,7 @@ void SHIP::ExecutePhonkLaser(uint32_t deltaTime)
             aimed = reachesTarget(candidate.point, &origin);
             if (!aimed && candidate.ship && finite(origin))
             {
-                const auto surfaces = laserHullCandidates(candidate.ship, origin);
+                const auto surfaces = laserHullCandidates(candidate.ship, origin, laserRange);
                 for (size_t n = 0; n < surfaces.count; ++n)
                     if (reachesTarget(surfaces.points[n])) { aimed = true; break; }
             }
@@ -2330,9 +2341,15 @@ void SHIP::ExecutePhonkLaser(uint32_t deltaTime)
     else aimed = traceLaser(phonkLaser.endpoint, ray, target, worldTarget);
     phonkLaser.rays.clear();
     if (!aimed)
-    { if(phonkLaser.stroke)drainStroke();commitBeam(); phonkLaser.sampledRay.reset();phonkLaser.beamAge = 1.f; phonkLaser.contact = 0; phonkLaser.fragment = {}; phonkLaser.burn = 0.f; return; }
+    { if(phonkLaser.stroke)drainStroke();commitBeam(); phonkLaser.sampledRay.reset();phonkLaser.beamAge = 1.f; phonkLaser.contact = 0; phonkLaser.fragment = {}; phonkLaser.burn = 0.f; phonkLaser.sampleClock = 0.f; return; }
     phonkLaser.beamAge = 0.f;
     phonkLaser.muzzle = GetModel()->mtx * ray.muzzle;
+    if (phonkLaser.triggerAge == 0.f) {
+        if (const auto sound = core.GetEntityId("sound"))
+            core.Send_Message(sound, "lsllllllfff", MSG_SOUND_PLAY, "phonk_laser_fire", SOUND_WAV_3D,
+                VOLUME_FX, false, false, false, 0, phonkLaser.muzzle.x, phonkLaser.muzzle.y, phonkLaser.muzzle.z);
+    }
+    phonkLaser.triggerAge += seconds;
     phonkLaser.endpoint = ray.endpoint;
     phonkLaser.rays.push_back(ray);
     const bool changedContact=phonkLaser.contact!=ray.target||phonkLaser.contactWorld!=ray.worldTarget;
@@ -2357,7 +2374,7 @@ void SHIP::ExecutePhonkLaser(uint32_t deltaTime)
             before.node != ray.fragment.node) phonkLaser.burn = 0.f;
         if (phonkLaser.triggerAge * 16000.f < std::sqrt(~(phonkLaser.endpoint - phonkLaser.muzzle))) return;
         auto *pieces = static_cast<SHIP_CUT_FRAGMENTS *>(core.GetEntityPointer(core.GetEntityId("ship_cut_fragments")));
-        if (pieces && pieces->Beam(ray.fragment, !(ray.endpoint - phonkLaser.muzzle), sampleTime * 24.f))
+        if (pieces && pieces->Beam(ray.fragment, !(ray.endpoint - phonkLaser.muzzle), sampleTime * beamDepthPerSecond))
             phonkLaser.burn += sampleTime;
         return;
     }
@@ -2372,7 +2389,7 @@ void SHIP::ExecutePhonkLaser(uint32_t deltaTime)
         phonkLaser.lastHit = ray.localHit;
         if (phonkLaser.triggerAge * 16000.f < std::sqrt(~(ray.endpoint - phonkLaser.muzzle))) return;
         const int32_t owner = int32_t(GetACharacter()->GetAttributeAsDword("index"));
-        if (storm::ship::laser_cloth::Apply(ray.cloth, sampleTime, owner))
+        if (storm::ship::laser_cloth::Apply(ray.cloth, sampleTime * beamClothDose, owner))
         {
             phonkLaser.burn += sampleTime;
             // Apply crosses the script boundary: reacquire the live receiver.
@@ -2395,7 +2412,7 @@ void SHIP::ExecutePhonkLaser(uint32_t deltaTime)
     LaserStroke stroke;stroke.target=contact;stroke.world=bool(worldTarget);stroke.from=stroke.to=hit;stroke.muzzleFrom=stroke.muzzleTo=ray.muzzle;stroke.seconds=sampleTime;
     if(previousRay&&previousRay->target==contact&&previousRay->worldTarget==stroke.world&&!previousRay->cloth&&!previousRay->fragment){stroke.from=previousRay->localHit;stroke.muzzleFrom=previousRay->muzzle;}
     const auto from=target?target->GetModel()->mtx*stroke.from:stroke.from,to=target?target->GetModel()->mtx*stroke.to:stroke.to;
-    const float radius=storm_hull_damage::BeamSample{}.radius;
+    const float radius=beamCutRadius;
     // Consecutive actual aim/muzzle poses define one admitted interval. Trace
     // its finite contacts at spatial beam-radius and existing time resolution;
     // do not connect hits by a cutter through an untraced chord or empty hold.
