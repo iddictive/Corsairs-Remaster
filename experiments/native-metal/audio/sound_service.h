@@ -9,6 +9,7 @@
 
 #include <array>
 #include <chrono>
+#include <optional>
 #include <string>
 #include <unordered_map>
 #include <vector>
@@ -51,6 +52,7 @@ class SoundService final : public VSoundService
     void SetActiveWithFade(bool) override;
 
   private:
+    using AudioClock = std::chrono::steady_clock;
     struct Slot {
         ma_sound sound{};
         std::string path;
@@ -58,7 +60,7 @@ class SoundService final : public VSoundService
         std::string cannonAlias;
         CVECTOR impactPosition{};
         std::chrono::steady_clock::time_point impactStarted{};
-        ma_uint64 environmentArrivalFrame{};
+        std::optional<AudioClock::time_point> environmentArrival;
         uint64_t environmentPauseRevision{};
         std::chrono::steady_clock::time_point cannonStarted{};
         eSoundType type{};
@@ -96,13 +98,13 @@ class SoundService final : public VSoundService
         std::string alias, path;
         CVECTOR position{};
         float gain{}, range{}, pitchVariation{1.f};
-        ma_uint64 frame{};
+        AudioClock::time_point arrival{};
         uint64_t pauseRevision{};
     };
     std::array<PendingCinematicTail, 24> cinematicTails_{};
     size_t cinematicTailCount_{};
     void ClearCinematicTails();
-    void AdvanceCinematicTails();
+    void AdvanceCinematicTails(AudioClock::time_point now);
     bool QueueCinematicTail(PendingCinematicTail);
     void UpdateFlyby(Slot &, ma_uint64 frame);
     TSD_ID Play(const char *, eSoundType, eVolumeType, bool, bool, bool, int32_t,
@@ -146,7 +148,7 @@ class SoundService final : public VSoundService
     void Release(Slot &, bool rebalance = true);
     void StopVoice(Slot &, int32_t fadeMs);
     void ClearEnvironmentArrival(Slot &);
-    bool AdvanceEnvironmentArrival(Slot &, ma_uint64 frame, uint64_t pauseRevision, bool sceneRunning);
+    bool AdvanceEnvironmentArrival(Slot &, AudioClock::time_point now, uint64_t pauseRevision, bool sceneRunning);
     bool AttachEnvironmentFilter(ma_sound &, uint8_t band);
     void ApplyEnvironmentCue(Slot &, storm::metal::audio::EnvironmentCueProcessing);
     bool RefreshAuthoredDistance(Slot &, const ma_vec3f &listener);

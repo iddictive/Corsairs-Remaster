@@ -109,7 +109,8 @@ void SoundService::RunStart()
             }
         }
     }
-    AdvanceCinematicTails();
+    const auto now = AudioClock::now();
+    AdvanceCinematicTails(now);
     const auto audioFrame = ma_engine_get_time_in_pcm_frames(&engine_);
     const auto pauseRevision = pendingEnvironmentCues_ ? core.GetScenePauseRevision() : 0;
     const bool sceneRunning = !pendingEnvironmentCues_ || (active_ && core.GetTimeScale() > 0.0f);
@@ -120,10 +121,10 @@ void SoundService::RunStart()
         if (!slot.initialized) continue;
         if (slot.movingFlyby) UpdateFlyby(slot, audioFrame);
         const bool distanceChanged = RefreshAuthoredDistance(slot, listener);
-        if (slot.environmentArrivalFrame)
+        if (slot.environmentArrival)
         {
             if (distanceChanged) ma_sound_set_volume(&slot.sound, EffectiveVolume(slot));
-            if (!AdvanceEnvironmentArrival(slot, audioFrame, pauseRevision, sceneRunning)) continue;
+            if (!AdvanceEnvironmentArrival(slot, now, pauseRevision, sceneRunning)) continue;
         }
         if (slot.terminalStopping && !ma_sound_is_playing(&slot.sound)) { Release(slot); continue; }
         if (!slot.looped && !slot.paused && !slot.focusSuspended && ma_sound_at_end(&slot.sound)) { Release(slot); continue; }
@@ -302,7 +303,7 @@ void SoundService::RebalanceImpactVoices(const Slot *excluded)
     size_t count = 0;
     for (auto &slot : slots_)
     {
-        if (&slot != excluded && slot.initialized && !slot.terminalStopping && !slot.environmentArrivalFrame &&
+        if (&slot != excluded && slot.initialized && !slot.terminalStopping && !slot.environmentArrival &&
             !slot.impactAlias.empty() &&
             !ma_sound_at_end(&slot.sound))
             active[count++] = &slot;
@@ -330,7 +331,7 @@ void SoundService::ApplyVolumeLifecycle(Slot &slot, bool allowOneShotStart)
 {
     const float effective = EffectiveVolume(slot);
     ma_sound_set_volume(&slot.sound, effective);
-    if (slot.terminalStopping || slot.environmentArrivalFrame || (!slot.looped && !allowOneShotStart))
+    if (slot.terminalStopping || slot.environmentArrival || (!slot.looped && !allowOneShotStart))
         return;
     if (!active_)
     {
@@ -368,20 +369,20 @@ void SoundService::ApplyVolumeLifecycle(Slot &slot, bool allowOneShotStart)
 
 void SoundService::ClearEnvironmentArrival(Slot &slot)
 {
-    if (!slot.environmentArrivalFrame) return;
-    slot.environmentArrivalFrame = 0;
+    if (!slot.environmentArrival) return;
+    slot.environmentArrival.reset();
     slot.environmentPauseRevision = 0;
     --pendingEnvironmentCues_;
 }
 
-bool SoundService::AdvanceEnvironmentArrival(Slot &slot, ma_uint64 frame, uint64_t pauseRevision, bool sceneRunning)
+bool SoundService::AdvanceEnvironmentArrival(Slot &slot, AudioClock::time_point now, uint64_t pauseRevision, bool sceneRunning)
 {
     if (!sceneRunning || slot.environmentPauseRevision != pauseRevision)
     {
         Release(slot);
         return false;
     }
-    if (slot.environmentArrivalFrame > frame) return true;
+    if (*slot.environmentArrival > now) return true;
     ClearEnvironmentArrival(slot);
     if (!slot.impactAlias.empty()) RebalanceImpactVoices();
     if (ma_sound_start(&slot.sound) == MA_SUCCESS) return true;
@@ -425,9 +426,9 @@ void SoundService::ApplyEnvironmentCue(Slot &slot, storm::metal::audio::Environm
     if (cue.lowPassBand) AttachEnvironmentFilter(slot.sound, cue.lowPassBand);
     if (!cue.delayMs) return;
 
-    const auto frames = storm::metal::audio::EnvironmentDelayFrames(cue.delayMs, ma_engine_get_sample_rate(&engine_));
-    if (!frames) return;
-    slot.environmentArrivalFrame = ma_engine_get_time_in_pcm_frames(&engine_) + frames;
+    // A disconnected or silent miniaudio graph may not advance its clock.
+    // Delayed one-shots must be able to start the graph themselves.
+    slot.environmentArrival = AudioClock::now() + std::chrono::milliseconds(cue.delayMs);
     slot.environmentPauseRevision = core.GetScenePauseRevision();
     ++pendingEnvironmentCues_;
     // Do not arm a device callback before the gameplay pause gate sees it.
@@ -440,13 +441,13 @@ void SoundService::ClearCinematicTails()
 
 bool SoundService::QueueCinematicTail(PendingCinematicTail cue)
 {
-    const auto window = storm::metal::audio::EnvironmentDelayFrames(150, ma_engine_get_sample_rate(&engine_));
+    const auto window = std::chrono::milliseconds(150);
     size_t weakest = 0;
     for (size_t i=0; i<cinematicTailCount_; ++i) {
         auto &old = cinematicTails_[i];
-        const auto frameGap = old.frame > cue.frame ? old.frame-cue.frame : cue.frame-old.frame;
+        const auto gap = old.arrival > cue.arrival ? old.arrival-cue.arrival : cue.arrival-old.arrival;
         if (old.alias == cue.alias && old.pauseRevision == cue.pauseRevision &&
-            frameGap <= window && (~(old.position-cue.position)) < 75.f*75.f) {
+            gap <= window && (~(old.position-cue.position)) < 75.f*75.f) {
             if (cue.gain > old.gain) old = std::move(cue);
             return true; // One audible event for essentially the same impact.
         }
@@ -461,19 +462,19 @@ bool SoundService::QueueCinematicTail(PendingCinematicTail cue)
     return true;
 }
 
-void SoundService::AdvanceCinematicTails()
+void SoundService::AdvanceCinematicTails(AudioClock::time_point now)
 {
     if (!cinematicTailCount_) return;
     if (!active_ || !enabled_ || core.GetTimeScale() <= 0.f) {
         ClearCinematicTails();
         return;
     }
-    const auto frame = ma_engine_get_time_in_pcm_frames(&engine_);
+    // Output frames are not a clock when the graph has nothing to render.
     const auto revision = core.GetScenePauseRevision();
-    const auto grace = storm::metal::audio::EnvironmentDelayFrames(220, ma_engine_get_sample_rate(&engine_));
+    const auto grace = std::chrono::milliseconds(220);
     for (size_t i=0; i<cinematicTailCount_;) {
         const auto &cue = cinematicTails_[i];
-        if (cue.pauseRevision != revision || (frame>cue.frame && frame-cue.frame>grace)) {
+        if (cue.pauseRevision != revision || (now>cue.arrival && now-cue.arrival>grace)) {
             --cinematicTailCount_;
             if (i != cinematicTailCount_) cinematicTails_[i] = std::move(cinematicTails_[cinematicTailCount_]);
             cinematicTails_[cinematicTailCount_] = {};
@@ -487,7 +488,7 @@ void SoundService::AdvanceCinematicTails()
     for (auto voices = active; voices < 8 && cinematicTailCount_; ++voices) {
         size_t best = cinematicTailCount_;
         for (size_t i = 0; i < cinematicTailCount_; ++i)
-            if (cinematicTails_[i].frame <= frame &&
+            if (cinematicTails_[i].arrival <= now &&
                 (best == cinematicTailCount_ || cinematicTails_[i].gain > cinematicTails_[best].gain)) best = i;
         if (best == cinematicTailCount_) break;
         auto ready = std::move(cinematicTails_[best]);
@@ -594,13 +595,12 @@ TSD_ID SoundService::Play(const char *name, eSoundType type, eVolumeType volumeT
         {
             const auto take = storm::metal::audio::PlanEnvironmentVariation(
                 authoredAlias->cinematicTails, authoredAlias->tailVariationState, aliasKey, 0x1a51u);
-            const auto rate = ma_engine_get_sample_rate(&engine_);
-            if (rate && take.next.previous != storm::metal::audio::VariationState::noChoice) {
+            if (take.next.previous != storm::metal::audio::VariationState::noChoice) {
                 auto path = authoredAlias->cinematicTails[take.next.previous].name;
                 if (path.find_first_of("/\\") != std::string::npos &&
                     QueueCinematicTail({aliasKey, std::move(path), *position,
                         volume*cue.rumble*take.gain, authoredAlias->cinematicEnd, take.pitch,
-                        ma_engine_get_time_in_pcm_frames(&engine_) + storm::metal::audio::EnvironmentDelayFrames(cue.delayMs, rate),
+                        AudioClock::now() + std::chrono::milliseconds(cue.delayMs),
                         core.GetScenePauseRevision()})) {
                     authoredAlias->tailVariationState = take.next;
                     volume *= cue.direct;
@@ -835,10 +835,10 @@ TSD_ID SoundService::Play(const char *name, eSoundType type, eVolumeType volumeT
         RebalanceCannonVoices();
     // Decode/configure before interrupting any existing voice. Never play
     // both collision voices at once or take a slot from an unrelated loop.
-    const bool stoppedVictim = quietCollision && !quietCollision->environmentArrivalFrame;
+    const bool stoppedVictim = quietCollision && !quietCollision->environmentArrival;
     if (stoppedVictim) ma_sound_stop(&quietCollision->sound);
-    if (clusteredImpact && !it->environmentArrivalFrame) RebalanceImpactVoices(quietCollision);
-    if (!simpleCache && !it->volumeSuspended && !it->environmentArrivalFrame &&
+    if (clusteredImpact && !it->environmentArrival) RebalanceImpactVoices(quietCollision);
+    if (!simpleCache && !it->volumeSuspended && !it->environmentArrival &&
         ma_sound_start(&it->sound) != MA_SUCCESS)
     {
         Release(*it);
@@ -846,7 +846,7 @@ TSD_ID SoundService::Play(const char *name, eSoundType type, eVolumeType volumeT
         return SOUND_INVALID_ID;
     }
     if (!cinematicTail && spatial && position && enabled_ && active_ && fxVolume_ > 0.f &&
-        !looped && !simpleCache && !it->environmentArrivalFrame && volumeType == VOLUME_FX &&
+        !looped && !simpleCache && !it->environmentArrival && volumeType == VOLUME_FX &&
         storm::metal::audio::IsForegroundCombatCue(aliasKey, ownShipCannon)) {
         const auto ear = storm::metal::audio::ReflectAudioZ(ma_engine_listener_get_position(&engine_, 0));
         const float distance = std::sqrt(ListenerDistanceSquared(*position, ear));
@@ -872,7 +872,7 @@ SoundService::Slot *SoundService::Find(TSD_ID id)
 
 void SoundService::Release(Slot &slot, bool rebalance)
 {
-    const bool rebalanceImpacts = slot.initialized && !slot.environmentArrivalFrame && !slot.impactAlias.empty();
+    const bool rebalanceImpacts = slot.initialized && !slot.environmentArrival && !slot.impactAlias.empty();
     const bool rebalanceCannons = slot.initialized &&
         slot.voiceClass == storm::metal::audio::VoiceClass::cannon;
     if (slot.initialized) ma_sound_uninit(&slot.sound);
@@ -938,7 +938,7 @@ void SoundService::SoundStop(TSD_ID id, int32_t fadeMs)
 void SoundService::StopVoice(Slot &slot, int32_t fadeMs)
 {
     if (slot.underwaterAmbience && !stoppingAll_) underwaterAmbienceStopped_ = true;
-    if (slot.environmentArrivalFrame) { Release(slot); return; }
+    if (slot.environmentArrival) { Release(slot); return; }
     if (fadeMs > 0) { ma_sound_stop_with_fade_in_milliseconds(&slot.sound, fadeMs); slot.terminalStopping = true; }
     else { ma_sound_stop(&slot.sound); Release(slot); }
 }
@@ -961,7 +961,7 @@ void SoundService::SoundRestart(TSD_ID id)
     {
         s->paused = false;
         s->terminalStopping = false;
-        if (s->environmentArrivalFrame)
+        if (s->environmentArrival)
         {
             if (s->environmentPauseRevision != core.GetScenePauseRevision() || !(core.GetTimeScale() > 0.0f))
             {
@@ -1029,7 +1029,7 @@ void SoundService::SetActiveWithFade(bool active)
     for (auto &s : slots_)
     {
         if (!s.initialized || s.terminalStopping) continue;
-        if (!active && s.environmentArrivalFrame) { Release(s); continue; }
+        if (!active && s.environmentArrival) { Release(s); continue; }
         if (active && (s.focusSuspended || (s.volumeSuspended && !soundsStopped_))) { s.focusSuspended = false; if (s.looped || !ma_sound_at_end(&s.sound)) ApplyVolumeLifecycle(s, true); }
         else if (!active && ma_sound_is_playing(&s.sound) && (s.looped || !ma_sound_at_end(&s.sound))) { ma_sound_stop(&s.sound); s.focusSuspended = true; }
     }
