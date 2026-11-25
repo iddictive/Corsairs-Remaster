@@ -81,5 +81,11 @@ int main()
             storm::metal::audio::FlybyTailGain(.92f)<1.f &&
             storm::metal::audio::FlybyTailGain(1.f)==0.f,
             "departing flyby has a continuous terminal fade");
+    using storm::metal::audio::GameSoundPropagationMs;
+    require(GameSoundPropagationMs(20.f,35.f)==0 &&
+            GameSoundPropagationMs(1500.f,35.f)>4200 &&
+            GameSoundPropagationMs(20000.f,35.f)>58000 &&
+            GameSoundPropagationMs(20000.f,35.f)<59000,
+            "close onset stays immediate and distant world impacts propagate by distance");
     std::puts("PASS: bounded voice policies and continuous distant cue admission at the near cutoff");
 }

@@ -101,7 +101,7 @@ class SoundService final : public VSoundService
         AudioClock::time_point arrival{};
         uint64_t pauseRevision{};
     };
-    std::array<PendingCinematicTail, 24> cinematicTails_{};
+    std::array<PendingCinematicTail, 64> cinematicTails_{};
     size_t cinematicTailCount_{};
     void ClearCinematicTails();
     void AdvanceCinematicTails(AudioClock::time_point now);
@@ -138,6 +138,7 @@ class SoundService final : public VSoundService
         int priority{128};
         bool variation{};
         bool authoredDistanceFade{};
+        bool airPropagation{};
         storm::metal::audio::VariationState variationState{}, tailVariationState{};
         storm::metal::audio::EnvironmentCueProfile environmentProfile{};
     };

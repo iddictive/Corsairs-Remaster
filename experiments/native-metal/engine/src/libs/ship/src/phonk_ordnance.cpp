@@ -762,7 +762,8 @@ bool sonicBoom(bool &played, float &cooldown, const CVECTOR &before, const CVECT
 {
     if (played || cooldown > 0.f || seconds <= .00001f) return false;
     const auto velocity = (after - before) * (1.f / seconds);
-    if ((~velocity) <= 343.f * 343.f || (~(after - listener)) > 1400.f * 1400.f) return false;
+    if ((~velocity) <= 343.f * 343.f || (~(after - listener)) > 1400.f * 1400.f ||
+        ((after-listener) | velocity) < 0.f) return false;
     played = true;
     cooldown = .35f;
     missileSound("phonk_missile_sonic", after);
@@ -1261,6 +1262,15 @@ const char *missileLaunchSound(missile::Type type)
 {
     return type == missile::Type::Oreshnik ? "phonk_missile_launch_oreshnik" : type == missile::Type::Kalibr ? "phonk_missile_launch_kalibr" :
         type == missile::Type::Shtorm ? "phonk_missile_launch_shtorm" : "phonk_missile_launch_kinzhal";
+}
+const char *missileImpactSound(missile::Type type)
+{
+    switch (type) {
+    case missile::Type::Oreshnik: return "phonk_missile_impact_oreshnik";
+    case missile::Type::Shtorm: return "phonk_missile_impact_shtorm";
+    case missile::Type::Kalibr: return "phonk_missile_impact_kalibr";
+    default: return "phonk_missile_impact_kinzhal";
+    }
 }
 bool blastClearOfOwner(SHIP &owner, AIShip *ai, const CVECTOR &point, float seconds, float blastRadius)
 {
@@ -2263,10 +2273,14 @@ void SHIP::ExecutePhonkMissilesForOwner(SHIP *sourceShip, entid_t fortModel, uin
                 substepStartAge + (missile.age-substepStartAge)*visualFraction > 1.f) {
                 CVECTOR nearest{}, direction{};
                 if (storm::ship::audio::sweptFlyby(before, visualEnd, listener, 150.f, nearest, direction)) {
+                    const float elapsed = (missile.age-substepStartAge)*visualFraction;
+                    const bool passedObserver = ((visualEnd-listener) | direction) >= 0.f;
+                    const bool aheadOfSound = elapsed > .00001f &&
+                        (~(visualEnd-before)) > (343.f*elapsed)*(343.f*elapsed);
                     // Admission uses the real sweep. The short stereo glide
                     // is centered on this nearby pass, not the radius boundary.
                     const float lead = std::clamp((listener-nearest) | direction, 0.f, 150.f);
-                    if (movingFlybySound(nearest + direction*lead, direction)) {
+                    if ((!aheadOfSound || passedObserver) && movingFlybySound(nearest + direction*lead, direction)) {
                         missile.flybyPlayed = true;
                         if (!sourceLive()) return;
                     }
@@ -2711,7 +2725,7 @@ void SHIP::ExecutePhonkMissilesForOwner(SHIP *sourceShip, entid_t fortModel, uin
                         if (!sourceLive()) return;
                     }
                 }
-                missileSound("phonk_missile_impact", impact);
+                missileSound(missileImpactSound(missile.type), impact);
                 if (!sourceLive()) return;
                 continue;
             }
@@ -2722,7 +2736,7 @@ void SHIP::ExecutePhonkMissilesForOwner(SHIP *sourceShip, entid_t fortModel, uin
             blast->seed = float(++state.blastSerial); blast->owner = missile.owner;
             blast->surrenderEpoch = missile.surrenderEpoch;
             blast->yield = missile.yield;
-            missileSound("phonk_missile_impact", impact);
+            missileSound(missileImpactSound(missile.type), impact);
             const float seed = blast->seed;
             if (!sourceShip) return; // Fort ordnance is conventional.
             sourceShip->ApplyPhonkNuclearImpact(impact, blast->yield.radius, missile.owner, *blast);

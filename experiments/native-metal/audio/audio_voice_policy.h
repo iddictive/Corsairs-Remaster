@@ -105,7 +105,7 @@ constexpr SpatialVoicePolicy SpatialPolicyForAlias(std::string_view lowerAlias)
     // Water fragments may use either alias; missile impacts also layer bomb2bort.
     // The authored maximum is a silence boundary for these positional effects.
     if (lowerAlias == "debris_splash" || lowerAlias == "mast_fall" ||
-        lowerAlias == "ball_land_hit" || lowerAlias == "phonk_missile_impact" ||
+        lowerAlias == "ball_land_hit" || lowerAlias.starts_with("phonk_missile_impact") ||
         lowerAlias == "phonk_missile_flyby" ||
         lowerAlias == "phonk_missile_heavy" || lowerAlias.starts_with("phonk_missile_launch_") ||
         lowerAlias == "phonk_missile_interceptor" || lowerAlias == "phonk_missile_interceptor_patriot")
@@ -122,6 +122,7 @@ constexpr SpatialVoicePolicy SpatialPolicyForAlias(std::string_view lowerAlias)
 constexpr std::string_view ClusteredVoiceKey(std::string_view alias)
 {
     if (HullContactKindForAlias(alias) != HullContactKind::none) return "hull_contact";
+    if (alias.starts_with("phonk_missile_impact")) return "phonk_missile_impact";
     if (alias == "phonk_missile_heavy" || alias.starts_with("phonk_missile_launch_") ||
         alias == "phonk_missile_interceptor" || alias == "phonk_missile_interceptor_patriot")
         return "phonk_missile_launch";
@@ -245,7 +246,7 @@ constexpr bool AdmitCannonVoice(std::size_t activeVoices, std::size_t worldVoice
 constexpr bool IsForegroundCombatCue(std::string_view key, bool ownShip)
 {
     return ownShip || key == "ball_land_hit" || key == "ball2bort" ||
-           key == "bomb2bort" || key == "phonk_missile_impact" ||
+           key == "bomb2bort" || key.starts_with("phonk_missile_impact") ||
            key.starts_with("phonk_missile_launch_");
 }
 

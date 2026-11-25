@@ -589,10 +589,14 @@ TSD_ID SoundService::Play(const char *name, eSoundType type, eVolumeType volumeT
     const bool authoredFade = authoredAlias && authoredAlias->authoredDistanceFade &&
         storm::metal::audio::ValidAuthoredFade(minDistance, maxDistance) &&
         spatial && position && !simpleCache && volumeType == VOLUME_FX && !cinematicTail;
-    const bool needsListener = localLinear || environmentCue || cinematic || authoredFade;
+    const bool airPropagation = authoredAlias && authoredAlias->airPropagation && spatial && position &&
+        !looped && !simpleCache && !cached && volumeType == VOLUME_FX && !cinematicTail;
+    const bool needsListener = localLinear || environmentCue || cinematic || authoredFade || airPropagation;
     const auto listener = needsListener ? storm::metal::audio::ReflectAudioZ(ma_engine_listener_get_position(&engine_, 0)) :
                                        ma_vec3f{};
     const float distanceSquared = needsListener ? ListenerDistanceSquared(*position, listener) : 0.0f;
+    const auto travelDelay = airPropagation
+        ? storm::metal::audio::GameSoundPropagationMs(std::sqrt(distanceSquared), 35.f) : 0u;
     if (cinematic && distanceSquared >= authoredAlias->cinematicStart * authoredAlias->cinematicStart)
     {
         const auto cue = storm::metal::audio::ImpactAcoustics(std::sqrt(distanceSquared), authoredAlias->cinematicStart,
@@ -606,7 +610,7 @@ TSD_ID SoundService::Play(const char *name, eSoundType type, eVolumeType volumeT
                 if (path.find_first_of("/\\") != std::string::npos &&
                     QueueCinematicTail({aliasKey, std::move(path), *position,
                         volume*cue.rumble*take.gain, authoredAlias->cinematicEnd, take.pitch,
-                        AudioClock::now() + std::chrono::milliseconds(cue.delayMs),
+                        AudioClock::now() + std::chrono::milliseconds(airPropagation ? travelDelay : cue.delayMs),
                         core.GetScenePauseRevision()})) {
                     authoredAlias->tailVariationState = take.next;
                     volume *= cue.direct;
@@ -638,9 +642,10 @@ TSD_ID SoundService::Play(const char *name, eSoundType type, eVolumeType volumeT
         pitchVariation = take.pitch;
         volume *= take.gain;
     } else if (authoredAlias) selected = Select(authoredAlias->choices);
-    const auto environmentProcessing = environmentCue ? storm::metal::audio::EnvironmentCueAtDistance(
+    auto environmentProcessing = environmentCue ? storm::metal::audio::EnvironmentCueAtDistance(
         environmentProfile, std::sqrt(distanceSquared), minDistance, maxDistance) :
         storm::metal::audio::EnvironmentCueProcessing{};
+    if (airPropagation) environmentProcessing.delayMs = travelDelay;
     // Saturation must not turn a distant queued cue into an immediate near
     // cue; reject it before taking a decoder slot or a collision voice.
     if (environmentProcessing.delayMs &&
@@ -1081,6 +1086,7 @@ void SoundService::AddAlias(INIFILE &ini, const char *section)
         alias.environmentProfile = storm::metal::audio::ParseEnvironmentCueProfile(Lower(value));
     if (ini.ReadString(section, "distance_fade", value, sizeof(value), ""))
         alias.authoredDistanceFade = Lower(value) == "smooth";
+    alias.airPropagation = ini.GetInt(section, "air_propagation", 0) == 1;
     alias.cinematicStart = ini.GetFloat(section, "cinematic_tail_start", -1.0f);
     alias.cinematicEnd = ini.GetFloat(section, "cinematic_tail_end", -1.0f);
     alias.cinematicGain = ini.GetFloat(section, "cinematic_tail_gain", .27f);
