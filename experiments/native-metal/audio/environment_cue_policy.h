@@ -73,12 +73,15 @@ constexpr ImpactAcousticMix ImpactAcoustics(float distance, float nearStart, flo
     const float rolloff=(1.f-smooth(std::clamp((far-.72f)/.28f,0.f,1.f)))/(1.f+2.8f*far);
     return {1.f-blend, gain*blend*rolloff, static_cast<uint16_t>(120.f+1380.f*smooth(far))};
 }
-// Real-world scale is a presentation convention for the game's units, not
-// an estimate of any particular real-world blast or weapon.
+// Fictional presentation timing. A 1.5km game-space report should take
+// about 1.1 seconds, not fall several seconds behind the visible battle.
+// Keep direct one-shots and powered moving emissions on the same time law.
+inline constexpr float kGameAudioTravelUnitsPerSecond = 1372.f;
+inline constexpr uint32_t kMotorEmissionIntervalMs = 26;
 constexpr uint32_t GameSoundPropagationMs(float distance, float nearField)
 {
     if (!(distance > nearField && nearField >= 0.f && distance < 1000000.f)) return 0;
-    return static_cast<uint32_t>(std::min(120000.f, (distance-nearField)*(1000.f/343.f)) + .5f);
+    return static_cast<uint32_t>(std::min(120000.f, (distance-nearField)*(1000.f/kGameAudioTravelUnitsPerSecond)) + .5f);
 }
 constexpr float FlybyTailGain(float phase)
 {

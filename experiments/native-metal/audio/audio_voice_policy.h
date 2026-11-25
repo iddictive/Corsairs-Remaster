@@ -201,10 +201,11 @@ constexpr float SpatialReportGain(float distance, float nearDistance, float farD
 
 // Audibility before the shared cannon headroom. The ordinary branch mirrors the
 // native exponential rolloff (the mixer intentionally keeps its distant tail).
-inline float CannonVoiceAudibility(float distance, float nearDistance, float farDistance, float volume, bool authoredFade)
+inline float CannonVoiceAudibility(float distance, float nearDistance, float farDistance, float volume, bool authoredFade,
+                                  float spread = 0.f)
 {
     if (!std::isfinite(distance) || !(distance >= 0.f) || !(volume > 0.f)) return 0.f;
-    if (authoredFade) return volume * AuthoredFadeGain(distance, nearDistance, farDistance);
+    if (authoredFade) return volume * SpatialReportGain(distance, nearDistance, farDistance, spread);
     const float reference = nearDistance > 0.f ? nearDistance : 1.f;
     return volume * std::pow(std::max(1.f, distance / reference), -SpatialPolicyForAlias("cannon_fire").rolloff);
 }
@@ -253,6 +254,45 @@ constexpr VoiceClass ClassifyAlias(std::string_view lowerAlias)
         lowerAlias == "chargeknippels" || lowerAlias == "chargebombs")
         return VoiceClass::chargeSelection;
     return VoiceClass::ordinary;
+}
+
+// The authored far bound decides where a report disappears; these event
+// profiles shape perspective earlier without turning it into a master trim.
+struct ReportPerspective { float nearCap{}, spread{}; };
+constexpr ReportPerspective WorldReportPerspective(std::string_view key, bool ownCannon,
+                                                    bool ownLaunch, float far)
+{
+    if (ClassifyAlias(key) == VoiceClass::cannon) {
+        const bool fort = key == "fort_cannon_fire";
+        return {ownCannon ? 60.f : 92.f,
+                std::clamp(far * (fort ? .37f : .34f), 250.f, fort ? 2450.f : 2080.f)};
+    }
+    if (key.starts_with("phonk_missile_impact"))
+        return key.ends_with("_oreshnik") ? ReportPerspective{175.f, 2250.f} :
+               key.ends_with("_shtorm") ? ReportPerspective{125.f, 1530.f} :
+               ReportPerspective{90.f, 1120.f};
+    if (key.starts_with("phonk_missile_launch_"))
+        return {ownLaunch ? 46.f : 70.f, key.ends_with("_kalibr") ? 1050.f : 1880.f};
+    if (key == "phonk_missile_cruise") return {20.f, 370.f};
+    if (key == "phonk_motor_light") return {24.f, 290.f};
+    if (key == "phonk_motor_heavy") return {35.f, 450.f};
+    if (key == "phonk_missile_sonic" || key == "phonk_missile_separation") return {55.f, 650.f};
+    if (key == "fort_aa_autocannon") return {45.f, 760.f};
+    if (key.starts_with("naval_muzzle_")) return {26.f, std::clamp(far * .42f, 185.f, 790.f)};
+    if (key == "thunder") return {265.f, 1650.f};
+    if (key == "bomb2bort") return {115.f, 1000.f};
+    if (key == "phonk_laser_fire") return {85.f, 1450.f};
+    return {};
+}
+
+// Use the engine's world spatializer with less hard angular isolation, not
+// an extra fader that assumes a speaker or copies one channel to the other.
+constexpr float ReportDirectionalFocus(std::string_view key)
+{
+    if (key == "phonk_missile_flyby" || key.starts_with("phonk_motor_")) return .64f;
+    if (key.starts_with("phonk_missile_") || key == "bomb_water_impact") return .57f;
+    if (ClassifyAlias(key) == VoiceClass::cannon || key.starts_with("naval_")) return .63f;
+    return 1.f;
 }
 
 constexpr bool IsPlayerCannonCue(std::string_view alias)

@@ -138,6 +138,7 @@ void SoundService::RunStart()
     const bool sceneRunning = !pendingEnvironmentCues_ || (active_ && core.GetTimeScale() > 0.0f);
     const auto listener = ma_engine_listener_get_position(&engine_, 0);
     const bool combatBedChanged = AdvanceCombatBed(core.GetDeltaTime() * .001f);
+    bool cannonPerspectiveChanged = false;
     for (auto &slot : slots_)
     {
         if (!slot.initialized) continue;
@@ -145,6 +146,7 @@ void SoundService::RunStart()
             !AdvanceMotorVoice(slot, now, storm::metal::audio::ReflectAudioZ(listener))) continue;
         if (slot.movingFlyby) UpdateFlyby(slot, audioFrame);
         const bool distanceChanged = RefreshAuthoredDistance(slot, listener);
+        cannonPerspectiveChanged |= distanceChanged && slot.voiceClass == storm::metal::audio::VoiceClass::cannon;
         if (slot.environmentArrival)
         {
             if (distanceChanged) ma_sound_set_volume(&slot.sound, EffectiveVolume(slot));
@@ -159,6 +161,7 @@ void SoundService::RunStart()
             else ma_sound_set_volume(&slot.sound, EffectiveVolume(slot));
         }
     }
+    if (cannonPerspectiveChanged) RebalanceCannonVoices();
     auto *ambience = Find(underwaterAmbience_);
     if (underwaterBlend_ <= 0.0f)
     {
@@ -276,7 +279,7 @@ void SoundService::RebalanceCannonVoices()
         const bool authored = storm::metal::audio::ValidAuthoredFade(slot.fadeNear, slot.fadeFar);
         const float gain = storm::metal::audio::CannonVoiceAudibility(distance,
             authored ? slot.fadeNear : ma_sound_get_min_distance(&slot.sound),
-            slot.fadeFar, slot.volume, authored);
+            slot.fadeFar, slot.volume, authored, slot.reportSpread);
         audibleLoad += storm::metal::audio::CannonAudibleLoad(gain);
     }
     const float gain = storm::metal::audio::CannonMixGain(audibleLoad);
@@ -606,9 +609,8 @@ void SoundService::UpdateFlyby(Slot &slot, ma_uint64 frame)
 {
     const auto rate = ma_engine_get_sample_rate(&engine_);
     if (!rate || frame < slot.flybyStartFrame) return;
-    float age{};
-    if (ma_sound_get_cursor_in_seconds(&slot.sound, &age) != MA_SUCCESS)
-        age = float(frame-slot.flybyStartFrame)/float(rate)*pitch_*slot.pitchVariation;
+    // Use mixed PCM time, not how far an asynchronous decoder read ahead.
+    const float age = float(frame - slot.flybyStartFrame) / float(rate) * pitch_ * slot.pitchVariation;
     const float phase = std::clamp(age/slot.flybySeconds, 0.f, 1.f);
     SetWorldVoicePosition(slot.sound, slot.flybyCenter + slot.flybyDirection * (230.f*(phase-.19f)));
     slot.flybyGain = storm::metal::audio::FlybyTailGain(phase);
@@ -684,23 +686,15 @@ TSD_ID SoundService::Play(const char *name, eSoundType type, eVolumeType volumeT
         }
         minDistance = storm::metal::audio::CannonReferenceDistance(minDistance, true);
     }
-    const bool heavyWater = missileWater && aliasKey == "phonk_missile_impact_oreshnik";
-    float reportSpread = 0.f;
-    if (missileWater) reportSpread = heavyWater ? 750.f : 380.f;
-    else if (waterBlast) reportSpread = 150.f;
-    else if (aliasKey == "thunder") reportSpread = 1650.f;
-    else if (aliasKey == "bomb2bort") reportSpread = 1000.f;
-    // A remote launch lost only 0.07 dB across the first 650 units with
-    // the smooth endpoint curve alone. Keep the on-deck attack and audible
-    // distance, but add continuous perspective before the end of the range.
-    else if (!ownLaunch && aliasKey.starts_with("phonk_missile_launch_"))
-        reportSpread = aliasKey == "phonk_missile_launch_kalibr" ? 1700.f : 2400.f;
-    else if (aliasKey == "phonk_laser_fire") reportSpread = 1450.f;
+    const auto perspective = storm::metal::audio::WorldReportPerspective(aliasKey, ownShipCannon, ownLaunch, maxDistance);
+    if (perspective.nearCap > 0.f && minDistance >= 0.f) minDistance = std::min(minDistance, perspective.nearCap);
+    float reportSpread = perspective.spread;
     if (missileWater) {
+        const bool heavyWater = aliasKey == "phonk_missile_impact_oreshnik";
         minDistance = heavyWater ? 80.f : 45.f;
+        reportSpread = heavyWater ? 750.f : 380.f;
         volume *= .72f;
-    }
-    if (ownLaunch) minDistance = std::max(minDistance, 65.f);
+    } else if (waterBlast) reportSpread = 150.f;
     const bool variation = authoredAlias && authoredAlias->variation && active_ && enabled_ && fxVolume_ > 0.f &&
         spatial && position && (!looped || motor) && !simpleCache && volumeType == VOLUME_FX;
     const auto spatialPolicy = storm::metal::audio::SpatialPolicyForAlias(aliasKey);
@@ -751,7 +745,9 @@ TSD_ID SoundService::Play(const char *name, eSoundType type, eVolumeType volumeT
                 auto path = authoredAlias->cinematicTails[take.next.previous].name;
                 if (path.find_first_of("/\\") != std::string::npos &&
                     QueueCinematicTail({aliasKey, std::move(path), *position,
-                        volume*cue.rumble*take.gain * (missileWater ? reportSpread/(reportSpread+authoredAlias->cinematicStart-minDistance) : 1.f),
+                        volume*cue.rumble*take.gain * (reportSpread > 0.f ?
+                            std::max(missileWater ? 0.f : .55f, reportSpread/
+                                (reportSpread+std::max(0.f,authoredAlias->cinematicStart-minDistance))) : 1.f),
                         authoredAlias->cinematicEnd, take.pitch,
                         AudioClock::now() + std::chrono::milliseconds(airPropagation ? travelDelay : cue.delayMs),
                         core.GetScenePauseRevision()})) {
@@ -868,7 +864,7 @@ TSD_ID SoundService::Play(const char *name, eSoundType type, eVolumeType volumeT
         const auto ear = ma_engine_listener_get_position(&engine_, 0);
         const float incoming = storm::metal::audio::CannonVoiceAudibility(
             std::sqrt(ListenerDistanceSquared(*position, storm::metal::audio::ReflectAudioZ(ear))),
-            minDistance, maxDistance, volume, authoredFade);
+            minDistance, maxDistance, volume, authoredFade, reportSpread);
         float weakest = std::numeric_limits<float>::max();
         for (auto &slot : slots_)
         {
@@ -889,7 +885,7 @@ TSD_ID SoundService::Play(const char *name, eSoundType type, eVolumeType volumeT
             const float score = ma_sound_at_end(&slot.sound) ? 0.f : storm::metal::audio::CannonVoiceAudibility(
                 std::sqrt(ListenerDistanceSquared(CVECTOR(p.x, p.y, p.z), ear)),
                 fades ? slot.fadeNear : ma_sound_get_min_distance(&slot.sound),
-                slot.fadeFar, slot.volume, fades);
+                slot.fadeFar, slot.volume, fades, slot.reportSpread);
             if (!cannonToReplace || (cannonToReplace->ownShipCannon && !slot.ownShipCannon) ||
                 (slot.ownShipCannon == cannonToReplace->ownShipCannon &&
                  (score < weakest || (score == weakest && slot.cannonStarted < cannonToReplace->cannonStarted)))) {
@@ -987,6 +983,7 @@ TSD_ID SoundService::Play(const char *name, eSoundType type, eVolumeType volumeT
         ma_sound_set_attenuation_model(&it->sound, !authoredFade && spatialPolicy.linearFalloff ?
             ma_attenuation_model_linear : ma_attenuation_model_exponential);
         ma_sound_set_rolloff(&it->sound, authoredFade ? 0.f : spatialPolicy.rolloff);
+        ma_sound_set_directional_attenuation_factor(&it->sound, storm::metal::audio::ReportDirectionalFocus(aliasKey));
         ApplySpatialRange(it->sound);
     }
     FadeVoiceIn(it->sound, fadeMs);
@@ -1074,7 +1071,7 @@ bool SoundService::SoundTrackMotor(TSD_ID id, const CVECTOR &position)
     const auto now = AudioClock::now();
     path.refreshed = now;
     if (!path.count || now - path.samples[(path.head + path.samples.size() - 1) % path.samples.size()].time >=
-                      std::chrono::milliseconds(65)) {
+                      std::chrono::milliseconds(storm::metal::audio::kMotorEmissionIntervalMs)) {
         path.samples[path.head] = {position, now};
         path.head = (path.head + 1) % path.samples.size();
         path.count = std::min(path.count + 1, path.samples.size());
@@ -1132,7 +1129,13 @@ bool SoundService::AdvanceMotorVoice(Slot &slot, AudioClock::time_point now, con
         }
         return true;
     }
-    return false; // No portion of this moving source has reached the listener.
+    // A cut to another camera can make every available emission pending.
+    // Unlatch the old bearing instead of holding it in one ear until arrival.
+    if (slot.motor->arrived) {
+        slot.motor->arrived = false;
+        ApplyVolumeLifecycle(slot);
+    }
+    return false;
 }
 
 void SoundService::SoundSet3DParam(TSD_ID id, eSoundMessage message, const void *value)
