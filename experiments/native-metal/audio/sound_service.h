@@ -61,6 +61,7 @@ class SoundService final : public VSoundService
         size_t head{}, count{};
         uint64_t revision{};
         bool interceptor{};
+        bool kalibr{};
         AudioClock::time_point refreshed{};
         bool arrived{};
     };

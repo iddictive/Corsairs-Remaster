@@ -151,6 +151,13 @@ constexpr bool AdmitRecordedMotor(std::size_t active, std::size_t defensive, boo
     return active < 16 && (!interceptor || defensive < 4);
 }
 
+constexpr float KalibrContinuousBedGain(float bedGain)
+{
+    // The one-shot foreground duck is for waves and scenery. Keep a modest
+    // dip on the moving engine, not the abrupt change of apparent source.
+    return .82f + .18f * std::clamp(bedGain, 0.f, 1.f);
+}
+
 constexpr std::size_t MaxClusteredVoices(std::string_view key)
 {
     if (key == "hull_contact" || key == "debris_splash") return 3;
@@ -289,10 +296,11 @@ constexpr ReportPerspective WorldReportPerspective(std::string_view key, bool ow
                ReportPerspective{90.f, 1120.f};
     if (key.starts_with("phonk_missile_launch_"))
         return {ownLaunch ? 46.f : 70.f, key.ends_with("_kalibr") ? 1050.f : 1880.f};
-    if (key == "phonk_missile_cruise") return {20.f, 370.f};
+    if (key == "phonk_missile_cruise") return {20.f, 440.f};
     if (key == "phonk_motor_light") return {24.f, 290.f};
     if (key == "phonk_motor_heavy") return {35.f, 450.f};
     if (key == "phonk_motor_interceptor") return {24.f, 270.f};
+    if (key == "phonk_motor_kalibr") return {28.f, 625.f};
     if (key == "phonk_missile_sonic" || key == "phonk_missile_separation") return {55.f, 650.f};
     if (key == "phonk_missile_intercept_hit") return {60.f, 1160.f};
     if (key == "phonk_missile_self_destruct") return {55.f, 760.f};

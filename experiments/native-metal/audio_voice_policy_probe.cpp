@@ -112,5 +112,14 @@ int main()
     require(gain(30)>gain(700) && gain(700)>gain(1500) && gain(1500)>gain(3900) &&
             gain(3999)>0.f && gain(4000)==0.f,
             "launch remains audible mid-range and reaches silence without a hard range step");
+    using storm::metal::audio::KalibrContinuousBedGain;
+    const auto motor = WorldReportPerspective("phonk_motor_kalibr", false, false, 1180.f);
+    const auto movingGain = [&](float distance) {
+        return SpatialReportGain(distance, motor.nearCap, 1180.f, motor.spread);
+    };
+    require(KalibrContinuousBedGain(1.f)==1.f && KalibrContinuousBedGain(.48f)>.90f &&
+            movingGain(350.f)>movingGain(900.f) && movingGain(900.f)>.055f &&
+            movingGain(1170.f)<.001f && movingGain(1180.f)==0.f,
+            "tracking retains the moving engine through attack ducking and decays before lease expiry");
     std::puts("PASS: bounded voice policies and continuous distant cue admission at the near cutoff");
 }

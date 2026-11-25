@@ -775,8 +775,9 @@ void updateMissileMotor(NuclearMissile &missile, const CVECTOR &listener)
     const auto axis = missileVisualAxis(missile, missile.age, velocity);
     const auto tail = head - axis*(cruise ? 4.f : 5.f);
     const bool heavy = missile.type == missile::Type::Oreshnik || missile.type == missile::Type::Shtorm;
-    updateMotorAudio(missile.audioMotorToken, heavy ? "phonk_motor_heavy" : "phonk_motor_light",
-                     tail, listener, heavy ? 1050.f : 720.f);
+    updateMotorAudio(missile.audioMotorToken, cruise ? "phonk_motor_kalibr" :
+                         heavy ? "phonk_motor_heavy" : "phonk_motor_light",
+                     tail, listener, cruise ? 1180.f : heavy ? 1050.f : 720.f);
 }
 bool movingFlybySound(const CVECTOR &point, const CVECTOR &direction)
 {

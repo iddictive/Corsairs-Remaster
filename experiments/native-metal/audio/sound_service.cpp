@@ -235,7 +235,9 @@ float SoundService::EffectiveVolume(const Slot &slot) const
     if (slot.volumeType == VOLUME_MUSIC) group = musicVolume_;
     else if (slot.volumeType == VOLUME_SPEECH) group = speechVolume_;
     const float mediumGain = slot.underwaterAmbience ? 1.0f : 1.0f - 0.65f * underwaterBlend_;
-    const float bedGain = slot.looped && slot.volumeType == VOLUME_FX && !slot.underwaterAmbience ? combatBedGain_ : 1.f;
+    const float bedGain = slot.motor && slot.motor->kalibr
+        ? storm::metal::audio::KalibrContinuousBedGain(combatBedGain_)
+        : slot.looped && slot.volumeType == VOLUME_FX && !slot.underwaterAmbience ? combatBedGain_ : 1.f;
     return enabled_ ? slot.volume * slot.mixGain * slot.loopMixGain * group * mediumGain * slot.distanceGain * bedGain * slot.flybyGain : 0.0f;
 }
 
@@ -369,14 +371,14 @@ void SoundService::ApplyVolumeLifecycle(Slot &slot, bool allowOneShotStart)
         return;
     }
     constexpr float EPSILON = 0.001f;
-    constexpr ma_uint64 FADE_MS = 200;
+    const ma_uint64 fadeMs = slot.motor && slot.motor->kalibr ? 125 : 200;
     const bool movingFade = slot.looped && storm::metal::audio::ValidAuthoredFade(slot.fadeNear, slot.fadeFar);
     const float threshold = (movingFade && slot.volumeSuspended) ? EPSILON * 2.f : EPSILON;
     if (slot.looped && effective <= threshold)
     {
         if (!slot.volumeSuspended)
         {
-            ma_sound_stop_with_fade_in_milliseconds(&slot.sound, FADE_MS);
+            ma_sound_stop_with_fade_in_milliseconds(&slot.sound, fadeMs);
             slot.volumeSuspended = true;
         }
         return;
@@ -389,7 +391,7 @@ void SoundService::ApplyVolumeLifecycle(Slot &slot, bool allowOneShotStart)
         // A ship or camera crossing the local water range continues the loop,
         // rather than retriggering its identical first splash at the boundary.
         if (!movingFade) ma_sound_seek_to_pcm_frame(&slot.sound, 0);
-        FadeVoiceIn(slot.sound, FADE_MS);
+        FadeVoiceIn(slot.sound, fadeMs);
         slot.volumeSuspended = false;
     }
     if (!ma_sound_is_playing(&slot.sound))
@@ -693,9 +695,10 @@ TSD_ID SoundService::Play(const char *name, eSoundType type, eVolumeType volumeT
     float reportSpread = perspective.spread;
     if (missileWater) {
         const bool heavyWater = aliasKey == "phonk_missile_impact_oreshnik";
+        const bool retainedShtorm = aliasKey == "phonk_missile_impact_shtorm";
         minDistance = heavyWater ? 80.f : 45.f;
-        reportSpread = heavyWater ? 750.f : 380.f;
-        volume *= .72f;
+        reportSpread = retainedShtorm ? 380.f : heavyWater ? 1000.f : 650.f;
+        volume *= retainedShtorm ? .72f : .75f;
     } else if (waterBlast) reportSpread = 150.f;
     const bool variation = authoredAlias && authoredAlias->variation && active_ && enabled_ && fxVolume_ > 0.f &&
         spatial && position && (!looped || motor) && !simpleCache && volumeType == VOLUME_FX;
@@ -786,6 +789,10 @@ TSD_ID SoundService::Play(const char *name, eSoundType type, eVolumeType volumeT
     auto environmentProcessing = environmentCue ? storm::metal::audio::EnvironmentCueAtDistance(
         environmentProfile, std::sqrt(distanceSquared), minDistance, maxDistance) :
         storm::metal::audio::EnvironmentCueProcessing{};
+    // A water detonation can retain body without sounding like the dry high
+    // crack; the separate recorded splash provides the close texture.
+    if (environmentCue && missileWater && aliasKey != "phonk_missile_impact_shtorm")
+        environmentProcessing.lowPassBand = std::max<uint8_t>(environmentProcessing.lowPassBand, 3);
     if (airPropagation) environmentProcessing.delayMs = 0;
     // Saturation must not turn a distant queued cue into an immediate near
     // cue; reject it before taking a decoder slot or a collision voice.
@@ -965,6 +972,7 @@ TSD_ID SoundService::Play(const char *name, eSoundType type, eVolumeType volumeT
         it->motor = std::make_unique<MotorTrace>();
         it->motor->revision = core.GetScenePauseRevision();
         it->motor->interceptor = interceptorMotor;
+        it->motor->kalibr = aliasKey == "phonk_motor_kalibr";
         ++motorVoices_;
         if (interceptorMotor) ++interceptorMotorVoices_;
         SoundTrackMotor(id, *position);

@@ -20,7 +20,7 @@ APP_ALIAS = {
     "phonk_missile_intercept_hit", "phonk_missile_self_destruct", "phonk_missile_water_splash",
     "phonk_missile_impact", "phonk_missile_impact_kalibr", "phonk_missile_impact_kinzhal",
     "phonk_missile_impact_shtorm", "phonk_missile_impact_oreshnik", "phonk_water_payload_impact",
-    "phonk_laser_fire", "phonk_motor_light", "phonk_motor_heavy", "phonk_motor_interceptor",
+    "phonk_laser_fire", "phonk_motor_light", "phonk_motor_heavy", "phonk_motor_interceptor", "phonk_motor_kalibr",
 } | {f"naval_{kind}_{family}" for kind in ("muzzle", "pass") for family in ("round", "bomb", "chain", "grape")}
 
 
