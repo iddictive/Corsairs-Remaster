@@ -8,7 +8,7 @@ import re
 import struct
 import wave
 
-from prepare_recorded_combat_audio import BASE, CUTS
+from prepare_recorded_combat_audio import BASE, CUTS, RECORDING_BODY
 
 ROOT = BASE.parents[2]
 ALIAS_PATH = ROOT / "src/gameplay/RESOURCE/INI/aliases/sound_alias.ini"
@@ -72,7 +72,14 @@ def main():
         file = BASE / (name + ".wav")
         rate, values = pcm(file)
         assert rate == 24000
-        assert abs(db(max(map(abs, values)) / 32768) - cut[5]) < .1, name
+        peak = db(max(map(abs, values)) / 32768)
+        if name in RECORDING_BODY:
+            row = manifest["RESOURCE/Sounds/Phonk/" + name + ".wav"]
+            assert row.get("body_layer", {}).get("sha256"), name
+            assert -20 < peak <= -14.99, (name, peak)
+            assert db(low_rms(values, rate) / rms(values)) > -8, name
+        else:
+            assert abs(peak - cut[5]) < .1, name
         if cut[8]:
             # Crossfade ends in the adjacent original sample, not a discontinuous jump.
             seam = abs(values[0] - values[-1])

@@ -634,10 +634,10 @@
     "RESOURCE/Sounds/Phonk/body-heavy-b.wav": {
       "source": "body-heavy-b.wav",
       "prepared": "body-heavy-b.wav",
-      "sha256": "496d7e98c36a5ee833d2ad1162d2fbd1e095245e1772169eba4f057eb2d08a8c",
-      "source_sha256": "496d7e98c36a5ee833d2ad1162d2fbd1e095245e1772169eba4f057eb2d08a8c",
+      "sha256": "650e6023500a9e713a0741c3c51954d7c80d8a26392cdf8bf4af3e2b078de483",
+      "source_sha256": "650e6023500a9e713a0741c3c51954d7c80d8a26392cdf8bf4af3e2b078de483",
       "consumer": "phonk_missile_impact_oreshnik",
-      "provenance": "qubodup, Howling Massive Explosion (recorded firework). CC0 1.0. Edited field recording for fictional game audio, not a recording of the named in-game munition. Crop 20.080s for 2.050s, 32–3900 Hz EQ; 0.009s attack and 0.490s release fades; 108/250 Hz EQ (1.4/3.3 dB) and 3.5:1 peak control; mono 24000 Hz PCM, peak -7 dBFS.",
+      "provenance": "qubodup, Howling Massive Explosion (recorded firework). CC0 1.0. Edited field recording for fictional game audio, not a recording of the named in-game munition. Crop 20.188s for 1.942s, 32–3900 Hz EQ; 0.009s attack and 0.490s release fades; 108/250 Hz EQ (1.4/3.3 dB) and 3.5:1 peak control; mono 24000 Hz PCM, peak -7 dBFS.",
       "url": "https://freesound.org/people/qubodup/sounds/840512/",
       "recording_download": "https://cdn.freesound.org/previews/840/840512_71257-hq.mp3",
       "recording_sha256": "b72f432afb968a8ff7ccc042ac32a137fce342e76f688533568e37aa631b4253",
@@ -743,6 +743,60 @@
       "recording_sha256": "b72f432afb968a8ff7ccc042ac32a137fce342e76f688533568e37aa631b4253",
       "license": "CC0 1.0",
       "license_url": "https://creativecommons.org/publicdomain/zero/1.0/"
+    },
+    "RESOURCE/Sounds/Phonk/body-payload-water-a.wav": {
+      "source": "body-payload-water-a.wav",
+      "prepared": "body-payload-water-a.wav",
+      "sha256": "ad5afc7367f4093dbf6258e67629da7c63b1815f154c813b6dc15542b89604b3",
+      "source_sha256": "ad5afc7367f4093dbf6258e67629da7c63b1815f154c813b6dc15542b89604b3",
+      "consumer": "phonk_water_payload_impact",
+      "provenance": "nilbul, Water splash (outdoor stone-in-water recording). CC0 1.0. Edited field recording for fictional game audio, not a recording of the named in-game munition. Crop 0.015s for 0.800s, 80–5300 Hz EQ; 0.013s attack and 0.220s release fades; short recorded body layer: National Park Service, Natural Sounds and Night Skies Division, Cannon Fire (US government recording, public domain); mono 24000 Hz PCM, peak capped at -15 dBFS.",
+      "url": "https://freesound.org/people/nilbul/sounds/404829/",
+      "recording_download": "https://cdn.freesound.org/previews/404/404829_262959-hq.mp3",
+      "recording_sha256": "061f490d945996e5b5c43400e76b0997e53e9338efbf7148c866d092cf45bf18",
+      "license": "CC0 1.0",
+      "license_url": "https://creativecommons.org/publicdomain/zero/1.0/",
+      "body_layer": {
+        "title": "National Park Service, Natural Sounds and Night Skies Division, Cannon Fire",
+        "url": "https://www.nps.gov/media/video/view.htm?id=DB7AEB35-BF0F-7EB9-6F868E162D3061DE",
+        "download": "https://www.nps.gov/nps-audiovideo/legacy/mp3/nri/avElement/nri-cannon.mp3",
+        "license": "US government recording, public domain",
+        "license_url": null,
+        "sha256": "237e0b1467fbd855b0dda869efc9e2ec5b02f89548b4b062c8bf276d74175a82",
+        "start_seconds": 0.118,
+        "duration_seconds": 0.73,
+        "filter_hz": [
+          50,
+          245
+        ]
+      }
+    },
+    "RESOURCE/Sounds/Phonk/body-payload-water-b.wav": {
+      "source": "body-payload-water-b.wav",
+      "prepared": "body-payload-water-b.wav",
+      "sha256": "b169e66f7edf0c378350f3a34623afbf352b1cbd963d6963afd3a9bab3cfa7d9",
+      "source_sha256": "b169e66f7edf0c378350f3a34623afbf352b1cbd963d6963afd3a9bab3cfa7d9",
+      "consumer": "phonk_water_payload_impact",
+      "provenance": "nknverpacker, watersplash02.wav (stone-in-water field recording). CC0 1.0. Edited field recording for fictional game audio, not a recording of the named in-game munition. Crop 0.074s for 0.940s, 69–4750 Hz EQ; 0.016s attack and 0.280s release fades; short recorded body layer: qubodup, Howling Massive Explosion (recorded firework) (CC0 1.0); mono 24000 Hz PCM, peak capped at -15 dBFS.",
+      "url": "https://freesound.org/people/nknverpacker/sounds/563860/",
+      "recording_download": "https://cdn.freesound.org/previews/563/563860_2395382-hq.mp3",
+      "recording_sha256": "21dd3628aaabd52a047367dbaf39511a24b51cd65d454cc6ce5e72023e19a9e0",
+      "license": "CC0 1.0",
+      "license_url": "https://creativecommons.org/publicdomain/zero/1.0/",
+      "body_layer": {
+        "title": "qubodup, Howling Massive Explosion (recorded firework)",
+        "url": "https://freesound.org/people/qubodup/sounds/840512/",
+        "download": "https://cdn.freesound.org/previews/840/840512_71257-hq.mp3",
+        "license": "CC0 1.0",
+        "license_url": "https://creativecommons.org/publicdomain/zero/1.0/",
+        "sha256": "b72f432afb968a8ff7ccc042ac32a137fce342e76f688533568e37aa631b4253",
+        "start_seconds": 20.204,
+        "duration_seconds": 0.8,
+        "filter_hz": [
+          47,
+          255
+        ]
+      }
     }
   }
 }

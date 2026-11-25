@@ -99,7 +99,9 @@ CUTS = {
     "body-impact-a": ("impact", .015, 1.72, 45, 4800, -6, .008, .36, 0),
     "body-impact-b": ("cannon", .097, 1.10, 42, 3900, -6, .008, .34, 0),
     "body-heavy-a": ("cannon", .088, 1.65, 32, 3850, -6, .008, .45, 0),
-    "body-heavy-b": ("fireB", 20.08, 2.05, 32, 3900, -7, .009, .49, 0),
+    # Begin just before the recorded pressure transient, not during the
+    # 110 ms warning whistle. The game already scheduled the impact time.
+    "body-heavy-b": ("fireB", 20.188, 1.942, 32, 3900, -7, .009, .49, 0),
     "body-contact-a": ("cannon", .098, .62, 91, 4100, -11, .008, .19, 0),
     "body-contact-b": ("impact", .014, .58, 103, 4600, -12, .009, .23, 0),
     "body-cannon-light-a": ("cannon", .101, .77, 76, 5350, -8, .010, .22, 0),
@@ -108,8 +110,16 @@ CUTS = {
     "body-cannon-medium-b": ("impact", .009, .94, 58, 4900, -8, .008, .275, 0),
     "body-cannon-heavy-a": ("cannon", .081, 1.28, 36, 4180, -6, .008, .35, 0),
     "body-cannon-heavy-b": ("fireB", 20.11, 1.41, 39, 4320, -7, .009, .39, 0),
+    "body-payload-water-a": ("splashA", .015, .80, 80, 5300, -18, .013, .22, 0),
+    "body-payload-water-b": ("splashB", .074, .94, 69, 4750, -18, .016, .28, 0),
 }
 
+# A brief low envelope from an actual recording sits under the water
+# texture. This does not create a second attack, voice, or carrier-sized report.
+RECORDING_BODY = {
+    "body-payload-water-a": ("cannon", .118, .73, 50, 245, -17, .016, .22, 0),
+    "body-payload-water-b": ("fireB", 20.204, .80, 47, 255, -18, .017, .255, 0),
+}
 # Per-take changes, not a global bass boost. The crest control is most active
 # on the narrow impulse of the heavy takes and leaves late measured tails intact.
 MASTER = {
@@ -147,6 +157,7 @@ ADDED_CONSUMERS = {
     **{f"body-heavy-{v}.wav":"phonk_missile_impact_oreshnik" for v in ("a","b")},
     **{f"body-contact-{v}.wav":"phonk_missile_intercept_hit, phonk_missile_separation" for v in ("a","b")},
     **{f"body-cannon-{size}-{v}.wav":"cannon_fire calibre banks" for size in ("light","medium","heavy") for v in ("a","b")},
+    **{f"body-payload-water-{v}.wav":"phonk_water_payload_impact" for v in ("a","b")},
 }
 
 
@@ -195,6 +206,20 @@ def render(source, cut, mastering=None):
         pcm.byteswap()
     return pcm.tobytes()
 
+def layer(primary, body, ceiling_db=-15):
+    def decode(data):
+        samples = array("h", data)
+        if sys.byteorder != "little":
+            samples.byteswap()
+        return samples
+    a,b = decode(primary),decode(body)
+    mixed = [x + (b[i]*.86 if i<len(b) else 0) for i,x in enumerate(a)]
+    scale = min(1., 32767*math.pow(10,ceiling_db/20)/max(abs(x) for x in mixed))
+    result = array("h", (round(x*scale) for x in mixed))
+    if sys.byteorder != "little":
+        result.byteswap()
+    return result.tobytes()
+
 
 def main():
     p = argparse.ArgumentParser(description=__doc__)
@@ -219,6 +244,7 @@ def main():
         file, attribution, url, download, license_, license_url = SOURCES[cut[0]]
         raw = BASE / file if download.startswith("retained:") else args.recordings / file
         mastering = MASTER.get(name)
+        extra = RECORDING_BODY.get(name)
         original_hash = sha(raw.read_bytes())
         name += ".wav"
         folder = "AMBIENT/SEA" if name.startswith("cinematic-") else "Phonk"
@@ -227,17 +253,31 @@ def main():
         if "recording_sha256" in known and known["recording_sha256"] != original_hash:
             raise RuntimeError(f"Publisher download changed for {name}")
         pcm = render(raw, cut, mastering)
+        body_provenance = None
+        if extra:
+            f2, author2, page2, file2, license2, license_url2 = SOURCES[extra[0]]
+            path2 = args.recordings / f2
+            body_provenance = {
+                "title":author2, "url":page2, "download":file2, "license":license2,
+                "license_url":license_url2, "sha256":sha(path2.read_bytes()),
+                "start_seconds":extra[1], "duration_seconds":extra[2], "filter_hz":[extra[3],extra[4]],
+            }
+            if known.get("body_layer") and known["body_layer"] != body_provenance:
+                raise RuntimeError(f"Recorded body source changed for {name}")
+            pcm = layer(pcm, render(path2, extra))
         description = (f"{attribution}. {license_}. Edited field recording for fictional game audio, not a recording of the named in-game munition. "
                        f"Crop {cut[1]:.3f}s for {cut[2]:.3f}s, {cut[3]}–{cut[4]} Hz EQ; "
                        + (f"{cut[8]:.3f}s cyclic crossfade; " if cut[8] else f"{cut[6]:.3f}s attack and {cut[7]:.3f}s release fades; ")
                        + (f"108/250 Hz EQ ({mastering[0]:g}/{mastering[1]:g} dB) and {mastering[3]:g}:1 peak control; "
                           if mastering else "")
-                       + f"mono {RATE} Hz PCM, peak {cut[5]} dBFS.")
-        prepared[key] = (name, pcm, known, original_hash, description, url, download, license_, license_url)
+                       + (f"short recorded body layer: {body_provenance['title']} ({body_provenance['license']}); "
+                          if body_provenance else "")
+                       + f"mono {RATE} Hz PCM, peak {'capped at -15' if body_provenance else cut[5]} dBFS.")
+        prepared[key] = (name, pcm, known, original_hash, description, url, download, license_, license_url, body_provenance)
         print(f"{name:30} {len(pcm)/(2*RATE):.3f} s {cut[5]:3} dBFS")
     if not args.write:
         return
-    for key, (name, pcm, known, original_hash, description, url, download, license_, license_url) in prepared.items():
+    for key, (name, pcm, known, original_hash, description, url, download, license_, license_url, body_provenance) in prepared.items():
         dest = BASE / name
         with wave.open(str(dest), "wb") as wave_out:
             wave_out.setparams((1, 2, RATE, 0, "NONE", "not compressed"))
@@ -251,6 +291,8 @@ def main():
         }
         if license_url:
             row["license_url"] = license_url
+        if body_provenance:
+            row["body_layer"] = body_provenance
         # Leave credit formatting and exact bytes of untouched rows alone.
         row_json = "\n".join("    " + line for line in json.dumps({key: row}, ensure_ascii=False, indent=2).splitlines()[1:-1])
         row_json = "\n".join(line[2:] for line in row_json.splitlines())
