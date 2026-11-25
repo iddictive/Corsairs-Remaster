@@ -75,7 +75,7 @@ constexpr ImpactAcousticMix ImpactAcoustics(float distance, float nearStart, flo
 }
 constexpr float FlybyTailGain(float phase)
 {
-    const float t=std::clamp((phase-.48f)/.52f,0.f,1.f);
+    const float t=std::clamp((phase-.83f)/.17f,0.f,1.f);
     return (1.f-t)*(1.f-t)*(1.f+2.f*t);
 }
 

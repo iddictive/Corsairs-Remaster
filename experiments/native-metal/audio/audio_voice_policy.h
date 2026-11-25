@@ -133,8 +133,9 @@ constexpr std::size_t MaxClusteredVoices(std::string_view key)
     if (key == "hull_contact" || key == "debris_splash") return 3;
     if (key == "mast_fall") return 2;
     if (key == "phonk_missile_launch") return 6;
+    if (key == "phonk_player_launch") return 4;
     if (key == "phonk_missile_cruise" || key == "phonk_missile_sonic") return 4;
-    if (key == "phonk_missile_flyby") return 6;
+    if (key == "phonk_missile_flyby") return 8;
     return kMaxImpactVoicesPerAlias;
 }
 

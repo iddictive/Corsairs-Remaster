@@ -322,7 +322,9 @@ void SoundService::RebalanceImpactVoices(const Slot *excluded)
             if (dx * dx + dy * dy + dz * dz <= storm::metal::audio::kSpatialRepeatRadiusSquared)
                 ++localCopies;
         }
-        slot.mixGain = storm::metal::audio::ImpactMixGain(localCopies);
+        slot.mixGain = slot.impactAlias == "phonk_missile_flyby"
+            ? 1.f/std::sqrt(1.f+.44f*float(localCopies ? localCopies-1 : 0))
+            : storm::metal::audio::ImpactMixGain(localCopies);
         ma_sound_set_volume(&slot.sound, EffectiveVolume(slot));
     }
 }
@@ -506,7 +508,9 @@ void SoundService::UpdateFlyby(Slot &slot, ma_uint64 frame)
 {
     const auto rate = ma_engine_get_sample_rate(&engine_);
     if (!rate || frame < slot.flybyStartFrame) return;
-    const float age = float(frame-slot.flybyStartFrame)/float(rate);
+    float age{};
+    if (ma_sound_get_cursor_in_seconds(&slot.sound, &age) != MA_SUCCESS)
+        age = float(frame-slot.flybyStartFrame)/float(rate)*pitch_*slot.pitchVariation;
     const float phase = std::clamp(age/slot.flybySeconds, 0.f, 1.f);
     SetWorldVoicePosition(slot.sound, slot.flybyCenter + slot.flybyDirection * (230.f*(phase-.19f)));
     slot.flybyGain = storm::metal::audio::FlybyTailGain(phase);
@@ -533,7 +537,8 @@ TSD_ID SoundService::Play(const char *name, eSoundType type, eVolumeType volumeT
     std::string selected = name ? name : "";
     std::string aliasKey = Lower(selected);
     const bool ownShipCannon = storm::metal::audio::IsPlayerCannonCue(aliasKey);
-    if (ownShipCannon) {
+    const bool ownLaunch = aliasKey.starts_with("player_phonk_missile_launch_");
+    if (ownShipCannon || ownLaunch) {
         // Same authored recording as the matching calibre; only the mix
         // budget and the close camera-to-ship range belong to the player.
         aliasKey.erase(0, 7);
@@ -569,6 +574,7 @@ TSD_ID SoundService::Play(const char *name, eSoundType type, eVolumeType volumeT
         }
         minDistance = storm::metal::audio::CannonReferenceDistance(minDistance, true);
     }
+    if (ownLaunch) minDistance = std::max(minDistance, 65.f);
     const bool variation = authoredAlias && authoredAlias->variation && active_ && enabled_ && fxVolume_ > 0.f &&
         spatial && position && !looped && !simpleCache && volumeType == VOLUME_FX;
     const auto spatialPolicy = storm::metal::audio::SpatialPolicyForAlias(aliasKey);
@@ -641,11 +647,13 @@ TSD_ID SoundService::Play(const char *name, eSoundType type, eVolumeType volumeT
         !storm::metal::audio::CanQueueEnvironmentCue(environmentProcessing, pendingEnvironmentCues_,
                                                      core.GetTimeScale() > 0.0f))
         return SOUND_INVALID_ID;
-    const auto impactKey = storm::metal::audio::ClusteredVoiceKey(aliasKey);
+    const auto impactKey = ownLaunch ? std::string_view("phonk_player_launch")
+                                     : storm::metal::audio::ClusteredVoiceKey(aliasKey);
     Slot *quietCollision = nullptr;
     if (clusteredImpact)
     {
-        const bool rankByAudibility = localLinear && spatialPolicy.preferNearby && !environmentProcessing.delayMs &&
+        const bool rankByAudibility = aliasKey != "phonk_missile_flyby" &&
+                                      localLinear && spatialPolicy.preferNearby && !environmentProcessing.delayMs &&
                                       enabled_ && active_ && !soundsStopped_ && fxVolume_ > 0.0f;
         float quietest = 0.0f;
         size_t activeImpacts = 0, localImpacts = 0;
@@ -679,7 +687,7 @@ TSD_ID SoundService::Play(const char *name, eSoundType type, eVolumeType volumeT
                 std::chrono::milliseconds(storm::metal::audio::kSpatialRepeatIntervalMs))
                 return SOUND_INVALID_ID;
         }
-        const auto localLimit = aliasKey == "phonk_missile_flyby" ? 4u : storm::metal::audio::kMaxLocalImpactVoices;
+        const auto localLimit = aliasKey == "phonk_missile_flyby" ? 6u : storm::metal::audio::kMaxLocalImpactVoices;
         if (localImpacts >= localLimit) return SOUND_INVALID_ID;
         const auto limit = storm::metal::audio::MaxClusteredVoices(impactKey);
         if (activeImpacts < limit) quietCollision = nullptr;
@@ -770,6 +778,13 @@ TSD_ID SoundService::Play(const char *name, eSoundType type, eVolumeType volumeT
     if (!spatial) flags |= MA_SOUND_FLAG_NO_SPATIALIZATION;
     if (ma_sound_init_from_file(&engine_, path.c_str(), flags, nullptr, nullptr, &it->sound) != MA_SUCCESS)
         return SOUND_INVALID_ID;
+    if (authoredAlias && authoredAlias->startOffset > 0.f && !looped && !simpleCache) {
+        // Skip weak lead-in on launch recordings; keep the original asset and
+        // start the first strong attack on the in-game launch event.
+        if (ma_sound_seek_to_second(&it->sound, authoredAlias->startOffset) == MA_SUCCESS)
+            fadeMs = std::max(fadeMs, 18);
+    }
+    if (authoredAlias) pitchVariation *= authoredAlias->playbackPitch;
 
     // Retire a tail only after the incoming shot has decoded successfully.
     if (cannonToReplace) RetireCannonVoice(*cannonToReplace);
@@ -1055,6 +1070,10 @@ void SoundService::AddAlias(INIFILE &ini, const char *section)
     // Its recording's mix trim is independent from that performance envelope.
     const float loopMixGain = ini.GetFloat(section, "loop_mix_gain", 1.f);
     if (std::isfinite(loopMixGain)) alias.loopMixGain = std::clamp(loopMixGain, 0.f, 1.f);
+    const float onset = ini.GetFloat(section, "start_offset", 0.f);
+    const float pitch = ini.GetFloat(section, "playback_pitch", 1.f);
+    if (std::isfinite(onset)) alias.startOffset = std::clamp(onset, 0.f, 3.f);
+    if (std::isfinite(pitch)) alias.playbackPitch = std::clamp(pitch, .55f, 1.45f);
     alias.priority = ini.GetInt(section, "prior", 128);
     alias.variation = ini.GetInt(section, "variation", 0) == 1;
     char value[COMMON_STRING_LENGTH]{};

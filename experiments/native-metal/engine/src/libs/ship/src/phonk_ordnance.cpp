@@ -2262,10 +2262,14 @@ void SHIP::ExecutePhonkMissilesForOwner(SHIP *sourceShip, entid_t fortModel, uin
                 !isBallisticSubmunition(missile) && !missile.flybyPlayed &&
                 substepStartAge + (missile.age-substepStartAge)*visualFraction > 1.f) {
                 CVECTOR nearest{}, direction{};
-                if (storm::ship::audio::sweptFlyby(before, visualEnd, listener, 150.f, nearest, direction) &&
-                    movingFlybySound(nearest, direction)) {
-                    missile.flybyPlayed = true;
-                    if (!sourceLive()) return;
+                if (storm::ship::audio::sweptFlyby(before, visualEnd, listener, 150.f, nearest, direction)) {
+                    // Admission uses the real sweep. The short stereo glide
+                    // is centered on this nearby pass, not the radius boundary.
+                    const float lead = std::clamp((listener-nearest) | direction, 0.f, 150.f);
+                    if (movingFlybySound(nearest + direction*lead, direction)) {
+                        missile.flybyPlayed = true;
+                        if (!sourceLive()) return;
+                    }
                 }
             }
 #ifdef STORM_METAL_SCENE_HUD_BOUNDARY
@@ -3283,6 +3287,7 @@ void SHIP::ExecutePhonkOrdnance(uint32_t deltaTime)
                     const auto targetVelocity = nuclearVelocity(*it, it->age);
                     StormMetalClusterImpact(pRS->GetNativeDevice(), &targetPos.x, &targetVelocity.x, 3, 5.f, 1);
 #endif
+                    missileSound("phonk_missile_impact", targetPos);
                     core.Event("Ball_BombExplosion", "fffl", targetPos.x, targetPos.y, targetPos.z, 0);
                     return true;
                 };
@@ -3514,6 +3519,7 @@ void SHIP::ExecutePhonkOrdnance(uint32_t deltaTime)
         for (size_t processed = 0; processed < shipsThisFrame; ++processed) {
             auto *testShip = testShips[(state.testShipCursor + processed) % testShips.size()];
             auto &enemyState = testShip->phonkOrdnance;
+            enemyState.launchSoundCooldown = std::max(0.f, enemyState.launchSoundCooldown - seconds);
             const auto enemyIndex = testShip->GetACharacter()->GetAttributeAsDword("index", uint32_t(-1));
             auto *testLoadout = testShip->GetACharacter()->GetAttributeClass("PhonkTest");
             const bool customLoadout = testLoadout && testLoadout->GetAttributeAsDword("Custom", 0) != 0;
@@ -3678,8 +3684,8 @@ void SHIP::ExecutePhonkOrdnance(uint32_t deltaTime)
 #endif
                 --enemyState.testVolleyRemaining;
                 enemyState.testVolleyDelay = .2f + .15f * shotVariation(enemyState.testEnemySerial, enemyIndex, 0xb192a437u);
-                if (state.launchSoundCooldown <= 0.f) {
-                    state.launchSoundCooldown = .12f;
+                if (enemyState.launchSoundCooldown <= 0.f) {
+                    enemyState.launchSoundCooldown = .12f;
                     const auto firingShipId = testShip->GetId();
                     missileSound(missileLaunchSound(kind), shotLaunch);
                     if (core.GetEntityPointer(sourceId) != this || phonkOrdnanceGeneration != generation || !seaLive()) return;
@@ -4607,7 +4613,8 @@ void SHIP::ExecutePhonkOrdnance(uint32_t deltaTime)
 #endif
             if (state.launchSoundCooldown <= 0.f) {
                 state.launchSoundCooldown = .12f;
-                missileSound(missileLaunchSound(state.missileType), shotLaunch);
+                const auto ownLaunchCue = std::string("player_") + missileLaunchSound(state.missileType);
+                missileSound(ownLaunchCue.c_str(), shotLaunch);
                 if (state.missileType == storm::ship::phonk::missile::Type::Kalibr)
                     core.Event("SeaPhonk_MissilePuff", "fff", shotLaunch.x, shotLaunch.y, shotLaunch.z);
                 else {

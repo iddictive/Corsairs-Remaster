@@ -66,19 +66,19 @@ int main()
             CombatBedTarget(0.f) == 1.f && CombatBedTarget(1.f) < .5f,
             "only audible foreground combat ducks sustained local beds");
     const auto tail = [](float distance) {
-        return storm::metal::audio::ImpactAcoustics(distance,900.f,1400.f,38000.f,.52f);
+        return storm::metal::audio::ImpactAcoustics(distance,2100.f,3200.f,38000.f,.52f);
     };
-    require(tail(899.f).direct==1.f && tail(899.f).rumble==0.f,
+    require(tail(1500.f).direct==1.f && tail(1500.f).rumble==0.f,
             "near source retains the original recording");
-    require(tail(1150.f).direct==.5f && tail(1150.f).rumble>.25f &&
-            tail(1400.f).direct==0.f && tail(1400.f).rumble>.5f,
+    require(tail(2650.f).direct==.5f && tail(2650.f).rumble>.25f &&
+            tail(3200.f).direct==0.f && tail(3200.f).rumble>.5f,
             "handoff is deterministic and continuous at the close boundary");
-    require(tail(20000.f).rumble>.18f && tail(20000.f).rumble<tail(1400.f).rumble &&
-            tail(20000.f).delayMs>tail(1400.f).delayMs && tail(38000.f).rumble==0.f,
+    require(tail(20000.f).rumble>.18f && tail(20000.f).rumble<tail(3200.f).rumble &&
+            tail(20000.f).delayMs>tail(3200.f).delayMs && tail(38000.f).rumble==0.f,
             "far source has an audible middle and fades continuously to zero");
     require(storm::metal::audio::FlybyTailGain(.4f)==1.f &&
-            storm::metal::audio::FlybyTailGain(.8f)>0.f &&
-            storm::metal::audio::FlybyTailGain(.8f)<1.f &&
+            storm::metal::audio::FlybyTailGain(.92f)>0.f &&
+            storm::metal::audio::FlybyTailGain(.92f)<1.f &&
             storm::metal::audio::FlybyTailGain(1.f)==0.f,
             "departing flyby has a continuous terminal fade");
     std::puts("PASS: bounded voice policies and continuous distant cue admission at the near cutoff");

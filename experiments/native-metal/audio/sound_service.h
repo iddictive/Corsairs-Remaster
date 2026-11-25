@@ -134,6 +134,7 @@ class SoundService final : public VSoundService
         std::vector<Choice> choices, cinematicTails;
         float cinematicStart{-1}, cinematicEnd{-1}, cinematicGain{.27f};
         float minDistance{-1}, maxDistance{-1}, volume{-1}, loopMixGain{1.f};
+        float startOffset{}, playbackPitch{1.f};
         int priority{128};
         bool variation{};
         bool authoredDistanceFade{};
