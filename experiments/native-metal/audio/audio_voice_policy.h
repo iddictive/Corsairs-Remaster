@@ -90,6 +90,12 @@ struct SpatialVoicePolicy
     bool preferNearby = false;
 };
 
+constexpr bool IsWaterBlastCue(std::string_view alias)
+{
+    return alias == "bomb_water_impact" || alias == "phonk_water_payload_impact" ||
+           alias.starts_with("water_phonk_missile_impact");
+}
+
 constexpr SpatialVoicePolicy SpatialPolicyForAlias(std::string_view lowerAlias)
 {
     // Local bow water is already backed by a continuous ocean bed. Avoid
@@ -100,7 +106,7 @@ constexpr SpatialVoicePolicy SpatialPolicyForAlias(std::string_view lowerAlias)
     if (lowerAlias == "ship_onfire")
         return {true, 1.0f, 0.5f};
     // Local contact/impact buses order overlapping events by the listener's level.
-    if (lowerAlias == "coll_ship2rock" || lowerAlias == "coll_ship2ship" || lowerAlias == "bomb2bort")
+    if (lowerAlias == "coll_ship2rock" || lowerAlias == "coll_ship2ship" || lowerAlias == "bomb2bort" || IsWaterBlastCue(lowerAlias))
         return {true, 1.0f, 1.0f, true};
     // Water fragments may use either alias; missile impacts also layer bomb2bort.
     // The authored maximum is a silence boundary for these positional effects.
@@ -154,7 +160,7 @@ constexpr float MissileEventGain(std::uint32_t sequence)
 
 constexpr bool IsClusteredImpactAlias(std::string_view lowerAlias)
 {
-    return lowerAlias.starts_with("phonk_missile_") || lowerAlias == "ball_splash" || lowerAlias == "ball_land_hit" || lowerAlias == "debris_splash" || lowerAlias == "fly_ball" || lowerAlias == "fly_ball_misc" ||
+    return lowerAlias.starts_with("phonk_missile_") || IsWaterBlastCue(lowerAlias) || lowerAlias == "ball_splash" || lowerAlias == "ball_land_hit" || lowerAlias == "debris_splash" || lowerAlias == "fly_ball" || lowerAlias == "fly_ball_misc" ||
            lowerAlias == "ball2bort" || lowerAlias == "bomb2bort" || lowerAlias == "grapes2bort" ||
            lowerAlias == "ball2sail" || lowerAlias == "knippel2sail" || lowerAlias == "grapes2sail" ||
            lowerAlias == "mast_fall" || lowerAlias == "coll_ship2rock" || lowerAlias == "coll_ship2ship" ||
@@ -181,6 +187,16 @@ constexpr float AuthoredFadeGain(float distance, float nearDistance, float farDi
     const float t = (distance - nearDistance) / (farDistance - nearDistance);
     // Flat derivatives at both endpoints; no sudden edge when the listener moves.
     return (1.f - t) * (1.f - t) * (1.f + 2.f * t);
+}
+
+// Spread shapes the direct report independently of its smooth outer silence
+// boundary. Use one gain; miniaudio still handles the direction.
+constexpr float SpatialReportGain(float distance, float nearDistance, float farDistance, float spread = 0.f)
+{
+    const float fade = AuthoredFadeGain(distance, nearDistance, farDistance);
+    if (spread <= 0.f || distance <= nearDistance || fade <= 0.f) return fade;
+    const float x = (distance-nearDistance)/spread;
+    return fade/(1.f+x);
 }
 
 // Audibility before the shared cannon headroom. The ordinary branch mirrors the

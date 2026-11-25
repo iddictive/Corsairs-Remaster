@@ -1772,8 +1772,14 @@ void Ship_PlaySound3DComplex(ref rCharacter, string sSoundID, float fVolume, flo
 	float z1 = fZ * stf(rCharacter.Ship.BoxSize.z) / 2.0;
 	RotateAroundY(&x1, &z1, cos(aY), sin(aY));
 
-	int iSoundID = Play3DSound(sSoundID, x + x1, y + fY * stf(rCharacter.Ship.BoxSize.y) / 2.0, z + z1);
-	if (iSoundID > 0) { Sound_SetVolume(iSoundID, fVolume); }
+	InitSound();
+	int iSoundID = Sound_CacheSailingDetail(sSoundID, x + x1, y + fY * stf(rCharacter.Ship.BoxSize.y) / 2.0, z + z1);
+	// Assign the local gain before starting; the storm alias is otherwise louder for the initial attack.
+	if (Sound_IsVoice(iSoundID))
+	{
+		Sound_SetVolume(iSoundID, fVolume);
+		Sound_ResumeTrack(iSoundID, 60);
+	}
 }
 
 void Ship_PlaySound3D(ref rCharacter, string sSoundID, float fVolume)
@@ -3813,7 +3819,7 @@ void Ship_HullHitEvent()
 		break;
 		case GOOD_BOMBS:
 			if (rand(50) == 10) { bSeriousBoom = true; }  // boal 20
-			Play3DSound("bomb2bort", x, y, z);
+			if (!bombBlast) Play3DSound("bomb2bort", x, y, z);
 		break;
 		case GOOD_AIRBURST:
 			// One radial hit per shell/ship; perks cannot multiply it into a magazine explosion.

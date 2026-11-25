@@ -208,7 +208,7 @@ bool SoundService::RefreshAuthoredDistance(Slot &slot, const ma_vec3f &listener)
     if (!storm::metal::audio::ValidAuthoredFade(slot.fadeNear, slot.fadeFar)) return false;
     const auto p = ma_sound_get_position(&slot.sound);
     const float distance = std::sqrt(ListenerDistanceSquared(CVECTOR(p.x, p.y, p.z), listener));
-    const float gain = storm::metal::audio::AuthoredFadeGain(distance, slot.fadeNear, slot.fadeFar);
+    const float gain = storm::metal::audio::SpatialReportGain(distance, slot.fadeNear, slot.fadeFar, slot.reportSpread);
     if (gain == slot.distanceGain) return false;
     slot.distanceGain = gain;
     return true;
@@ -455,7 +455,8 @@ void SoundService::ClearAirReports()
 
 void SoundService::QueueAirReport(AirReport cue)
 {
-    const bool aggregate = cue.name.starts_with("phonk_missile_impact") || cue.name == "ball_splash";
+    const bool aggregate = cue.name.starts_with("phonk_missile_impact") || cue.name == "ball_splash" ||
+        storm::metal::audio::IsWaterBlastCue(cue.name);
     const auto listener = storm::metal::audio::ReflectAudioZ(ma_engine_listener_get_position(&engine_, 0));
     if (aggregate)
         for (size_t i=0; i<airReportCount_; ++i) {
@@ -619,6 +620,14 @@ TSD_ID SoundService::Play(const char *name, eSoundType type, eVolumeType volumeT
         aliasKey.erase(0, 7);
         selected = aliasKey;
     }
+    const bool missileWater = aliasKey.starts_with("water_phonk_missile_impact");
+    const bool waterBlast = storm::metal::audio::IsWaterBlastCue(aliasKey);
+    if (missileWater) {
+        // Reuse the authored caliber's files and distant tail rather than
+        // falling back to a generic full-strength explosion on water.
+        aliasKey.erase(0, 6);
+        selected = aliasKey;
+    }
     const auto voiceClass = storm::metal::audio::ClassifyAlias(aliasKey);
     const bool spatial = type == PCM_3D || type == MP3_3D;
     storm::metal::audio::EnvironmentCueProfile environmentProfile{};
@@ -649,6 +658,22 @@ TSD_ID SoundService::Play(const char *name, eSoundType type, eVolumeType volumeT
         }
         minDistance = storm::metal::audio::CannonReferenceDistance(minDistance, true);
     }
+    const bool heavyWater = missileWater && aliasKey == "phonk_missile_impact_oreshnik";
+    float reportSpread = 0.f;
+    if (missileWater) reportSpread = heavyWater ? 750.f : 380.f;
+    else if (waterBlast) reportSpread = 150.f;
+    else if (aliasKey == "thunder") reportSpread = 1650.f;
+    else if (aliasKey == "bomb2bort") reportSpread = 1000.f;
+    // A remote launch lost only 0.07 dB across the first 650 units with
+    // the smooth endpoint curve alone. Keep the on-deck attack and audible
+    // distance, but add continuous perspective before the end of the range.
+    else if (!ownLaunch && aliasKey.starts_with("phonk_missile_launch_"))
+        reportSpread = aliasKey == "phonk_missile_launch_kalibr" ? 1700.f : 2400.f;
+    else if (aliasKey == "phonk_laser_fire") reportSpread = 1450.f;
+    if (missileWater) {
+        minDistance = heavyWater ? 80.f : 45.f;
+        volume *= .72f;
+    }
     if (ownLaunch) minDistance = std::max(minDistance, 65.f);
     const bool variation = authoredAlias && authoredAlias->variation && active_ && enabled_ && fxVolume_ > 0.f &&
         spatial && position && !looped && !simpleCache && volumeType == VOLUME_FX;
@@ -663,7 +688,7 @@ TSD_ID SoundService::Play(const char *name, eSoundType type, eVolumeType volumeT
             spatial && position && volumeType == VOLUME_FX, looped, simpleCache || cached);
     const bool authoredFade = authoredAlias && authoredAlias->authoredDistanceFade &&
         storm::metal::audio::ValidAuthoredFade(minDistance, maxDistance) &&
-        spatial && position && !simpleCache && volumeType == VOLUME_FX && !cinematicTail;
+        spatial && position && volumeType == VOLUME_FX && !cinematicTail;
     const bool airPropagation = authoredAlias && authoredAlias->airPropagation && spatial && position &&
         !looped && !simpleCache && !cached && volumeType == VOLUME_FX && !cinematicTail;
     const bool needsListener = localLinear || environmentCue || cinematic || authoredFade || airPropagation;
@@ -678,8 +703,8 @@ TSD_ID SoundService::Play(const char *name, eSoundType type, eVolumeType volumeT
         const float audibleRange = cinematic ? authoredAlias->cinematicEnd : maxDistance;
         if (active_ && enabled_ && !soundsStopped_ && fxVolume_ > 0.f && core.GetTimeScale() > 0.f &&
             listenerRange < audibleRange) {
-            const float rank = volume * (0.12f + storm::metal::audio::AuthoredFadeGain(
-                listenerRange, minDistance, audibleRange));
+            const float rank = volume * (0.12f + storm::metal::audio::SpatialReportGain(
+                listenerRange, minDistance, audibleRange, reportSpread));
             const auto emitted = AudioClock::now();
             QueueAirReport({name, *position, type, fadeMs, inputNear, inputFar, inputVolume, rank,
                 emitted, emitted + std::chrono::milliseconds(travelDelay), core.GetScenePauseRevision(), freeNear});
@@ -700,7 +725,8 @@ TSD_ID SoundService::Play(const char *name, eSoundType type, eVolumeType volumeT
                 auto path = authoredAlias->cinematicTails[take.next.previous].name;
                 if (path.find_first_of("/\\") != std::string::npos &&
                     QueueCinematicTail({aliasKey, std::move(path), *position,
-                        volume*cue.rumble*take.gain, authoredAlias->cinematicEnd, take.pitch,
+                        volume*cue.rumble*take.gain * (missileWater ? reportSpread/(reportSpread+authoredAlias->cinematicStart-minDistance) : 1.f),
+                        authoredAlias->cinematicEnd, take.pitch,
                         AudioClock::now() + std::chrono::milliseconds(airPropagation ? travelDelay : cue.delayMs),
                         core.GetScenePauseRevision()})) {
                     authoredAlias->tailVariationState = take.next;
@@ -711,9 +737,9 @@ TSD_ID SoundService::Play(const char *name, eSoundType type, eVolumeType volumeT
         }
     }
     const float distanceGain = authoredFade
-        ? storm::metal::audio::AuthoredFadeGain(std::sqrt(distanceSquared), minDistance, maxDistance) : 1.f;
-    // A moving loop needs its handle even when created outside its audible range.
-    if ((!looped && distanceGain <= 0.f) || (localLinear && distanceSquared >= maxDistance * maxDistance))
+        ? storm::metal::audio::SpatialReportGain(listenerRange, minDistance, maxDistance, reportSpread) : 1.f;
+    // A moving loop or a prepared cue needs its handle outside audible range.
+    if ((!looped && !simpleCache && distanceGain <= 0.f) || (localLinear && distanceSquared >= maxDistance * maxDistance))
         return SOUND_INVALID_ID;
     const bool clusteredImpact = spatial && position && !looped && !simpleCache && volumeType == VOLUME_FX &&
         storm::metal::audio::IsClusteredImpactAlias(aliasKey);
@@ -763,7 +789,7 @@ TSD_ID SoundService::Play(const char *name, eSoundType type, eVolumeType volumeT
                 const float distance = std::sqrt(ListenerDistanceSquared(slot.impactPosition, listener));
                 const float gain = slot.volume * slot.mixGain;
                 const float score = storm::metal::audio::ValidAuthoredFade(slot.fadeNear, slot.fadeFar) ?
-                    gain * storm::metal::audio::AuthoredFadeGain(distance, slot.fadeNear, slot.fadeFar) :
+                    gain * storm::metal::audio::SpatialReportGain(distance, slot.fadeNear, slot.fadeFar, slot.reportSpread) :
                     storm::metal::audio::LinearVoiceAudibility(distance, ma_sound_get_min_distance(&slot.sound),
                         ma_sound_get_max_distance(&slot.sound), gain);
                 if (std::isfinite(score) && (!quietCollision || score < quietest ||
@@ -900,6 +926,7 @@ TSD_ID SoundService::Play(const char *name, eSoundType type, eVolumeType volumeT
     if (authoredFade) {
         it->fadeNear = minDistance;
         it->fadeFar = maxDistance;
+        it->reportSpread = reportSpread;
         it->distanceGain = distanceGain;
     }
     it->voiceClass = voiceClass;
@@ -1028,9 +1055,24 @@ void SoundService::SoundSet3DParam(TSD_ID id, eSoundMessage message, const void 
             std::isfinite(duration) && duration > .25f) slot->flybySeconds = duration;
         UpdateFlyby(*slot, slot->flybyStartFrame);
     }
-    else if (message == SM_MIN_DISTANCE) ma_sound_set_min_distance(&slot->sound, *static_cast<const float *>(value));
-    else if (message == SM_MAX_DISTANCE) ma_sound_set_max_distance(&slot->sound, *static_cast<const float *>(value));
-    if (message == SM_MIN_DISTANCE || message == SM_MAX_DISTANCE) ApplySpatialRange(slot->sound);
+    else if (message == SM_MIN_DISTANCE || message == SM_MAX_DISTANCE)
+    {
+        const float distance = *static_cast<const float *>(value);
+        if (!std::isfinite(distance) || distance < 0.f) return;
+        if (message == SM_MIN_DISTANCE) ma_sound_set_min_distance(&slot->sound, distance);
+        else ma_sound_set_max_distance(&slot->sound, distance);
+        if (storm::metal::audio::ValidAuthoredFade(slot->fadeNear, slot->fadeFar)) {
+            const float nearRange = message == SM_MIN_DISTANCE ? distance : slot->fadeNear;
+            const float farRange = message == SM_MAX_DISTANCE ? distance : slot->fadeFar;
+            if (storm::metal::audio::ValidAuthoredFade(nearRange, farRange)) {
+                slot->fadeNear = nearRange;
+                slot->fadeFar = farRange;
+                if (RefreshAuthoredDistance(*slot, ma_engine_listener_get_position(&engine_, 0)))
+                    ApplyVolumeLifecycle(*slot);
+            }
+        }
+        ApplySpatialRange(slot->sound);
+    }
 }
 
 void SoundService::SoundStop(TSD_ID id, int32_t fadeMs)

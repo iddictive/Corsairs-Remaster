@@ -70,7 +70,7 @@ class SoundService final : public VSoundService
         float loopMixGain{1.f};
         float pitchVariation{1.0f};
         float distanceGain{1.f};
-        float fadeNear{-1.f}, fadeFar{-1.f};
+        float fadeNear{-1.f}, fadeFar{-1.f}, reportSpread{};
         storm::metal::audio::VoiceClass voiceClass{storm::metal::audio::VoiceClass::ordinary};
         uint16_t stamp{};
         bool initialized{};

@@ -24,6 +24,7 @@ void DeleteBallsEnvironment()
 	DelEventHandler(BALL_FLY_NEAR_CAMERA, "Ball_FlyNearCamera");
 	DelEventHandler("Ball_AirburstExplosion", "Ball_AirburstExplosion");
 	DelEventHandler("Ball_BombExplosion", "Ball_BombExplosion");
+	DelEventHandler("Ball_BombWaterContact", "Ball_BombWaterContact");
 	DelEventHandler("Ball_AirburstFxReady", "Ball_AirburstFxReady");
 	DelEventHandler("Ball_AirburstSailDistance", "Ball_AirburstSailDistance");
 }
@@ -85,6 +86,7 @@ void CreateBallsEnvironment()
 	SetEventHandler(BALL_FLY_NEAR_CAMERA, "Ball_FlyNearCamera", 0);
 	SetEventHandler("Ball_AirburstExplosion", "Ball_AirburstExplosion", 0);
 	SetEventHandler("Ball_BombExplosion", "Ball_BombExplosion", 0);
+	SetEventHandler("Ball_BombWaterContact", "Ball_BombWaterContact", 0);
 	SetEventHandler("Ball_AirburstFxReady", "Ball_AirburstFxReady", 0);
 	SetEventHandler("Ball_AirburstSailDistance", "Ball_AirburstSailDistance", 0);
 }
@@ -124,6 +126,7 @@ void Ball_AirburstExplosion()
 	float x = GetEventData();
 	float y = GetEventData();
 	float z = GetEventData();
+	bool waterContact = GetEventData();
 	// The native owner coalesces overlapping visual bursts, not blast damage.
 	if (!sti(AIBalls.AirburstVisualLimited))
 	{
@@ -133,7 +136,7 @@ void Ball_AirburstExplosion()
 		Ball_CreateNavalEffect("blast_inv", x, y, z, 2.1862760, -0.7853982, 0.0, 0, 6);
 	}
 	// Audio stays bounded during dense broadsides.
-	if (!sti(AIBalls.AirburstFxBusy))
+	if (!waterContact && !sti(AIBalls.AirburstFxBusy))
 	{
 		AIBalls.AirburstFxBusy = true;
 		PostEvent("Ball_AirburstFxReady", 120);
@@ -337,16 +340,8 @@ void Ball_BombExplosion()
 	if (surface != 0) Play3DSound("bomb2bort", x, y, z);
 }
 
-void Ball_WaterHitEvent()
+void Ball_RenderWaterSplash(int iCharacterIndex, float x, float y, float z)
 {
-	int	iCharacterIndex;
-	float	x, y, z;
-
-	iCharacterIndex = GetEventData();
-	x = GetEventData();
-	y = GetEventData();
-	z = GetEventData();
-
 	if (iCharacterIndex < 0 || sti(AIBalls.CurrentAirburstFragment))
 	{
 		Ball_CreateNavalEffect("splash", x, y, z, 0.0, 0.0, 0.0, 5, 2);
@@ -361,6 +356,32 @@ void Ball_WaterHitEvent()
 	{
 		Ball_CreateNavalEffect("splash", x, y, z, 0.0, 0.0, 0.0, 5, 2);
 	}
+}
+
+void Ball_BombWaterContact()
+{
+	int owner = GetEventData();
+	float x = GetEventData();
+	float y = GetEventData();
+	float z = GetEventData();
+	bool detonated = GetEventData();
+	Ball_RenderWaterSplash(owner, x, y, z);
+	// Give the resolved contact exactly one sound, even for a shell that duds.
+	if (detonated) Play3DSound("bomb_water_impact", x, y, z);
+	else Play3DSound("ball_splash", x, y, z);
+}
+
+void Ball_WaterHitEvent()
+{
+	int	iCharacterIndex;
+	float	x, y, z;
+
+	iCharacterIndex = GetEventData();
+	x = GetEventData();
+	y = GetEventData();
+	z = GetEventData();
+
+	Ball_RenderWaterSplash(iCharacterIndex, x, y, z);
 	string splashAlias = "ball_splash";
 	if (iCharacterIndex < 0) splashAlias = "debris_splash";
 	Play3DSound(splashAlias, x, y, z);

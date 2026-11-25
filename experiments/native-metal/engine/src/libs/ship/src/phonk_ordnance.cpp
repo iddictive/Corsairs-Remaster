@@ -2590,7 +2590,14 @@ void SHIP::ExecutePhonkMissilesForOwner(SHIP *sourceShip, entid_t fortModel, uin
             }
             // Register the audible contact at the same point as the visible
             // hit, before synchronous damage/VFX callbacks can retire its owner.
-            missileSound(missileImpactSound(missile.type), impact);
+            if (surface == ImpactSurface::Water) {
+                if (isBallisticSubmunition(missile) || missile.interceptionFragment)
+                    missileSound("phonk_water_payload_impact", impact);
+                else {
+                    const auto waterCue = std::string("water_") + missileImpactSound(missile.type);
+                    missileSound(waterCue.c_str(), impact);
+                }
+            } else missileSound(missileImpactSound(missile.type), impact);
             if (!sourceLive()) return;
             if (missile.conventional)
             {
@@ -2929,9 +2936,9 @@ bool SHIP::FinishPhonkInterceptorForOwner(SHIP *sourceShip, entid_t fortModel, u
                 core.Event("Ball_BombExplosion", "fffl", position.x, position.y, position.z, 0);
                 if (!live()) return false;
             }
-            missileSound("phonk_missile_impact", position);
+            missileSound(water ? "phonk_water_payload_impact" : "phonk_missile_impact", position);
             if (!live()) return false;
-            if (hit) missileSound("bomb2bort", position);
+            if (hit && !water) missileSound("bomb2bort", position);
             if (!live()) return false;
             if (!test) state.airDefenseScanCooldown = 0.f;
     return live();

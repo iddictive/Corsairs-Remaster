@@ -516,11 +516,13 @@ bool AIBalls::TryAirburst(BALL_PARAMS &ball, const CVECTOR &src, const CVECTOR &
     if (contactBurst) nearest = contact;
     if (nearest > 1.0f) return false;
     CVECTOR burst = src + (dst-src) * nearest;
-    if (contactBurst && waterContact == nearest)
-        core.Event(BALL_WATER_HIT, "lfff", ball.iBallOwner, burst.x, burst.y, burst.z);
+    const bool hitWater = contactBurst && waterContact == nearest;
     // Surface misses have a 50% contact-fuze chance. A dud is consumed at
     // contact too; it cannot continue into a ship behind the surface.
-    if (contactBurst && !BombContactDetonates(shipContact == nearest))
+    const bool detonated = !contactBurst || BombContactDetonates(shipContact == nearest);
+    if (hitWater)
+        core.Event("Ball_BombWaterContact", "lfffl", ball.iBallOwner, burst.x, burst.y, burst.z, int32_t(detonated));
+    if (!detonated)
     {
         ball.vPos = burst;
         return true;
@@ -577,7 +579,7 @@ bool AIBalls::TryAirburst(BALL_PARAMS &ball, const CVECTOR &src, const CVECTOR &
         fragments.push_back(shot);
     }
     AttributesPointer->SetAttributeUseDword("AirburstVisualLimited", nearbyVisualBursts >= 3);
-    core.Event("Ball_AirburstExplosion", "lfff", ball.iBallOwner, burst.x, burst.y, burst.z);
+    core.Event("Ball_AirburstExplosion", "lfffl", ball.iBallOwner, burst.x, burst.y, burst.z, int32_t(hitWater));
     for (const auto id : ships)
     {
         // A preceding lethal hit may delete a ship: resolve every id again.
@@ -1218,16 +1220,13 @@ void AIBalls::Execute(uint32_t Delta_Time)
                     fRes = pSea->Cannon_Trace(pBall->iBallOwner, vSrc, traceDst);
             }
 
-            // Preserve the existing ordinary-bomb dispatch path.
-            if (ordinaryBomb && !fragment && fRes > 1.0f && pSea && bombSurface == WaterSurface)
+            bool bombTouchedWater = false;
+            // Resolve the water cue only once the fuze decision is known.
+            if (ordinaryBomb && !fragment && fRes > 1.0f && pSea &&
+                bombSurface == WaterSurface && bombContact <= 1.0f)
             {
-                if (ordinaryBomb && bombContact <= 1.0f)
-                {
-                    fRes = bombContact;
-                    const CVECTOR impact = vSrc+(traceDst-vSrc)*fRes;
-                    core.Event(BALL_WATER_HIT, "lfff", pBall->iBallOwner, impact.x, impact.y, impact.z);
-                }
-                else fRes = pSea->Cannon_Trace(pBall->iBallOwner, vSrc, traceDst);
+                fRes = bombContact;
+                bombTouchedWater = true;
             }
 
             // fort trace
@@ -1260,13 +1259,17 @@ void AIBalls::Execute(uint32_t Delta_Time)
             if (fRes <= 1.0f)
             {
                 if (!fragment && pBall->iBallOwner == playerIndex && pBall->dartViewLaunch) ++dartHits;
-                if (ordinaryBomb && BombContactDetonates(bombLiveHit))
+                const bool bombDetonated = ordinaryBomb && BombContactDetonates(bombLiveHit);
+                const CVECTOR contactPoint = vSrc + (vDst-vSrc)*fRes;
+                if (bombTouchedWater)
+                    core.Event("Ball_BombWaterContact", "lfffl", pBall->iBallOwner,
+                               contactPoint.x, contactPoint.y, contactPoint.z, int32_t(bombDetonated));
+                if (bombDetonated)
                 {
-                    CVECTOR impact = vSrc + (vDst-vSrc)*fRes;
+                    CVECTOR impact = contactPoint;
                     if (~(vDst-vSrc) > 1e-8f) impact -= !(vDst-vSrc)*0.01f;
-                    // The script keeps the water splash without adding the
-                    // land/ship explosion particle at the same impact.
-                    const int effectSurface = bombLiveHit ? 0 : bombSurface == WaterSurface ? 2 : 1;
+                    // Ship contact and water already own their audio.
+                    const int effectSurface = bombLiveHit || bombTouchedWater ? 0 : 1;
                     AddBlastWave(impact, false);
                     core.Event("Ball_BombExplosion", "fffl", impact.x, impact.y, impact.z, effectSurface);
                     BombBlast(*pBall, impact, directShip);

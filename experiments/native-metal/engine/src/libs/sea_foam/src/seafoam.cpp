@@ -646,7 +646,7 @@ void SEAFOAM::RealizeShipFoam_Particles(tShipFoamInfo &_shipFoamInfo, uint32_t _
     {
         auto pos = impact.position;
         pos.y = sea->WaveXZ(pos.x, pos.z) + .5f;
-        soundService->SoundPlay("ship_water_entry", PCM_3D, VOLUME_FX, false, false, true, 0, &pos);
+        soundService->SoundPlay("ship_water_entry", PCM_3D, VOLUME_FX, false, false, false, 0, &pos);
     }
     else if (soundService && !impactSplash && _shipFoamInfo.doSplash && vortex.serial == 0 && !emerging)
     {
