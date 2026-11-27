@@ -2,6 +2,7 @@
 
 ## 2026-11-27 · local Mac patch
 
+- The game’s advanced selector now starts at level 1 for a fresh profile. Existing choices stay as saved.
 - Ordinary shoreline and water impacts spread low instead of rising as narrow orange pillars. They no longer warp the scenery inward, and close shots have fewer harsh horizontal bands.
 - Fixed a source of intermittent gaps in the existing trail without changing its look.
 - The follow camera remembers your Z/X or wheel zoom when switching objects or returning to the view in the same sea scene. Ordinary ship controls keep their bindings.
