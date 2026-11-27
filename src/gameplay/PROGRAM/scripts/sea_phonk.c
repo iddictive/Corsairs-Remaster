@@ -39,6 +39,12 @@ int SeaPhonk_NextMissileType(int type)
     return type;
 }
 
+// Presentation only; the existing saved/native profile ID remains unchanged.
+string SeaPhonk_FocusedImpactLabel()
+{
+    return XI_ConvertString("PhonkFocusedImpact");
+}
+
 void SeaPhonk_DeckCameraControl(string name, string keyName, bool reevaluate)
 {
     if (!reevaluate && CheckAttribute(&objControlsState, "keygroups.Sailing1Pers." + name)) return;

@@ -154,7 +154,7 @@ string PhonkWarhead_Name(int id)
 	if (id == 2) return "Кассетная";
 	if (id == 4) return "Зажигательная";
 	if (id == PHONK_WARHEAD_THERMOBARIC) return "Термобарическая";
-	if (id == PHONK_WARHEAD_TANDEM) return "Тандемная";
+	if (id == PHONK_WARHEAD_TANDEM) return SeaPhonk_FocusedImpactLabel();
 	if (id == 5) return "Случайная";
 	return "";
 }
@@ -321,7 +321,7 @@ void PhonkMissile_Refresh()
 			case 3: label += "осколочно-фугасная" + NewStr() + "Взрыв и осколки поражают корпус, экипаж и паруса."; break;
 			case 4: label += "зажигательная" + NewStr() + "Взрыв может поджечь поражённые корабли."; break;
 			case 5: label += "случайная" + NewStr() + "Случайная неядерная боеголовка при каждом пуске."; break;
-			case PHONK_WARHEAD_TANDEM: label += "тандемная" + NewStr() + "Носитель разделяется в воздухе на два самостоятельных суббоеприпаса."; break;
+			case PHONK_WARHEAD_TANDEM: label += SeaPhonk_FocusedImpactLabel() + NewStr() + "Носитель разделяется в воздухе на два самостоятельных суббоеприпаса."; break;
 			case PHONK_WARHEAD_THERMOBARIC: label += "термобарическая" + NewStr() + "Объёмный взрыв поражает экипаж и может поджечь корабль."; break;
 		}
 		if (nuclear) label += NewStr() + "Боеголовки: " + sti(Sea.Phonk.NuclearWarheads) + "   Уровень мощности: " + sti(Sea.Phonk.NuclearPowerLimit);
@@ -371,7 +371,7 @@ void PhonkMissile_Refresh()
 		SendMessage(&GameInterface,"lsls",MSG_INTERFACE_MSG_TO_NODE,"ACTION1",0,"#Корабль: " + label);
 		label = SeaPhonk_MissileName(sti(pchar.SeaPhonk.Spawn.MissileType));
 		SendMessage(&GameInterface,"lsls",MSG_INTERFACE_MSG_TO_NODE,"ACTION2",0,"#Ракета: " + label);
-		label = "случайная"; if (sti(pchar.SeaPhonk.Spawn.Warhead) == 1) label = "фугасная"; if (sti(pchar.SeaPhonk.Spawn.Warhead) == 2) label = "кассетная"; if (sti(pchar.SeaPhonk.Spawn.Warhead) == 4) label = "зажигательная"; if (sti(pchar.SeaPhonk.Spawn.Warhead) == PHONK_WARHEAD_THERMOBARIC) label = "термобарическая"; if (sti(pchar.SeaPhonk.Spawn.Warhead) == PHONK_WARHEAD_TANDEM) label = "тандемная";
+		label = "случайная"; if (sti(pchar.SeaPhonk.Spawn.Warhead) == 1) label = "фугасная"; if (sti(pchar.SeaPhonk.Spawn.Warhead) == 2) label = "кассетная"; if (sti(pchar.SeaPhonk.Spawn.Warhead) == 4) label = "зажигательная"; if (sti(pchar.SeaPhonk.Spawn.Warhead) == PHONK_WARHEAD_THERMOBARIC) label = "термобарическая"; if (sti(pchar.SeaPhonk.Spawn.Warhead) == PHONK_WARHEAD_TANDEM) label = SeaPhonk_FocusedImpactLabel();
 		SendMessage(&GameInterface,"lsls",MSG_INTERFACE_MSG_TO_NODE,"ACTION3",0,"#БЧ: " + label);
 		SendMessage(&GameInterface,"lsls",MSG_INTERFACE_MSG_TO_NODE,"ACTION4",0,"#Ракет в залпе: " + sti(pchar.SeaPhonk.Spawn.Volley));
 		SendMessage(&GameInterface,"lsls",MSG_INTERFACE_MSG_TO_NODE,"ACTION6",0,"#Перерыв: " + FloatToString(stf(pchar.SeaPhonk.Spawn.FireInterval), 1) + " с");

@@ -1153,7 +1153,7 @@ void ProcessControls()
 		if (warhead == 2) warheadName = "кассетная";
 		if (warhead == 4) warheadName = "зажигательная";
 		if (warhead == PHONK_WARHEAD_THERMOBARIC) warheadName = "термобарическая";
-		if (warhead == PHONK_WARHEAD_TANDEM) warheadName = "тандемная";
+		if (warhead == PHONK_WARHEAD_TANDEM) warheadName = SeaPhonk_FocusedImpactLabel();
 		if (warhead == 5) warheadName = "случайная";
 		Log_Info("Боеголовка: " + warheadName);
 		return;
