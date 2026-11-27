@@ -4711,44 +4711,30 @@ void Ship_OnStrand()
 	DeleteAttribute(rCharacter, "Ship.Strand.SndID");
 }
 
-// Small boom
+// At most one delayed accent per sinking ship, in addition to the initial burst.
 void Ship_DetonateSmall()
 {
-	ref		rCharacter = GetCharacter(GetEventData());
-	aref	arCharShip; makearef(arCharShip, rCharacter.Ship);
+    ref rCharacter = GetCharacter(GetEventData());
+    if (!bSeaActive || bSeaReloadStarted || bAbordageStarted || sti(InterfaceStates.Launched)) return;
+    if (!CheckAttribute(rCharacter, "Ship.Sink.Speed.y") ||
+        CheckAttribute(rCharacter, "Ship.Sink.AftershockSpent")) return;
 
-    if (!bSeaActive || bSeaReloadStarted || !CheckAttribute(rCharacter, "Ship.Pos.y")) { return; }
-    if (bAbordageStarted) { return; }
-	if (sti(InterfaceStates.Launched)) { return; }
-	
-	float x = stf(arCharShip.Pos.x);
-	float y = stf(arCharShip.Pos.y);
-	float z = stf(arCharShip.Pos.z);
-	
-	// A pending callback can fire after the wreck crosses the cutoff.
-	if (y <= -3.0) { return; }
-	int iSClass = GetCharacterShipClass(rCharacter);
-	PostEvent(SHIP_DETONATE_SMALL, 200 + iSClass * 300 + rand(900), "l", sti(rCharacter.index));
+    // Consume even if already underwater. Ship.Sink is cleared when the hull
+    // is mounted again, so this is not a persistent character-level flag.
+    rCharacter.Ship.Sink.AftershockSpent = true;
+    if (!CheckAttribute(rCharacter, "Ship.Pos.y")) return;
+    aref arCharShip; makearef(arCharShip, rCharacter.Ship);
+    float x = stf(arCharShip.Pos.x);
+    float y = stf(arCharShip.Pos.y);
+    float z = stf(arCharShip.Pos.z);
+    if (y <= -3.0) return;
 
-	float bx = arCharShip.BoxSize.x;
-	float by = arCharShip.BoxSize.y;
-	float bz = arCharShip.BoxSize.z;
-
-	float fCos = cos(stf(arCharShip.Ang.y));
-	float fSin = sin(stf(arCharShip.Ang.y));
-
-	//for (int i=0; i < 1 + rand(1); i++)
-	//{
-		float x1, y1, z1;
-		x1 = (frnd() - 0.5) * bx;
-		z1 = (frnd() - 0.5) * bz;
-
-		RotateAroundY(&x1, &z1, fCos, fSin);
-
-		y1 = 1.0 + y + frnd() * 3.0;
-		Ship_BoomWithReport(x1 + x, y1, z1 + z, "ship_wreck_aftershock");
-		CreateParticleSystem("blast", x1 + x, y1, z1 + z, 0.0, 0.0, 0.0, 0);
-	//}
+    float x1 = (frnd() - 0.5) * stf(arCharShip.BoxSize.x);
+    float z1 = (frnd() - 0.5) * stf(arCharShip.BoxSize.z);
+    RotateAroundY(&x1, &z1, cos(stf(arCharShip.Ang.y)), sin(stf(arCharShip.Ang.y)));
+    float y1 = 1.0 + y + frnd() * 3.0;
+    Ship_BoomWithReport(x1 + x, y1, z1 + z, "ship_wreck_aftershock");
+    CreateParticleSystem("blast", x1 + x, y1, z1 + z, 0.0, 0.0, 0.0, 0);
 }
 
 void Ship_Turn180(ref rCharacter)
