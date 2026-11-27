@@ -432,6 +432,203 @@ fragment float4 cluster_impact_fs(float4 pixel [[position]],constant ClusterImpa
     float4 sparks=thermo ? float4(0.) : ciWarheadSparks(origin,ray,stop,age,u.params.w,u.params.z,air);
     return sparks+combined*(1-sparks.a);
 }
+// One source-space field, with independently occupied heat and ash. Reuses the
+// bounded front-to-back volume and depth contract of the legacy surface path.
+float ciFrontNoise(float3 p) {
+    float3 i=floor(p),t=fract(p);
+    t=t*t*(3.-2.*t);
+    uint3 a=as_type<uint3>(int3(i));
+    uint h=a.x*1597334677u ^ a.y*3812015801u ^ a.z*2798796415u;
+    auto n=[](uint v){return float(ciBits(v)&65535u)*(1./65535.);};
+    // Offsets are integer coordinates before hashing, not discontinuous masks.
+    uint hx=(a.x+1u)*1597334677u ^ a.y*3812015801u ^ a.z*2798796415u;
+    uint hy=a.x*1597334677u ^ (a.y+1u)*3812015801u ^ a.z*2798796415u;
+    uint hxy=(a.x+1u)*1597334677u ^ (a.y+1u)*3812015801u ^ a.z*2798796415u;
+    uint oldZ=a.z*2798796415u,newZ=(a.z+1u)*2798796415u;
+    float4 lo=float4(n(h),n(hx),n(hy),n(hxy));
+    float4 hi=float4(n(h^oldZ^newZ),n(hx^oldZ^newZ),n(hy^oldZ^newZ),n(hxy^oldZ^newZ));
+    return mix(mix(mix(lo.x,lo.y,t.x),mix(lo.z,lo.w,t.x),t.y),mix(mix(hi.x,hi.y,t.x),mix(hi.z,hi.w,t.x),t.y),t.z);
+}
+struct CiMotionLobe { float3 o, inv; float opacity, roll; };
+float ciFrontDist(float3 p,thread const CiMotionLobe&v) {
+    float3 q=(p-v.o)*v.inv;
+    return dot(q,q);
+}
+float4 ciSurfaceBody(float3 origin,float3 ray,float3 safe,float stop,float age,
+                    float ca,float sa,bool water,float projected) {
+    float3 a=(float3(-1.62f,.008f,-1.62f)-origin)/safe,b=(float3(1.62f,2.79f,1.62f)-origin)/safe;
+    float3 entry=min(a,b),exit=max(a,b);
+    float n=max(0.f,max(entry.x,max(entry.y,entry.z))),f=min(stop,min(exit.x,min(exit.y,exit.z)));
+    if(f<=n) return 0.f;
+    const float burnIn=smoothstep(.023f,.12f,age),burnOut=1.f-smoothstep(.34f,.79f,age);
+    const float lightLife=burnIn*burnOut;
+    const float ashLife=smoothstep(.14f,.53f,age)*(1.f-smoothstep(2.55f,3.88f,age));
+    const float pulse=(1.f-smoothstep(.010f,.085f,age));
+    const float open=smoothstep(.022f,.51f,age);
+    float3 axis=float3(ca,0.f,sa),side=float3(-sa,0.f,ca);
+    float2 speed=water?float2(.93f,.79f):float2(.79f,1.03f);
+    float s=1.f+open*.5f;
+    thread CiMotionLobe fire[4]={
+        { axis*(.06f+.27f*open)+float3(0.f,.185f+.26f*open,0.f),
+          1.f/(float3(.23f,.34f,.23f)*s*float3(speed.x,speed.y,speed.x)),1.f,.21f},
+        { -axis*(.07f+.36f*open)+side*.12f+float3(0.f,.115f+.28f*open,0.f),
+          1.f/(float3(.21f,.35f,.21f)*s*float3(speed.x,speed.y,speed.x)),.91f,.61f},
+        { side*(.04f+.36f*open)+float3(0.f,.115f+.15f*open,0.f),
+          1.f/(float3(.192f,.26f,.192f)*s*float3(speed.x,speed.y,speed.x)),.77f,1.17f},
+        { -side*(.04f+.26f*open)+axis*.1f+float3(0.f,.13f+.21f*open,0.f),
+          1.f/(float3(.175f,.30f,.175f)*s*float3(speed.x,speed.y,speed.x)),.83f,1.51f}};
+    const float lift=smoothstep(.08f,2.35f,age), spread=smoothstep(.10f,1.95f,age);
+    float3 wind=axis*(.08f+.18f*lift)*lift;
+    float heatFoot=(1.f-smoothstep(.53f,1.92f,age));
+    thread CiMotionLobe ash[5]={
+        {wind+axis*(.15f+.20f*spread)+float3(0.f,.33f+.87f*lift,0.f),
+         1.f/float3(.22f+.18f*spread,.32f+.09f*spread,.24f+.16f*spread),1.f,.39f},
+        {wind-axis*(.08f+.30f*spread)+side*.14f+float3(0.f,.29f+1.10f*lift,0.f),
+         1.f/float3(.25f+.19f*spread,.29f+.12f*spread,.24f+.15f*spread),.88f,.84f},
+        {wind+side*(.19f+.18f*spread)+float3(0.f,.26f+.72f*lift,0.f),
+         1.f/float3(.25f+.135f*spread,.28f+.11f*spread,.23f+.19f*spread),.81f,1.23f},
+        {wind-side*(.10f+.20f*spread)+axis*.09f+float3(0.f,.25f+.79f*lift,0.f),
+         1.f/float3(.19f+.18f*spread,.34f+.08f*spread,.20f+.16f*spread),.99f,1.65f},
+        {wind*.36f+float3(0.f,.15f+.43f*lift,0.f),1.f/float3(.19f+.11f*spread,.29f+.20f*lift,.21f+.08f*spread),.65f*heatFoot,2.01f}};
+    // Vary spacing continuously across distance. The last partial segment
+    // has vanishing weight when a ray starts to take one more sample.
+    const float wanted=mix(18.f,26.f,smoothstep(.12f,.36f,projected));
+    const uint count=uint(ceil(wanted));
+    const float step=(f-n)/wanted;
+    float trans=1.f;float3 result=0.f;
+    const float3 sky=water?float3(.385f,.435f,.465f):float3(.42f,.408f,.375f);
+    const float3 dark=water?float3(.078f,.092f,.112f):float3(.085f,.070f,.061f);
+    for(uint i=0;i<count&&trans>.035f;++i) {
+        const float segment=n+float(i)*step;
+        const float length=min(step,f-segment);
+        float3 p=origin+ray*(segment+length*.5f);
+        float heatDist=8.f,ashDist=8.f; float4 heatShape=0.f;
+        if(lightLife>.002f) {
+            for(uint j=0;j<4u;++j){
+                float3 q=(p-fire[j].o)*fire[j].inv;
+                q.xz-=side.xz*(q.y*q.y*.18f+q.y*(fire[j].roll-.6f)*.31f);
+                float v=dot(q,q)+(1.f-fire[j].opacity)*.16f;
+                heatShape[j]=v;heatDist=min(heatDist,v);
+            }
+        }
+        if(ashLife>.002f) {
+            for(uint j=0;j<5u;++j) ashDist=min(ashDist,ciFrontDist(p,ash[j]));
+        }
+        if(heatDist>1.49f&&ashDist>1.55f&&(pulse<.002f||dot(p,p)>.16f)) continue;
+        // Advected coordinates continuously carry solid material breakup. No
+        // per-frame seed, clip-space noise, interpolated sprite or stored key.
+        float3 world=float3(dot(p,axis),p.y,dot(p,side));
+        float3 q=world*float3(7.1f,5.6f,7.1f)-float3(.12f,.84f,.07f)*age;
+        float large=ciFrontNoise(q);
+        float high=ciFrontNoise(q*2.13f+17.3f);
+        float rough=large*.72f+high*.28f-.50f;
+        float density=0.f, flame=0.f;
+        float3 flameTone=0.f, ashTone=0.f;
+        if(heatDist<1.49f&&lightLife>.002f) {
+            float3 bend=world*float3(8.2f,9.1f,7.1f)+float3(0.f,-age*13.f,19.f);
+            float twist=ciFrontNoise(bend)*.69f+ciFrontNoise(bend*2.11f+6.f)*.31f;
+            float activator=smoothstep(.26f,.69f,twist+rough*.35f);
+            float energy=0.f,interior=0.f,heatRidge=0.f;
+            for(uint j=0;j<4u;++j){
+                float roll=fire[j].roll;
+                float tongue=sin(dot(world,float3(13.1f+roll,-13.8f,18.4f-roll))+roll*5.f-age*4.8f);
+                float edge=heatShape[j]+rough*1.26f+(.23f+.12f*activator)*tongue+.27f*(1.f-activator);
+                float contour=1.f-smoothstep(.58f,1.11f,edge);
+                float glint=smoothstep(.22f,.62f,edge)*contour*smoothstep(.22f,.68f,twist);
+                energy=max(energy,contour*(.43f+.67f*activator)+.23f*glint);
+                heatRidge=max(heatRidge,glint);
+                interior=max(interior,contour*(1.f-smoothstep(.16f,.74f,edge)));
+            }
+            float taper=smoothstep(.017f,.106f,p.y);
+            flame=energy*lightLife*taper;
+            density+=lightLife*(.19f*interior)*taper;
+            float warmth=smoothstep(.20f,.80f,energy*lightLife+heatRidge*.4f+rough*.50f);
+            flameTone=mix(float3(.89f,.095f,.008f),float3(1.45f,.44f,.060f),warmth);
+            flameTone=mix(flameTone,float3(1.53f,.88f,.31f),smoothstep(.63f,.99f,energy)*(.46f+.45f*heatRidge));
+        }
+        if(ashDist<1.55f&&ashLife>.002f) {
+            // Sum smooth local occupancies and their light, rather than
+            // assigning a shading normal to the nearest lobe. Equal-distance
+            // boundaries must not turn into planar facets through the cloud.
+            float lit=0.f,total=0.f;
+            for(uint j=0;j<5u;++j){
+                float3 local=(p-ash[j].o)*ash[j].inv;
+                float edge=dot(local,local)+rough*1.52f;
+                float curl=ciFrontNoise(local*2.35f+ash[j].roll*17.f+float3(.12f,-age*.35f,.21f));
+                float shell=1.f-smoothstep(.38f,1.15f,edge+(curl-.5f)*.38f);
+                float w=shell*ash[j].opacity;
+                // Density is lighter at the lips. Shadow remains bound to
+                // the same moving material rather than an on-screen slice.
+                float phase=saturate(dot(local,float3(-.54f,.72f,.33f))*.93f+.35f);
+                float rim=clamp(edge*.22f+.16f,0.f,.37f);
+                lit+=w*saturate(phase+rim+(large-.49f)*.45f);
+                total+=w;
+            }
+            float shape=1.f-exp(-total*1.26f);
+            float soot=shape*ashLife*smoothstep(.022f,.123f,p.y);
+            float relief=smoothstep(.02f,.94f,lit/max(total,.001f));
+            ashTone=mix(dark,sky,relief*(.87f+.18f*high));
+            ashTone+=float3(.26f,.118f,.030f)*lightLife*(1.f-smoothstep(.085f,.64f,p.y))*(.48f+.31f*relief);
+            density+=soot*2.93f;
+            ashTone*=soot*2.93f;
+        }
+        float init=0.f;
+        if(pulse>.002f) {
+            float3 o=(p-float3(0.f,.135f,0.f))*float3(5.4f,7.1f,5.4f);
+            init=(1.f-smoothstep(.14f,1.f,dot(o,o)))*pulse;
+        }
+        float ext=density+flame*2.66f+init*6.45f;
+        if(ext<=.001f)continue;
+        float3 radiance=ashTone+flameTone*flame*2.77f+float3(1.08f,.85f,.51f)*init*6.61f;
+        const float alpha=1.f-exp(-ext*length);
+        result+=trans*alpha*radiance/ext;
+        trans*=1.f-alpha;
+    }
+    // Leave headroom for the narrow opening & flame contours on the sea target.
+    return float4(result/(1.f+max(0.f,result.r-.93f)*.75f),1.f-trans);
+}
+fragment float4 cluster_surface_fs(float4 pixel [[position]],constant ClusterImpactUniforms &u [[buffer(0)]],
+                                 depth2d<float,access::read> depth [[texture(0)]]) {
+    uint2 ij=min(uint2(pixel.xy),uint2(depth.get_width()-1,depth.get_height()-1));
+    float d=depth.read(ij), radius=u.centerRadius.w;
+    bool reverseZ=u.waveParams.y>0.5;
+    float3 ray=normalize(ciUnproject(pixel.xy,reverseZ?0.:1.,u)-u.eye.xyz);
+    bool hasScene=reverseZ ? d>0. : d<1.;
+    float stop=hasScene ? max(0.,dot(ciUnproject(pixel.xy,d,u)-u.eye.xyz,ray))/radius : 1e7;
+    float3 origin=(u.eye.xyz-u.centerRadius.xyz)/radius;
+    float3 safe=select(ray,select(float3(-1e-6),float3(1e-6),ray>=0),abs(ray)<1e-6);
+    float age=u.params.x*(.78+.44*fract(abs(u.params.z)*.618));
+    float angle=u.volumeParams.y,ca=cos(angle),sa=sin(angle);
+
+    float3 a=(float3(-2.f,-.2f,-2.f)-origin)/safe, b=(float3(2.f,2.8f,2.f)-origin)/safe;
+    float3 lo=min(a,b),hi=max(a,b);
+    float near=max(0.f,max(lo.x,max(lo.y,lo.z))),far=min(stop,min(hi.x,min(hi.y,hi.z)));
+    if(far<=near) return 0.f;
+    float4 combined=ciSurfaceBody(origin,ray,safe,stop,age,ca,sa,u.params.y<.5f,u.waveParams.w);
+    if(age<.48f) {
+        // A subtle, local expanding accent instead of pulling a bright copy
+        // of the surrounding scenery inward across the heat. Use the same
+        // frame's depth, but do not read or smear the background color.
+        float3 rel=origin-float3(0.f,.13f,0.f);
+        // The cue stays near the local fire, with an incomplete edge instead
+        // of a perfect screen-space dome. Fade through haze, not scene pixels.
+        float3 flatRay=ray*float3(1.f,2.1f,1.f);
+        float3 flatRel=rel*float3(1.f,2.1f,1.f);
+        float t=-dot(flatRel,flatRay)/dot(flatRay,flatRay);
+        float front=.12f+age*2.50f;
+        if(t>0.f && t<stop) {
+            float3 q=flatRel+flatRay*t;
+            float edge=(length(q)-front)/(.045f+.10f*front);
+            float side=smoothstep(.04f,.37f,q.y);
+            float texture=smoothstep(-.42f,.36f,(q.x*ca+q.z*sa)*1.7f+q.y*.75f);
+            float strength=.084f*exp(-edge*edge)*side*texture*smoothstep(.012f,.068f,age)*(1.f-smoothstep(.14f,.39f,age));
+            float3 rim=u.params.y<.5f ? float3(.77f,.86f,.89f) : float3(.94f,.78f,.59f);
+            float4 cue=float4(rim*strength,strength);
+            combined=cue+combined*(1.f-cue.a);
+        }
+    }
+    return combined;
+}
 )MSL";
 
 struct ClusterImpactUniforms {
@@ -443,6 +640,7 @@ static_assert(sizeof(ClusterImpactUniforms)==240);
 class ClusterImpactRenderer {
     id<MTLLibrary> library = nil;
     id<MTLRenderPipelineState> pipeline = nil;
+    id<MTLRenderPipelineState> surfacePipeline = nil;
     id<MTLTexture> unsampledBackground = nil;
     std::array<id<MTLTexture>,19> volumeFrames{};
     std::array<unsigned,19> volumeTimes{};
@@ -457,7 +655,7 @@ class ClusterImpactRenderer {
     id<MTLDevice> owner = nil;
     MTLPixelFormat format = MTLPixelFormatInvalid;
     bool prepare(id<MTLDevice> device, MTLPixelFormat requested) {
-        if (owner != device) { owner=device; library=nil; pipeline=nil; unsampledBackground=nil; format=MTLPixelFormatInvalid; }
+        if (owner != device) { owner=device; library=nil; pipeline=nil; surfacePipeline=nil; unsampledBackground=nil; format=MTLPixelFormatInvalid; }
         if (pipeline && format==requested) return true;
         NSError *error=nil;
         if (!unsampledBackground) {
@@ -481,6 +679,11 @@ class ClusterImpactRenderer {
         c.destinationRGBBlendFactor=c.destinationAlphaBlendFactor=MTLBlendFactorOneMinusSourceAlpha;
         pipeline=[device newRenderPipelineStateWithDescriptor:d error:&error];
         if(!pipeline) { fprintf(stderr,"[StormMetal] cluster impact pipeline: %s\n",error.localizedDescription.UTF8String); return false; }
+        // The known, previously shipped pipeline stays intact (and available
+        // as a compatibility fallback). Both PSOs warm on the sea-load worker.
+        d.fragmentFunction=[library newFunctionWithName:@"cluster_surface_fs"];
+        surfacePipeline=d.fragmentFunction?[device newRenderPipelineStateWithDescriptor:d error:&error]:nil;
+        if(!surfacePipeline)fprintf(stderr,"[StormMetal] ordinary surface impact pipeline unavailable, retaining authored volume\n");
         format=requested; return true;
     }
     // Optional motion data. If the authored density changes or an allocation
@@ -658,14 +861,18 @@ public:
         u.waveParams.w=.5f*std::abs(projection.columns[0].x)*radius/std::max(.01f,projected.w);
         if(!prepare(device,target.pixelFormat)) return false;
         auto encoder=batch?batch:beginBatch(device,command,target); if(!encoder)return false;
-        [encoder setRenderPipelineState:pipeline];
+        const bool ordinarySurface=!midair&&warhead==1u&&!precursorFlash;
+        const bool useSurface=ordinarySurface&&surfacePipeline;
+        [encoder setRenderPipelineState:useSurface?surfacePipeline:pipeline];
         [encoder setViewport:MTLViewport{viewport.x,viewport.y,viewport.z,viewport.w,0,1}];
         [encoder setScissorRect:MTLScissorRect{NSUInteger(left),NSUInteger(top),NSUInteger(right-left),NSUInteger(bottom-top)}];
         [encoder setFragmentBytes:&u length:sizeof(u) atIndex:0]; [encoder setFragmentTexture:depth atIndex:0];
-        [encoder setFragmentTexture:frames[prev] atIndex:4];[encoder setFragmentTexture:frames[next] atIndex:5];
-        [encoder setFragmentTexture:backgroundValid?background:unsampledBackground atIndex:6];
-        [encoder setFragmentTexture:flow<0?frames[prev]:smokeFlow[flow] atIndex:7];
-        [encoder setFragmentTexture:flow<0?frames[next]:smokeFlow[flow+1] atIndex:8];
+        if(!useSurface) {
+            [encoder setFragmentTexture:frames[prev] atIndex:4];[encoder setFragmentTexture:frames[next] atIndex:5];
+            [encoder setFragmentTexture:backgroundValid?background:unsampledBackground atIndex:6];
+            [encoder setFragmentTexture:flow<0?frames[prev]:smokeFlow[flow] atIndex:7];
+            [encoder setFragmentTexture:flow<0?frames[next]:smokeFlow[flow+1] atIndex:8];
+        }
         [encoder drawPrimitives:MTLPrimitiveTypeTriangle vertexStart:0 vertexCount:3]; if(!batch)[encoder endEncoding];
         return true;
     }
