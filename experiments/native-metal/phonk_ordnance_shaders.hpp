@@ -33,6 +33,10 @@ float phonkContactVeil(float3 sourcePoint,float age,float growth,float surface) 
         (1.f-smoothstep(.055f,water?.26f:.20f,sourcePoint.y));
     return horizontal*vertical*(1.f-smoothstep(.58f,2.5f,age));
 }
+float phonkSoftUnion(float a,float b,float softness) {
+    float blend=saturate(.5f+.5f*(b-a)/softness);
+    return mix(b,a,blend)-softness*blend*(1.f-blend);
+}
 float2 phonkNuclearField(float3 q,float age,float4 variant,float smokeSurface,texture3d<float> noise) {
     // A detonation keeps its shape/advection identity throughout its lifetime.
     const float3 contactPoint=q;
@@ -76,6 +80,30 @@ float2 phonkNuclearField(float3 q,float age,float4 variant,float smokeSurface,te
     float ball=length(q-float3(0,.35f*growth,0))-(.06f+growth*.95f);
     float mushroom=min(min(head,curl),stem);
     float cloud=mix(ball,mushroom,smoothstep(.45f,1.9f,age));
+    if(smokeSurface>.5f) {
+        // For a confirmed surface, evolve one connected shape from short
+        // grounded lobes rather than crossfading a sphere and a cap.
+        bool water=smokeSurface<1.5f;
+        float footY=.10f+.055f*growth;
+        float span=(water?.42f:.28f)*(.30f+.70f*growth);
+        float3 feet=contactPoint-float3(0,footY,0);
+        feet.y*=water?3.4f:2.65f;
+        float foot=length(feet)-span*(1.f+broad*.55f);
+        float together=smoothstep(.18f,1.35f,age);
+        // The rolls begin beside the footprint and lift along a continuously
+        // connected stem, rather than appearing above a smaller base.
+        float crownY=mix(.10f+.12f*growth,height,together);
+        float crownW=spread*mix(.58f,1.f,together);
+        float crownH=.11f+growth*(.20f+.25f*together);
+        float crown=(length(float3(q.x/crownW,(q.y-crownY)/crownH,q.z/crownW))-1.f-broad*growth)*crownW;
+        float crownRoll=length(float2(radial-.70f*crownW,q.y-crownY+.10f*growth))-
+                           (.055f+growth*.29f)*(1.f+lobes);
+        float connector=max(length(q.xz-stemCenter)-(stemRadius*.88f+rollWeight*.095f),
+                             max(-q.y+.015f,q.y-crownY));
+        float cap=phonkSoftUnion(crown,crownRoll,.15f);
+        float rising=phonkSoftUnion(cap,connector,.16f);
+        cloud=phonkSoftUnion(rising,foot,.14f);
+    }
     float density=1.f-smoothstep(-.065f,.035f,cloud+churn);
     density*=.32f+.98f*smoothstep(.28f,.70f,coarse*.30f+medium*.48f+fine*.22f);
     if(smokeSurface>.5f) {
@@ -87,6 +115,13 @@ float2 phonkNuclearField(float3 q,float age,float4 variant,float smokeSurface,te
     density*=smoothstep(0.f,.06f,age)*(1.f-smoothstep(7.f,9.f,age));
     float core=1.f-smoothstep(-.32f,.025f,cloud+churn*.45f);
     float heat=3.f*exp(-age*(.95f+variant.w*.15f))*core*(.70f+coarse*.30f);
+    if(smokeSurface>.5f) {
+        // Break up the old uniformly clipped hot center without making the
+        // whole effect dim. Warm small pockets through the shaded soot.
+        float ember=smoothstep(.28f,.73f,coarse*.39f+medium*.40f+fine*.21f);
+        float warmBase=1.f-smoothstep(.35f,1.2f,q.y);
+        heat*=.45f+.33f*ember+.18f*warmBase*(1.f-smoothstep(.14f,.62f,age));
+    }
     return float2(density,heat);
 }
 // The pressure front is a finite annular bank of condensation, not a decal.
@@ -293,6 +328,10 @@ fragment float4 phonk_nuclear_fs(float4 pixel [[position]],constant PhonkNuclear
                         +phonkNuclearField(point+light*.48f,u.params.x,variation,u.depthConvention.y,noise).x*.30f;
             float lighting=.20f+.66f*exp(-shadow*3.5f)+.14f*exp(-shadow*.9f);
             float3 soot=float3(.30f,.285f,.26f)*lighting;
+            if(u.depthConvention.y>.5f) {
+                float3 palette=u.depthConvention.y<1.5f?float3(.242f,.292f,.322f):float3(.31f,.28f,.23f);
+                soot=palette*lighting;
+            }
             float fire=smoothstep(.04f,.65f,field.y);
             float3 emission=mix(float3(1.8f,.19f,.014f),float3(4.4f,2.5f,.7f),fire);
             color+=transmission*opacity*(soot+emission*pow(field.y,1.7f)*3.f);
