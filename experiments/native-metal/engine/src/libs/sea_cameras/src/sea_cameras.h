@@ -13,6 +13,7 @@ class SEA_CAMERAS : public Entity
 {
     friend bool storm_dart_view::ReferencesCharacter(int index);
     friend bool storm_sea_cameras::ReferencesCharacter(int index);
+    friend bool storm_sea_cameras::FollowOwnsZoomKeys();
     std::vector<COMMON_CAMERA *> CamerasArray;
     bool bActive;
     VDX9RENDER *render = nullptr;
@@ -46,6 +47,8 @@ class SEA_CAMERAS : public Entity
     float missileZoom = 1.f;
     float spectatorDollyTarget = 0.f;
     float spectatorDolly = 0.f;
+    int spectatorKeyDirection = 0;
+    bool spectatorOwnsZoomKeys = false;
     CVECTOR missileSmoothFocus = CVECTOR(0.f);
     float missileSmoothRadius = 220.f;
     bool missileClusterSeen = false;

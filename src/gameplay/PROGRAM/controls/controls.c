@@ -110,10 +110,16 @@ void Darts_InitControls()
 
 void DartView_InitControls()
 {
-    if (CheckAttribute(&objControlsState, "keygroups.Sailing3Pers.DartImpactCamera")) return;
-    CI_CreateAndSetControls("Sailing3Pers", "DartImpactCamera", CI_GetKeyCode("KEY_9"), 0, true);
+    if (!CheckAttribute(&objControlsState, "keygroups.Sailing3Pers.DartImpactCamera"))
+        CI_CreateAndSetControls("Sailing3Pers", "DartImpactCamera", CI_GetKeyCode("KEY_9"), 0, true);
     MapControlToGroup("DartImpactCamera", "Sailing1Pers");
     MapControlToGroup("DartImpactCamera", "BattleInterfaceControls");
+    // The follow camera also overlays the deck view, where the ordinary hull
+    // orbit controls stay locked. Do not re-enable those or change fire input.
+    CI_CreateAndSetControls("Sailing1Pers", "Phonk_FollowZoomIn", CI_GetKeyCode("VK_MWHEEL_UP"), 0, false);
+    CI_CreateAndSetControls("Sailing1Pers", "Phonk_FollowZoomOut", CI_GetKeyCode("VK_MWHEEL_DOWN"), 0, false);
+    DoControlInvisible("Sailing1Pers", "Phonk_FollowZoomIn");
+    DoControlInvisible("Sailing1Pers", "Phonk_FollowZoomOut");
 }
 
 void Roundhouse_InitControls()
@@ -262,6 +268,7 @@ void RestoreKeysFromOptions(aref arControlsRoot)
 		SeaPhonk_DeckCameraControl("Phonk_DeckCameraUp", "KEY_Z", true);
 	if (!CheckAttribute(arControlsRoot, "Sailing1Pers.Phonk_DeckCameraDown"))
 		SeaPhonk_DeckCameraControl("Phonk_DeckCameraDown", "KEY_X", true);
+	DartView_InitControls();
 	ControlsInitFixedShortcuts();
 	RunControlsContainers();
 }

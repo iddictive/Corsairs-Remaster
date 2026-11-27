@@ -1,4 +1,5 @@
 #include "deck_camera.h"
+#include "camera_borrower.h"
 #include "shared/sea_ai/deck_collision.hpp"
 #include "shared/sea_ai/sea_character_collision.hpp"
 #include "sea_base.h"
@@ -828,12 +829,15 @@ void DECK_CAMERA::Move(uint32_t DeltaTime)
         seaForLift->AttributesPointer->FindAClass(seaForLift->AttributesPointer, "Phonk.Active") : nullptr;
     if (walkMode && phonkForLift && phonkForLift->GetAttributeAsDword() != 0)
     {
-        CONTROL_STATE upControl{}, downControl{};
-        core.Controls->GetControlState("Phonk_DeckCameraUp", upControl);
-        core.Controls->GetControlState("Phonk_DeckCameraDown", downControl);
-        const float up = upControl.state == CST_ACTIVE || upControl.state == CST_ACTIVATED ? 1.f : 0.f;
-        const float down = downControl.state == CST_ACTIVE || downControl.state == CST_ACTIVATED ? 1.f : 0.f;
-        phonkViewLift = std::clamp(phonkViewLift + (up-down)*18.f*std::min(float(DeltaTime)*.001f, .1f), 0.f, 160.f);
+        if (!storm_sea_cameras::FollowOwnsZoomKeys())
+        {
+            CONTROL_STATE upControl{}, downControl{};
+            core.Controls->GetControlState("Phonk_DeckCameraUp", upControl);
+            core.Controls->GetControlState("Phonk_DeckCameraDown", downControl);
+            const float up = upControl.state == CST_ACTIVE || upControl.state == CST_ACTIVATED ? 1.f : 0.f;
+            const float down = downControl.state == CST_ACTIVE || downControl.state == CST_ACTIVATED ? 1.f : 0.f;
+            phonkViewLift = std::clamp(phonkViewLift + (up-down)*18.f*std::min(float(DeltaTime)*.001f, .1f), 0.f, 160.f);
+        }
         s_pos.y += phonkViewLift;
     }
     else phonkViewLift = 0.f;
