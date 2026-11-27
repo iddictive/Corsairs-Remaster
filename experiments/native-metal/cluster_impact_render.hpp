@@ -8,6 +8,10 @@
 #include <cmath>
 #include <cstdio>
 #include <cstring>
+#include <memory>
+#include <new>
+#include <zlib.h>
+#include "cluster_impact_smoke_flow_data.hpp"
 
 namespace storm_metal {
 inline constexpr unsigned thermobaricWarhead = storm::ship::phonk::thermobaricWarhead;
@@ -140,7 +144,7 @@ float ciFlameLobe(float3 uv,float3 center,float3 scale) {
     return 1.f-smoothstep(.30f,1.f,dot(v,v));
 }
 fragment float4 cluster_impact_fs(float4 pixel [[position]],constant ClusterImpactUniforms &u [[buffer(0)]],
-                                  depth2d<float,access::read> depth [[texture(0)]],texture3d<float> volumeA [[texture(4)]],texture3d<float> volumeB [[texture(5)]],texture2d<float> background [[texture(6)]]) {
+                                  depth2d<float,access::read> depth [[texture(0)]],texture3d<float> volumeA [[texture(4)]],texture3d<float> volumeB [[texture(5)]],texture2d<float> background [[texture(6)]],texture3d<float> flowA [[texture(7)]],texture3d<float> flowB [[texture(8)]]) {
     uint2 ij=min(uint2(pixel.xy),uint2(depth.get_width()-1,depth.get_height()-1));
     float d=depth.read(ij), radius=u.centerRadius.w;
     bool reverseZ=u.waveParams.y>0.5;
@@ -215,6 +219,9 @@ fragment float4 cluster_impact_fs(float4 pixel [[position]],constant ClusterImpa
     // Sixteen evenly spaced points projected that density as horizontal
     // slices. Integrate a bounded texel-relative interval on the close
     // ordinary effect; distant views and other styles keep their budget.
+    // A negative special value means an optional authored smoke transport;
+    // positive values remain exclusive to the short focused contact effect.
+    const bool alignSmoke=ordinarySurface&&u.waveParams.z<0.f;
     float interval=far-near;
     const float rayStep=interval/16.f;
     const bool closeOrdinary=sampleVolume && ordinarySurface && u.waveParams.w>.16f;
@@ -255,7 +262,15 @@ fragment float4 cluster_impact_fs(float4 pixel [[position]],constant ClusterImpa
         // One UV transform owns both bounds and integration; surface Y stays rooted.
         float3 uv=vo+vr*t;
         if(any(uv<0.)||any(uv>1.))continue;
-        float2 f=mix(volumeA.sample(volumeSampler,uv).rg,volumeB.sample(volumeSampler,uv).rg,u.volumeParams.x)*float2(2.,midair?2.:8.);
+        float3 ua=uv,ub=uv;
+        if(alignSmoke) {
+            // Pull both stored keys back along their local correspondence
+            // vectors, with a contact-pinned base and exact key endpoints.
+            float gain=-u.waveParams.z*(12.f/64.f)*smoothstep(.060f,.18f,uv.y);
+            ua-=flowA.sample(volumeSampler,uv).rgb*(u.volumeParams.x*gain);
+            ub-=flowB.sample(volumeSampler,uv).rgb*((1.f-u.volumeParams.x)*gain);
+        }
+        float2 f=mix(volumeA.sample(volumeSampler,ua).rg,volumeB.sample(volumeSampler,ub).rg,u.volumeParams.x)*float2(2.,midair?2.:8.);
         if(thermo && !air) f.x*=8.;
         f*=1.-smoothstep(u.params.w>3.5?5.8:3.3,u.params.w>3.5?6.5:4.0,u.params.x);
         // The luminous phase cools sooner than the authored soot so a rapid
@@ -311,7 +326,7 @@ fragment float4 cluster_impact_fs(float4 pixel [[position]],constant ClusterImpa
             if(!closeOrdinary || t-lastLight>=rayStep*.94f) {
                 float3 litUv=uv+lightOffset;
                 obstruction=any(litUv<0.)||any(litUv>1.) ? 0. :
-                    mix(volumeA.sample(volumeSampler,litUv).r,volumeB.sample(volumeSampler,litUv).r,u.volumeParams.x);
+                    mix(volumeA.sample(volumeSampler,ua+lightOffset).r,volumeB.sample(volumeSampler,ub+lightOffset).r,u.volumeParams.x);
                 lastLight=t;
             }
             float sky=(1.-saturate(obstruction*3.6));
@@ -432,6 +447,8 @@ class ClusterImpactRenderer {
     std::array<id<MTLTexture>,19> volumeFrames{};
     std::array<unsigned,19> volumeTimes{};
     id<MTLDevice> volumeOwner = nil;
+    std::array<id<MTLTexture>,10> smokeFlow{};
+    id<MTLDevice> smokeFlowOwner = nil;
     std::array<id<MTLTexture>,19> midairFrames{};
     std::array<unsigned,19> midairTimes{};
     id<MTLDevice> midairOwner = nil;
@@ -466,6 +483,31 @@ class ClusterImpactRenderer {
         if(!pipeline) { fprintf(stderr,"[StormMetal] cluster impact pipeline: %s\n",error.localizedDescription.UTF8String); return false; }
         format=requested; return true;
     }
+    // Optional motion data. If the authored density changes or an allocation
+    // is unavailable, the original fixed-place interpolation remains valid.
+    void prepareSmokeFlow(id<MTLDevice> device, const uint8_t *ground,int stride) {
+        uint64_t digest=14695981039346656037ULL;
+        for(int i=7*stride;i<13*stride;++i)digest=(digest^ground[i])*1099511628211ULL;
+        if(digest!=smoke_flow::keyDigest)return;
+        std::unique_ptr<uint8_t[]> raw{new (std::nothrow) uint8_t[smoke_flow::unpackedBytes]};
+        if(!raw)return;
+        uLongf count=smoke_flow::unpackedBytes;
+        if(uncompress(raw.get(),&count,smoke_flow::compressed,sizeof(smoke_flow::compressed))!=Z_OK||count!=smoke_flow::unpackedBytes)return;
+        (void)setSmokeFlow(device,raw.get());
+    }
+    bool setSmokeFlow(id<MTLDevice> device,const uint8_t *data) {
+        constexpr int width=16, bytes=width*width*width*4;
+        auto d=[MTLTextureDescriptor new];
+        d.textureType=MTLTextureType3D; d.pixelFormat=MTLPixelFormatRGBA8Snorm;
+        d.width=d.height=d.depth=width; d.storageMode=MTLStorageModeShared; d.usage=MTLTextureUsageShaderRead;
+        std::array<id<MTLTexture>,10> frames{};
+        for(size_t i=0;i<frames.size();i++) {
+           frames[i]=[device newTextureWithDescriptor:d]; if(!frames[i])return false;
+           [frames[i] replaceRegion:MTLRegionMake3D(0,0,0,width,width,width) mipmapLevel:0 slice:0
+                withBytes:data+i*bytes bytesPerRow:width*4 bytesPerImage:width*width*4];
+        }
+        smokeFlow=frames;smokeFlowOwner=device;return true;
+    }
 public:
     // Packed CIVDB01: magic, 19 little-endian frame numbers, then 19 64³ RG8 grids.
     // No partial state is published if validation or allocation fails.
@@ -490,7 +532,13 @@ public:
                 withBytes:data+header+i*frameBytes bytesPerRow:128 bytesPerImage:8192];
         }
         if(midair) { midairFrames=textures;midairTimes=times;midairOwner=device; }
-        else { volumeFrames=textures;volumeTimes=times;volumeOwner=device; }
+        else {
+            volumeFrames=textures;volumeTimes=times;volumeOwner=device;
+            smokeFlowOwner=nil;smokeFlow={};
+            constexpr std::array<unsigned,6> flowKeys{30u,40u,50u,60u,75u,90u};
+            if(std::equal(flowKeys.begin(),flowKeys.end(),times.begin()+7))
+                prepareSmokeFlow(device,data+header,frameBytes);
+        }
         return true;
     }
     bool ready(id<MTLDevice> device,MTLPixelFormat color) {
@@ -576,6 +624,13 @@ public:
         // the physical reverse-Z projection has the opposite sign.
         const bool reverseZ=projection.columns[3].z>0.f;
         u.waveParams={backgroundValid?1.f:0.f,reverseZ?1.f:0.f,focused?storm::focused_contact_art::lifetime:0.f,0.f};
+        int flow=-1;
+        if(!midair&&warhead==1u&&smokeFlowOwner==device&&prev>=7&&next<=12&&times[7]==30&&times[12]==90) {
+            flow=int(prev-7)*2;
+            auto ramp=[](float x){x=std::clamp(x,0.f,1.f);return x*x*(3.f-2.f*x);};
+            u.waveParams.z=-ramp((frame-30.f)/8.f)*ramp((90.f-frame)/11.f);
+        }
+
         float left=viewport.x+viewport.z,top=viewport.y+viewport.w,right=viewport.x,bottom=viewport.y;
         bool nearPlane=false;
         const float volumeBound=std::min(1.2f,.18f+volumeAge*2.2f)*1.28f;
@@ -609,6 +664,8 @@ public:
         [encoder setFragmentBytes:&u length:sizeof(u) atIndex:0]; [encoder setFragmentTexture:depth atIndex:0];
         [encoder setFragmentTexture:frames[prev] atIndex:4];[encoder setFragmentTexture:frames[next] atIndex:5];
         [encoder setFragmentTexture:backgroundValid?background:unsampledBackground atIndex:6];
+        [encoder setFragmentTexture:flow<0?frames[prev]:smokeFlow[flow] atIndex:7];
+        [encoder setFragmentTexture:flow<0?frames[next]:smokeFlow[flow+1] atIndex:8];
         [encoder drawPrimitives:MTLPrimitiveTypeTriangle vertexStart:0 vertexCount:3]; if(!batch)[encoder endEncoding];
         return true;
     }

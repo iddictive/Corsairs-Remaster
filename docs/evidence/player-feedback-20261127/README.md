@@ -205,3 +205,44 @@ Actual Metal across five inspected large effect phases per medium plus full/ligh
 - **Separate large decorative scene volume:** old shader interpolates between a complete round field and a cap/stem field. Its dormant face card is explicitly zero-weighted, so its source does not show a flipbook on this path. The authored correction `5b3f5c7` grows one low contact footprint into a continuously connected rising lobe/soot roll over a confirmed water/solid surface; water material is cooler and the core no longer hides structure as a white shape for as long. No new sampling resource, view-relative card, simulation change, visible pressure event alteration, or contact producer change. The actual wide and near Metal readbacks show the opening stays at the contact while the upper volume grows; unknown/air compares exactly unchanged. At 640×360, full path 0.64 s white-hot pixels (R≥250,G≥240,B≥190) went 3,040→874 over water and 3,014→642 over land wide; near 11,114→3,138 and 11,008→2,193. This is evidence of shape/palette change and a reduced flat core, not the user's actual played scene or a FPS benchmark. Exact source/renderer wiring and motion on the disposable game path are still pending.
 
 The generic wreck state candidate `b442e33` is separate: if an already-dead hull is still owned by the rigid-flight layer and its step is rejected, the old retry returns active and gates the ordinary sink out. The scoped fallback transfers the last pose/visible heel to the ordinary sink on that failure, with zero change to living retry and successful handoff. Native syntax passed and the exact extracted transitions passed the no-solver, living-retain and established wreck-handoff cases. This is not confirmation of the player's unnamed specific hull.
+
+
+### Replace the ordinary rising cloud crossfade with local visual motion
+
+The next candidate uses local bidirectional correspondences between the
+existing CC0 density samples, offline, instead of a whole-cloud translation
+or runtime simulation. The existing renderer still uses two source frames;
+it samples each along its own smooth 3D transport and pins the thin bottom
+to the registered contact. The opening fire and trailing dissipation stay
+on their existing animation. The ground data's 6 exact relevant keys bind
+the generated texture by checksum; if different, or if allocation fails,
+the unwarped volume still renders. Other volume families and trails are
+not changed. The bundled field stores 26,077 compressed bytes in the code
+image and 163,840 unpacked bytes; it uses the libz already linked on the Mac.
+
+The actual Metal comparison withheld four known authored source frames,
+then rendered both their direct replay and both reconstructed versions using
+natural water/shore fixtures, two distances and real Normal/MetalFX
+Performance. Local matching lowered absolute RGB reconstruction error in
+all **32** pairs, by 21–43% (median 29%). Unlike mere detection that frames
+differ, each comparison has the held-out rendering as a reference. In
+native at 0.20× slow playback the close water silhouette's centroid
+velocity p95 excursion also decreased, but dark land near shots had mixed
+local-motion metrics, so the played scene still needs an actual camera and
+FX-route confirmation. The earlier unsuccessful centroid-only variant was
+not included.
+
+Existing target shader draws 1 or 8 warmed smoke events in the windowless
+fixture; matching compiled native medians 0.409→0.481 / 1.236→1.434 ms,
+Performance 0.202→0.226 / 0.504→0.577 ms. These are not representative FPS.
+With the existing async preload on Metal, asset upload/verification was
+8.28 ms on the worker and shader state construction 282.79 ms; enqueuing
+took 0.0067 ms, ready/adopt are nonblocking. Ground-only and missing asset
+fallbacks were exercised. No game/saves involved; this is a source change
+awaiting combined scoped build and install.
+
+Separate large volume now also has 192 real BGRA8 readbacks across
+native and 320×180→640×360 MetalFX Performance: wide and near, full and
+lightweight modes. All 32 unknown/air compared mathematically exact;
+the 64 intentional water/ground pairs differ. That verified scope
+still requires exact game integration.

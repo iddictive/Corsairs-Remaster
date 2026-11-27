@@ -50,3 +50,32 @@ PY
 
 After rebuilding, update and verify both checksums in the parent delivery
 manifest. The delivered path is `RESOURCE/Textures/PhonkVFX/GroundExplosion64.rg8`.
+
+### Motion-aligned ascent
+
+The ground visual optionally reads embedded correspondences from
+`experiments/native-metal/cluster_impact_smoke_flow_data.hpp`. The data is
+derived **offline** from the CC0 source's density samples; there is no
+runtime fluid solver. Match both directions on a coarse 16³ lattice for
+the five pairs across keys 30, 40, 50, 60, 75 and 90, smoothly interpolate
+the local displacement, and keep the bottom registered to the contact.
+At an authored key the blend resolves to the original frame; opening fire,
+completed dissipation, airborne and other effects use their previous
+renderers. The engine bundles 26,077 deflated bytes (163,840 unpacked);
+the volume still renders with original interpolation if these authored keys
+do not match or the optional textures cannot allocate.
+
+From the repo root, regenerate or compare the held-out source keys without
+modifying the original frames:
+
+```sh
+c++ -std=c++20 -O3 tools/rebuild_cluster_smoke_flow.cpp -o /tmp/bake-smoke-flow
+/tmp/bake-smoke-flow src/assets/cluster-vfx/ground-vdb/frames /tmp/flow.bin
+/tmp/bake-smoke-flow src/assets/cluster-vfx/ground-vdb/frames
+```
+
+Encode the payload as deflate/zlib at level 9, and record the 64-bit FNV-1a of
+the six complete RG8 frames at indices 7–12 of GroundExplosion64.rg8 as
+`keyDigest` in the generated header. The format is 10 consecutively
+packed RGBA8Snorm textures, forward then reverse per pair; x/y/z
+signed components each represent ±12 source texels, alpha is unused.
