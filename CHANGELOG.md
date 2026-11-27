@@ -3,6 +3,7 @@
 ## 2026-11-27 · local Mac patch
 
 - Ordinary hits on shore and water now have a brief contact flash, moving flames and a separate rising smoke cloud. They no longer pull the scenery inward.
+- Oversized fire no longer fills the view as easily. The smoke keeps its size, and decorative haze and distortion fade sooner over water without changing how the sea moves.
 - If the primary effect cannot be shown at a confirmed water contact on the surface-effect route, the game now uses the normal splash.
 - The separate large effect on water or land starts at the point of contact and grows into one connected plume.
 - Common impact shaders begin preparing when the sea loads instead of compiling during the first hit.

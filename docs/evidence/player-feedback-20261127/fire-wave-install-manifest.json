@@ -1,0 +1,16 @@
+{
+  "version": 1,
+  "candidate_sha256": "f89c5ad07af21263ac4c67a8456975fec0e6f76c106c819d89c045558cf7d62f",
+  "predecessor_sha256": "4794fac174161052bfcafe3b8d04a1e2740bf452224b28298f1c12493eed9039",
+  "resources": {
+    "RESOURCE/Textures/PhonkVFX/MidairExplosion64.rg8": "6eb2a0acd92df2b0a3bd43e9a075cdbd9cc682615ff61d358795dbc80cfb7444",
+    "RESOURCE/Textures/PhonkVFX/GroundExplosion64.rg8": "8fdc3444e4214fa7a6fcc0b46c1db4d0d5f919ec8e60ca3acf23821de49e325e",
+    "PROGRAM/controls/controls.c": "57a1203fbf0c5662afadea571850e456538eab5655669f0f1e1713c4751e42c0",
+    "PROGRAM/sea_ai/AIShip.c": "b33162eb67c45a535d9fe289308770de598f234c21ce1c6a077ab6720276e5bf",
+    "PROGRAM/battle_interface/BattleInterface.c": "dc796a06779194357cd7454cd6af7c82409609c8fec0e1a7bc9f7e34d1cb3d86",
+    "PROGRAM/interface/debuger.c": "30ede1ce6cf74f039e105d7afe3cb2f9d48665b19b33faeb4c5e4a0e8ddcf5c1",
+    "PROGRAM/scripts/sea_phonk.c": "1eb1610451d4524b35b52c831d587c9674c852fda0c01afac815211c857a3121",
+    "PROGRAM/seadogs.c": "247c94f8c301b6d363b61e6b699de1b211556ef14ea8cb687a14474b82a98751",
+    "RESOURCE/INI/texts/russian/common.ini": "e16e68d988f14ed2439db5c5ef19ef10e5fb8cbabb702bfcaba8bdd08815052f"
+  }
+}
