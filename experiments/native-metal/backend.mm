@@ -1084,7 +1084,8 @@ finish();if(!prepareLocalWeather())return;if(!command)command=[queue commandBuff
   clusterImpactDrawn=true;finish();if(!command)command=[queue commandBuffer];
   const auto v=missileVfxViewport;const simd_float4 viewport={float(v.originX),float(v.originY),float(v.width),float(v.height)};
   const bool young=std::any_of(clusterImpacts.begin(),clusterImpacts.end(),[](const ClusterImpact &i){
-   return i.warhead!=storm_metal::focusedContactStyle && storm::ship::phonk::impactNeedsPressureSnapshot(i.warhead,i.age);
+   const bool ordinaryGround=i.warhead==1u&&(i.surface==1u||i.surface==2u);
+   return !ordinaryGround&&i.warhead!=storm_metal::focusedContactStyle && storm::ship::phonk::impactNeedsPressureSnapshot(i.warhead,i.age);
   });
   if(!clusterImpactRenderer.captureBackground(metal,command,sceneColor(),young))
    fprintf(stderr,"[StormMetal] cluster pressure snapshot unavailable\n");

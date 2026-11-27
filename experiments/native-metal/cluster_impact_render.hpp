@@ -130,10 +130,14 @@ float4 ciFocusedContact(float3 origin,float3 ray,float stop,float age,float3 axi
 }
 // Cosmetic medium presets for the shared ordinary impact. Free-space still
 // uses the separate authored midair volume and the same renderer/clock.
-struct CiGroundArt { float fireWidth,fireHeight,fireEnergy,ashWidth,ashLift,ashOpacity; float3 ashLight,ashShadow; };
+struct CiGroundArt { float fireWidth,fireHeight,fireEnergy,ashWidth,ashLift,ashOpacity,footSoftness; float3 ashLight,ashShadow; };
 CiGroundArt ciGroundArt(bool water) {
-    if(water) return {.15f,-.16f,1.20f,.19f,.055f,1.23f,float3(.49f,.56f,.61f),float3(.075f,.105f,.13f)};
-    return {-.07f,.16f,1.22f,.10f,.09f,1.37f,float3(.55f,.47f,.39f),float3(.115f,.081f,.064f)};
+    if(water) return {.31f,-.42f,1.30f,.13f,.08f,1.43f,.108f,float3(.44f,.52f,.57f),float3(.073f,.094f,.115f)};
+    return {.20f,-.32f,1.45f,.095f,.13f,1.57f,.075f,float3(.51f,.449f,.385f),float3(.115f,.081f,.064f)};
+}
+float ciFlameLobe(float3 uv,float3 center,float3 scale) {
+    float3 v=(uv-center)/scale;
+    return 1.f-smoothstep(.30f,1.f,dot(v,v));
 }
 fragment float4 cluster_impact_fs(float4 pixel [[position]],constant ClusterImpactUniforms &u [[buffer(0)]],
                                   depth2d<float,access::read> depth [[texture(0)]],texture3d<float> volumeA [[texture(4)]],texture3d<float> volumeB [[texture(5)]],texture2d<float> background [[texture(6)]]) {
@@ -165,11 +169,12 @@ fragment float4 cluster_impact_fs(float4 pixel [[position]],constant ClusterImpa
     bool sampleVolume=true;
     bool ordinarySurface=!midair && u.params.w==1.;
     const CiGroundArt art=ciGroundArt(u.params.y<.5f);
-    float ash=ordinarySurface ? smoothstep(.32,.94,age)*(1.-smoothstep(1.9,3.4,u.params.x)) : 0.;
-    float fireForm=ordinarySurface ? (1.-smoothstep(.29,.96,age)) : 0.;
-    // A squat flash/fire body that hands off to the authored, wider ash
-    // silhouette. These affect only texture coordinates within the old box.
-    float horizontalShape=1.+art.ashWidth*ash+art.fireWidth*fireForm;
+    float ash=ordinarySurface ? smoothstep(.30,.83,age)*(1.-smoothstep(1.9,3.4,u.params.x)) : 0.;
+    float fireForm=ordinarySurface ? (1.-smoothstep(.47,1.17,age)) : 0.;
+    float blossom=smoothstep(.045f,.40f,age);
+    // Early fire pushes out while it is low. Later ash is free to lift,
+    // but the visible orange phase no longer grows into an upright torch.
+    float horizontalShape=1.+art.ashWidth*ash+art.fireWidth*fireForm*blossom;
     float verticalShape=1.+art.fireHeight*fireForm+art.ashLift*ash;
     float angle=u.volumeParams.y,ca=cos(angle),sa=sin(angle);
     // Match the ray interval to the same authored UV box for both surface and
@@ -198,7 +203,12 @@ fragment float4 cluster_impact_fs(float4 pixel [[position]],constant ClusterImpa
     // light, mapped into the very same authored volume and temporal key pair.
     // No additional texture resource, render pass, or real light source.
     float3 lightOffset=float3((ca*.072+sa*.046)/u.volumeParams.z,.087,(sa*.072-ca*.046)*u.volumeParams.z);
-    float fireGrade=ordinarySurface ? smoothstep(.07,.23,age)*(1.-smoothstep(.55,1.02,age)) : 0.;
+    float fireGrade=ordinarySurface ? smoothstep(.055,.18,age)*(1.-smoothstep(.45,.94,age)) : 0.;
+    float off=.07f+.075f*blossom;
+    float flankLift=.20f+.09f*blossom;
+    float3 flank1=float3(.50f-off,flankLift,.50f+.037f*blossom);
+    float3 flank2=float3(.50f+off,flankLift+.106f,.5f-.056f*blossom);
+    float3 flankSpan=float3(.25f,.32f,.25f)*(.84f+.16f*blossom);
     float whiteCore=ordinarySurface ? 1.-smoothstep(.038,.15,age) : 0.;
     float3 flashColor=float3(5.,3.4,1.5)+float3(.42,1.04,1.43)*whiteCore;
     // A shallow close ray crosses many voxels under the bright lower edge.
@@ -243,7 +253,21 @@ fragment float4 cluster_impact_fs(float4 pixel [[position]],constant ClusterImpa
         // The luminous phase cools sooner than the authored soot so a rapid
         // chain keeps its newest flashes legible instead of a continuous slab.
         f.y*=exp(-age*(midair?1.5:u.params.w>3.5?.85:1.6));
-        if(ordinarySurface) f.y*=1.+art.fireEnergy*fireGrade-.44*ash;
+        if(ordinarySurface && f.y>0.f) {
+            // Shape the authored heat into three overlapping, seed-rotated
+            // crowns. They share one source and change continuously with age.
+            // The authored cool density proceeds independently into smoke.
+            float core=ciFlameLobe(uv,float3(.5f,.27f,.5f),float3(.32f,.43f,.32f));
+            float sides=max(ciFlameLobe(uv,flank1,flankSpan),ciFlameLobe(uv,flank2,flankSpan)*.86f);
+            float lobes=saturate(max(.87f*core,sides)+.19f*min(core,sides));
+            float2 radial=uv.xz-.5f;
+            float anchored=1.f-smoothstep(.018f,.105f,dot(radial,radial));
+            float floorFade=smoothstep(.015f,art.footSoftness,uv.y);
+            // Preserve a compact contact foot and soften the broad plane cut
+            // outside it rather than painting an orange decal on the water.
+            float foot=mix(floorFade,mix(.68f,1.f,floorFade),anchored);
+            f.y*=(.09f+.91f*lobes)*foot*(1.+art.fireEnergy*fireGrade-.55f*ash);
+        }
         // A short, spatial initiation flash covers the first simulated frames;
         // the authored volume remains the evolving body of the explosion.
         float3 flashOffset=p-float3(0,air?0.:.16,0);
@@ -303,9 +327,32 @@ fragment float4 cluster_impact_fs(float4 pixel [[position]],constant ClusterImpa
             combined=shell+combined*(1.-shell.a);
         }
     }
+    if(ordinarySurface && age<.48f) {
+        // A subtle, local expanding accent instead of pulling a bright copy
+        // of the surrounding scenery inward across the heat. Use the same
+        // frame's depth, but do not read or smear the background color.
+        float3 rel=origin-float3(0.f,.13f,0.f);
+        // The cue stays near the local fire, with an incomplete edge instead
+        // of a perfect screen-space dome. Fade through haze, not scene pixels.
+        float3 flatRay=ray*float3(1.f,2.1f,1.f);
+        float3 flatRel=rel*float3(1.f,2.1f,1.f);
+        float t=-dot(flatRel,flatRay)/dot(flatRay,flatRay);
+        float front=.12f+age*2.50f;
+        if(t>0.f && t<stop) {
+            float3 q=flatRel+flatRay*t;
+            float edge=(length(q)-front)/(.045f+.10f*front);
+            float side=smoothstep(.04f,.37f,q.y);
+            float texture=smoothstep(-.42f,.36f,(q.x*ca+q.z*sa)*1.7f+q.y*.75f);
+            float strength=.084f*exp(-edge*edge)*side*texture*smoothstep(.012f,.068f,age)*(1.f-smoothstep(.14f,.39f,age));
+            float3 rim=u.params.y<.5f ? float3(.77f,.86f,.89f) : float3(.94f,.78f,.59f);
+            float4 cue=float4(rim*strength,strength);
+            combined=cue+combined*(1.f-cue.a);
+        }
+    }
     // A short expanding spherical pressure front bends a single pre-salvo
-    // scene snapshot. It has no opaque surface ring and respects scene depth.
-    if(!thermo && u.waveParams.x>.5 && age<.48) {
+    // scene snapshot on adjacent styles only. Ordinary surface effects above
+    // are independent of whatever other draws requested a snapshot.
+    if(!ordinarySurface && !thermo && u.waveParams.x>.5 && age<.48) {
         float3 center=float3(0.,thermo?0.:.12,0.), rel=origin-center;
         float front=.12+age*3.45, b=dot(rel,ray),disc=b*b-dot(rel,rel)+front*front;
         if(disc>0.) {
