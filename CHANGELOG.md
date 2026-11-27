@@ -2,6 +2,7 @@
 
 ## 2026-11-27 · local Mac patch
 
+- Sinking ships no longer keep exploding. The initial burst and one brief follow-up remain while the wreck is above water.
 - The «Кумулятивная» mode now has a short amber-white contact streak with a violet edge. It fades in place without replacing the ordinary impact effect. The selector and battle HUD use the same mode name.
 - The spectator camera follows the moving group instead of jumping straight to the impact point.
 - Friendly ships outside your squad use a separate harbor flag; your own ships keep their existing colors.

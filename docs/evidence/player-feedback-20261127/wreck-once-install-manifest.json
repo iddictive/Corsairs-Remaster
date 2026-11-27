@@ -1,0 +1,14 @@
+{
+  "version": 2,
+  "candidate_sha256": "4b0d07462a5832e82d63454cd8349c0a666f3660110245c6492ddec970e7f94e",
+  "predecessor_sha256": "4b0d07462a5832e82d63454cd8349c0a666f3660110245c6492ddec970e7f94e",
+  "resources": {
+    "PROGRAM/sea_ai/AIShip.c": "7e59191d41793ae042110aaac2f97f582cd9610c5e7b22e89de87e3c8efaa3df"
+  },
+  "gameplay": {
+    "PROGRAM/sea_ai/AIShip.c": {
+      "source_sha256": "774e6ecfd4fe4f54dce1b1f88dc8f334437e5067b62fa3efd4074c502374299b",
+      "runtime_sha256": "b33162eb67c45a535d9fe289308770de598f234c21ce1c6a077ab6720276e5bf"
+    }
+  }
+}
