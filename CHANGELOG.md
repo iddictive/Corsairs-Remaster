@@ -2,6 +2,7 @@
 
 ## 2026-11-27 · local Mac patch
 
+- The follow camera responds to Z/X zoom and consecutive wheel steps. Ordinary ship controls keep their bindings.
 - Sinking ships no longer keep exploding. The initial burst and one brief follow-up remain while the wreck is above water.
 - The «Кумулятивная» mode now has a short amber-white contact streak with a violet edge. It fades in place without replacing the ordinary impact effect. The selector and battle HUD use the same mode name.
 - The spectator camera follows the moving group instead of jumping straight to the impact point.

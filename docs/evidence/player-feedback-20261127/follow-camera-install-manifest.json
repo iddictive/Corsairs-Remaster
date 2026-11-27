@@ -1,0 +1,14 @@
+{
+  "version": 2,
+  "candidate_sha256": "4b3d51f1f27c7b06f635e3a7cd889ab1960959ff558866196e004a0c16df9a29",
+  "predecessor_sha256": "4b0d07462a5832e82d63454cd8349c0a666f3660110245c6492ddec970e7f94e",
+  "resources": {
+    "PROGRAM/controls/controls.c": "5fc7f2983d5b15b4451945436ad8e05619ea4bf81d1b2bea47308f0dec61015d"
+  },
+  "gameplay": {
+    "PROGRAM/controls/controls.c": {
+      "source_sha256": "b018fdce880291a025b8f577131fe343d88497d4702b041fd1a385bbb3a5f8b1",
+      "runtime_sha256": "57a1203fbf0c5662afadea571850e456538eab5655669f0f1e1713c4751e42c0"
+    }
+  }
+}
