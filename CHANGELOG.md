@@ -2,10 +2,11 @@
 
 ## 2026-11-27 · local Mac patch
 
-- Ordinary effects on water and land have a brighter first flash and a more distinct smoke shape that fades from the original point.
+- Ordinary hits on water and land now start with a short flash, develop into a fire cloud, and leave smoke that spreads out from the point of contact.
+- Fixed a source of intermittent gaps in the existing trail without changing its look.
 - The follow camera responds to Z/X zoom and consecutive wheel steps. Ordinary ship controls keep their bindings.
 - Sinking ships no longer keep exploding. The initial burst and one brief follow-up remain while the wreck is above water.
-- The «Кумулятивная» mode now has a short amber-white contact streak with a violet edge. It fades in place without replacing the ordinary impact effect. The selector and battle HUD use the same mode name.
+- «Кумулятивная» no longer draws a second flying object. It shows a short flame at contact instead. The selector and battle HUD use the same mode name.
 - The spectator camera follows the moving group instead of jumping straight to the impact point.
 - Friendly ships outside your squad use a separate harbor flag; your own ships keep their existing colors.
 - Submerged wrecks stop generating aftershocks. Nearby wreck sounds no longer stack with the same-position explosion, and distant aftershocks fade sooner.
