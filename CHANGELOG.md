@@ -2,6 +2,10 @@
 
 ## 2026-11-27 · local Mac patch
 
+- Nearby fire retains more detail in the bright center. Rising smoke moves between authored poses without dissolving from one whole shape into the next.
+- The separate large effect on water or land starts at the point of contact and grows into one connected plume.
+- Common impact shaders begin preparing when the sea loads instead of compiling during the first hit.
+- An already-destroyed ship returns to normal sinking if its active flight state stalls. Living ships still retry their interrupted motion.
 - The game’s advanced selector now starts at level 1 for a fresh profile. Existing choices stay as saved.
 - Ordinary shoreline and water impacts spread low instead of rising as narrow orange pillars. They no longer warp the scenery inward, and close shots have fewer harsh horizontal bands.
 - Fixed a source of intermittent gaps in the existing trail without changing its look.
