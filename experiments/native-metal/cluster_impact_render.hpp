@@ -455,13 +455,16 @@ float ciFrontDist(float3 p,thread const CiMotionLobe&v) {
     return dot(q,q);
 }
 float4 ciSurfaceBody(float3 origin,float3 ray,float3 safe,float stop,float age,
-                    float ca,float sa,bool water,float projected) {
+                    float ca,float sa,bool water,float projected,float renderRadius) {
     float3 a=(float3(-1.62f,.008f,-1.62f)-origin)/safe,b=(float3(1.62f,2.79f,1.62f)-origin)/safe;
     float3 entry=min(a,b),exit=max(a,b);
     float n=max(0.f,max(entry.x,max(entry.y,entry.z))),f=min(stop,min(exit.x,min(exit.y,exit.z)));
     if(f<=n) return 0.f;
     const float burnIn=smoothstep(.023f,.12f,age),burnOut=1.f-smoothstep(.34f,.79f,age);
     const float lightLife=burnIn*burnOut;
+    // Cap the flame's artistic extent separately from soot.
+    // View-independent: changing the camera does not resize the effect.
+    const float flameScale=min(1.f,(water?4.15f:4.55f)/renderRadius);
     const float ashLife=smoothstep(.14f,.53f,age)*(1.f-smoothstep(2.55f,3.88f,age));
     const float pulse=(1.f-smoothstep(.010f,.085f,age));
     const float open=smoothstep(.022f,.51f,age);
@@ -480,6 +483,10 @@ float4 ciSurfaceBody(float3 origin,float3 ray,float3 safe,float stop,float age,
     const float lift=smoothstep(.08f,2.35f,age), spread=smoothstep(.10f,1.95f,age);
     float3 wind=axis*(.08f+.18f*lift)*lift;
     float heatFoot=(1.f-smoothstep(.53f,1.92f,age));
+    for(uint i=0;i<4u;++i) {
+        fire[i].o*=flameScale;
+        fire[i].inv/=flameScale;
+    }
     thread CiMotionLobe ash[5]={
         {wind+axis*(.15f+.20f*spread)+float3(0.f,.33f+.87f*lift,0.f),
          1.f/float3(.22f+.18f*spread,.32f+.09f*spread,.24f+.16f*spread),1.f,.39f},
@@ -525,24 +532,32 @@ float4 ciSurfaceBody(float3 origin,float3 ray,float3 safe,float stop,float age,
         float density=0.f, flame=0.f;
         float3 flameTone=0.f, ashTone=0.f;
         if(heatDist<1.49f&&lightLife>.002f) {
-            float3 bend=world*float3(8.2f,9.1f,7.1f)+float3(0.f,-age*13.f,19.f);
+            const float3 flameWorld=world/flameScale;
+            float flameRough=rough;
+            if(flameScale<1.f) {
+                // Keep the fire's folds in its own smaller footprint. Soot
+                // still uses the existing unscaled world coordinates.
+                const float3 localQ=flameWorld*float3(7.1f,5.6f,7.1f)-float3(.12f,.84f,.07f)*age;
+                flameRough=ciFrontNoise(localQ)*.72f+ciFrontNoise(localQ*2.13f+17.3f)*.28f-.50f;
+            }
+            float3 bend=flameWorld*float3(8.2f,9.1f,7.1f)+float3(0.f,-age*13.f,19.f);
             float twist=ciFrontNoise(bend)*.69f+ciFrontNoise(bend*2.11f+6.f)*.31f;
-            float activator=smoothstep(.26f,.69f,twist+rough*.35f);
+            float activator=smoothstep(.26f,.69f,twist+flameRough*.35f);
             float energy=0.f,interior=0.f,heatRidge=0.f;
             for(uint j=0;j<4u;++j){
                 float roll=fire[j].roll;
-                float tongue=sin(dot(world,float3(13.1f+roll,-13.8f,18.4f-roll))+roll*5.f-age*4.8f);
-                float edge=heatShape[j]+rough*1.26f+(.23f+.12f*activator)*tongue+.27f*(1.f-activator);
+                float tongue=sin(dot(flameWorld,float3(13.1f+roll,-13.8f,18.4f-roll))+roll*5.f-age*4.8f);
+                float edge=heatShape[j]+flameRough*1.26f+(.23f+.12f*activator)*tongue+.27f*(1.f-activator);
                 float contour=1.f-smoothstep(.58f,1.11f,edge);
                 float glint=smoothstep(.22f,.62f,edge)*contour*smoothstep(.22f,.68f,twist);
                 energy=max(energy,contour*(.43f+.67f*activator)+.23f*glint);
                 heatRidge=max(heatRidge,glint);
                 interior=max(interior,contour*(1.f-smoothstep(.16f,.74f,edge)));
             }
-            float taper=smoothstep(.017f,.106f,p.y);
+            float taper=smoothstep(.017f,.106f,p.y/flameScale);
             flame=energy*lightLife*taper;
             density+=lightLife*(.19f*interior)*taper;
-            float warmth=smoothstep(.20f,.80f,energy*lightLife+heatRidge*.4f+rough*.50f);
+            float warmth=smoothstep(.20f,.80f,energy*lightLife+heatRidge*.4f+flameRough*.50f);
             flameTone=mix(float3(.89f,.095f,.008f),float3(1.45f,.44f,.060f),warmth);
             flameTone=mix(flameTone,float3(1.53f,.88f,.31f),smoothstep(.63f,.99f,energy)*(.46f+.45f*heatRidge));
         }
@@ -574,7 +589,7 @@ float4 ciSurfaceBody(float3 origin,float3 ray,float3 safe,float stop,float age,
         }
         float init=0.f;
         if(pulse>.002f) {
-            float3 o=(p-float3(0.f,.135f,0.f))*float3(5.4f,7.1f,5.4f);
+            float3 o=(p/flameScale-float3(0.f,.135f,0.f))*float3(5.4f,7.1f,5.4f);
             init=(1.f-smoothstep(.14f,1.f,dot(o,o)))*pulse;
         }
         float ext=density+flame*2.66f+init*6.45f;
@@ -604,7 +619,7 @@ fragment float4 cluster_surface_fs(float4 pixel [[position]],constant ClusterImp
     float3 lo=min(a,b),hi=max(a,b);
     float near=max(0.f,max(lo.x,max(lo.y,lo.z))),far=min(stop,min(hi.x,min(hi.y,hi.z)));
     if(far<=near) return 0.f;
-    float4 combined=ciSurfaceBody(origin,ray,safe,stop,age,ca,sa,u.params.y<.5f,u.waveParams.w);
+    float4 combined=ciSurfaceBody(origin,ray,safe,stop,age,ca,sa,u.params.y<.5f,u.waveParams.w,radius);
     if(age<.48f) {
         // A subtle, local expanding accent instead of pulling a bright copy
         // of the surrounding scenery inward across the heat. Use the same
@@ -691,11 +706,11 @@ class ClusterImpactRenderer {
     void prepareSmokeFlow(id<MTLDevice> device, const uint8_t *ground,int stride) {
         uint64_t digest=14695981039346656037ULL;
         for(int i=7*stride;i<13*stride;++i)digest=(digest^ground[i])*1099511628211ULL;
-        if(digest!=smoke_flow::keyDigest)return;
-        std::unique_ptr<uint8_t[]> raw{new (std::nothrow) uint8_t[smoke_flow::unpackedBytes]};
+        if(digest!=storm_metal::smoke_flow::keyDigest)return;
+        std::unique_ptr<uint8_t[]> raw{new (std::nothrow) uint8_t[storm_metal::smoke_flow::unpackedBytes]};
         if(!raw)return;
-        uLongf count=smoke_flow::unpackedBytes;
-        if(uncompress(raw.get(),&count,smoke_flow::compressed,sizeof(smoke_flow::compressed))!=Z_OK||count!=smoke_flow::unpackedBytes)return;
+        uLongf count=storm_metal::smoke_flow::unpackedBytes;
+        if(uncompress(raw.get(),&count,storm_metal::smoke_flow::compressed,sizeof(storm_metal::smoke_flow::compressed))!=Z_OK||count!=storm_metal::smoke_flow::unpackedBytes)return;
         (void)setSmokeFlow(device,raw.get());
     }
     bool setSmokeFlow(id<MTLDevice> device,const uint8_t *data) {

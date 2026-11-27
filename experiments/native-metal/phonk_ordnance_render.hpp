@@ -109,8 +109,13 @@ class PhonkNuclearRenderer
         // One metre-based band owner feeds both the material and raster crop.
         uniform.eye.w = (8.f+std::min(age,8.f)*2.5f)/radius;
         uniform.sourceRadius = simd_make_float4(simd_make_float3(center[0],center[1],center[2])+worldOrigin,radius);
-        // Age, authoritative pressure-front radius/lifetime, stable blast seed.
-        uniform.params = {age,pressureFront/radius,light ? -pressureLife : pressureLife,seed};
+        // Water-adjacent condensation/refraction is decorative. Fade it
+        // independently of the receiving event so almost-invisible air does
+        // not keep copying the scene. The plume, sea height and game clock
+        // still consume their original state.
+        constexpr float waterOpticsLife = 1.75f;
+        const float opticsLife = smokeSurface==1u ? std::min(pressureLife,waterOpticsLife) : pressureLife;
+        uniform.params = {age,pressureFront/radius,light ? -opticsLife : opticsLife,seed};
         uniform.viewport = viewport;
         // The perspective projection passed here must match the attached depth.
         const bool reverseZ=projection.columns[3].z>0.f;
@@ -119,7 +124,7 @@ class PhonkNuclearRenderer
         float minX=viewport.x+viewport.z,minY=viewport.y+viewport.w,maxX=viewport.x,maxY=viewport.y;
         bool crossesNear=false;
         const float band=uniform.eye.w;
-        const float horizontal=age<pressureLife?std::max(1.6f,pressureFront/radius+2.f*band):1.6f;
+        const float horizontal=age<opticsLife?std::max(1.6f,pressureFront/radius+2.f*band):1.6f;
         for (float x:{-horizontal,horizontal}) for (float y:{-.25f,3.7f}) for (float z:{-horizontal,horizontal})
         {
             const auto corner=uniform.sourceRadius.xyz+simd_make_float3(x,y,z)*radius;
@@ -139,7 +144,7 @@ class PhonkNuclearRenderer
         if (right<=left || bottom<=top) return true;
         // Pressure is clear refracting air with condensation, so retain the
         // current scene rather than painting an opaque ring over its detail.
-        if (age<pressureLife && !light) {
+        if (age<opticsLife && !light) {
             if (!scene || scene.width!=target.width || scene.height!=target.height || scene.pixelFormat!=target.pixelFormat) {
                 auto snapshot=[MTLTextureDescriptor texture2DDescriptorWithPixelFormat:target.pixelFormat
                     width:target.width height:target.height mipmapped:NO];
