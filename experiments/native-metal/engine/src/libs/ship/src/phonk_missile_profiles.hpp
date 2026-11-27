@@ -521,11 +521,13 @@ template<class Emit> inline void geometry(Type type, Emit emit)
             if (ring+2 < z.size()) {
                 emit(a,c,d);
             } else {
-                // At the tip c and d coincide. Spend that redundant triangle
-                // on the open rear rim so the follow camera sees a solid shell.
-                constexpr uint32_t capColor = 0xff42494bu;
-                emit(Vertex{{0.f,0.f,z.front()},capColor},
-                     Vertex{point(0,side+1),capColor}, Vertex{point(0,side),capColor});
+                // Spend the redundant tip triangle on a shaded, recessed
+                // game-art cavity instead of a flat disk. Keep its outer rim,
+                // tail attachment point and the exact triangle budget.
+                constexpr uint32_t inside = 0xff091016u;
+                constexpr uint32_t rim = 0xff465052u;
+                emit(Vertex{{0.f,0.f,z.front()+radius.front()*.48f},inside},
+                     Vertex{point(0,side+1),rim}, Vertex{point(0,side),rim});
             }
         }
     for (unsigned fin=0; fin<(ballistic ? 0u : 4u); ++fin) {
