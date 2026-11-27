@@ -128,6 +128,13 @@ float4 ciFocusedContact(float3 origin,float3 ray,float stop,float age,float3 axi
     float3 color=float3(1.60f,.25f,.018f)*warm + float3(2.60f,1.34f,.16f)*bright + float3(2.8f,2.08f,1.30f)*tip;
     return float4(color*pulse,saturate(warm+bright+tip)*pulse);
 }
+// Cosmetic medium presets for the shared ordinary impact. Free-space still
+// uses the separate authored midair volume and the same renderer/clock.
+struct CiGroundArt { float fireWidth,fireHeight,fireEnergy,ashWidth,ashLift,ashOpacity; float3 ashLight,ashShadow; };
+CiGroundArt ciGroundArt(bool water) {
+    if(water) return {.15f,-.16f,1.20f,.19f,.055f,1.23f,float3(.49f,.56f,.61f),float3(.075f,.105f,.13f)};
+    return {-.07f,.16f,1.22f,.10f,.09f,1.37f,float3(.55f,.47f,.39f),float3(.115f,.081f,.064f)};
+}
 fragment float4 cluster_impact_fs(float4 pixel [[position]],constant ClusterImpactUniforms &u [[buffer(0)]],
                                   depth2d<float,access::read> depth [[texture(0)]],texture3d<float> volumeA [[texture(4)]],texture3d<float> volumeB [[texture(5)]],texture2d<float> background [[texture(6)]]) {
     uint2 ij=min(uint2(pixel.xy),uint2(depth.get_width()-1,depth.get_height()-1));
@@ -157,12 +164,13 @@ fragment float4 cluster_impact_fs(float4 pixel [[position]],constant ClusterImpa
     if(far<=near) return 0;
     bool sampleVolume=true;
     bool ordinarySurface=!midair && u.params.w==1.;
+    const CiGroundArt art=ciGroundArt(u.params.y<.5f);
     float ash=ordinarySurface ? smoothstep(.32,.94,age)*(1.-smoothstep(1.9,3.4,u.params.x)) : 0.;
     float fireForm=ordinarySurface ? (1.-smoothstep(.29,.96,age)) : 0.;
     // A squat flash/fire body that hands off to the authored, wider ash
     // silhouette. These affect only texture coordinates within the old box.
-    float horizontalShape=1.+.27*ash-.07*fireForm;
-    float verticalShape=1.+.22*fireForm+.12*ash;
+    float horizontalShape=1.+art.ashWidth*ash+art.fireWidth*fireForm;
+    float verticalShape=1.+art.fireHeight*fireForm+art.ashLift*ash;
     float angle=u.volumeParams.y,ca=cos(angle),sa=sin(angle);
     // Match the ray interval to the same authored UV box for both surface and
     // airborne volumes. Marching the larger spray/shock bounds wasted most of
@@ -185,9 +193,7 @@ fragment float4 cluster_impact_fs(float4 pixel [[position]],constant ClusterImpa
     // Let the ordinary surface effect read in three phases: a warm-white
     // center, the existing fire, then a distinct ash silhouette. All three
     // belong to the same depth-clipped footprint and the same two textures.
-    float ashMin=1.-.23*ash, ashMax=1.+2.2*ash;
-    float3 ashPalette=mix(float3(.60,.67,.72),float3(.66,.59,.48),min(u.params.y,1.));
-    float3 ashAmbient=mix(float3(.11,.15,.18),float3(.15,.125,.11),min(u.params.y,1.));
+    float ashMin=1.-.25*ash, ashMax=1.+art.ashOpacity*ash;
     // Approximate self-shadowing from a nearby sample toward a common world
     // light, mapped into the very same authored volume and temporal key pair.
     // No additional texture resource, render pass, or real light source.
@@ -195,11 +201,41 @@ fragment float4 cluster_impact_fs(float4 pixel [[position]],constant ClusterImpa
     float fireGrade=ordinarySurface ? smoothstep(.07,.23,age)*(1.-smoothstep(.55,1.02,age)) : 0.;
     float whiteCore=ordinarySurface ? 1.-smoothstep(.038,.15,age) : 0.;
     float3 flashColor=float3(5.,3.4,1.5)+float3(.42,1.04,1.43)*whiteCore;
-    float step=(far-near)/16., trans=1.; float3 color=0;
-    for(uint i=0;i<16 && sampleVolume;i++) {
-        float3 p=origin+ray*(near+(float(i)+.5)*step);
+    // A shallow close ray crosses many voxels under the bright lower edge.
+    // Sixteen evenly spaced points projected that density as horizontal
+    // slices. Integrate a bounded texel-relative interval on the close
+    // ordinary effect; distant views and other styles keep their budget.
+    float interval=far-near;
+    const float rayStep=interval/16.f;
+    const bool closeOrdinary=sampleVolume && ordinarySurface && u.waveParams.w>.16f;
+    float detail=0.f, fineStep=rayStep;
+    if(closeOrdinary) {
+        detail=smoothstep(.16f,.33f,u.waveParams.w)*(1.f-smoothstep(.50f,.83f,abs(ray.y)));
+        const float texelRate=max(abs(vr.x),max(abs(vr.y),abs(vr.z)))*64.f;
+        const float stepByTexels=1.f/max(texelRate*.96f,1.e-5f);
+        fineStep=clamp(stepByTexels,interval/48.f,rayStep);
+    }
+    float trans=1.; float3 color=0;
+    const uint limit=closeOrdinary ? 48u : 16u;
+    float traced=0.f;
+    float lastLight=-1.e6f, obstruction=0.f;
+    for(uint i=0;i<limit && sampleVolume;i++) {
+        // Weight the final partial segment rather than redistributing every
+        // sample when the camera or opaque depth crosses a voxel boundary.
+        float step=rayStep;
+        if(closeOrdinary) {
+            float height=vo.y+vr.y*(near+traced+.5f*fineStep);
+            // The long, shallow rays at the base are where the visible
+            // staircase accumulates. Do not double the whole smoke bank.
+            float base=1.f-smoothstep(.40f,.76f,height);
+            step=min(mix(rayStep,fineStep,detail*base),interval-traced);
+        }
+        if(step<=0.f) break;
+        float t=near+(closeOrdinary ? traced+.5f*step : (float(i)+.5f)*step);
+        traced+=step;
+        float3 p=origin+ray*t;
         // One UV transform owns both bounds and integration; surface Y stays rooted.
-        float3 uv=vo+vr*(near+(float(i)+.5)*step);
+        float3 uv=vo+vr*t;
         if(any(uv<0.)||any(uv>1.))continue;
         float2 f=mix(volumeA.sample(volumeSampler,uv).rg,volumeB.sample(volumeSampler,uv).rg,u.volumeParams.x)*float2(2.,midair?2.:8.);
         if(thermo && !air) f.x*=8.;
@@ -207,7 +243,7 @@ fragment float4 cluster_impact_fs(float4 pixel [[position]],constant ClusterImpa
         // The luminous phase cools sooner than the authored soot so a rapid
         // chain keeps its newest flashes legible instead of a continuous slab.
         f.y*=exp(-age*(midair?1.5:u.params.w>3.5?.85:1.6));
-        if(ordinarySurface) f.y*=1.+1.70*fireGrade-.44*ash;
+        if(ordinarySurface) f.y*=1.+art.fireEnergy*fireGrade-.44*ash;
         // A short, spatial initiation flash covers the first simulated frames;
         // the authored volume remains the evolving body of the explosion.
         float3 flashOffset=p-float3(0,air?0.:.16,0);
@@ -226,16 +262,25 @@ fragment float4 cluster_impact_fs(float4 pixel [[position]],constant ClusterImpa
         float3 smoke=mix(float3(.24,.27,.30),float3(.30,.25,.20),min(u.params.y,1.))*(.55+.45*uv.y);
         if(thermo && !air) smoke=mix(float3(.44,.46,.47),float3(.47,.42,.36),u.params.y)*(.7+.3*uv.y);
         float3 smokeLight=smoke*f.x*(midair?3.:3.2);
-        if(ordinarySurface && (ash>0. || fireGrade>0.) && soot>.025) {
-            float3 litUv=uv+lightOffset;
-            float obstruction=any(litUv<0.)||any(litUv>1.) ? 0. :
-                mix(volumeA.sample(volumeSampler,litUv).r,volumeB.sample(volumeSampler,litUv).r,u.volumeParams.x);
+        if(ordinarySurface && (ash>0. || fireGrade>0.) && soot>.022f) {
+            // Integrate fine emission independently of lower-frequency sky
+            // light. Do not repeat the same two shadow taps at every step.
+            if(!closeOrdinary || t-lastLight>=rayStep*.94f) {
+                float3 litUv=uv+lightOffset;
+                obstruction=any(litUv<0.)||any(litUv>1.) ? 0. :
+                    mix(volumeA.sample(volumeSampler,litUv).r,volumeB.sample(volumeSampler,litUv).r,u.volumeParams.x);
+                lastLight=t;
+            }
             float sky=(1.-saturate(obstruction*3.6));
             sky*=sky;
-            soot*=clamp(ashMin+(uv.y-.015)*11.4*ash,ashMin,ashMax);
-            float3 ashTone=mix(ashAmbient,ashPalette,sky)*(.64+.36*uv.y);
+            float2 radial=uv.xz-.5f;
+            float skirt=smoothstep(.10f,.24f,dot(radial,radial));
+            float form=clamp(ashMin+(uv.y-.025)*9.7*ash,ashMin,ashMax)*(1.f-.58f*ash*skirt);
+            const float shading=smoothstep(.022f,.076f,soot);
+            soot*=mix(1.f,form,shading);
+            float3 ashTone=mix(art.ashShadow,art.ashLight,sky)*(.66+.34*uv.y);
             float warmScatter=fireGrade*(1.-smoothstep(.23,.76,uv.y))*.17;
-            smokeLight=(mix(smoke,ashTone,ash)+float3(1.,.37,.12)*warmScatter)*soot;
+            smokeLight=(mix(smoke,ashTone,ash*shading)+float3(1.,.37,.12)*(warmScatter*shading))*soot;
         }
         float density=soot+f.y*(midair?.8:.35)+flash*1.5;
         float alpha=1-exp(-density*step);
@@ -472,6 +517,11 @@ public:
         left=std::clamp(floorf(left)-2,0.f,float(target.width)); right=std::clamp(ceilf(right)+2,0.f,float(target.width));
         top=std::clamp(floorf(top)-2,0.f,float(target.height)); bottom=std::clamp(ceilf(bottom)+2,0.f,float(target.height));
         if(right<=left||bottom<=top) return true;
+        // The conservative scissor encloses the whole visual envelope and
+        // overstates the apparent size at grazing views. Budget quality from
+        // projected authored radius instead, independent of render scale.
+        const auto projected=simd_mul(vp,simd_make_float4(visualCenter,1.f));
+        u.waveParams.w=.5f*std::abs(projection.columns[0].x)*radius/std::max(.01f,projected.w);
         if(!prepare(device,target.pixelFormat)) return false;
         auto encoder=batch?batch:beginBatch(device,command,target); if(!encoder)return false;
         [encoder setRenderPipelineState:pipeline];

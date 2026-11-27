@@ -5,6 +5,9 @@
 // In the baseline only, freeze focused lifetime to .30f as compiled at c106cfd.
 // For texture-readiness parity, generate baseline.hpp from b596db2 instead,
 // do not freeze the lifetime, and compile with -DCHECK_TEXTURE_READINESS.
+// For the close shoreline replay, use the same b596db2 baseline but compile
+// with -DREVIEW_SHORELINE; select "shore" or "cost" as the second argument.
+// That baseline was shown pixel-identical to 9471703c in the atlas readback.
 // Keep probe.mm next to baseline.hpp; compile with -std=c++20 -fobjc-arc -O1,
 // -I experiments/native-metal and the following frameworks: Metal, MetalFX,
 // Foundation, CoreGraphics, ImageIO. Pass one existing output directory.
@@ -24,7 +27,13 @@
 #include <string>
 #include <vector>
 
+#ifdef REVIEW_SHORELINE
+static constexpr int W=960,H=602;
+static constexpr bool closeShore=true;
+#else
 static constexpr int W=480,H=270;
+static constexpr bool closeShore=false;
+#endif
 static constexpr const char *groundVS=R"MSL(
 #include <metal_stdlib>
 using namespace metal;
@@ -35,6 +44,20 @@ fragment Output sceneFS(float4 p [[position]],constant Scene &u [[buffer(0)]]) {
  const float2 xy=(p.xy/u.raster.xy)*float2(2,-2)+float2(-1,1);
  const float4 q=u.inverseVP*float4(xy,1,1);
  const float3 ray=normalize(q.xyz/q.w-u.eye.xyz);
+ if(u.raster.z>.5f) {
+  const float waterT=ray.y<-.0001 ? -u.eye.y/ray.y : 1.e5;
+  const float shore=-.36;
+  const float slopeT=(shore*u.eye.z-u.eye.y)/(ray.y-shore*ray.z);
+  const bool terrace=u.water<.5f && slopeT>0. && slopeT<waterT && u.eye.z+slopeT*ray.z<=0.;
+  const float t=terrace ? slopeT : waterT;
+  Output out;
+  if(t>0.&&t<70.f) {
+   const float3 hit=u.eye.xyz+t*ray;const float4 d=u.vp*float4(hit,1);
+   const float material=.5+.5*sin(hit.x*2.2+sin(hit.z*1.4))*sin(hit.z*2.1);
+   out.depth=d.z/d.w;out.color=float4((terrace?float3(.22,.21,.17):float3(.12,.19,.23))+material*.045,1);
+  } else {out.depth=1.;out.color=float4(mix(float3(.35,.39,.42),float3(.17,.25,.33),clamp(ray.y*1.6,0.,1.)),1);}
+  return out;
+ }
  const float slope=(1.-u.water)*.14;
  const float t=(slope*u.eye.z-u.eye.y)/(ray.y-slope*ray.z);
  Output out;
@@ -83,7 +106,7 @@ static Detail compare(const std::vector<uint32_t>& a,const std::vector<uint32_t>
  return m;
 }
 int main(int argc,char **argv){ @autoreleasepool {
- require(argc==2 || argc==3,"output path [sequence]");const std::string dir=argv[1];
+ require(argc==2 || argc==3,"output path [sequence | shore | cost]");const std::string dir=argv[1];
  id<MTLDevice> dev=MTLCreateSystemDefaultDevice();require(dev,"device");
  auto queue=[dev newCommandQueue];require(queue,"queue");
  NSString *assets=@"/Applications/Corsairs Iddictive Remaster.app/Contents/Resources/RESOURCE/Textures/PhonkVFX";
@@ -135,9 +158,10 @@ int main(int argc,char **argv){ @autoreleasepool {
    id<MTLTexture> color=mainColor,z=mainDepth;
    if(mode!=0){require(metalfx.prepare(dev,W,H,mode),"MetalFX ready");color=metalfx.slots[0].color;z=metalfx.slots[0].depth;}
    float rw=float(color.width),rh=float(color.height);require(rw==(mode==3?W/2:W)&&rh==(mode==3?H/2:H),"scaled input");
-   const simd_float3 eye=distant?simd_make_float3(4,6,24):simd_make_float3(2,3.7,10.5);
-   auto view=look(eye,simd_make_float3(0,1.3,0));auto vp=simd_mul(proj,view);
-   Scene su={simd_inverse(vp),vp,simd_make_float4(eye,1),{rw,rh,0,0},unsigned(surface)==0?1.f:0.f};
+   const simd_float3 eye=closeShore ? (distant?simd_make_float3(3.8,1.05,10.9):simd_make_float3(1.3,.78,5.9)) :
+                                      (distant?simd_make_float3(4,6,24):simd_make_float3(2,3.7,10.5));
+   auto view=look(eye,simd_make_float3(0,closeShore?1.35f:1.3f,0));auto vp=simd_mul(proj,view);
+   Scene su={simd_inverse(vp),vp,simd_make_float4(eye,1),{rw,rh,float(closeShore),0},unsigned(surface)==0?1.f:0.f};
    auto pass=[MTLRenderPassDescriptor renderPassDescriptor];
    pass.colorAttachments[0].texture=color;pass.colorAttachments[0].loadAction=MTLLoadActionDontCare;pass.colorAttachments[0].storeAction=MTLStoreActionStore;
    pass.depthAttachment.texture=z;pass.depthAttachment.loadAction=MTLLoadActionDontCare;pass.depthAttachment.storeAction=MTLStoreActionStore;
@@ -161,6 +185,37 @@ int main(int argc,char **argv){ @autoreleasepool {
    return r;
   }
  };
+ if(argc==3 && std::string(argv[2])=="cost"){
+  require(closeShore,"compile with REVIEW_SHORELINE");
+  for(int mode:{0,3})for(unsigned events:{1,8})for(unsigned n=0;n<24;n++){
+   const bool multi=events==8;
+   const float age=multi?1.30f:.61f;
+   auto before=[&](){return render(oldArt,storm_metal_previous::ClusterImpactSurface::Land,1,age,events,mode,multi,false).gpuMs;};
+   auto after=[&](){return render(newArt,storm_metal::ClusterImpactSurface::Land,1,age,events,mode,multi,false).gpuMs;};
+   double x,y;if(n%2){ y=after();x=before(); } else { x=before();y=after(); }
+   if(n>3)printf("cost %d %u %.6f %.6f\n",mode,events,x,y);
+  }
+  return 0;
+ }
+ if(argc==3 && std::string(argv[2])=="shore"){
+  require(closeShore,"compile with REVIEW_SHORELINE");
+  for(int mode:{0,3})for(unsigned surface:{0,1,2})for(bool far:{false,true})for(float age:{.23f,.44f,.61f,.78f,1.30f,2.2f}){
+   if(far&&age!=.61f)continue;
+   const auto surfOld=static_cast<storm_metal_previous::ClusterImpactSurface>(surface);
+   const auto surfNew=static_cast<storm_metal::ClusterImpactSurface>(surface);
+   auto before=render(oldArt,surfOld,1,age,1,mode,far,true);
+   auto after=render(newArt,surfNew,1,age,1,mode,far,true);
+   if(surface==2 && before.pixels!=after.pixels){
+    const auto delta=compare(before.pixels,after.pixels);
+    printf("air parity mode=%d far=%d age=%.2f peak=%u sum=%llu\n",mode,far,age,delta.peak,delta.contrast);
+    require(delta.peak<=(mode==3?10u:1u) && delta.contrast<=(mode==3?550u:42u),"adjacent airborne impact unchanged");
+   }
+   char n[72];snprintf(n,sizeof n,"/shore-%d-%u-%d-%.2f",mode,surface,far,age);
+   ppm(dir+n+"-before.ppm",before.pixels);ppm(dir+n+"-after.ppm",after.pixels);
+   printf("shore %d %u %d %.2f %.4f %.4f\n",mode,surface,far,age,before.gpuMs,after.gpuMs);
+  }
+  return 0;
+ }
  if(argc==3){
   require(std::string(argv[2])=="sequence","known run mode");
   // Dense normal/Performance comparison; normal fixture still covers full matrix.
@@ -174,7 +229,7 @@ int main(int argc,char **argv){ @autoreleasepool {
     // Same camera and linear pixel values across before/after. Centered crop
     // for contact detail with no added interpolation/blur.
     FILE *file=fopen((dir+f+".ppm").c_str(),"wb");require(file,"sequence frame");
-    constexpr unsigned CW=256,CH=192,Y0=45;
+    constexpr unsigned CW=256,CH=192,Y0=closeShore?245:45;
     fprintf(file,"P6\n%u %u\n255\n",CW*2,CH);
     for(unsigned y=Y0;y<Y0+CH;++y){
      for(const auto *view:{&a.pixels,&b.pixels})for(unsigned x=(W-CW)/2;x<(W+CW)/2;++x){
