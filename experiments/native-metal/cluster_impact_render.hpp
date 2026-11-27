@@ -1,5 +1,6 @@
 #pragma once
 #import <Metal/Metal.h>
+#include "engine/src/libs/shared_headers/include/shared/sea_ai/focused_contact_art.hpp"
 #include "engine/src/libs/shared_headers/include/shared/sea_ai/phonk_warhead.hpp"
 #include <simd/simd.h>
 #include <algorithm>
@@ -12,6 +13,7 @@
 namespace storm_metal {
 inline constexpr unsigned thermobaricWarhead = storm::ship::phonk::thermobaricWarhead;
 inline constexpr unsigned tandemWarhead = storm::ship::phonk::tandemWarhead;
+inline constexpr unsigned focusedContactStyle = storm::focused_contact_art::style;
 static_assert(thermobaricWarhead == 6, "Update the Metal warhead wire value too");
 
 // A stateless, depth-occluded impact volume. The caller owns impact lifetimes,
@@ -19,7 +21,10 @@ static_assert(thermobaricWarhead == 6, "Update the Metal warhead wire value too"
 // nuclear renderer: center is game space, worldOrigin is the renderer's rebase.
 enum class ClusterImpactSurface : unsigned { Sea = 0, Land = 1, Air = 2 };
 inline constexpr float clusterImpactLifetime = 4.0f;
-inline constexpr float clusterImpactLife(unsigned warhead) { return warhead == 4 ? 6.5f : warhead == thermobaricWarhead ? 5.f : warhead == tandemWarhead ? clusterImpactLifetime + storm::ship::phonk::tandemDelay : clusterImpactLifetime; }
+inline constexpr float clusterImpactLife(unsigned warhead) {
+    return warhead == focusedContactStyle ? storm::focused_contact_art::lifetime : warhead == 4 ? 6.5f :
+           warhead == thermobaricWarhead ? 5.f : warhead == tandemWarhead ? clusterImpactLifetime + storm::ship::phonk::tandemDelay : clusterImpactLifetime;
+}
 
 inline constexpr const char *clusterImpactMSL = R"MSL(
 #include <metal_stdlib>
@@ -92,6 +97,35 @@ float4 ciTandemPrecursor(float3 origin,float3 ray,float stop,float age,float3 in
     float3 color=mix(float3(3.8,.65,.08),float3(5.0,3.3,1.5),pulse*.65);
     return float4(color*alpha,alpha);
 }
+// An authored contact glint: one short ribbon terminating at the known
+// scene point, not an actor, a flight simulation, or a second blast.
+float ciFocusedChord(float3 origin,float3 ray,float stop,float3 axis,float back,float reach,float width) {
+    float3 shifted=origin+axis*back;
+    float axial=dot(shifted,axis),along=dot(ray,axis);
+    float3 o=(shifted-axis*axial)/width+axis*(axial/reach);
+    float3 r=(ray-axis*along)/width+axis*(along/reach);
+    float a=dot(r,r),b=dot(o,r),c=dot(o,o)-1.f;
+    float det=b*b-a*c;
+    if(det<=0.f||a<=1.e-8f)return 0.f;
+    float root=sqrt(det);
+    float near=max(0.f,(-b-root)/a),far=min(stop,(-b+root)/a);
+    if(far<=near)return 0.f;
+    return saturate((far-near)*sqrt(a)*.5f);
+}
+float4 ciFocusedContact(float3 origin,float3 ray,float stop,float age,float3 axis,float life) {
+    float phase=age/life;
+    float pulse=smoothstep(0.f,.055f,phase)*(1.f-smoothstep(.16f,1.f,phase));
+    if(pulse<=0.f)return 0.f;
+    float reach=mix(.54f,.19f,smoothstep(.08f,.92f,phase));
+    float back=reach*.86f;
+    float halo=ciFocusedChord(origin,ray,stop,axis,back,reach,.13f)*.32f;
+    float ribbon=ciFocusedChord(origin,ray,stop,axis,back,reach,.045f)*.83f;
+    float point=ciFocusedChord(origin,ray,stop,axis,0.f,.105f,.083f)*.79f;
+    // Violet edge, amber body, a warm white point. Premultiplied and
+    // depth clipped, with no underlying scene snapshot or volume sampling.
+    float3 color=float3(.26f,.13f,1.28f)*halo + float3(2.15f,.49f,.07f)*ribbon + float3(2.7f,1.8f,1.08f)*point;
+    return float4(color*pulse,saturate(halo+ribbon+point)*pulse);
+}
 fragment float4 cluster_impact_fs(float4 pixel [[position]],constant ClusterImpactUniforms &u [[buffer(0)]],
                                   depth2d<float,access::read> depth [[texture(0)]],texture3d<float> noise [[texture(1)]],texture2d<float> atlas [[texture(2)]],texture3d<float> volumeA [[texture(4)]],texture3d<float> volumeB [[texture(5)]],texture2d<float> background [[texture(6)]]) {
     uint2 ij=min(uint2(pixel.xy),uint2(depth.get_width()-1,depth.get_height()-1));
@@ -101,6 +135,7 @@ fragment float4 cluster_impact_fs(float4 pixel [[position]],constant ClusterImpa
     bool hasScene=reverseZ ? d>0. : d<1.;
     float stop=hasScene ? max(0.,dot(ciUnproject(pixel.xy,d,u)-u.eye.xyz,ray))/radius : 1e7;
     float3 origin=(u.eye.xyz-u.centerRadius.xyz)/radius;
+    if(u.waveParams.z>0.f)return ciFocusedContact(origin,ray,stop,u.params.x,u.incoming.xyz,u.waveParams.z);
     if(u.incoming.w>0.)return ciTandemPrecursor(origin,ray,stop,u.params.x,u.incoming.xyz,u.incoming.w);
     float3 safe=select(ray,select(float3(-1e-6),float3(1e-6),ray>=0),abs(ray)<1e-6);
     bool air=u.params.y>1.5;
@@ -323,12 +358,13 @@ public:
                 const simd_float4x4 &view,const simd_float4x4 &projection,simd_float3 worldOrigin,
                 simd_float4 viewport,simd_float3 center,float radius,float age,ClusterImpactSurface surface,float seed,simd_float3 incoming,unsigned warhead=1,id<MTLRenderCommandEncoder> batch=nil,bool precursorFlash=false) {
         if(!device||!command||!target||!depth||!std::isfinite(seed)) return false;
+        const bool focused=warhead==focusedContactStyle;
         const unsigned atlasIndex=unsigned(std::fmod(std::floor(std::fabs(double(seed))*19.),3.));
         id<MTLTexture> explosionAtlas=explosionAtlases[atlasIndex];
         if(!explosionAtlas||explosionAtlas.device!=device||!sprayAtlas||sprayAtlas.device!=device||target.sampleCount!=1||depth.sampleCount!=1||
            target.width!=depth.width||target.height!=depth.height||!std::isfinite(radius)||radius<=0||
            !std::isfinite(age)||age<0||!std::isfinite(seed)||
-           (surface!=ClusterImpactSurface::Sea&&surface!=ClusterImpactSurface::Land&&surface!=ClusterImpactSurface::Air)||warhead<1||(warhead>4&&warhead!=thermobaricWarhead&&warhead!=tandemWarhead)) return false;
+           (surface!=ClusterImpactSurface::Sea&&surface!=ClusterImpactSurface::Land&&surface!=ClusterImpactSurface::Air)||warhead<1||(warhead>4&&warhead!=thermobaricWarhead&&warhead!=tandemWarhead&&!focused)) return false;
         for(int i=0;i<3;i++) if(!std::isfinite(center[i])||!std::isfinite(worldOrigin[i])||!std::isfinite(incoming[i])) return false;
         float directionLength=simd_length(incoming); if(!std::isfinite(directionLength)||directionLength<1e-5f) return false;
         for(int i=0;i<4;i++) if(!std::isfinite(viewport[i])) return false;
@@ -354,7 +390,7 @@ public:
         const float variation=std::fmod(std::fabs(seed)*.754877666f,1.f);
         // Visual extent is independent of the gameplay damage calculation.
         const float sizeVariation=warhead==2?.80f+.40f*variation:.90f+.20f*variation;
-        radius*=(warhead==2?2.2f:warhead==1||warhead==3?3.4f:warhead==thermobaricWarhead?4.6f:2.0f)*sizeVariation;
+        if(!focused)radius*=(warhead==2?2.2f:warhead==1||warhead==3?3.4f:warhead==thermobaricWarhead?4.6f:2.0f)*sizeVariation;
         ClusterImpactUniforms u{}; u.inverseVP=simd_inverse(vp);u.viewProjection=vp;u.eye=simd_inverse(view).columns[3];
         const simd_float3 visualCenter = center + worldOrigin;
         u.centerRadius=simd_make_float4(visualCenter,radius);
@@ -373,16 +409,16 @@ public:
         // Perspective projections use a negative translation for forward Z;
         // the physical reverse-Z projection has the opposite sign.
         const bool reverseZ=projection.columns[3].z>0.f;
-        u.waveParams={backgroundValid?1.f:0.f,reverseZ?1.f:0.f,0,0};
+        u.waveParams={backgroundValid?1.f:0.f,reverseZ?1.f:0.f,focused?storm::focused_contact_art::lifetime:0.f,0.f};
         float left=viewport.x+viewport.z,top=viewport.y+viewport.w,right=viewport.x,bottom=viewport.y;
         bool nearPlane=false;
         const float volumeBound=std::min(1.2f,.18f+volumeAge*2.2f)*1.28f;
         const float shockBound=volumeAge<.48f?.12f+volumeAge*3.45f:0.f;
-        const float bound=precursorFlash?1.f:midair?std::max(1.3f,thermo?0.f:shockBound):warhead==3 && age<1.4f?std::clamp(.4f+4.2f*age,2.f,4.f):2.f;
+        const float bound=focused?1.2f:precursorFlash?1.f:midair?std::max(1.3f,thermo?0.f:shockBound):warhead==3 && age<1.4f?std::clamp(.4f+4.2f*age,2.f,4.f):2.f;
         const float rise=warhead==thermobaricWarhead?std::max(0.f,volumeAge-.55f)*.09f:0.f;
         const float airExtent=1.4f*u.volumeParams.w;
-        const float lowY=precursorFlash?-1.f:midair?(surface==ClusterImpactSurface::Air?-1.3f:-.2f):-.2f;
-        const float highY=precursorFlash?1.f:midair?1.3f:2.8f;
+        const float lowY=focused?-bound:precursorFlash?-1.f:midair?(surface==ClusterImpactSurface::Air?-1.3f:-.2f):-.2f;
+        const float highY=focused?bound:precursorFlash?1.f:midair?1.3f:2.8f;
         for(float x:{-bound,bound}) for(float y:{lowY,highY}) for(float z:{-bound,bound}) {
             auto clip=simd_mul(vp,simd_make_float4(u.centerRadius.xyz+simd_make_float3(x,y,z)*radius,1));
             if(clip.w<=1e-5f||(reverseZ?clip.z>=clip.w:clip.z<=0)) { nearPlane=true; continue; }

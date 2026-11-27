@@ -11,6 +11,7 @@
 #include "shared/sea_ai/manual_aim_geometry.hpp"
 #include "shared/sea_ai/script_defines.h"
 #include "shared/sea_ai/phonk_warhead.hpp"
+#include "shared/sea_ai/focused_contact_art.hpp"
 #include "shared/messages.h"
 #include "shared/sound.h"
 #include <array>
@@ -2751,21 +2752,29 @@ void SHIP::ExecutePhonkMissilesForOwner(SHIP *sourceShip, entid_t fortModel, uin
                     if (missile.intercepted || hit <= 1.f || surface != ImpactSurface::Other) {
                         auto direction = missile.intercepted ? missile.interceptedVelocity : after-before;
                         if ((~direction) < .001f) direction = CVECTOR(0.f,-1.f,0.f);
-                        // Limit per-impact raymarch area when many large-radius blocks land together.
-                        float visualRadius = missile.type == missile::Type::Oreshnik ? std::min(radius, 100.f) : radius;
-                        if (surface == ImpactSurface::Ship) {
-                            // Existing blasts sit outside the hull. The depth-
-                            // occluded thermobaric volume starts at actual contact.
-                            if (missile.warhead != PHONK_WARHEAD_THERMOBARIC) {
-                                visualImpact -= !direction * std::max(2.f, radius * .2f);
-                                visualRadius *= .7f;
+                        const bool focusedArt = storm::focused_contact_art::useCue(hit <= 1.f && surface != ImpactSurface::Other,
+                            missile.intercepted, missile.warhead == PHONK_WARHEAD_TANDEM, missile.split,
+                            missile.tandemChild, missile.submunitionVariant);
+                        if (focusedArt)
+                            rendered = StormMetalClusterImpact(pRS->GetNativeDevice(), &impact.x, &direction.x,
+                                unsigned(surface), storm::focused_contact_art::extent, storm::focused_contact_art::style);
+                        if (!rendered) {
+                            // Limit per-impact raymarch area when many large-radius blocks land together.
+                            float visualRadius = missile.type == missile::Type::Oreshnik ? std::min(radius, 100.f) : radius;
+                            if (surface == ImpactSurface::Ship) {
+                                // Existing blasts sit outside the hull. The depth-
+                                // occluded thermobaric volume starts at actual contact.
+                                if (missile.warhead != PHONK_WARHEAD_THERMOBARIC) {
+                                    visualImpact -= !direction * std::max(2.f, radius * .2f);
+                                    visualRadius *= .7f;
+                                }
+                                StormMetalMissileVfxContactFlash(pRS->GetNativeDevice(), &visualImpact.x, 2);
                             }
-                            StormMetalMissileVfxContactFlash(pRS->GetNativeDevice(), &visualImpact.x, 2);
+                            rendered = StormMetalClusterImpact(pRS->GetNativeDevice(), &visualImpact.x, &direction.x,
+                                                               unsigned(surface), visualRadius,
+                                                               (missile.intercepted && missile.warhead != PHONK_WARHEAD_THERMOBARIC) || missile.warhead == 3 || missile.warhead == PHONK_WARHEAD_TANDEM ||
+                                                               (surface == ImpactSurface::Ship && missile.warhead == 4) ? 1u : missile.warhead);
                         }
-                        rendered = StormMetalClusterImpact(pRS->GetNativeDevice(), &visualImpact.x, &direction.x,
-                                                           unsigned(surface), visualRadius,
-                                                           (missile.intercepted && missile.warhead != PHONK_WARHEAD_THERMOBARIC) || missile.warhead == 3 || missile.warhead == PHONK_WARHEAD_TANDEM ||
-                                                           (surface == ImpactSurface::Ship && missile.warhead == 4) ? 1u : missile.warhead);
                     }
 #endif
                     if (!rendered) {
