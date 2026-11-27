@@ -1,5 +1,6 @@
 #include "ship.h"
 #include "phonk_ordnance.hpp"
+#include "missile_trail_timing.hpp"
 #include "flyby_audio_geometry.hpp"
 #include "shared/sea_observer_listener.hpp"
 #include "phonk_air_defense.hpp"
@@ -2322,8 +2323,9 @@ void SHIP::ExecutePhonkMissilesForOwner(SHIP *sourceShip, entid_t fortModel, uin
                 }
             }
 #ifdef STORM_METAL_SCENE_HUD_BOUNDARY
+            const auto trailSpan = storm_metal::observedTrailSpan(seconds, steps, n, visualFraction);
             if (visualFraction > 0.f && missile.interceptionFragment && missile.age < 5.f && (steps-n-1)*seconds/float(steps) <= .20f)
-                StormMetalMissileVfxSegment(pRS->GetNativeDevice(), &before.x, &visualEnd.x, seconds/float(steps)*visualFraction, 4);
+                StormMetalMissileVfxObservedSegment(pRS->GetNativeDevice(), &before.x, &visualEnd.x, trailSpan.duration, trailSpan.endLag, 4);
             // Drop old substeps after a long stall; never replay a smoke backlog.
             const bool kalibrEject = missile.type == storm::ship::phonk::missile::Type::Kalibr &&
                 !missile.continueVelocity && missile.age <= missile::kalibrEjectionDuration(missile.flightVariation);
@@ -2339,7 +2341,7 @@ void SHIP::ExecutePhonkMissilesForOwner(SHIP *sourceShip, entid_t fortModel, uin
                 const float offset = (missile.continueVelocity && missile.cluster ? 2.f :
                     missile.type == storm::ship::phonk::missile::Type::Kalibr ? 4.f : missile.type == missile::Type::Shtorm ? 6.f : 5.f)*modelScale;
                 const auto tailBefore=before-axisBefore*offset, tailAfter=visualEnd-axisAfter*offset;
-                StormMetalMissileVfxSegment(pRS->GetNativeDevice(), &tailBefore.x, &tailAfter.x, seconds/float(steps)*visualFraction, kalibrEject ? 8u : missileVfxType(missile.type));
+                StormMetalMissileVfxObservedSegment(pRS->GetNativeDevice(), &tailBefore.x, &tailAfter.x, trailSpan.duration, trailSpan.endLag, kalibrEject ? 8u : missileVfxType(missile.type));
             }
 #endif
             if (interceptAt <= 1.f) {

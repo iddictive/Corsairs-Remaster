@@ -277,10 +277,12 @@ public:
     }
     // Actual segment observed this frame, including guided turns. At most 24 newest
     // samples; remaining distance is dropped, never enqueued. Call only while burning.
-    void emitSegment(simd_float3 from, simd_float3 to, float dt, MissileVfxType type) {
+    void emitSegment(simd_float3 from, simd_float3 to, float dt, MissileVfxType type, float visualLag=0.f) {
         // Reentry glow is attached to the moving head, not a persistent smoke trail.
         if(type==MissileVfxType::OreshnikReentry) return;
-        if(!finite(from)||!finite(to)||!std::isfinite(dt)||dt<=0) return;
+        if(!finite(from)||!finite(to)||!std::isfinite(dt)||dt<=0 ||
+           !std::isfinite(visualLag)||visualLag<0.f||visualLag>=8.f) return;
+        const double visualEnd=clock-double(visualLag);
         float length=simd_length(to-from); if(!std::isfinite(length)) return;
         // A stalled missile must not manufacture a cloud every frame. At low
         // speed emit by travel-scale cadence, with no debt or deferred work.
@@ -288,7 +290,12 @@ public:
         const bool eject=type==MissileVfxType::KalibrEject;
         if(speed<60.f) {
             const float interval=eject?std::clamp(1.2f/speed,.04f,.3f):std::clamp(4.f/speed,.1f,2.f);
-            if(std::floor(clock/interval)<=std::floor((clock-dt)/interval))return;
+            // Subsegments end at distinct times within the observed frame.
+            // Comparing every one with the full frame's end clustered their
+            // paint samples and left sections of the same trail blank.
+            constexpr double boundaryEpsilon=1e-7;
+            if(std::floor((visualEnd+boundaryEpsilon)/interval)<=
+               std::floor((visualEnd-dt+boundaryEpsilon)/interval))return;
         }
         lastEmission=clock;
         float spacing=eject?1.5f:type==MissileVfxType::Fragment?18.f:type==MissileVfxType::Patriot?6.f:type==MissileVfxType::Interceptor?7.f:type==MissileVfxType::Kalibr?7.f:10.f;
@@ -298,7 +305,7 @@ public:
         auto direction=length>1e-5f?(to-from)/length:simd_make_float3(0,0,0);
         for(int i=0;i<n;i++) {
             float t=(float(i)+.35f+.30f*random())/float(n); Puff p{}; p.origin=to-direction*(covered*(1.f-t));
-            p.birth=clock-dt*(covered/std::max(length,covered+1e-5f))*(1.f-t); p.life=(eject?4.5f:type==MissileVfxType::Fragment?3.f:type==MissileVfxType::Interceptor?6.f:8.f)*(.85f+random()*.15f);
+            p.birth=visualEnd-dt*(covered/std::max(length,covered+1e-5f))*(1.f-t); p.life=(eject?4.5f:type==MissileVfxType::Fragment?3.f:type==MissileVfxType::Interceptor?6.f:8.f)*(.85f+random()*.15f);
             p.seed=random()*6.28318f;
             p.size=(eject?1.1f:type==MissileVfxType::Fragment?.8f:type==MissileVfxType::Patriot?1.8f:type==MissileVfxType::Interceptor?1.3f:type==MissileVfxType::Kalibr?1.8f:4.0f)*(.78f+random()*.44f);
             float sampleSpacing=std::max(eject?1.f:4.f,covered/float(n));
