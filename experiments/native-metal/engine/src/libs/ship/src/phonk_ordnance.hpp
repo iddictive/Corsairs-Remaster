@@ -209,12 +209,15 @@ inline void offsetTrailingTandemChild(NuclearMissile &child, float delay)
     child.initialVelocity = child.initialVelocity * growth +
         CVECTOR(0.f, -9.81f * backwardTravel, 0.f);
 }
+enum class BlastSmokeSurface : uint8_t { Unconfirmed, Water, Solid };
 struct NuclearBlast
 {
     CVECTOR center = CVECTOR(0.f);
     float age = 0.f;
     bool active = false;
     bool intercepted = false;
+    // Renderer metadata from the existing event, never read by gameplay.
+    BlastSmokeSurface smokeSurface = BlastSmokeSurface::Unconfirmed;
     float seed = 0.f;
     int32_t owner = -1;
     uint32_t surrenderEpoch = 0;
@@ -674,7 +677,7 @@ inline CVECTOR nuclearVelocity(const NuclearMissile &missile, float age)
 // Absolute-world center; age advances only with the game's simulation clock.
 extern "C" void StormMetalDrawPhonkNuclearBlast(void *device, const float *center,
                                                float radius, float age, float seed, float pressureFront,
-                                               float pressureLife, bool light);
+                                               float pressureLife, bool light, unsigned smokeSurface);
 #ifdef STORM_METAL_SCENE_HUD_BOUNDARY
 extern "C" void StormMetalMissileVfxTick(void *device, uint64_t sea, float dt);
 extern "C" void StormMetalMissileVfxBurst(void *device, const float *position, unsigned type);

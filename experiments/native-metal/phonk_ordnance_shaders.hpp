@@ -22,8 +22,20 @@ float phonkNuclearNoise(float3 p,texture3d<float> noise) {
     float3 cell=floor(p),f=fract(p);f=f*f*(3.f-2.f*f);
     return noise.sample(lattice,(cell+f+.5f)/64.f).r;
 }
-float2 phonkNuclearField(float3 q,float age,float4 variant,texture3d<float> noise) {
+// Short decorative veil joining the established contact to the existing
+// rising volume. Its base stays at the reported point while the cap advects.
+float phonkContactVeil(float3 sourcePoint,float age,float growth,float surface) {
+    if(surface<.5f)return 0.f;
+    bool water=surface<1.5f;
+    float spread=water?.18f+.21f*growth:.13f+.14f*growth;
+    float horizontal=1.f-smoothstep(.20f*spread,spread,length(sourcePoint.xz));
+    float vertical=smoothstep(-.024f,.038f,sourcePoint.y)*
+        (1.f-smoothstep(.055f,water?.26f:.20f,sourcePoint.y));
+    return horizontal*vertical*(1.f-smoothstep(.58f,2.5f,age));
+}
+float2 phonkNuclearField(float3 q,float age,float4 variant,float smokeSurface,texture3d<float> noise) {
     // A detonation keeps its shape/advection identity throughout its lifetime.
+    const float3 contactPoint=q;
     q.xz*=float2(.90f+variant.x*.20f,1.10f-variant.x*.20f);
     q.xz-=float2(variant.y-.5f,variant.z-.5f)*min(age,6.f)*.035f;
     float growth=1.f-exp(-age*(1.7f+variant.y*.5f));
@@ -66,6 +78,12 @@ float2 phonkNuclearField(float3 q,float age,float4 variant,texture3d<float> nois
     float cloud=mix(ball,mushroom,smoothstep(.45f,1.9f,age));
     float density=1.f-smoothstep(-.065f,.035f,cloud+churn);
     density*=.32f+.98f*smoothstep(.28f,.70f,coarse*.30f+medium*.48f+fine*.22f);
+    if(smokeSurface>.5f) {
+        // Only the recorded water contact has a level lower edge. Hard
+        // surfaces still use the scene's real depth for slope/ship relief.
+        if(smokeSurface<1.5f)density*=smoothstep(-.028f,.025f,contactPoint.y);
+        density=max(density,.63f*phonkContactVeil(contactPoint,age,growth,smokeSurface));
+    }
     density*=smoothstep(0.f,.06f,age)*(1.f-smoothstep(7.f,9.f,age));
     float core=1.f-smoothstep(-.32f,.025f,cloud+churn*.45f);
     float heat=3.f*exp(-age*(.95f+variant.w*.15f))*core*(.70f+coarse*.30f);
@@ -202,7 +220,7 @@ fragment float4 phonk_nuclear_fs(float4 pixel [[position]],constant PhonkNuclear
         float step=(far-near)/float(steps),transmission=1.f;float3 color=0;
         for(uint i=0;i<steps;i++) {
             float3 point=origin+ray*(near+(float(i)+.5f)*step);
-            float2 field=phonkNuclearField(point,u.params.x,variation,noise);
+            float2 field=phonkNuclearField(point,u.params.x,variation,u.depthConvention.y,noise);
             float opacity=1.f-exp(-field.x*step*6.f);
             float fire=smoothstep(.04f,.65f,field.y);
             float3 soot=float3(.30f,.285f,.26f)*.55f;
@@ -266,13 +284,13 @@ fragment float4 phonk_nuclear_fs(float4 pixel [[position]],constant PhonkNuclear
     for(uint i=0;i<steps;i++) {
         float distance=near+(float(i)+.5f)*step;
         float3 point=origin+ray*distance;
-        float2 field=phonkNuclearField(point,u.params.x,variation,noise);
+        float2 field=phonkNuclearField(point,u.params.x,variation,u.depthConvention.y,noise);
         float opacity=1.f-exp(-field.x*step*6.f);
         if(opacity>.001f) {
             // Two bounded optical-depth taps, following the volume-fire model.
             float3 light=float3(-.48f,.81f,-.32f);
-            float shadow=phonkNuclearField(point+light*.18f,u.params.x,variation,noise).x*.18f
-                        +phonkNuclearField(point+light*.48f,u.params.x,variation,noise).x*.30f;
+            float shadow=phonkNuclearField(point+light*.18f,u.params.x,variation,u.depthConvention.y,noise).x*.18f
+                        +phonkNuclearField(point+light*.48f,u.params.x,variation,u.depthConvention.y,noise).x*.30f;
             float lighting=.20f+.66f*exp(-shadow*3.5f)+.14f*exp(-shadow*.9f);
             float3 soot=float3(.30f,.285f,.26f)*lighting;
             float fire=smoothstep(.04f,.65f,field.y);

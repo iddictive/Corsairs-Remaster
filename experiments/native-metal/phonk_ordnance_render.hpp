@@ -92,7 +92,7 @@ class PhonkNuclearRenderer
     bool encode(id<MTLDevice> device,id<MTLCommandBuffer> command,id<MTLTexture> target,id<MTLTexture> depth,
                 const simd_float4x4 &view,const simd_float4x4 &projection,simd_float3 worldOrigin,
                 simd_float4 viewport,const float *center,float radius,float age,float seed,float pressureFront,float pressureLife,
-                bool light=false)
+                bool light=false,unsigned smokeSurface=0)
     {
         if (!device || !command || !target || !depth || !center || target.sampleCount != 1 ||
             depth.sampleCount != 1 || target.width != depth.width || target.height != depth.height ||
@@ -114,7 +114,7 @@ class PhonkNuclearRenderer
         uniform.viewport = viewport;
         // The perspective projection passed here must match the attached depth.
         const bool reverseZ=projection.columns[3].z>0.f;
-        uniform.depthConvention = {reverseZ?1.f:0.f,0,0,0};
+        uniform.depthConvention = {reverseZ?1.f:0.f,smokeSurface<=2?float(smokeSurface):0.f,0,0};
         if (viewport.z<=0.f || viewport.w<=0.f || !prepare(device,target.pixelFormat)) return false;
         float minX=viewport.x+viewport.z,minY=viewport.y+viewport.w,maxX=viewport.x,maxY=viewport.y;
         bool crossesNear=false;

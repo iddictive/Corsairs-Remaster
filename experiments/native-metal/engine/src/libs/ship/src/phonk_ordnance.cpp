@@ -2782,6 +2782,10 @@ void SHIP::ExecutePhonkMissilesForOwner(SHIP *sourceShip, entid_t fortModel, uin
             auto *blast = &state.blasts.back();
             blast->center = impact; blast->active = true;
             blast->intercepted = missile.intercepted;
+            if (!missile.intercepted && hit <= 1.f) {
+                if (surface == ImpactSurface::Water) blast->smokeSurface = BlastSmokeSurface::Water;
+                else if (surface == ImpactSurface::Land || surface == ImpactSurface::Ship) blast->smokeSurface = BlastSmokeSurface::Solid;
+            }
             blast->seed = float(++state.blastSerial); blast->owner = missile.owner;
             blast->surrenderEpoch = missile.surrenderEpoch;
             blast->yield = missile.yield;
@@ -5127,7 +5131,7 @@ void SHIP::DrawPhonkOrdnanceForOwner(SHIP *sourceShip, entid_t fortModel, uint64
         if (blast.active)
             StormMetalDrawPhonkNuclearBlast(pRS->GetNativeDevice(), &blast.center.x, blast.yield.radius, blast.age,
                                            blast.seed, nuclearPressureFront(blast.yield, blast.age), nuclearPressureLife,
-                                           i < firstVisible);
+                                           i < firstVisible, unsigned(blast.smokeSurface));
     }
 
     // -------------------------------------------------------------
