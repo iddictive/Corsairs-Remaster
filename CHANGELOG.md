@@ -2,7 +2,7 @@
 
 ## 2026-11-27 · local Mac patch
 
-- Ordinary hits on water and land now start with a short flash, develop into a fire cloud, and leave smoke that spreads out from the point of contact.
+- Large close-up impacts on water and land have fewer harsh horizontal bands. Water and shore now have distinct flame shapes and smoke colors.
 - Fixed a source of intermittent gaps in the existing trail without changing its look.
 - The follow camera remembers your Z/X or wheel zoom when switching objects or returning to the view in the same sea scene. Ordinary ship controls keep their bindings.
 - Modern impact effects no longer fall back to old sprites just because an unrelated sprite atlas is unavailable.
