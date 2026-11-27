@@ -218,6 +218,11 @@ fragment float4 cluster_impact_fs(float4 pixel [[position]],constant ClusterImpa
     float interval=far-near;
     const float rayStep=interval/16.f;
     const bool closeOrdinary=sampleVolume && ordinarySurface && u.waveParams.w>.16f;
+    // The expanded volume can occupy hundreds of pixels even at Performance
+    // scale. Only at that magnification reveal the interior fire filaments.
+    const float nearFire=ordinarySurface ? smoothstep(.16f,.37f,u.waveParams.w)*fireGrade : 0.f;
+
+
     float detail=0.f, fineStep=rayStep;
     if(closeOrdinary) {
         detail=smoothstep(.16f,.33f,u.waveParams.w)*(1.f-smoothstep(.50f,.83f,abs(ray.y)));
@@ -238,6 +243,9 @@ fragment float4 cluster_impact_fs(float4 pixel [[position]],constant ClusterImpa
             // The long, shallow rays at the base are where the visible
             // staircase accumulates. Do not double the whole smoke bank.
             float base=1.f-smoothstep(.40f,.76f,height);
+            // A few more texel-weighted intervals above the base are only
+            // useful for a large and actively lit fire.
+            base=max(base,nearFire*.64f*(1.f-smoothstep(.61f,.95f,height)));
             step=min(mix(rayStep,fineStep,detail*base),interval-traced);
         }
         if(step<=0.f) break;
@@ -267,6 +275,17 @@ fragment float4 cluster_impact_fs(float4 pixel [[position]],constant ClusterImpa
             // outside it rather than painting an orange decal on the water.
             float foot=mix(floorFade,mix(.68f,1.f,floorFade),anchored);
             f.y*=(.09f+.91f*lobes)*foot*(1.+art.fireEnergy*fireGrade-.55f*ash);
+            if(nearFire>.02f && f.y>.16f) {
+                // Band-limited density-linked strands in the volume's own
+                // coordinates: no screen grain, extra sprites or texture
+                // reads, and no visible pattern on distant effects.
+                float3 q=uv*float3(98.f,69.f,87.f);
+                float curl=sin(dot(q,float3(.61f,-.24f,.37f))-age*2.4f);
+                float weave=sin(dot(q,float3(-.47f,.53f,.63f))+.91f*curl+age*3.1f);
+                float grain=sin(dot(q,float3(.34f,.58f,-.45f))+weave*.71f);
+                float detail=smoothstep(.13f,.65f,f.y)*nearFire;
+                f.y*=1.f+detail*(.26f*weave+.16f*grain-.038f);
+            }
         }
         // A short, spatial initiation flash covers the first simulated frames;
         // the authored volume remains the evolving body of the explosion.
@@ -313,6 +332,19 @@ fragment float4 cluster_impact_fs(float4 pixel [[position]],constant ClusterImpa
         float3 light=smokeLight+emission*f.y*(midair?5.:.35)+flashColor*flash*1.5;
         color+=trans*alpha*light/max(density,1e-4); trans*=1-alpha;
         if(trans<.025)break;
+    }
+    // Preserve the brighter heat filaments before the UNORM write. Scale
+    // the clipping channel gently; don't scale away differences in the
+    // other channels that still describe the inner fire and lighter tips.
+    if(ordinarySurface && age>.16f && age<.96f && color.r>color.b+.04f) {
+        float knee=u.params.y<.5f?.75f:.71f;
+        float e=max(0.f,color.r-knee);
+        float red=knee+e/(1.f+e/(.135f+.03f*(1.f-trans)));
+        float greenE=max(0.f,color.g-.86f);
+        float green=.86f+greenE/(1.f+greenE/.102f);
+        float ramp=smoothstep(.16f,.24f,age)*(1.f-smoothstep(.81f,.96f,age));
+        color.r=mix(color.r,min(color.r,red),ramp);
+        color.g=mix(color.g,min(color.g,min(green,color.r*.973f)),ramp);
     }
     float4 combined=float4(color,1-trans);
     // A brief, depth-tested compression shell. It adds no sampled image, so it
