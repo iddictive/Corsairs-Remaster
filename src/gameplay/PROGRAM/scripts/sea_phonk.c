@@ -499,8 +499,13 @@ void SeaPhonk_ClusterFlame()
     float y = GetEventData();
     float z = GetEventData();
     int surface = GetEventData();
-    // Use existing, bounded particle systems; keep water impacts distinct from
-    // dust and fire on land or ship surfaces.
+    // This existing visual event identifies a confirmed water contact. Use
+    // the ordinary surface cue if the native cloud could not be presented.
+    if (surface == 2)
+    {
+        Ball_RenderWaterSplash(-1, x, y, z);
+        return;
+    }
     Ball_CreateNavalEffect("blast_inv", x, y, z, 0.0, 0.0, 0.0, 0, 10);
     // Ship fire is attached to the hull by the native fire system. A static
     // world-space emitter would hang in the air as the ship moves away.
