@@ -1,0 +1,34 @@
+{
+  "version": 2,
+  "candidate_sha256": "4b0d07462a5832e82d63454cd8349c0a666f3660110245c6492ddec970e7f94e",
+  "predecessor_sha256": "5882e485a127807a433ae915c69bf5edacfa69e5d2d258f34178cc8b849ed6fe",
+  "resources": {
+    "PROGRAM/battle_interface/BattleInterface.c": "115c4cb3132c484c019538fefb6cecf4eab9b54cedb1726917b7a3553f8fb87b",
+    "PROGRAM/interface/debuger.c": "45290de56da59e1f4a1f1f159eed19988bc374f1effb70f5b977acccbb0763a6",
+    "PROGRAM/scripts/sea_phonk.c": "1593952fe78667d69ecbb70801aceb90ff53de55f32d6ab332d6d00f9d866640",
+    "PROGRAM/seadogs.c": "629560c90ffd02c7c9b10e1aff6ff5ef218acb1711bf88a8e6d0458daddd06b3",
+    "RESOURCE/INI/texts/russian/common.ini": "b66043acf347d031328fcdd64c62663c18d19870388c3d8363c9c85e9de458de"
+  },
+  "gameplay": {
+    "PROGRAM/battle_interface/BattleInterface.c": {
+      "source_sha256": "5f651da5beac3f916fceff92e9188dbfbe27578e91c156082f8aecd83aee8138",
+      "runtime_sha256": "dc796a06779194357cd7454cd6af7c82409609c8fec0e1a7bc9f7e34d1cb3d86"
+    },
+    "PROGRAM/interface/debuger.c": {
+      "source_sha256": "878748e152a3e370921370ad5a7bbbda2ddec6519dc00938f43e48453937b40b",
+      "runtime_sha256": "414ae04f1d6377cdc9a18b3da32e3f70cb6a81650da2f5e980cdb1a862d644f5"
+    },
+    "PROGRAM/scripts/sea_phonk.c": {
+      "source_sha256": "7b76a3b33e55b178b5eb36bbf8eebffc2f4babda3bf374fdbd4c225b61f822ce",
+      "runtime_sha256": "e5a5ce778f1756d4d100c808cfec54210a190f0d56e94eb776faf7b28fb1002d"
+    },
+    "PROGRAM/seadogs.c": {
+      "source_sha256": "a976e7d2e499fcbf2ffe7f2ecf1f0e669b3512334f82cecd0174ac7db56d5b98",
+      "runtime_sha256": "247c94f8c301b6d363b61e6b699de1b211556ef14ea8cb687a14474b82a98751"
+    },
+    "RESOURCE/INI/texts/russian/common.ini": {
+      "source_sha256": "e988d3f5621849f386272ee09a0987a28983dae1c280fa792e8da334f392deed",
+      "runtime_sha256": "e16e68d988f14ed2439db5c5ef19ef10e5fb8cbabb702bfcaba8bdd08815052f"
+    }
+  }
+}
