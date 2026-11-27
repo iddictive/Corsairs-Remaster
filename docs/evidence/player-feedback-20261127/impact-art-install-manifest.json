@@ -1,0 +1,9 @@
+{
+  "version": 1,
+  "candidate_sha256": "21ffaad01c346d5b37d09047b5a5a3272f289e7b208196d2dea46202cef23b12",
+  "predecessor_sha256": "4b3d51f1f27c7b06f635e3a7cd889ab1960959ff558866196e004a0c16df9a29",
+  "resources": {
+    "RESOURCE/Textures/PhonkVFX/MidairExplosion64.rg8": "6eb2a0acd92df2b0a3bd43e9a075cdbd9cc682615ff61d358795dbc80cfb7444",
+    "RESOURCE/Textures/PhonkVFX/GroundExplosion64.rg8": "8fdc3444e4214fa7a6fcc0b46c1db4d0d5f919ec8e60ca3acf23821de49e325e"
+  }
+}
