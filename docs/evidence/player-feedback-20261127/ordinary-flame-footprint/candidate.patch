@@ -1,0 +1,55 @@
+--- cluster_impact_render.hpp
++++ compact-front-probe-only.hpp
+@@ -458 +458 @@
+-                    float ca,float sa,bool water,float projected) {
++                    float ca,float sa,bool water,float projected,float renderRadius) {
+@@ -464,0 +465,3 @@
++    // Prototype only: cap the flame's artistic extent separately from soot.
++    // View-independent: changing the camera does not resize the effect.
++    const float flameScale=min(1.f,(water?4.15f:4.55f)/renderRadius);
+@@ -482,0 +486,4 @@
++    for(uint i=0;i<4u;++i) {
++        fire[i].o*=flameScale;
++        fire[i].inv/=flameScale;
++    }
+@@ -528 +535,9 @@
+-            float3 bend=world*float3(8.2f,9.1f,7.1f)+float3(0.f,-age*13.f,19.f);
++            const float3 flameWorld=world/flameScale;
++            float flameRough=rough;
++            if(flameScale<1.f) {
++                // Keep the fire's folds in its own smaller footprint. Soot
++                // still uses the existing unscaled world coordinates.
++                const float3 localQ=flameWorld*float3(7.1f,5.6f,7.1f)-float3(.12f,.84f,.07f)*age;
++                flameRough=ciFrontNoise(localQ)*.72f+ciFrontNoise(localQ*2.13f+17.3f)*.28f-.50f;
++            }
++            float3 bend=flameWorld*float3(8.2f,9.1f,7.1f)+float3(0.f,-age*13.f,19.f);
+@@ -530 +545 @@
+-            float activator=smoothstep(.26f,.69f,twist+rough*.35f);
++            float activator=smoothstep(.26f,.69f,twist+flameRough*.35f);
+@@ -534,2 +549,2 @@
+-                float tongue=sin(dot(world,float3(13.1f+roll,-13.8f,18.4f-roll))+roll*5.f-age*4.8f);
+-                float edge=heatShape[j]+rough*1.26f+(.23f+.12f*activator)*tongue+.27f*(1.f-activator);
++                float tongue=sin(dot(flameWorld,float3(13.1f+roll,-13.8f,18.4f-roll))+roll*5.f-age*4.8f);
++                float edge=heatShape[j]+flameRough*1.26f+(.23f+.12f*activator)*tongue+.27f*(1.f-activator);
+@@ -542 +557 @@
+-            float taper=smoothstep(.017f,.106f,p.y);
++            float taper=smoothstep(.017f,.106f,p.y/flameScale);
+@@ -545 +560 @@
+-            float warmth=smoothstep(.20f,.80f,energy*lightLife+heatRidge*.4f+rough*.50f);
++            float warmth=smoothstep(.20f,.80f,energy*lightLife+heatRidge*.4f+flameRough*.50f);
+@@ -577 +592 @@
+-            float3 o=(p-float3(0.f,.135f,0.f))*float3(5.4f,7.1f,5.4f);
++            float3 o=(p/flameScale-float3(0.f,.135f,0.f))*float3(5.4f,7.1f,5.4f);
+@@ -607 +622 @@
+-    float4 combined=ciSurfaceBody(origin,ray,safe,stop,age,ca,sa,u.params.y<.5f,u.waveParams.w);
++    float4 combined=ciSurfaceBody(origin,ray,safe,stop,age,ca,sa,u.params.y<.5f,u.waveParams.w,radius);
+@@ -694,2 +709,2 @@
+-        if(digest!=smoke_flow::keyDigest)return;
+-        std::unique_ptr<uint8_t[]> raw{new (std::nothrow) uint8_t[smoke_flow::unpackedBytes]};
++        if(digest!=storm_metal::smoke_flow::keyDigest)return;
++        std::unique_ptr<uint8_t[]> raw{new (std::nothrow) uint8_t[storm_metal::smoke_flow::unpackedBytes]};
+@@ -697,2 +712,2 @@
+-        uLongf count=smoke_flow::unpackedBytes;
+-        if(uncompress(raw.get(),&count,smoke_flow::compressed,sizeof(smoke_flow::compressed))!=Z_OK||count!=smoke_flow::unpackedBytes)return;
++        uLongf count=storm_metal::smoke_flow::unpackedBytes;
++        if(uncompress(raw.get(),&count,storm_metal::smoke_flow::compressed,sizeof(storm_metal::smoke_flow::compressed))!=Z_OK||count!=storm_metal::smoke_flow::unpackedBytes)return;
