@@ -2,7 +2,7 @@
 
 ## 2026-11-27 · local Mac patch
 
-- Large close-up impacts on water and land have fewer harsh horizontal bands. Water and shore now have distinct flame shapes and smoke colors.
+- Ordinary shoreline and water impacts spread low instead of rising as narrow orange pillars. They no longer warp the scenery inward, and close shots have fewer harsh horizontal bands.
 - Fixed a source of intermittent gaps in the existing trail without changing its look.
 - The follow camera remembers your Z/X or wheel zoom when switching objects or returning to the view in the same sea scene. Ordinary ship controls keep their bindings.
 - Modern impact effects no longer fall back to old sprites just because an unrelated sprite atlas is unavailable.
