@@ -167,6 +167,15 @@ fragment float4 cluster_impact_fs(float4 pixel [[position]],constant ClusterImpa
     far=min(far,min(vh.x,min(vh.y,vh.z)));
     sampleVolume=far>near;
     constexpr sampler volumeSampler(coord::normalized,address::clamp_to_edge,filter::linear);
+    // Let the ordinary surface effect read in three phases: a warm-white
+    // center, the existing fire, then a distinct ash silhouette. All three
+    // belong to the same depth-clipped footprint and the same two textures.
+    bool ordinarySurface=!midair && u.params.w==1.;
+    float ash=ordinarySurface ? smoothstep(.28,.85,age)*(1.-smoothstep(1.9,3.4,u.params.x)) : 0.;
+    float ashMin=1.-.24*ash, ashMax=1.+.82*ash;
+    float3 ashPalette=mix(float3(.47,.53,.58),float3(.51,.46,.38),min(u.params.y,1.));
+    float whiteCore=ordinarySurface ? 1.-smoothstep(.045,.17,age) : 0.;
+    float3 flashColor=float3(5.,3.4,1.5)+float3(.35,.75,1.05)*whiteCore;
     float step=(far-near)/16., trans=1.; float3 color=0;
     for(uint i=0;i<16 && sampleVolume;i++) {
         float3 p=origin+ray*(near+(float(i)+.5)*step);
@@ -184,13 +193,23 @@ fragment float4 cluster_impact_fs(float4 pixel [[position]],constant ClusterImpa
         float3 flashOffset=p-float3(0,air?0.:.16,0);
         float flash=midair ? exp(-dot(flashOffset,flashOffset)*42.)*(1.-smoothstep(.025,.12,age))*2.0 :
                             exp(-dot(flashOffset,flashOffset)*12.)*(1.-smoothstep(.04,.22,age));
-        float density=f.x*(midair?3.:3.2)+f.y*(midair?.8:.35)+flash*1.5;
-        float alpha=1-exp(-density*step);
+        float soot=f.x*(midair?3.:3.2);
         float3 smoke=mix(float3(.24,.27,.30),float3(.30,.25,.20),min(u.params.y,1.))*(.55+.45*uv.y);
         if(thermo && !air) smoke=mix(float3(.44,.46,.47),float3(.47,.42,.36),u.params.y)*(.7+.3*uv.y);
+        float3 smokeLight=smoke*f.x*(midair?3.:3.2);
+        if(ash>0.) {
+            // Keep the silhouette attached but soften the hard horizontal
+            // base. Reveal detail in the authored volume rather than adding
+            // a second billboard, an offset source or another sampling pass.
+            // hoisted envelope and a single capped grade along the body.
+            soot*=clamp(ashMin+(uv.y-.02)*6.625*ash,ashMin,ashMax);
+            smokeLight=mix(smoke,ashPalette*(.54+.46*uv.y),ash)*soot;
+        }
+        float density=soot+f.y*(midair?.8:.35)+flash*1.5;
+        float alpha=1-exp(-density*step);
         float3 emission=midair ? mix(float3(5.,1.6,.15),float3(9.,5.,1.),saturate(f.y)) : mix(float3(1.7,.18,.015),float3(4.0,2.2,.65),saturate(f.y*.3));
         emission*=u.params.w==2.?1.:thermo?1.18:u.params.w==4.?1.12:1.16;
-        float3 light=smoke*f.x*(midair?3.:3.2)+emission*f.y*(midair?5.:.35)+float3(5.,3.4,1.5)*flash*1.5;
+        float3 light=smokeLight+emission*f.y*(midair?5.:.35)+flashColor*flash*1.5;
         color+=trans*alpha*light/max(density,1e-4); trans*=1-alpha;
         if(trans<.025)break;
     }
