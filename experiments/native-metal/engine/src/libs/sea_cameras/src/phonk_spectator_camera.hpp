@@ -18,6 +18,21 @@ inline float zoomSteps(bool activated, bool active, float value)
 
 inline constexpr float logWheelStep = .18f;
 
+// User-chosen magnification belongs to the spectator, not to the current
+// viewed object. Only the rendered transition is reseeded at a new view.
+struct Dolly {
+    float chosen = 0.f;
+    float displayed = 0.f;
+
+    void beginView() { displayed = chosen; }
+
+    void advance(float keyDelta, float wheel, float seconds)
+    {
+        chosen = std::clamp(chosen + keyDelta + logWheelStep * wheel, -1.25f, 1.25f);
+        displayed += (chosen - displayed) * (1.f - std::exp(-14.f * seconds));
+    }
+};
+
 inline float keyboardLogDelta(bool closer, bool farther, float seconds, int &previousDirection)
 {
     const int direction = int(farther) - int(closer);

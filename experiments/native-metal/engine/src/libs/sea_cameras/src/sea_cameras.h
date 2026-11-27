@@ -3,6 +3,7 @@
 #include "common_camera.h"
 #include "dart_view_borrower.h"
 #include "camera_borrower.h"
+#include "phonk_spectator_camera.hpp"
 
 #include <vector>
 #include <chrono>
@@ -45,8 +46,7 @@ class SEA_CAMERAS : public Entity
     COMMON_CAMERA *missileInputCamera = nullptr;
     CVECTOR missileOrbitOffset = CVECTOR(0.f);
     float missileZoom = 1.f;
-    float spectatorDollyTarget = 0.f;
-    float spectatorDolly = 0.f;
+    storm::spectator_camera::Dolly spectatorDolly;
     int spectatorKeyDirection = 0;
     bool spectatorOwnsZoomKeys = false;
     CVECTOR missileSmoothFocus = CVECTOR(0.f);

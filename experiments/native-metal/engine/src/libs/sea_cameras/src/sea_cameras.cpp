@@ -412,7 +412,7 @@ bool SEA_CAMERAS::RealizeMissileView()
         const auto direction = target - projectile;
         missileOrbitOffset = CVECTOR(.48f, std::atan2(direction.x, direction.z), 0.f);
         missileZoom = 1.f;
-        spectatorDollyTarget = spectatorDolly = 0.f;
+        spectatorDolly.beginView();
         spectatorKeyDirection = 0;
         missileSmoothFocus = projectile;
         missileSmoothRadius = 220.f;
@@ -515,12 +515,9 @@ bool SEA_CAMERAS::RealizeMissileView()
         const float keyDelta = storm::spectator_camera::keyboardLogDelta(
             core.Controls->GetAsyncKeyState('Z') < 0, core.Controls->GetAsyncKeyState('X') < 0,
             spectatorDt, spectatorKeyDirection);
-        spectatorDollyTarget = std::clamp(
-            spectatorDollyTarget + keyDelta + storm::spectator_camera::logWheelStep * spectatorWheel,
-            -1.25f, 1.25f);
-        spectatorDolly += (spectatorDollyTarget - spectatorDolly) * (1.f - std::exp(-14.f * spectatorDt));
+        spectatorDolly.advance(keyDelta, spectatorWheel, spectatorDt);
         const float neutralRadius = viewMode == 1 ? std::max(baseRadius, 130.f) : baseRadius;
-        radius = storm::spectator_camera::orbitRadius(neutralRadius, spectatorDolly, 0.f, 6000.f);
+        radius = storm::spectator_camera::orbitRadius(neutralRadius, spectatorDolly.displayed, 0.f, 6000.f);
         pitch = viewMode == 2 ? std::clamp(elevation + .62f, -1.50f, 1.50f) : elevation;
         targetPerspective = .9f;
     }
