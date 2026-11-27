@@ -382,6 +382,23 @@ bool SHIP::AdvancePhonkJet(uint32_t milliseconds, bool prediction)
         return true;
     }
     if (!pSea || bSetFixed || !milliseconds) return phonkJet.active;
+    const auto adoptNativeWreckPose = [&] {
+        // Retain the last published pose, including intentional capsize heel.
+        vOldPos = State.vPos;
+        vCurDeadDir = CVECTOR(0.f, 0.f, waveCapsizeWreck ? State.vAng.z : 0.f);
+        State.vAng.z -= vCurDeadDir.z;
+        vOldAng = State.vAng;
+        waveCapsizeWreck = false;
+    };
+    const auto releaseRigidFlight = [&] {
+        State.vRotate.x = State.vRotate.z = 0.f;
+        phonkYawLanding = .5f;
+        phonkJet.active = phonkJet.wet = phonkJet.preparationReported = false;
+        phonkJet.landing.complete(held);
+        phonkJet.forces.clear();
+        phonkJet.neighbors.clear();
+        if (phonkJet.world) phonkJet.world->ClearNeighbors();
+    };
     const auto holdFlight = [&](const char *reason, uint32_t bits = 0) {
         if (!phonkJet.preparationReported)
         {
@@ -393,6 +410,14 @@ bool SHIP::AdvancePhonkJet(uint32_t milliseconds, bool prediction)
                 log->flush();
             }
             catch (...) {} // Diagnostic availability cannot decide motion.
+        }
+        if (phonkJet.active && isDead())
+        {
+            // A dead hull will never resume powered flight. If the rigid
+            // owner cannot step it, do not leave the native sink gated off.
+            adoptNativeWreckPose();
+            releaseRigidFlight();
+            return false;
         }
         phonkJet.preparationReported = true;
         phonkJet.forces.clear();
@@ -668,11 +693,7 @@ bool SHIP::AdvancePhonkJet(uint32_t milliseconds, bool prediction)
                 // Switch the angle's owner, not the rendered pose. Once the
                 // wreck contacts the sea, ordinary bobbing must not erase its
                 // existing capsize roll.
-                vOldPos = State.vPos;
-                vCurDeadDir = CVECTOR(0.f, 0.f, waveCapsizeWreck ? State.vAng.z : 0.f);
-                State.vAng.z -= vCurDeadDir.z;
-                vOldAng = State.vAng;
-                waveCapsizeWreck = false;
+                adoptNativeWreckPose();
             }
             else
             {
@@ -684,13 +705,7 @@ bool SHIP::AdvancePhonkJet(uint32_t milliseconds, bool prediction)
                 State.vRotate.y += std::sin(pitch) * sailingWaveRate.z;
                 waveEntryRecovery = storm::ship::physics::waveEntryRecovery;
             }
-            State.vRotate.x = State.vRotate.z = 0.f;
-            phonkYawLanding = .5f;
-            phonkJet.active = phonkJet.wet = phonkJet.preparationReported = false;
-            phonkJet.landing.complete(held);
-            phonkJet.forces.clear();
-            phonkJet.neighbors.clear();
-            phonkJet.world->ClearNeighbors();
+            releaseRigidFlight();
         }
     }
     return true;
