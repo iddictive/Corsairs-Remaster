@@ -3,6 +3,7 @@
 #include "shared/sea_ai/manual_aim_volume_bridge.hpp"
 #ifdef STORM_METAL_SCENE_HUD_BOUNDARY
 extern "C" void StormMetalPublishSeaCamera(void *device, float depth);
+extern "C" void StormMetalPreloadSeaImpacts(void *device);
 #endif
 #ifdef STORM_METAL_RENDERER_CONSUMERS
 extern "C" bool StormMetalGetSeaPhysicalProjection(void *device, float outProjection[16]);
@@ -236,6 +237,11 @@ bool SEA::Init()
     if (ATTRIBUTES::IsLive(AttributesPointer))
         if (auto *state = AttributesPointer->GetAttributeClass("Tsunami")) state->SetAttributeUseDword("Start", 0);
     rs = static_cast<VDX9RENDER *>(core.GetService("dx9render"));
+#ifdef STORM_METAL_SCENE_HUD_BOUNDARY
+    // Prepare only the sea's actual FX pipeline while the sea loads its own
+    // textures. This merely schedules the owner and never waits for Metal.
+    if (rs) StormMetalPreloadSeaImpacts(rs->GetNativeDevice());
+#endif
     CreateVertexDeclaration();
     {
         auto pEngineIni = fio->OpenIniFile(core.EngineIniFileName());

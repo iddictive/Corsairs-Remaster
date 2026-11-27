@@ -40,6 +40,7 @@ extern "C" void StormMetalLandLocation(void*pointer,bool active);
 #include "aim_volume.hpp"
 #include "phonk_ordnance_render.hpp"
 #include "cluster_impact_render.hpp"
+#include "cluster_impact_preload.hpp"
 #include "missile_trail_vfx.hpp"
 #include "light_shaft_apertures.hpp"
 #include "dynamic_sky.hpp"
@@ -508,7 +509,9 @@ struct Device : storm_render::Device {
  storm_metal::ClusterImpactRenderer clusterImpactRenderer;
  struct ClusterImpact { simd_float3 position,direction; float age,seed,radius; unsigned surface,warhead; };
  std::vector<ClusterImpact> clusterImpacts,clusterImpactFallbacks;
- bool clusterImpactDrawn=false,clusterVolumeTried=false,clusterVolumeReady=false;
+ bool clusterImpactDrawn=false,clusterVolumeReady=false;
+ MTLPixelFormat clusterImpactFormat=MTLPixelFormatInvalid;
+ storm_metal::ClusterImpactPreload clusterImpactPreload;
  uint32_t clusterImpactSerial=0;
  id<MTLTexture> missileVfxAtlas=nil; bool missileVfxAtlasTried=false,missileVfxTicked=false,missileVfxCameraValid=false,missileVfxDrawn=false;
  uint64_t missileVfxSea=0; simd_float4x4 missileVfxView{},missileVfxProjection{}; simd_float3 missileVfxOrigin{}; MTLViewport missileVfxViewport{};
@@ -1030,19 +1033,24 @@ finish();if(!prepareLocalWeather())return;if(!command)command=[queue commandBuff
   if(missileVfxAtlas||missileVfxAtlasTried)return missileVfxAtlas!=nil;missileVfxAtlasTried=true;
   missileVfxAtlas=loadPhonkVfxAtlas(@"RESOURCE/Textures/PhonkVFX/WispySmoke02_8x8.png",8);return missileVfxAtlas!=nil;
  }
+ void beginClusterImpactPreload(){
+  if(clusterImpactPreload.phase()!=storm_metal::ClusterImpactPreload::Phase::Idle)return;
+  auto c=sceneColor();if(!c)return;
+  NSString *root=[[[NSFileManager defaultManager] currentDirectoryPath] stringByAppendingPathComponent:@"RESOURCE/Textures/PhonkVFX"];
+  if(clusterImpactPreload.begin(metal,c.pixelFormat,root,profile.enabled))clusterImpactFormat=c.pixelFormat;
+ }
  bool prepareClusterImpacts(){
-  if(!clusterVolumeTried){
-   clusterVolumeTried=true;
-   NSData *volume=[NSData dataWithContentsOfFile:@"RESOURCE/Textures/PhonkVFX/GroundExplosion64.rg8" options:NSDataReadingMappedIfSafe error:nullptr];
-   clusterVolumeReady=volume&&clusterImpactRenderer.setVolumeData(metal,volume.bytes,volume.length);
-   if(!clusterVolumeReady)fprintf(stderr,"[StormMetal] cluster volume unavailable; using legacy impact effect\n");
-   NSData *midair=[NSData dataWithContentsOfFile:@"RESOURCE/Textures/PhonkVFX/MidairExplosion64.rg8" options:NSDataReadingMappedIfSafe error:nullptr];
-   if(!midair || !clusterImpactRenderer.setVolumeData(metal,midair.bytes,midair.length,true))
-    fprintf(stderr,"[StormMetal] midair explosion volume unavailable; using legacy impact effect\n");
-  }
-  if(!clusterVolumeReady)return false;
   auto c=sceneColor(),z=sceneDepth();
-  return c&&z&&c.sampleCount==1&&z.sampleCount==1&&c.width==z.width&&c.height==z.height&&clusterImpactRenderer.ready(metal,c.pixelFormat);
+  if(!c||!z||c.sampleCount!=1||z.sampleCount!=1||c.width!=z.width||c.height!=z.height)return false;
+  if(!clusterVolumeReady){
+   beginClusterImpactPreload();
+   auto prepared=clusterImpactPreload.take();if(!prepared)return false;
+   clusterImpactRenderer=std::move(*prepared);clusterVolumeReady=true;
+  }
+  // The configured native and MetalFX sea targets are both BGRA8. On a
+  // genuinely incompatible target, retain fallback instead of compiling
+  // a different format on the active hit or draw path.
+  return clusterImpactFormat==c.pixelFormat;
  }
  void flushMissileVfx(){
   // The emitting ship can leave the visible set before its world-space smoke
@@ -2539,6 +2547,9 @@ extern "C" bool StormMetalClusterImpact(void*pointer,const float*position,const 
 }
 extern "C" void StormMetalClusterImpactCapture(void*pointer){
  if(!pointer)return;auto*d=static_cast<Device*>(static_cast<storm_render::Device*>(pointer));d->captureClusterImpactCamera();
+}
+extern "C" void StormMetalPreloadSeaImpacts(void*pointer){
+ if(pointer)static_cast<Device*>(static_cast<storm_render::Device*>(pointer))->beginClusterImpactPreload();
 }
 extern "C" bool StormMetalClusterImpactTakeFallback(void*pointer,float*position,unsigned*surface,unsigned*warhead){
  if(!pointer||!position||!surface||!warhead)return false;auto*d=static_cast<Device*>(static_cast<storm_render::Device*>(pointer));
