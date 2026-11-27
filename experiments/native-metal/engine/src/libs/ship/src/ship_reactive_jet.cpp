@@ -640,7 +640,7 @@ bool SHIP::AdvancePhonkJet(uint32_t milliseconds, bool prediction)
         const float normalSpeed = (body.velocity | fluid.normal) - fluid.normal.y * surfaceRise;
         const auto tiltSpin = body.angularVelocity - fluid.normal * (body.angularVelocity | fluid.normal);
         const bool settled = !isDead() && phonkJet.landing.advance(support, incomingNormalSpeed, normalSpeed,
-            body.pose.Vy() | fluid.normal, ~tiltSpin, seconds, thrust);
+            body.pose.Vy() | fluid.normal, ~tiltSpin, seconds, thrust, held);
         if (thrust && !phonkJet.landing.captured) {
             phonkDrift.worldX = std::sin(State.vAng.y) * State.vSpeed.z;
             phonkDrift.worldZ = std::cos(State.vAng.y) * State.vSpeed.z;
