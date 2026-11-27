@@ -2329,7 +2329,9 @@ void SHIP::ExecutePhonkMissilesForOwner(SHIP *sourceShip, entid_t fortModel, uin
             // Drop old substeps after a long stall; never replay a smoke backlog.
             const bool kalibrEject = missile.type == storm::ship::phonk::missile::Type::Kalibr &&
                 !missile.continueVelocity && missile.age <= missile::kalibrEjectionDuration(missile.flightVariation);
-            if (visualFraction > 0.f && !missile.intercepted && !missile.interceptionFragment && !isBallisticSubmunition(missile) && (steps-n-1)*seconds/float(steps) <= .20f &&
+            if (visualFraction > 0.f && !missile.intercepted && !missile.interceptionFragment && !isBallisticSubmunition(missile) &&
+                storm::focused_contact_art::drawFlightMesh(missile.tandemChild, missile.submunitionVariant) &&
+                (steps-n-1)*seconds/float(steps) <= .20f &&
                 (missile.type != storm::ship::phonk::missile::Type::Kalibr || missile.continueVelocity || missile.ignitionPlayed || kalibrEject)) {
                 const auto velocity = visualEnd-before;
                 const float visualAge = substepStartAge + (missile.age-substepStartAge)*visualFraction;
@@ -4841,7 +4843,7 @@ void SHIP::DrawPhonkOrdnanceForOwner(SHIP *sourceShip, entid_t fortModel, uint64
     };
     for (auto &missile : phonkOrdnance.missiles)
     {
-        if (!missile.active) continue;
+        if (!missile.active || !storm::focused_contact_art::drawFlightMesh(missile.tandemChild, missile.submunitionVariant)) continue;
         const float renderAge = missileRenderAge(missile, core.GetScaledDeltaRemainder());
         const auto head = nuclearPosition(missile, renderAge);
         const auto actualVelocity = nuclearVelocity(missile, renderAge);

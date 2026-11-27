@@ -114,17 +114,20 @@ float ciFocusedChord(float3 origin,float3 ray,float stop,float3 axis,float back,
 }
 float4 ciFocusedContact(float3 origin,float3 ray,float stop,float age,float3 axis,float life) {
     float phase=age/life;
-    float pulse=smoothstep(0.f,.055f,phase)*(1.f-smoothstep(.16f,1.f,phase));
+    float pulse=smoothstep(0.f,.065f,phase)*(1.f-smoothstep(.15f,1.f,phase));
     if(pulse<=0.f)return 0.f;
-    float reach=mix(.54f,.19f,smoothstep(.08f,.92f,phase));
-    float back=reach*.86f;
-    float halo=ciFocusedChord(origin,ray,stop,axis,back,reach,.13f)*.32f;
-    float ribbon=ciFocusedChord(origin,ray,stop,axis,back,reach,.045f)*.83f;
-    float point=ciFocusedChord(origin,ray,stop,axis,0.f,.105f,.083f)*.79f;
-    // Violet edge, amber body, a warm white point. Premultiplied and
-    // depth clipped, with no underlying scene snapshot or volume sampling.
-    float3 color=float3(.26f,.13f,1.28f)*halo + float3(2.15f,.49f,.07f)*ribbon + float3(2.7f,1.8f,1.08f)*point;
-    return float4(color*pulse,saturate(halo+ribbon+point)*pulse);
+    // A joined flame tongue with its tip at the same contact, never a
+    // separate glowing bead. Retraction and opacity share one envelope.
+    float retract=smoothstep(.09f,.91f,phase);
+    float reach=mix(.36f,.12f,retract);
+    float back=reach*.62f;
+    float flame=ciFocusedChord(origin,ray,stop,axis,back,reach,mix(.105f,.057f,retract));
+    float hot=ciFocusedChord(origin,ray,stop,axis,back*.8f,reach*.86f,.054f);
+    float contact=ciFocusedChord(origin,ray,stop,axis,0.f,.082f,.096f);
+    float warm=flame*.72f,bright=hot*.62f,tip=contact*.58f;
+    // Flame colors only; one premultiplied depth-clipped flash.
+    float3 color=float3(1.60f,.25f,.018f)*warm + float3(2.60f,1.34f,.16f)*bright + float3(2.8f,2.08f,1.30f)*tip;
+    return float4(color*pulse,saturate(warm+bright+tip)*pulse);
 }
 fragment float4 cluster_impact_fs(float4 pixel [[position]],constant ClusterImpactUniforms &u [[buffer(0)]],
                                   depth2d<float,access::read> depth [[texture(0)]],texture3d<float> noise [[texture(1)]],texture2d<float> atlas [[texture(2)]],texture3d<float> volumeA [[texture(4)]],texture3d<float> volumeB [[texture(5)]],texture2d<float> background [[texture(6)]]) {
@@ -154,12 +157,25 @@ fragment float4 cluster_impact_fs(float4 pixel [[position]],constant ClusterImpa
     float near=max(0.,max(lo.x,max(lo.y,lo.z))),far=min(stop,min(hi.x,min(hi.y,hi.z)));
     if(far<=near) return 0;
     bool sampleVolume=true;
+    bool ordinarySurface=!midair && u.params.w==1.;
+    float ash=ordinarySurface ? smoothstep(.32,.94,age)*(1.-smoothstep(1.9,3.4,u.params.x)) : 0.;
+    float fireForm=ordinarySurface ? (1.-smoothstep(.29,.96,age)) : 0.;
+    // A squat flash/fire body that hands off to the authored, wider ash
+    // silhouette. These affect only texture coordinates within the old box.
+    float horizontalShape=1.+.27*ash-.07*fireForm;
+    float verticalShape=1.+.22*fireForm+.12*ash;
     float angle=u.volumeParams.y,ca=cos(angle),sa=sin(angle);
     // Match the ray interval to the same authored UV box for both surface and
     // airborne volumes. Marching the larger spray/shock bounds wasted most of
     // the 16 density samples outside the surface texture, causing coarse bands.
     float3 vo=midair ? float3((ca*origin.x-sa*origin.z)/(1.4*u.volumeParams.z)+.5,(sa*origin.x+ca*origin.z)/(1.4/u.volumeParams.z)+.39,origin.y/u.volumeParams.w+.10) : float3((ca*origin.x-sa*origin.z)/(2.0*u.volumeParams.z)+.5,origin.y/(2.8*u.volumeParams.w),(sa*origin.x+ca*origin.z)/(2.0/u.volumeParams.z)+.5);
     float3 vr=midair ? float3((ca*ray.x-sa*ray.z)/(1.4*u.volumeParams.z),(sa*ray.x+ca*ray.z)/(1.4/u.volumeParams.z),ray.y/u.volumeParams.w) : float3((ca*ray.x-sa*ray.z)/(2.0*u.volumeParams.z),ray.y/(2.8*u.volumeParams.w),(sa*ray.x+ca*ray.z)/(2.0/u.volumeParams.z));
+    if(ordinarySurface && (ash>0. || fireForm>0.)) {
+        float3 form=float3(horizontalShape,verticalShape,horizontalShape);
+        float3 groundCentered=float3(.5,0.,.5);
+        vo=groundCentered+(vo-groundCentered)/form;
+        vr/=form;
+    }
     float3 vs=select(vr,select(float3(-1e-6),float3(1e-6),vr>=0),abs(vr)<1e-6);
     float3 t0=-vo/vs,t1=(1.-vo)/vs;
     float3 vl=min(t0,t1),vh=max(t0,t1);
@@ -170,12 +186,16 @@ fragment float4 cluster_impact_fs(float4 pixel [[position]],constant ClusterImpa
     // Let the ordinary surface effect read in three phases: a warm-white
     // center, the existing fire, then a distinct ash silhouette. All three
     // belong to the same depth-clipped footprint and the same two textures.
-    bool ordinarySurface=!midair && u.params.w==1.;
-    float ash=ordinarySurface ? smoothstep(.28,.85,age)*(1.-smoothstep(1.9,3.4,u.params.x)) : 0.;
-    float ashMin=1.-.24*ash, ashMax=1.+.82*ash;
-    float3 ashPalette=mix(float3(.47,.53,.58),float3(.51,.46,.38),min(u.params.y,1.));
-    float whiteCore=ordinarySurface ? 1.-smoothstep(.045,.17,age) : 0.;
-    float3 flashColor=float3(5.,3.4,1.5)+float3(.35,.75,1.05)*whiteCore;
+    float ashMin=1.-.23*ash, ashMax=1.+2.2*ash;
+    float3 ashPalette=mix(float3(.60,.67,.72),float3(.66,.59,.48),min(u.params.y,1.));
+    float3 ashAmbient=mix(float3(.11,.15,.18),float3(.15,.125,.11),min(u.params.y,1.));
+    // Approximate self-shadowing from a nearby sample toward a common world
+    // light, mapped into the very same authored volume and temporal key pair.
+    // No additional texture resource, render pass, or real light source.
+    float3 lightOffset=float3((ca*.072+sa*.046)/u.volumeParams.z,.087,(sa*.072-ca*.046)*u.volumeParams.z);
+    float fireGrade=ordinarySurface ? smoothstep(.07,.23,age)*(1.-smoothstep(.55,1.02,age)) : 0.;
+    float whiteCore=ordinarySurface ? 1.-smoothstep(.038,.15,age) : 0.;
+    float3 flashColor=float3(5.,3.4,1.5)+float3(.42,1.04,1.43)*whiteCore;
     float step=(far-near)/16., trans=1.; float3 color=0;
     for(uint i=0;i<16 && sampleVolume;i++) {
         float3 p=origin+ray*(near+(float(i)+.5)*step);
@@ -188,22 +208,35 @@ fragment float4 cluster_impact_fs(float4 pixel [[position]],constant ClusterImpa
         // The luminous phase cools sooner than the authored soot so a rapid
         // chain keeps its newest flashes legible instead of a continuous slab.
         f.y*=exp(-age*(midair?1.5:u.params.w>3.5?.85:1.6));
+        if(ordinarySurface) f.y*=1.+1.70*fireGrade-.44*ash;
         // A short, spatial initiation flash covers the first simulated frames;
         // the authored volume remains the evolving body of the explosion.
         float3 flashOffset=p-float3(0,air?0.:.16,0);
         float flash=midair ? exp(-dot(flashOffset,flashOffset)*42.)*(1.-smoothstep(.025,.12,age))*2.0 :
                             exp(-dot(flashOffset,flashOffset)*12.)*(1.-smoothstep(.04,.22,age));
+        if(ordinarySurface) {
+            // Two joined, quickly lost lobes interrupt the pasted round halo.
+            // The authored flame channel takes over rather than extending it.
+            float3 roll=float3(ca*.075,.09,sa*.075);
+            float3 aCore=(flashOffset-roll)*float3(3.2,4.9,3.2);
+            float3 bCore=(flashOffset+roll*.68)*float3(4.5,3.3,4.5);
+            float paired=max(saturate(1.-dot(aCore,aCore)),saturate(1.-dot(bCore,bCore))*.72);
+            flash=paired*paired*(1.-smoothstep(.032,.163,age));
+        }
         float soot=f.x*(midair?3.:3.2);
         float3 smoke=mix(float3(.24,.27,.30),float3(.30,.25,.20),min(u.params.y,1.))*(.55+.45*uv.y);
         if(thermo && !air) smoke=mix(float3(.44,.46,.47),float3(.47,.42,.36),u.params.y)*(.7+.3*uv.y);
         float3 smokeLight=smoke*f.x*(midair?3.:3.2);
-        if(ash>0.) {
-            // Keep the silhouette attached but soften the hard horizontal
-            // base. Reveal detail in the authored volume rather than adding
-            // a second billboard, an offset source or another sampling pass.
-            // hoisted envelope and a single capped grade along the body.
-            soot*=clamp(ashMin+(uv.y-.02)*6.625*ash,ashMin,ashMax);
-            smokeLight=mix(smoke,ashPalette*(.54+.46*uv.y),ash)*soot;
+        if(ordinarySurface && (ash>0. || fireGrade>0.) && soot>.025) {
+            float3 litUv=uv+lightOffset;
+            float obstruction=any(litUv<0.)||any(litUv>1.) ? 0. :
+                mix(volumeA.sample(volumeSampler,litUv).r,volumeB.sample(volumeSampler,litUv).r,u.volumeParams.x);
+            float sky=(1.-saturate(obstruction*3.6));
+            sky*=sky;
+            soot*=clamp(ashMin+(uv.y-.015)*11.4*ash,ashMin,ashMax);
+            float3 ashTone=mix(ashAmbient,ashPalette,sky)*(.64+.36*uv.y);
+            float warmScatter=fireGrade*(1.-smoothstep(.23,.76,uv.y))*.17;
+            smokeLight=(mix(smoke,ashTone,ash)+float3(1.,.37,.12)*warmScatter)*soot;
         }
         float density=soot+f.y*(midair?.8:.35)+flash*1.5;
         float alpha=1-exp(-density*step);
