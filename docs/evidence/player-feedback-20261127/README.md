@@ -10,3 +10,8 @@
 * **Not included:** collision frame-time acceptance, broader renderer/trails/particles, sail indicator, fort/other gameplay backlog. See [active backlog](../../../TASKS.md).
 
 The two `*-script-cases.c` files are driver bodies, not production scripts. The wreck fixture binds QABoom/QAClass/QANext/QAParticle to the corresponding calls in the callback. The flag fixture substitutes QASquad/QAHasSea/QARelation only for the handler's world lookups. Normal event dispatch and script compilation remain real.
+
+
+### Hidden collision fixture
+
+The staged diagnostic linked the installed game's archive set; only its executable entry point was replaced. Two rendered ships, three scripted high-speed interactions, 192 frames per mode, 640×400, audio disabled, no player save. [Ordinary](contacts/ordinary.json) and [Phonk](contacts/phonk.json) include frame/time and velocity/displacement witnesses, and raw frame CSVs are adjacent. Both produced three rebounds; ordinary emitted a pair of damage callbacks on all three. **Phonk's damage assertion failed** (zero callbacks despite a physical response); do not equate this with a user-facing damage defect without isolating the existing arcade admission rule. Neither quiet two-ship run reproduced the reported multi-second hitch at contact. Startup is measured separately; the ordinary run's frame 0 was 2.39 s. Next: differentiate the full game callback and actual sound path from this proxy before declaring the original FPS issue solved.

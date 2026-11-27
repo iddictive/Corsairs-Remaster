@@ -2,6 +2,8 @@
 
 ### 27 Nov · verified local install, remaining work still active
 
+Follow-up native fixture: three actual high-speed rebounds in ordinary and arcade modes; white-box contact cost and full frame times [retained separately](docs/evidence/player-feedback-20261127/README.md#hidden-collision-fixture). No multi-second hitch on contact in this silent two-ship proxy. Ordinary damage event checks passed; arcade had zero damage callbacks despite physical rebound, and its damage assertion failed. Next: verify arcade eligibility and add full script/audio dispatch, then run a representative battle before changing physics or closing.
+
 Single owner: Astra. The actual Mac app has engine `5882e485a127807a433ae915c69bf5edacfa69e5d2d258f34178cc8b849ed6fe`. [Installed manifest, actual mixer output and VM cases](docs/evidence/player-feedback-20261127/README.md). Installed together: wreck cutoff/shared audio plus distance fade, spectator handoff, distinct flags for other friendly ships. Not an audio-only update. The played app was not launched and no saves were touched. Next: controlled ship-contact frame-time run, visual battle scene acceptance, sail indicator data owner and remaining grouped reports below. No blanket completion.
 
 ## Nov 26 playable battle feedback (open)

@@ -1,0 +1,42 @@
+{
+  "fixture": "two-ship hidden 640x400, 192 frames, no save or audio; damage callback proxy, not production gameplay",
+  "mode": "ordinary",
+  "end_to_end_damage_check": true,
+  "contacts_by_physical_response": [
+    {
+      "frame": 21,
+      "frame_ms": 9.48813,
+      "touch_ms": 0.102792,
+      "new_events": 2,
+      "target_dead": 0,
+      "driver_knots_before": 296.453,
+      "driver_knots_after": 59.8632,
+      "target_x": 0.342008
+    },
+    {
+      "frame": 85,
+      "frame_ms": 7.7655,
+      "touch_ms": 0.0727917,
+      "new_events": 2,
+      "target_dead": 0,
+      "driver_knots_before": 296.453,
+      "driver_knots_after": 59.8632,
+      "target_x": 0.342008
+    },
+    {
+      "frame": 149,
+      "frame_ms": 9.10212,
+      "touch_ms": 0.0867917,
+      "new_events": 2,
+      "target_dead": 1,
+      "driver_knots_before": 296.453,
+      "driver_knots_after": 59.8632,
+      "target_x": 0.342008
+    }
+  ],
+  "all_frame_max_ms": 2392.16,
+  "all_frame_max_index": 0,
+  "post_warm_frame_max_ms": 12.8859,
+  "peak_process_group_MiB": 1402,
+  "candidate_binary_unchanged": true
+}
