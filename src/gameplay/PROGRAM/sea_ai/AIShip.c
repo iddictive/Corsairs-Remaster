@@ -4072,11 +4072,16 @@ void Ship_FireStep()
 	if (hullFraction > 0.0) Ship_ApplyHullHitpoints(rCharacter, stf(baseShip.HP) * hullFraction, KILL_BY_BALL, killer);
 }
 
-void Ship_Serious_Boom(float x, float y, float z)
+void Ship_BoomWithReport(float x, float y, float z, string report)
 {
 	CreateBlast(x,y,z);
 	CreateParticleSystem("ShipExplode", x, y, z, 0.0, 0.0, 0.0, 0);
-	Play3DSound("ship_explosion", x, y, z);
+	Play3DSound(report, x, y, z);
+}
+
+void Ship_Serious_Boom(float x, float y, float z)
+{
+	Ship_BoomWithReport(x, y, z, "ship_explosion");
 }
 
 void Ship_SetFantomData(ref rFantom)
@@ -4712,6 +4717,7 @@ void Ship_DetonateSmall()
 	ref		rCharacter = GetCharacter(GetEventData());
 	aref	arCharShip; makearef(arCharShip, rCharacter.Ship);
 
+    if (!bSeaActive || bSeaReloadStarted || !CheckAttribute(rCharacter, "Ship.Pos.y")) { return; }
     if (bAbordageStarted) { return; }
 	if (sti(InterfaceStates.Launched)) { return; }
 	
@@ -4719,11 +4725,10 @@ void Ship_DetonateSmall()
 	float y = stf(arCharShip.Pos.y);
 	float z = stf(arCharShip.Pos.z);
 	
-	if (y > -3.0)
-	{
-		int iSClass = GetCharacterShipClass(rCharacter);
-		PostEvent(SHIP_DETONATE_SMALL, 200 + iSClass * 300 + rand(900), "l", sti(rCharacter.index));
-	}
+	// A pending callback can fire after the wreck crosses the cutoff.
+	if (y <= -3.0) { return; }
+	int iSClass = GetCharacterShipClass(rCharacter);
+	PostEvent(SHIP_DETONATE_SMALL, 200 + iSClass * 300 + rand(900), "l", sti(rCharacter.index));
 
 	float bx = arCharShip.BoxSize.x;
 	float by = arCharShip.BoxSize.y;
@@ -4741,7 +4746,7 @@ void Ship_DetonateSmall()
 		RotateAroundY(&x1, &z1, fCos, fSin);
 
 		y1 = 1.0 + y + frnd() * 3.0;
-		Ship_Serious_Boom(x1 + x, y1, z1 + z);
+		Ship_BoomWithReport(x1 + x, y1, z1 + z, "ship_wreck_aftershock");
 		CreateParticleSystem("blast", x1 + x, y1, z1 + z, 0.0, 0.0, 0.0, 0);
 	//}
 }

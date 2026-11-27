@@ -48,6 +48,7 @@ class SEA_CAMERAS : public Entity
     float spectatorDolly = 0.f;
     CVECTOR missileSmoothFocus = CVECTOR(0.f);
     float missileSmoothRadius = 220.f;
+    bool missileClusterSeen = false;
     std::chrono::steady_clock::time_point missileSmoothTime{};
     std::chrono::steady_clock::time_point dartStarted{}, dartLastHit{};
 

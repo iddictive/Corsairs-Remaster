@@ -146,7 +146,7 @@ class FLAG : public Entity
         bool isShip = false;
         entid_t ship_id{};
         ATTRIBUTES *char_attributes = nullptr;
-        int phonkFlag = 0; // 0: ordinary, 1: Russia, 2: Ukraine, 3: USA
+        int phonkFlag = 0; // 0: ordinary, 1: Russia, 2: Ukraine, 3: USA, 4: fictional Harbor Union
     };
 
     int groupQuantity;

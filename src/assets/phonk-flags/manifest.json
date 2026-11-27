@@ -3,9 +3,9 @@
   "files": {
     "RESOURCE/Textures/PhonkFlags/national.tga": {
       "source": "national.tga",
-      "source_sha256": "6810b4ca3f27d4cb755f9f95ab9b5757fea3aa1fa521264ee60b06e5c1143576",
+      "source_sha256": "4318400e36b43b517f20f36708a4714828c314137c691c69555adbaab86138be",
       "prepared": "national.tga",
-      "sha256": "6810b4ca3f27d4cb755f9f95ab9b5757fea3aa1fa521264ee60b06e5c1143576"
+      "sha256": "4318400e36b43b517f20f36708a4714828c314137c691c69555adbaab86138be"
     }
   }
 }

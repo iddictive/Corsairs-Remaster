@@ -85,14 +85,19 @@ ref procGetPhonkFlagVisual()
 	BI_phonkFlagVisual = 0;
 	if (!CheckAttribute(character, "index")) return &BI_phonkFlagVisual;
 	int index = sti(character.index);
+	if (index < 0) return &BI_phonkFlagVisual;
 	if (index == nMainCharacterIndex) BI_phonkFlagVisual = 1;
-	else if (IsEntity(&AISea))
+	for (int slot = 0; BI_phonkFlagVisual == 0 && slot < COMPANION_MAX; slot++)
+	{
+		if (GetCompanionIndex(&Characters[nMainCharacterIndex], slot) == index) BI_phonkFlagVisual = 1;
+	}
+	if (BI_phonkFlagVisual == 0 && IsEntity(&AISea))
 	{
 		int relation = RELATION_NEUTRAL;
 		SendMessage(&AISea, "laae", AI_MESSAGE_GET_RELATION, &Characters[nMainCharacterIndex], &character, &relation);
 		switch (relation)
 		{
-			case RELATION_FRIEND: BI_phonkFlagVisual = 1; break;
+			case RELATION_FRIEND: BI_phonkFlagVisual = 4; break;
 			case RELATION_ENEMY: BI_phonkFlagVisual = 2; break;
 			case RELATION_NEUTRAL: BI_phonkFlagVisual = 3; break;
 		}

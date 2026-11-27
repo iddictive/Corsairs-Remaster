@@ -1,0 +1,31 @@
+{
+  "version": 3,
+  "resources": {
+    "PROGRAM/sea_ai/AIShip.c": "013999f520a5440f00b8ef3c2d5caedad6bf0ffb31d70b6a8345e6bf03b90eda",
+    "PROGRAM/battle_interface/BattleInterface.c": "f801f948ca4ed153d56dae090748026c75c03de7cc7be0b82547e07dc79f6d94",
+    "RESOURCE/INI/aliases/sound_alias.ini": "f179b5db690afebe7c0bea19b4da7746e3fb0fcc5d1b23d035a2674fe9d2c889",
+    "RESOURCE/Textures/PhonkFlags/national.tga": "6810b4ca3f27d4cb755f9f95ab9b5757fea3aa1fa521264ee60b06e5c1143576"
+  },
+  "predecessor_sha256": "6a7b5c060ccd00fa2b3b5c6cea5384d9e6428410d52db288b833a3e6e8330bbc",
+  "candidate_sha256": "5882e485a127807a433ae915c69bf5edacfa69e5d2d258f34178cc8b849ed6fe",
+  "gameplay": {
+    "PROGRAM/sea_ai/AIShip.c": {
+      "source_sha256": "18f03f9c4a907dca8162612fcbea00375b1f7e0b730809ac8e9878909c614959",
+      "runtime_sha256": "7e59191d41793ae042110aaac2f97f582cd9610c5e7b22e89de87e3c8efaa3df"
+    },
+    "PROGRAM/battle_interface/BattleInterface.c": {
+      "source_sha256": "0b128e9e75fafc69aa437d503e3800befb1dc326ecadba59c97504b0f3d8241a",
+      "runtime_sha256": "115c4cb3132c484c019538fefb6cecf4eab9b54cedb1726917b7a3553f8fb87b"
+    },
+    "RESOURCE/INI/aliases/sound_alias.ini": {
+      "source_sha256": "e560edf0d339b4246d1f930908a0dbf1ae79eed07d19e24f20520336badadb66",
+      "runtime_sha256": "25de351a584188464cf9a157b80955141ca438ce3fac7bdb87011766c2ad8e30"
+    }
+  },
+  "assets": {
+    "RESOURCE/Textures/PhonkFlags/national.tga": {
+      "source_sha256": "4318400e36b43b517f20f36708a4714828c314137c691c69555adbaab86138be",
+      "sha256": "4318400e36b43b517f20f36708a4714828c314137c691c69555adbaab86138be"
+    }
+  }
+}

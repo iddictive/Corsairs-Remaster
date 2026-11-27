@@ -1,5 +1,11 @@
 # Changelog
 
+## 2026-11-27 · local Mac patch
+
+- The spectator camera follows the moving group instead of jumping straight to the impact point.
+- Friendly ships outside your squad use a separate harbor flag; your own ships keep their existing colors.
+- Submerged wrecks stop generating aftershocks. Nearby wreck sounds no longer stack with the same-position explosion, and distant aftershocks fade sooner.
+
 ## Experimental Metal build — 2026-09-30
 
 ### Distribution

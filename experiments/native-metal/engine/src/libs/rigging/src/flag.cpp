@@ -111,7 +111,7 @@ void FLAG::UpdatePhonkFlags(uint32_t deltaTime)
         if (character)
             if (auto *result = core.Event("GetPhonkFlagVisual", "a", character))
                 result->Get(visual);
-        if (visual < 1 || visual > 3) visual = 0;
+        if (visual < 1 || visual > 4) visual = 0;
         if (group.phonkFlag != visual)
         {
             group.phonkFlag = visual;
@@ -414,12 +414,12 @@ void FLAG::SetTextureCoordinate()
                 const int group = flist[fn]->HostGroup;
                 const int modern = phonkActive_ && phonkTexture_ >= 0 && flist[fn]->isShip &&
                     group >= 0 && group < groupQuantity ? gdata[group].phonkFlag : 0;
-                if (modern >= 1 && modern <= 3)
+                if (modern >= 1 && modern <= 4)
                 {
                     // Half-texel inset avoids bleeding between adjacent flags.
-                    addtu = 255.f / 768.f;
+                    addtu = 255.f / 1024.f;
                     addtv = 127.f / 128.f;
-                    stu = (256.f * (modern - 1) + .5f) / 768.f;
+                    stu = (256.f * (modern - 1) + .5f) / 1024.f;
                     stv = .5f / 128.f;
                 }
                 if (flist[fn]->triangle)

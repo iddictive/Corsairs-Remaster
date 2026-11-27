@@ -127,6 +127,7 @@ constexpr SpatialVoicePolicy SpatialPolicyForAlias(std::string_view lowerAlias)
 // independent from launches, so a broadside cannot consume the impact budget.
 constexpr std::string_view ClusteredVoiceKey(std::string_view alias)
 {
+    if (alias == "ship_wreck_aftershock") return "ship_explosion";
     if (HullContactKindForAlias(alias) != HullContactKind::none) return "hull_contact";
     if (alias.starts_with("phonk_missile_impact")) return "phonk_missile_impact";
     if (alias == "phonk_missile_heavy" || alias.starts_with("phonk_missile_launch_") ||
@@ -187,7 +188,7 @@ constexpr bool IsClusteredImpactAlias(std::string_view lowerAlias)
            lowerAlias == "ball2bort" || lowerAlias == "bomb2bort" || lowerAlias == "grapes2bort" ||
            lowerAlias == "ball2sail" || lowerAlias == "knippel2sail" || lowerAlias == "grapes2sail" ||
            lowerAlias == "mast_fall" || lowerAlias == "coll_ship2rock" || lowerAlias == "coll_ship2ship" ||
-           lowerAlias == "fort_cann_explode" || lowerAlias == "cannon_explosion" || lowerAlias == "ship_explosion" ||
+           lowerAlias == "fort_cann_explode" || lowerAlias == "cannon_explosion" || (lowerAlias == "ship_explosion" || lowerAlias == "ship_wreck_aftershock") ||
            lowerAlias == "episode_boom";
 }
 
@@ -265,7 +266,7 @@ constexpr bool IsSeaCombatReport(std::string_view key)
            key == "fort_aa_autocannon" || key == "bomb2bort" || key == "ball2bort" ||
            key == "grapes2bort" || key == "ball_land_hit" || key == "ball_splash" ||
            key == "bomb_water_impact" || key == "phonk_water_payload_impact" ||
-           key == "phonk_laser_fire" || key == "thunder" || key == "ship_explosion";
+           key == "phonk_laser_fire" || key == "thunder" || key == "ship_explosion" || key == "ship_wreck_aftershock";
 }
 
 constexpr VoiceClass ClassifyAlias(std::string_view lowerAlias)

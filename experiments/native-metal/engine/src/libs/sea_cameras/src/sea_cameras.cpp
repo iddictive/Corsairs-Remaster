@@ -1,3 +1,4 @@
+#include "phonk_spectator_camera.hpp"
 #include "sea_cameras.h"
 #include "shared/sea_observer_listener.hpp"
 #include "sea_map_transition.hpp"
@@ -410,6 +411,7 @@ bool SEA_CAMERAS::RealizeMissileView()
         spectatorDollyTarget = spectatorDolly = 0.f;
         missileSmoothFocus = projectile;
         missileSmoothRadius = 220.f;
+        missileClusterSeen = cluster;
         missileSmoothTime = now;
     } else {
         CONTROL_STATE input{};
@@ -463,7 +465,11 @@ bool SEA_CAMERAS::RealizeMissileView()
     if (steeringReady && missileManual && releasePressed &&
         !phonk->GetAttributeAsDword("MissileSettings", 0) && !core.Controls->IsControlLocked("Ship_Fire"))
         control->SetAttributeUseDword("release", 1);
-    CVECTOR focus = flight && (!cluster || missileManual) ? projectile : target;
+    missileClusterSeen = missileClusterSeen || cluster;
+    const bool controlView = aimHeld || mouseCapture;
+    // While the group is visible, the producer publishes its rendered centre.
+    // Looking immediately at the future impact caused a spectator snap on split.
+    CVECTOR focus = flight ? projectile : target;
     const float azimuth = missileOrbitOffset.y;
     const float elevation = missileOrbitOffset.x;
     float baseRadius = flight && !cluster ? 220.f : 500.f;
@@ -476,21 +482,21 @@ bool SEA_CAMERAS::RealizeMissileView()
     }
     // The shot owner publishes the impact footprint, not the mutable menu selection.
     const float impactRadius = view->GetAttributeAsFloat("impactRadius", 0.f);
-    if (std::isfinite(impactRadius) && impactRadius > 500.f && (!flight || cluster)) {
-        baseRadius = std::min(3000.f, impactRadius * 2.4f);
-        const float dt = std::clamp(std::chrono::duration<float>(now - missileSmoothTime).count(), 0.f, .1f);
-        const float blend = 1.f - std::exp(-3.5f * dt);
+    const bool wideImpact = std::isfinite(impactRadius) && impactRadius > 500.f && (!flight || cluster);
+    if (wideImpact) baseRadius = std::min(3000.f, impactRadius * 2.4f);
+    const float spectatorDt = std::clamp(std::chrono::duration<float>(now - missileSmoothTime).count(), 0.f, .1f);
+    if (!controlView && (missileClusterSeen || wideImpact)) {
+        const float blend = storm::spectator_camera::clusterFollowBlend(spectatorDt, flight && missileClusterSeen);
         missileSmoothFocus = missileSmoothFocus + (focus - missileSmoothFocus) * blend;
         missileSmoothRadius += (baseRadius - missileSmoothRadius) * blend;
         focus = missileSmoothFocus;
         baseRadius = missileSmoothRadius;
     } else {
+        // Preserve the exact unsmoothed manual control ray.
         missileSmoothFocus = focus;
         missileSmoothRadius = baseRadius;
     }
-    const float spectatorDt = std::clamp(std::chrono::duration<float>(now - missileSmoothTime).count(), 0.f, .1f);
     missileSmoothTime = now;
-    const bool controlView = aimHeld || mouseCapture;
     float radius = std::clamp(baseRadius * missileZoom, 45.f, 3000.f);
     float pitch = elevation;
     if (!controlView) {

@@ -482,12 +482,19 @@ void SoundService::QueueAirReport(AirReport cue)
         cue.name == "naval_ground_grape" || cue.name == "phonk_missile_separation" ||
         storm::metal::audio::IsWaterBlastCue(cue.name);
     const auto listener = storm::metal::audio::ReflectAudioZ(ma_engine_listener_get_position(&engine_, 0));
-    if (aggregate)
+    const bool exactSinkRepeat = cue.name == "ship_sink";
+    if (aggregate || exactSinkRepeat)
         for (size_t i=0; i<airReportCount_; ++i) {
             auto &other = airReports_[i];
-            if (cue.name == other.name && cue.revision == other.revision &&
-                std::chrono::abs(cue.emitted-other.emitted) < std::chrono::milliseconds(100) &&
-                SameAcousticPatch(cue.position, other.position, listener, 55.f * 55.f)) {
+            if (cue.name != other.name || cue.revision != other.revision ||
+                std::chrono::abs(cue.emitted-other.emitted) >= std::chrono::milliseconds(100))
+                continue;
+            // The positional sound protocol has no ship ID. Suppress only an
+            // exact repeated emission in this pending wave, not nearby wrecks.
+            const bool sameEmission = exactSinkRepeat ?
+                cue.position.x == other.position.x && cue.position.y == other.position.y && cue.position.z == other.position.z :
+                SameAcousticPatch(cue.position, other.position, listener, 55.f * 55.f);
+            if (sameEmission) {
                 if (cue.rank > other.rank) other = std::move(cue);
                 return;
             }

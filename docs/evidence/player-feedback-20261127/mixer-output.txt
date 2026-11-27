@@ -1,0 +1,8 @@
+ship_sink raw 1 separation 0 later 0 queued 1 active 1 looped 0 pcm 0.0857195
+ship_sink raw 2 separation 0 later 0 queued 1 active 1 looped 0 pcm 0.0857195
+phonk_missile_impact_shtorm raw 2 separation 0 later 0 queued 1 active 1 looped 0 pcm 6.13314
+ship_wreck_aftershock + - secondZ=0 remote=0 queued=1 voices=1 shared=1 looped=0 pcm=3.79423 sea_bus=1
+ship_wreck_aftershock + ship_wreck_aftershock secondZ=3100 remote=0 queued=2 voices=1 shared=1 looped=0 pcm=3.31008 sea_bus=1
+ship_explosion + ship_wreck_aftershock secondZ=3100 remote=0 queued=2 voices=1 shared=1 looped=0 pcm=2.03312 sea_bus=1
+ship_wreck_aftershock + ship_explosion secondZ=3100 remote=0 queued=2 voices=1 shared=1 looped=0 pcm=3.79423 sea_bus=1
+ship_explosion + ship_wreck_aftershock secondZ=2900 remote=1 queued=2 voices=2 shared=2 looped=0 pcm=7.07377 sea_bus=1

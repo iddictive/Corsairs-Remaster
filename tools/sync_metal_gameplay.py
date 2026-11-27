@@ -138,7 +138,7 @@ def vant_mip_changes(state, selected, managed, inputs, expected=None):
 
 def verified_asset_changes(state, expected, managed, inputs):
     claimed = set()
-    for asset_root in (MUSIC_ASSETS, CLUSTER_VFX_ASSETS):
+    for asset_root in (MUSIC_ASSETS, CLUSTER_VFX_ASSETS, PHONK_FLAG_ASSETS):
         manifest = asset_root / "manifest.json"
         raw = manifest.read_bytes()
         record = json.loads(raw)
