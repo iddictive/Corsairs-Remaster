@@ -2,6 +2,8 @@
 
 ### 27 Nov · verified local install, remaining work still active
 
+Resume gate: the actual game started during follow-up. A fresh instrumented two-ship diagnostic refused to start before allocating scene resources; do not close the game or install over it. On the same Mac, after natural exit and normal kernel pressure with at least 60% reported free headroom, run the prepared quiet eligibility trace. The isolated runner stops on a game launch, warning, swap rise, timeout or excess RSS. The purpose is to explain zero arcade damage callbacks, not to change gameplay until the owner/rule is shown wrong.
+
 Follow-up native fixture: three actual high-speed rebounds in ordinary and arcade modes; white-box contact cost and full frame times [retained separately](docs/evidence/player-feedback-20261127/README.md#hidden-collision-fixture). No multi-second hitch on contact in this silent two-ship proxy. Ordinary damage event checks passed; arcade had zero damage callbacks despite physical rebound, and its damage assertion failed. Next: verify arcade eligibility and add full script/audio dispatch, then run a representative battle before changing physics or closing.
 
 Single owner: Astra. The actual Mac app has engine `5882e485a127807a433ae915c69bf5edacfa69e5d2d258f34178cc8b849ed6fe`. [Installed manifest, actual mixer output and VM cases](docs/evidence/player-feedback-20261127/README.md). Installed together: wreck cutoff/shared audio plus distance fade, spectator handoff, distinct flags for other friendly ships. Not an audio-only update. The played app was not launched and no saves were touched. Next: controlled ship-contact frame-time run, visual battle scene acceptance, sail indicator data owner and remaining grouped reports below. No blanket completion.
