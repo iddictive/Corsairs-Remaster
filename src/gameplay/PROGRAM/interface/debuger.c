@@ -856,7 +856,7 @@ void InitInterface(string iniName)
 		if (sti(Sea.Phonk.ClusterCount) < 20) Sea.Phonk.ClusterCount = 20;
 		if (sti(Sea.Phonk.ClusterCount) > 30) Sea.Phonk.ClusterCount = 30;
 		if (!CheckAttribute(&Sea,"Phonk.NuclearWarheads")) Sea.Phonk.NuclearWarheads = 1;
-		if (!CheckAttribute(&Sea,"Phonk.NuclearPowerLimit")) Sea.Phonk.NuclearPowerLimit = 10;
+		if (!CheckAttribute(&Sea,"Phonk.NuclearPowerLimit")) Sea.Phonk.NuclearPowerLimit = 1;
 		if (!CheckAttribute(&Sea,"Phonk.NuclearInterval")) Sea.Phonk.NuclearInterval = 1.0;
 		if (!CheckAttribute(&Sea,"Phonk.AirDefenseEnabled")) Sea.Phonk.AirDefenseEnabled = 0;
 		if (!CheckAttribute(&Sea,"Phonk.AirDefenseType")) Sea.Phonk.AirDefenseType = 0;

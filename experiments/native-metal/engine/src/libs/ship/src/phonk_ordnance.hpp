@@ -262,7 +262,7 @@ struct OrdnanceState
     bool burstArmed = false;
     bool menuOpen = false;
     uint32_t warheadCount = 1, intervalTenths = 10;
-    uint32_t powerLimit = 10;
+    uint32_t powerLimit = 1;
     missile::Type missileType = missile::Type::Kinzhal;
     bool homing = true;
     uint32_t warhead = 0, clusterCount = 6;
