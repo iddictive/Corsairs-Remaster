@@ -52,16 +52,6 @@ int main(int argc,char **argv) { @autoreleasepool {
  constexpr int w=960,h=540; auto cd=[MTLTextureDescriptor texture2DDescriptorWithPixelFormat:MTLPixelFormatRGBA8Unorm width:w height:h mipmapped:NO];cd.storageMode=MTLStorageModeShared;cd.usage=MTLTextureUsageRenderTarget|MTLTextureUsageShaderRead;
  auto zd=[MTLTextureDescriptor texture2DDescriptorWithPixelFormat:MTLPixelFormatDepth32Float width:w height:h mipmapped:NO];zd.storageMode=MTLStorageModePrivate;zd.usage=MTLTextureUsageRenderTarget|MTLTextureUsageShaderRead;
  auto color=[device newTextureWithDescriptor:cd],depth=[device newTextureWithDescriptor:zd]; auto queue=[device newCommandQueue]; ClusterImpactRenderer renderer;
- auto loadAtlas=[&](NSString *asset)->id<MTLTexture> {
-  NSBitmapImageRep *bitmap=[[NSBitmapImageRep alloc] initWithData:[NSData dataWithContentsOfFile:asset]];CGImageRef image=bitmap.CGImage;if(!image){fprintf(stderr,"missing atlas %s\n",asset.UTF8String);return nil;}
-  size_t aw=CGImageGetWidth(image),ah=CGImageGetHeight(image);std::vector<unsigned char> pixels(aw*ah*4);auto space=CGColorSpaceCreateDeviceRGB();
-  auto ctx=CGBitmapContextCreate(pixels.data(),aw,ah,8,aw*4,space,kCGImageAlphaPremultipliedLast|kCGBitmapByteOrder32Big);CGColorSpaceRelease(space);if(!ctx)return nil;
-  CGContextDrawImage(ctx,CGRectMake(0,0,aw,ah),image);CGContextRelease(ctx);
-  auto ad=[MTLTextureDescriptor texture2DDescriptorWithPixelFormat:MTLPixelFormatRGBA8Unorm width:aw height:ah mipmapped:NO];ad.storageMode=MTLStorageModeShared;ad.usage=MTLTextureUsageShaderRead;
-  auto atlas=[device newTextureWithDescriptor:ad];[atlas replaceRegion:MTLRegionMake2D(0,0,aw,ah) mipmapLevel:0 withBytes:pixels.data() bytesPerRow:aw*4];return atlas;
- };
- auto e0=loadAtlas(@"src/assets/cluster-vfx/Explosion00_5x5.png"),e1=loadAtlas(@"src/assets/cluster-vfx/Explosion01_5x5.png"),e2=loadAtlas(@"src/assets/cluster-vfx/Explosion02_5x5.png"),spray=loadAtlas(@"src/assets/cluster-vfx/WispySmoke02_8x8.png");
- if(!e0||!e1||!e2||!spray)return 1;renderer.setImpactAtlases(e0,e1,e2,spray);
  NSData *volume=[NSData dataWithContentsOfFile:@"src/assets/cluster-vfx/ground-vdb/GroundExplosion64.rg8"];
  if(!volume||!renderer.setVolumeData(device,volume.bytes,volume.length)){fprintf(stderr,"missing or invalid ground volume\n");return 1;}
  simd_float3 eye={0,2.6f,5.5f}; auto view=look(eye,simd_make_float3(0,.65f,0)), projection=perspective(float(w)/h),vp=simd_mul(projection,view);

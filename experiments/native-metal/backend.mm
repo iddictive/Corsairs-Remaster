@@ -508,7 +508,7 @@ struct Device : storm_render::Device {
  storm_metal::ClusterImpactRenderer clusterImpactRenderer;
  struct ClusterImpact { simd_float3 position,direction; float age,seed,radius; unsigned surface,warhead; };
  std::vector<ClusterImpact> clusterImpacts,clusterImpactFallbacks;
- id<MTLTexture> clusterImpactAtlas[3]={nil,nil,nil}; bool clusterImpactAtlasTried=false,clusterImpactDrawn=false,clusterVolumeTried=false,clusterVolumeReady=false;
+ bool clusterImpactDrawn=false,clusterVolumeTried=false,clusterVolumeReady=false;
  uint32_t clusterImpactSerial=0;
  id<MTLTexture> missileVfxAtlas=nil; bool missileVfxAtlasTried=false,missileVfxTicked=false,missileVfxCameraValid=false,missileVfxDrawn=false;
  uint64_t missileVfxSea=0; simd_float4x4 missileVfxView{},missileVfxProjection{}; simd_float3 missileVfxOrigin{}; MTLViewport missileVfxViewport{};
@@ -1031,7 +1031,6 @@ finish();if(!prepareLocalWeather())return;if(!command)command=[queue commandBuff
   missileVfxAtlas=loadPhonkVfxAtlas(@"RESOURCE/Textures/PhonkVFX/WispySmoke02_8x8.png",8);return missileVfxAtlas!=nil;
  }
  bool prepareClusterImpacts(){
-  if(!prepareMissileVfxAtlas())return false;
   if(!clusterVolumeTried){
    clusterVolumeTried=true;
    NSData *volume=[NSData dataWithContentsOfFile:@"RESOURCE/Textures/PhonkVFX/GroundExplosion64.rg8" options:NSDataReadingMappedIfSafe error:nullptr];
@@ -1042,13 +1041,6 @@ finish();if(!prepareLocalWeather())return;if(!command)command=[queue commandBuff
     fprintf(stderr,"[StormMetal] midair explosion volume unavailable; using legacy impact effect\n");
   }
   if(!clusterVolumeReady)return false;
-  if(!clusterImpactAtlasTried){
-   clusterImpactAtlasTried=true;
-   clusterImpactAtlas[0]=loadPhonkVfxAtlas(@"RESOURCE/Textures/PhonkVFX/Explosion00_5x5.png",5);
-   clusterImpactAtlas[1]=loadPhonkVfxAtlas(@"RESOURCE/Textures/PhonkVFX/Explosion01_5x5.png",5);
-   clusterImpactAtlas[2]=loadPhonkVfxAtlas(@"RESOURCE/Textures/PhonkVFX/Explosion02_5x5.png",5);
-   clusterImpactRenderer.setImpactAtlases(clusterImpactAtlas[0],clusterImpactAtlas[1],clusterImpactAtlas[2],missileVfxAtlas);
-  }
   auto c=sceneColor(),z=sceneDepth();
   return c&&z&&c.sampleCount==1&&z.sampleCount==1&&c.width==z.width&&c.height==z.height&&clusterImpactRenderer.ready(metal,c.pixelFormat);
  }

@@ -8,7 +8,6 @@
 #include <cmath>
 #include <cstdio>
 #include <cstring>
-#include <vector>
 
 namespace storm_metal {
 inline constexpr unsigned thermobaricWarhead = storm::ship::phonk::thermobaricWarhead;
@@ -130,7 +129,7 @@ float4 ciFocusedContact(float3 origin,float3 ray,float stop,float age,float3 axi
     return float4(color*pulse,saturate(warm+bright+tip)*pulse);
 }
 fragment float4 cluster_impact_fs(float4 pixel [[position]],constant ClusterImpactUniforms &u [[buffer(0)]],
-                                  depth2d<float,access::read> depth [[texture(0)]],texture3d<float> noise [[texture(1)]],texture2d<float> atlas [[texture(2)]],texture3d<float> volumeA [[texture(4)]],texture3d<float> volumeB [[texture(5)]],texture2d<float> background [[texture(6)]]) {
+                                  depth2d<float,access::read> depth [[texture(0)]],texture3d<float> volumeA [[texture(4)]],texture3d<float> volumeB [[texture(5)]],texture2d<float> background [[texture(6)]]) {
     uint2 ij=min(uint2(pixel.xy),uint2(depth.get_width()-1,depth.get_height()-1));
     float d=depth.read(ij), radius=u.centerRadius.w;
     bool reverseZ=u.waveParams.y>0.5;
@@ -305,9 +304,7 @@ static_assert(sizeof(ClusterImpactUniforms)==240);
 class ClusterImpactRenderer {
     id<MTLLibrary> library = nil;
     id<MTLRenderPipelineState> pipeline = nil;
-    id<MTLTexture> noise = nil;
-    id<MTLTexture> explosionAtlases[3] = {nil,nil,nil};
-    id<MTLTexture> sprayAtlas = nil;
+    id<MTLTexture> unsampledBackground = nil;
     std::array<id<MTLTexture>,19> volumeFrames{};
     std::array<unsigned,19> volumeTimes{};
     id<MTLDevice> volumeOwner = nil;
@@ -319,16 +316,17 @@ class ClusterImpactRenderer {
     id<MTLDevice> owner = nil;
     MTLPixelFormat format = MTLPixelFormatInvalid;
     bool prepare(id<MTLDevice> device, MTLPixelFormat requested) {
-        if (owner != device) { owner=device; library=nil; pipeline=nil; noise=nil; format=MTLPixelFormatInvalid; }
+        if (owner != device) { owner=device; library=nil; pipeline=nil; unsampledBackground=nil; format=MTLPixelFormatInvalid; }
         if (pipeline && format==requested) return true;
         NSError *error=nil;
-        if (!noise) {
-            constexpr unsigned side=64; std::vector<uint8_t> data(side*side*side); uint32_t seed=0x6d2b79f5u;
-            for(auto &v:data) { seed^=seed<<13;seed^=seed>>17;seed^=seed<<5;v=uint8_t(seed>>24); }
-            auto t=[MTLTextureDescriptor new];t.textureType=MTLTextureType3D;t.pixelFormat=MTLPixelFormatR8Unorm;
-            t.width=t.height=t.depth=side;t.storageMode=MTLStorageModeShared;t.usage=MTLTextureUsageShaderRead;
-            noise=[device newTextureWithDescriptor:t];if(!noise)return false;
-            [noise replaceRegion:MTLRegionMake3D(0,0,0,side,side,side) mipmapLevel:0 slice:0 withBytes:data.data() bytesPerRow:side bytesPerImage:side*side];
+        if (!unsampledBackground) {
+            // Metal still expects this binding when the snapshot branch is off.
+            // Do not bind the output attachment or load an unrelated sprite.
+            auto t=[MTLTextureDescriptor texture2DDescriptorWithPixelFormat:MTLPixelFormatRGBA8Unorm width:1 height:1 mipmapped:NO];
+            t.storageMode=MTLStorageModeShared;t.usage=MTLTextureUsageShaderRead;
+            unsampledBackground=[device newTextureWithDescriptor:t];if(!unsampledBackground)return false;
+            constexpr uint32_t clear=0;
+            [unsampledBackground replaceRegion:MTLRegionMake2D(0,0,1,1) mipmapLevel:0 withBytes:&clear bytesPerRow:sizeof(clear)];
         }
         if (!library) {
             library=[device newLibraryWithSource:[NSString stringWithUTF8String:clusterImpactMSL] options:nil error:&error];
@@ -371,14 +369,8 @@ public:
         else { volumeFrames=textures;volumeTimes=times;volumeOwner=device; }
         return true;
     }
-    // 5x5 Unity Labs Explosion atlas, uploaded as premultiplied RGBA with
-    // top-to-bottom image rows, no mipmaps. Retained by this renderer.
-    void setImpactAtlases(id<MTLTexture> first,id<MTLTexture> second,id<MTLTexture> third,id<MTLTexture> spray) {
-        explosionAtlases[0]=first;explosionAtlases[1]=second;explosionAtlases[2]=third;sprayAtlas=spray;
-    }
     bool ready(id<MTLDevice> device,MTLPixelFormat color) {
-        if(!device||color==MTLPixelFormatInvalid||volumeOwner!=device||!volumeFrames[0]||!sprayAtlas||sprayAtlas.device!=device) return false;
-        for(auto atlas:explosionAtlases) if(!atlas||atlas.device!=device) return false;
+        if(!device||color==MTLPixelFormatInvalid||volumeOwner!=device||!volumeFrames[0]) return false;
         return prepare(device,color);
     }
     // Called once per impact batch, before its render encoder opens.
@@ -411,9 +403,7 @@ public:
                 simd_float4 viewport,simd_float3 center,float radius,float age,ClusterImpactSurface surface,float seed,simd_float3 incoming,unsigned warhead=1,id<MTLRenderCommandEncoder> batch=nil,bool precursorFlash=false) {
         if(!device||!command||!target||!depth||!std::isfinite(seed)) return false;
         const bool focused=warhead==focusedContactStyle;
-        const unsigned atlasIndex=unsigned(std::fmod(std::floor(std::fabs(double(seed))*19.),3.));
-        id<MTLTexture> explosionAtlas=explosionAtlases[atlasIndex];
-        if(!explosionAtlas||explosionAtlas.device!=device||!sprayAtlas||sprayAtlas.device!=device||target.sampleCount!=1||depth.sampleCount!=1||
+        if(target.sampleCount!=1||depth.sampleCount!=1||
            target.width!=depth.width||target.height!=depth.height||!std::isfinite(radius)||radius<=0||
            !std::isfinite(age)||age<0||!std::isfinite(seed)||
            (surface!=ClusterImpactSurface::Sea&&surface!=ClusterImpactSurface::Land&&surface!=ClusterImpactSurface::Air)||warhead<1||(warhead>4&&warhead!=thermobaricWarhead&&warhead!=tandemWarhead&&!focused)) return false;
@@ -487,9 +477,9 @@ public:
         [encoder setRenderPipelineState:pipeline];
         [encoder setViewport:MTLViewport{viewport.x,viewport.y,viewport.z,viewport.w,0,1}];
         [encoder setScissorRect:MTLScissorRect{NSUInteger(left),NSUInteger(top),NSUInteger(right-left),NSUInteger(bottom-top)}];
-        [encoder setFragmentBytes:&u length:sizeof(u) atIndex:0]; [encoder setFragmentTexture:depth atIndex:0]; [encoder setFragmentTexture:noise atIndex:1]; [encoder setFragmentTexture:explosionAtlas atIndex:2];
+        [encoder setFragmentBytes:&u length:sizeof(u) atIndex:0]; [encoder setFragmentTexture:depth atIndex:0];
         [encoder setFragmentTexture:frames[prev] atIndex:4];[encoder setFragmentTexture:frames[next] atIndex:5];
-        [encoder setFragmentTexture:backgroundValid?background:explosionAtlas atIndex:6];
+        [encoder setFragmentTexture:backgroundValid?background:unsampledBackground atIndex:6];
         [encoder drawPrimitives:MTLPrimitiveTypeTriangle vertexStart:0 vertexCount:3]; if(!batch)[encoder endEncoding];
         return true;
     }

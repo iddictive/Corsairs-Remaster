@@ -3,6 +3,8 @@
 // git show c106cfd:experiments/native-metal/cluster_impact_render.hpp |
 //   sed 's/namespace storm_metal {/namespace storm_metal_previous {/' > "$TMP/baseline.hpp"
 // In the baseline only, freeze focused lifetime to .30f as compiled at c106cfd.
+// For texture-readiness parity, generate baseline.hpp from b596db2 instead,
+// do not freeze the lifetime, and compile with -DCHECK_TEXTURE_READINESS.
 // Keep probe.mm next to baseline.hpp; compile with -std=c++20 -fobjc-arc -O1,
 // -I experiments/native-metal and the following frameworks: Metal, MetalFX,
 // Foundation, CoreGraphics, ImageIO. Pass one existing output directory.
@@ -93,8 +95,16 @@ int main(int argc,char **argv){ @autoreleasepool {
  auto ground=[NSData dataWithContentsOfFile:[assets stringByAppendingPathComponent:@"GroundExplosion64.rg8"]];
  auto air=[NSData dataWithContentsOfFile:[assets stringByAppendingPathComponent:@"MidairExplosion64.rg8"]];
  storm_metal_previous::ClusterImpactRenderer oldArt;storm_metal::ClusterImpactRenderer newArt;
- auto setup=[&](auto &fx){fx.setImpactAtlases(a,b,c,spray);require(fx.setVolumeData(dev,ground.bytes,ground.length)&&fx.setVolumeData(dev,air.bytes,air.length,true),"volumes");};
- setup(oldArt);setup(newArt);
+ auto setup=[&](auto &fx){require(fx.setVolumeData(dev,ground.bytes,ground.length)&&fx.setVolumeData(dev,air.bytes,air.length,true),"volumes");};
+ setup(oldArt); setup(newArt);
+ oldArt.setImpactAtlases(a,b,c,spray);
+#ifdef CHECK_TEXTURE_READINESS
+ storm_metal::ClusterImpactRenderer missing;
+ require(!missing.ready(dev,MTLPixelFormatBGRA8Unorm),"missing required ground still rejects");
+ const unsigned char damaged[16]{};
+ require(!missing.setVolumeData(dev,damaged,sizeof damaged),"reject malformed data");
+ require(newArt.ready(dev,MTLPixelFormatBGRA8Unorm),"volumes only, no unrelated atlases");
+#endif
  NSError *err=nil;auto sl=[dev newLibraryWithSource:[NSString stringWithUTF8String:groundVS] options:nil error:&err];
  if(!sl){fprintf(stderr,"%s\n",err.localizedDescription.UTF8String);return 2;}
  auto pp=[MTLRenderPipelineDescriptor new];pp.vertexFunction=[sl newFunctionWithName:@"positionVS"];pp.fragmentFunction=[sl newFunctionWithName:@"sceneFS"];
@@ -108,6 +118,15 @@ int main(int argc,char **argv){ @autoreleasepool {
  depthDesc.storageMode=MTLStorageModePrivate;depthDesc.usage=colorDesc.usage;
  auto mainColor=[dev newTextureWithDescriptor:colorDesc],mainDepth=[dev newTextureWithDescriptor:depthDesc];
  require(mainColor&&mainDepth,"full buffers");
+#ifdef CHECK_TEXTURE_READINESS
+ auto wrongDepth=[dev newTextureWithDescriptor:
+   [MTLTextureDescriptor texture2DDescriptorWithPixelFormat:MTLPixelFormatDepth32Float width:12 height:10 mipmapped:NO]];
+ auto declined=[queue commandBuffer];
+ auto camera=look(simd_make_float3(2,3.7,10.5),simd_make_float3(0,1.3,0));
+ require(!newArt.encode(dev,declined,mainColor,wrongDepth,camera,perspective(),{0,0,0},{0,0,W,H},
+   {0,0,0},1.14f,.33f,storm_metal::ClusterImpactSurface::Sea,.23f,{1.f,-.11f,.12f}),
+   "incorrect real depth still declines");
+#endif
  storm_metal::MetalFXScene metalfx;
  auto proj=perspective();
  auto render=[&](auto &renderer,auto surface,unsigned style,float age,unsigned n,int mode,bool distant,bool collect)->Reading{
@@ -176,6 +195,9 @@ int main(int argc,char **argv){ @autoreleasepool {
   auto check=[&](unsigned style,float age,bool unaffected){
    auto old=render(oldArt,oldSurface,style,age,1,mode,wide,true);
    auto now=render(newArt,newSurface,style,age,1,mode,wide,true);
+#ifdef CHECK_TEXTURE_READINESS
+   require(old.pixels==now.pixels,"atlas removal changed exact output");
+#endif
    if(unaffected && old.pixels!=now.pixels) {
     auto diff=compare(old.pixels,now.pixels);
     printf("ADJACENT mode=%d surface=%u style=%u wide=%d age=%.3f peak=%u sum=%llu\n",
