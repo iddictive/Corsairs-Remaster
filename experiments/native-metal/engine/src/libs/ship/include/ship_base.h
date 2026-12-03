@@ -56,7 +56,7 @@ struct SHIP_WATER_IMPACT
     CVECTOR position = CVECTOR(0.f);
 };
 
-enum class HullProjectileProfile { RoundShot, Bomb, Knippel, Grape, Airburst };
+enum class HullProjectileProfile { RoundShot, Bomb, Knippel, Grape, Airburst, CumulativeJet };
 
 struct SHIP_MAST_CONTACT
 {

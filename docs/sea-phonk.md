@@ -1173,3 +1173,13 @@ purple ship lights remain. Ordinary/NPC wet motion and effects, predictor
 restoration, OFF/death/load cleanup and shoreline guards remain required.
 
 Current attempt disposition and installed receipt belong to `runtime.md`.
+
+## Ordnance, VFX & Z-order owners (30 Nov 2026)
+
+- **VFX & HUD Z-order (`experiments/native-metal/backend.mm`, `cluster_impact_render.hpp`):**
+  - `StormMetalDrawPhonkNuclearBlast` queues into `nuclearBlasts` and flushes inside `flushClusterImpacts()` after `Sea`/`AIFort`/`Ships` populate `sceneDepth()`. Both `clusterImpacts` (capped at `96`, sub-pixel culled at `projected < 0.0025f`) and `nuclearBlasts` sort back-to-front from camera eye. `Present()` and `StormMetalClusterImpact` skip 3D flushes once `hudSceneSnapshotReady || shipFireSceneClosed` is set.
+  - `ciSurfaceUnified` & `ciCumulativeJet`: removed `+ 0.2f` sky halo in `coolCrevice`, added `depthFade` near `stop` to remove water-wave striping, `ign` step jitter (`0.62f`) to prevent smoke edge slicing, `ciIntersectAxisCyl` + adaptive `lanceStep` for cumulative jets, and per-impact `volumeParams.zw` / `mirror` / `noiseOffset` spread.
+- **Double-smoke & missile trajectories (`experiments/native-metal/engine/src/libs/ship/src/phonk_ordnance.cpp`, `phonk_missile_profiles.hpp`):**
+  - Launch `Ball_BombExplosion` is suppressed when Metal VFX handles the launch (`#ifndef STORM_METAL_SCENE_HUD_BOUNDARY`), and `FinishPhonkInterceptorLate` no longer spawns a duplicate `ClusterImpact` when the intercepted missile detonates itself.
+  - `Shtorm` flies a clean parabola (`lateralOffset <= 95m`) with a single smooth apogee correction (`guidanceAccel = 75.f`, `leadQuality = 0.65f`); `Kalibr` uses reduced `arcScale` for sea-skimming flight; `Oreshnik` stays ballistic on live targets and only reacquires once if its original target dies (`reacquireLostTarget`, `0.5 * dist` rule).
+  - Fort turrets vary launch origins (`fortLaunchOrigin`), AD rejects underwater aim (`interceptBelowWater` / `finalizeInterceptAim`) and self-destructs shortly after a miss (`interceptorMissCoastSeconds = 0.55f`, Patriot `missCoastTime` `0.45–0.70s`), and cluster warheads (`warhead == 2`) guarantee `>=20%` core rim coverage with zero midair duds.

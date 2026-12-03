@@ -7,7 +7,7 @@ AIShipTouchController::AIShipTouchController(AIShip *_pAIShip)
     SetAIShip(_pAIShip);
     fRaySize = 50.0f;
 
-    dtTouchTime.Setup(0.0f, 1.0f, 1.2f);
+    dtTouchTime.Setup(FRAND(1.0f), 1.0f, 1.2f);
 
     for (uint32_t i = 0; i < 15; i++)
         aTouchRays.push_back(ray_t{0.0f, 1.0f, 0.0f}); //[aTouchRays.Add()].fDist = 1.0f;
@@ -24,7 +24,7 @@ bool AIShipTouchController::Init()
 
 void AIShipTouchController::ResetAfterRelocate()
 {
-    dtTouchTime.Setup(0.0f, 1.0f, 1.2f);
+    dtTouchTime.Setup(FRAND(1.0f), 1.0f, 1.2f);
     for (auto &ray : aTouchRays) ray = ray_t{0.0f, 1.0f, 0.0f};
     fLeftRaysFree = fRightRaysFree = 0.f;
     fSpeedFactor = fRotateFactor = 1.f;

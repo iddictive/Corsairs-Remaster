@@ -1718,9 +1718,21 @@ void Ship_RecreateStaticSounds()
 
 void Ship_ReleaseStaticSounds(aref sounds)
 {
-    if (CheckAttribute(sounds, "WaterID")) ReleaseSound(sti(sounds.WaterID));
-    if (CheckAttribute(sounds, "SailsID")) ReleaseSound(sti(sounds.SailsID));
-    if (CheckAttribute(sounds, "TurnID")) ReleaseSound(sti(sounds.TurnID));
+    if (CheckAttribute(sounds, "WaterID") && Sound_IsVoice(sti(sounds.WaterID)))
+    {
+        ReleaseSound(sti(sounds.WaterID));
+        sounds.WaterID = -1;
+    }
+    if (CheckAttribute(sounds, "SailsID") && Sound_IsVoice(sti(sounds.SailsID)))
+    {
+        ReleaseSound(sti(sounds.SailsID));
+        sounds.SailsID = -1;
+    }
+    if (CheckAttribute(sounds, "TurnID") && Sound_IsVoice(sti(sounds.TurnID)))
+    {
+        ReleaseSound(sti(sounds.TurnID));
+        sounds.TurnID = -1;
+    }
 }
 
 void Ship_CreateStaticSounds(ref rCharacter)
@@ -3599,6 +3611,12 @@ void ShipDead(int iDeadCharacterIndex, int iKillStatus, int iKillerCharacterInde
         }
 	}
 	// спасем офицеров boal 07/02/05
+	if (CheckAttribute(rDead, "Ship.Sounds"))
+	{
+		aref deadSounds;
+		makearef(deadSounds, rDead.Ship.Sounds);
+		Ship_ReleaseStaticSounds(deadSounds);
+	}
 	Play3DSound("ship_sink", fX, fY, fZ);
 
 	// Message to AI

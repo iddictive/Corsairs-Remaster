@@ -648,7 +648,7 @@ void SKY::Realize(uint32_t Delta_Time)
     if (const auto weatherId = core.GetEntityId("weather"))
         metalWeather = static_cast<WEATHER_BASE *>(core.GetEntityPointer(weatherId));
     MetalAuthoredSkyScope authoredSkyScope(pRS, stormTextureBlend, stormTexturesReady && metalWeather, stormAmount,
-                                           vPos.y > 0.f && core.GetEntityId("sea"));
+                                           static_cast<bool>(core.GetEntityId("sea")));
     const bool drawLowerSky = true;
 #else
     const bool drawLowerSky = Delta_Time == 0;

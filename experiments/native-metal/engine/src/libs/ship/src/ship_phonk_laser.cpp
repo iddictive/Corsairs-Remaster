@@ -1778,12 +1778,13 @@ void SHIP_CUT_FRAGMENTS::AdvanceCutFragments()
     const auto native=[](storm_ship_hull::Vec3 v){return CVECTOR(v.x,v.y,v.z);};
     struct Body { Hit identity; LaserFragment*piece;float start; };
     struct Receiver { SHIP*ship;MODEL*model;storm_ship_hull::Bounds bounds;CVECTOR velocity,delta=CVECTOR(0.f);float yaw=0,deltaYaw=0,mass=0,inertia=0; };
-    std::vector<Body>bodies;std::vector<Receiver>receivers;
     auto *pSea = static_cast<SEA_BASE *>(core.GetEntityPointer(core.GetEntityId("sea")));
     auto groups = Groups();
     float elapsed=0.f;
     for (const auto &group : groups) for (const auto &piece : *group.pieces)
         elapsed = std::max(elapsed,float(std::max(0.,group.time-piece.time)));
+    if(!(elapsed>0.f))return;
+    std::vector<Body>bodies;std::vector<Receiver>receivers;
     for(const auto id:core.GetEntityIds("ship"))if(auto*ship=static_cast<SHIP*>(core.GetEntityPointer(id));ship&&ship->bMounted){
         auto*model=ship->GetModel();storm_ship_hull::Bounds bounds;
         if(!model||!completeModelBounds(model,bounds))continue;
@@ -1801,7 +1802,6 @@ void SHIP_CUT_FRAGMENTS::AdvanceCutFragments()
     for(const auto id:core.GetEntityIds(ISLAND_TRACE))if(auto*model=static_cast<MODEL*>(core.GetEntityPointer(id))){
         storm_ship_hull::Bounds bounds;if(completeModelBounds(model,bounds))receivers.push_back({nullptr,model,bounds,CVECTOR(0.f)});
     }
-    if(!(elapsed>0.f))return;
     std::vector<float>boundaries{0.f,elapsed};
     for(const auto &group:groups)for(auto&piece:*group.pieces){
         auto*geometry=fragmentGeometry(static_cast<MODEL *>(core.GetEntityPointer(group.model)),piece.node);

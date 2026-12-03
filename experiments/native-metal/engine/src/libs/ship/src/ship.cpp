@@ -111,6 +111,7 @@ void SHIP::InitSailState()
 SHIP::~SHIP()
 {
     CancelPhonkLaserWork();
+    storm::ship::phonk::StopPhonkOrdnanceAudio(phonkOrdnance);
     // These scene consumers borrow physical ship/model pointers. Retire their
     // entries before destroying this model, without emitting a ship death.
     for (const char *consumer : {"Seafoam", "Sailors", "Touch", "ShipPointer"})
@@ -1021,8 +1022,8 @@ BOOL SHIP::Move(uint32_t DeltaTime, BOOL bCollision, GroundMotion *groundMotion)
                     const float speedKnots = PhonkActive() && phonkDrift.initialized ? phonkDrift.magnitude() : std::hypot(State.vSpeed.x, State.vSpeed.z);
                     const float downforce = PhonkActive() ? std::clamp((speedKnots - 25.0f) * 0.12f, 0.0f, 18.0f) : 0.0f;
                     const float depthDiff = waterSurfaceY - State.vPos.y;
-                    const float springK = PhonkActive() ? 6.0f : 16.0f;
-                    const float dampingK = PhonkActive() ? 7.5f : 5.5f;
+                    const float springK = PhonkActive() ? 14.0f : 16.0f;
+                    const float dampingK = PhonkActive() ? 6.5f : 5.5f;
                     const float buoyantAccel = depthDiff * springK - State.vSpeed.y * dampingK - downforce;
                     State.vSpeed.y += buoyantAccel * dtime;
                     State.vPos.y += State.vSpeed.y * dtime;
@@ -1669,9 +1670,19 @@ void SHIP::ApplyWreckContact(const CVECTOR &displacement)
     vCurDeadDir.y += displacement.y;
 }
 
-static float ResolveWreckSinkRate(float rate, float fallback = 0.35f)
+static float ResolveWreckSinkRate(float rate, float fallback = 0.35f, bool allowZero = false)
 {
-    return std::isfinite(rate) && rate > 0.f ? rate : fallback;
+    return std::isfinite(rate) && (allowZero ? rate >= 0.f : rate > 0.f) ? rate : fallback;
+}
+
+namespace storm::ship
+{
+float ResolveLoadedWreckSinkRate(float rate, float initializedSinkRate, ATTRIBUTES *character)
+{
+    auto *fireState = character ? character->FindAClass(character, "Ship.FireState") : nullptr;
+    const bool nuclearWreck = fireState && fireState->GetAttributeAsDword("nuclearWreck") != 0;
+    return ResolveWreckSinkRate(rate, nuclearWreck ? 0.f : initializedSinkRate, nuclearWreck);
+}
 }
 
 void SHIP::SetDead()
@@ -2935,7 +2946,7 @@ bool SHIP::IsAuxiliaryDetailVisible()
     // VIEW/PROJECTION overrides. Use the near side of the hull's enclosing
     // sphere, so any close or zoomed view restores detail conservatively.
     const float pixels = screen.x * radius / (lens * (distance - radius));
-    return pixels >= 64.f;
+    return pixels >= 180.f;
 }
 
 void SHIP::Realize(uint32_t dtime)
@@ -3118,11 +3129,8 @@ uint64_t SHIP::ProcessMessage(MESSAGE &message)
         aFirePlaces.clear();
         return true;
     case MSG_SEA_REFLECTION_DRAW:
-        if (IsAuxiliaryDetailVisible())
-        {
-            Realize(0);
-            DrawPhonkGlow(0);
-        }
+        Realize(0);
+        DrawPhonkGlow(0);
         break;
     case AI_MESSAGE_SET_LAYERS:
         ExecuteLayer = message.Long();
@@ -3869,6 +3877,15 @@ float SHIP::Cannon_Trace(int32_t iBallOwner, const CVECTOR &vSrc, const CVECTOR 
     MODEL *pModel = GetModel();
     Assert(pModel);
 
+    const CVECTOR boundCenter = State.vPos + CVECTOR(0.f, State.vBoxSize.y * .5f, 0.f);
+    const float boundR = std::max(60.f, std::sqrt(~State.vBoxSize) + fCannonTraceRadius + 15.f);
+    const CVECTOR seg = vDst - vSrc;
+    const float segLenSq = ~seg;
+    const float t = segLenSq > 1e-6f ? std::clamp(((boundCenter - vSrc) | seg) / segLenSq, 0.f, 1.f) : 0.f;
+    const CVECTOR closest = vSrc + seg * t;
+    if (~(closest - boundCenter) > boundR * boundR)
+        return 2.0f;
+
     const int32_t iOurIndex = GetIndex(GetACharacter());
     if (iBallOwner == iOurIndex)
         return 2.0f;
@@ -4050,6 +4067,8 @@ bool SHIP::ApplyHullProjectileImpact(const CVECTOR &worldPoint, const CVECTOR &o
     switch(profile) {
     case HullProjectileProfile::Bomb:
     case HullProjectileProfile::Airburst: width*=1.7f;height*=1.45f;depth=std::max(depth,width*2.f);break;
+    case HullProjectileProfile::CumulativeJet:
+        width*=.58f;height*=.58f;depth=std::clamp(std::max(depth*4.5f,14.f),10.f,28.f);break;
     case HullProjectileProfile::Knippel: width*=1.6f;height*=.45f;depth*=.6f;break;
     case HullProjectileProfile::Grape: width*=.45f;height*=.45f;depth*=.25f;break;
     case HullProjectileProfile::RoundShot: break;
@@ -4278,6 +4297,7 @@ void SHIP::Load(CSaveLoad *pSL)
     CancelPhonkLaserWork();
     phonkLaser = {};
     ++phonkOrdnanceGeneration;
+    storm::ship::phonk::StopPhonkOrdnanceAudio(phonkOrdnance);
     phonkOrdnance = {};
     collisionStrength = {};
     collisionYaw = 0.f;
@@ -4342,7 +4362,8 @@ void SHIP::Load(CSaveLoad *pSL)
     {
         // Older saves may carry a missing/invalid rate even after SetDead
         // initialized the corresponding character attributes this load.
-        vDeadDir.y = ResolveWreckSinkRate(vDeadDir.y, initializedSinkRate);
+        // Preserved nuclear wrecks intentionally save vDeadDir.y == 0.f.
+        vDeadDir.y = storm::ship::ResolveLoadedWreckSinkRate(vDeadDir.y, initializedSinkRate, GetACharacter());
         if (!std::isfinite(vCurDeadDir.y)) vCurDeadDir.y = 0.f;
     }
     pSL->Load2Buffer(&vKeelContour[0]);

@@ -1,5 +1,5 @@
 // boal 14.02.06 меню дебугера
-// Hokkins: Обновленная верстка (25.07.2022)
+// Unified debug & Phonk missile settings UI
 string totalInfo;
 int idLngFile = -1;
 int remInt = 0;
@@ -15,6 +15,10 @@ int DebugStormWind = 75;
 bool DebugWeatherOpenedManual = false;
 int DebugWeatherOpenedStrength = 75;
 int DebugWeatherOpenedWind = 75;
+int PhonkMissileSection = 0;
+int PhonkListSection = -1;
+string PhonkLastStatus = "";
+int DebugMenuLastState = 0;
 
 void DebugWeather_Restore()
 {
@@ -33,8 +37,8 @@ void DebugWeather_Restore()
 	DebugWeatherOpenedStrength = DebugWeatherStrength;
 	DebugWeatherOpenedWind = DebugStormWind;
 	// Seed both controls before the interface creates its native nodes.
-	GameInterface.nodes.WEATHER_STRENGTH.value = DebugWeatherStrength * 0.01 + 0.000001;
-	GameInterface.nodes.WEATHER_WIND.value = DebugStormWind * 0.01 + 0.000001;
+	GameInterface.nodes.WEATHER_STRENGTH.value = Clampf((DebugWeatherStrength + 0.45) / 100.0);
+	GameInterface.nodes.WEATHER_WIND.value = Clampf((DebugStormWind + 0.45) / 100.0);
 }
 
 void DebugWeather_RememberStrength(float normalized)
@@ -66,7 +70,7 @@ float DebugWeather_SelectedWind()
 
 void DebugWeather_Show()
 {
-	bool visible = DebugMenuGroup == 0 && !PhonkMissileSettings;
+	bool visible = DebugMenuGroup == 1 && !PhonkMissileSettings;
 	SetNodeUsing("WEATHER_MODE",visible);
 	SetSelectable("WEATHER_MODE",visible);
 	SetNodeUsing("WEATHER_STRENGTH",visible && DebugWeatherManual);
@@ -77,10 +81,10 @@ void DebugWeather_Show()
 	SetNodeUsing("WEATHER_WIND_VALUE",visible && DebugWeatherManual);
 	if (!visible) return;
 	string caption = "Погода: авто";
-	if (DebugWeatherManual) caption = "Вручную";
+	if (DebugWeatherManual) caption = "Погода: ручная";
 	SendMessage(&GameInterface,"lsls",MSG_INTERFACE_MSG_TO_NODE,"WEATHER_MODE",0,"#" + caption);
-	SetFormatedText("WEATHER_VALUE","Сила " + DebugWeatherStrength + "%");
-	SetFormatedText("WEATHER_WIND_VALUE","Ветер " + DebugStormWind + "%");
+	SetFormatedText("WEATHER_VALUE","Сила шторма: " + DebugWeatherStrength + "%");
+	SetFormatedText("WEATHER_WIND_VALUE","Сила ветра: " + DebugStormWind + "%");
 }
 
 void DebugWeather_Slide()
@@ -88,16 +92,16 @@ void DebugWeather_Slide()
 	string node = GetEventData();
 	int step = GetEventData();
 	float value = GetEventData();
-	if (DebugMenuGroup != 0 || !DebugWeatherManual || PhonkMissileSettings) return;
+	if (DebugMenuGroup != 1 || !DebugWeatherManual || PhonkMissileSettings) return;
 	if (node == "WEATHER_STRENGTH")
 	{
 		DebugWeather_RememberStrength(value);
-		SetFormatedText("WEATHER_VALUE","Сила " + DebugWeatherStrength + "%");
+		SetFormatedText("WEATHER_VALUE","Сила шторма: " + DebugWeatherStrength + "%");
 	}
 	if (node == "WEATHER_WIND")
 	{
 		DebugWeather_RememberWind(value);
-		SetFormatedText("WEATHER_WIND_VALUE","Ветер " + DebugStormWind + "%");
+		SetFormatedText("WEATHER_WIND_VALUE","Сила ветра: " + DebugStormWind + "%");
 	}
 }
 
@@ -131,10 +135,6 @@ bool DebugWeather_Tsunami(int shape)
 	return SeaTsunami_StartWithSeverity(strength);
 }
 
-
-int PhonkMissileSection = 0;
-int PhonkListSection = -1;
-
 int PhonkWarhead_Id(int row)
 {
 	if (row == 0) return 0;
@@ -159,6 +159,50 @@ string PhonkWarhead_Name(int id)
 	return "";
 }
 
+string PhonkMissile_RoleDesc(int type)
+{
+	switch (type)
+	{
+		case 0: return "Кинжал — аэробаллистическая гиперзвуковая ракета с высоким заходом и скоростным пикированием."; break;
+		case 1: return "Калибр — крылатая ракета с огибанием островов и маловысотным выходом на цель."; break;
+		case 2: return "Шторм — тяжёлая баллистическая ракета с высокой параболической траекторией."; break;
+		case 3: return "Случайная — выбирает случайную ударную ракету при каждом пуске."; break;
+		case 4: return "Орешник — баллистическая ракета с крутым высотным ударом; на малых дистанциях заходит по дуге."; break;
+		case 5: return "Пэтриот (ПВО) — управляемый зенитный перехватчик: захватывает воздушные цели в зоне прицела или летит по лучу."; break;
+		case 6: return "Панцирь (ПВО) — быстрая зенитная ракета ближнего перехвата с упреждением по любым ракетам в воздухе."; break;
+		case 7: return "Циркон — гиперзвуковая противокорабельная ракета: плавный разгон, полёт над водой и терминальная горка."; break;
+	}
+	return "";
+}
+
+string PhonkMissile_SpawnClassName(int shipClass)
+{
+	switch (shipClass)
+	{
+		case 1: return "биланчета"; break;
+		case 2: return "корвет"; break;
+		case 3: return "фрегат"; break;
+		case 4: return "линкор"; break;
+		case 5: return "мановар"; break;
+	}
+	return "случайный";
+}
+
+string PhonkMissile_SpawnDefenseName(int dtype)
+{
+	if (dtype == 0) return "Панцирь";
+	if (dtype == 1) return "Patriot";
+	if (dtype == 4) return "Панцирь + Patriot 10%";
+	return "случайный";
+}
+
+string PhonkMissile_PlayerDefenseName(int dtype)
+{
+	if (dtype == 1) return "Patriot";
+	if (dtype == 3) return "Панцирь + Patriot 10%";
+	return "Панцирь";
+}
+
 float PhonkMissile_Multiplier(string path)
 {
 	float value = 1.0;
@@ -168,18 +212,66 @@ float PhonkMissile_Multiplier(string path)
 	return value;
 }
 
+float PhonkMissile_WarheadScale(string path)
+{
+	float value = 1.0;
+	if (CheckAttribute(pchar,path)) value = stf(pchar.(path));
+	if (value < 0.5) value = 0.5;
+	if (value > 2.0) value = 2.0;
+	return value;
+}
+
+float PhonkMissile_StepNorm(int curStep, int steps)
+{
+	if (steps <= 0) return 0.0;
+	if (curStep <= 0) return 0.0;
+	if (curStep >= steps) return 1.0;
+	return Clampf((curStep + 0.45) / steps);
+}
+
+void PhonkMissile_HideSlider(int idx)
+{
+	SetNodeUsing("PHONK_SLIDE_LBL" + idx,false);
+	SetNodeUsing("PHONK_SLIDE_VAL" + idx,false);
+	SetNodeUsing("PHONK_SLIDE" + idx,false);
+	SetSelectable("PHONK_SLIDE" + idx,false);
+}
+
+void PhonkMissile_SetSlider(int idx, string title, string valueText, int steps, int curStep, bool syncPos)
+{
+	string slideNode = "PHONK_SLIDE" + idx;
+	SetNodeUsing("PHONK_SLIDE_LBL" + idx,true);
+	SetNodeUsing("PHONK_SLIDE_VAL" + idx,true);
+	SetNodeUsing(slideNode,true);
+	SetSelectable(slideNode,true);
+	SetFormatedText("PHONK_SLIDE_LBL" + idx, title);
+	SetFormatedText("PHONK_SLIDE_VAL" + idx, valueText);
+	if (syncPos)
+	{
+		SendMessage(&GameInterface,"lsll",MSG_INTERFACE_MSG_TO_NODE,slideNode,1,steps);
+		SendMessage(&GameInterface,"lslf",MSG_INTERFACE_MSG_TO_NODE,slideNode,3,PhonkMissile_StepNorm(curStep, steps));
+	}
+}
+
 void PhonkMissile_ListRefresh()
 {
-	int selected = sti(Sea.Phonk.MissileType) + 1;
 	bool warheads = PhonkMissileSection == 1;
 	int current = sti(Sea.Phonk.MissileWarhead);
 	if (current == 3) current = 1;
-	if (warheads) { selected = 1; for (int headRow = 0; headRow < 7; headRow++) { if (PhonkWarhead_Id(headRow) == current) selected = headRow + 1; } }
-	if (PhonkListSection != PhonkMissileSection) DeleteAttribute(&GameInterface,"PHONK_MISSILES");
+	int activeRow = sti(Sea.Phonk.MissileType) + 1;
+	int headRow;
+	if (warheads)
+	{
+		activeRow = 1;
+		for (headRow = 0; headRow < 7; headRow++)
+		{
+			if (PhonkWarhead_Id(headRow) == current) activeRow = headRow + 1;
+		}
+	}
+	int selected = activeRow;
+	if (PhonkListSection == PhonkMissileSection && CheckAttribute(&GameInterface,"PHONK_MISSILES.select"))
+		selected = sti(GameInterface.PHONK_MISSILES.select);
 	PhonkListSection = PhonkMissileSection;
-	if (CheckAttribute(&GameInterface,"PHONK_MISSILES.select")) selected = sti(GameInterface.PHONK_MISSILES.select);
-	int top = 0;
-	if (CheckAttribute(&GameInterface,"PHONK_MISSILES.top")) top = sti(GameInterface.PHONK_MISSILES.top);
 	DeleteAttribute(&GameInterface,"PHONK_MISSILES");
 	int type = 0;
 	string name = SeaPhonk_MissileName(type);
@@ -187,35 +279,49 @@ void PhonkMissile_ListRefresh()
 	while (name != "")
 	{
 		string row = "tr" + (type + 1);
-		if ((warheads && PhonkWarhead_Id(type) == current) || (!warheads && type == sti(Sea.Phonk.MissileType))) name += " [выбрана]";
+		bool isCurrent = (warheads && PhonkWarhead_Id(type) == current) || (!warheads && type == sti(Sea.Phonk.MissileType));
 		GameInterface.PHONK_MISSILES.(row).td1.str = name;
+		GameInterface.PHONK_MISSILES.(row).td2.align = "right";
+		if (isCurrent)
+		{
+			GameInterface.PHONK_MISSILES.(row).td1.color = argb(255,255,232,148);
+			GameInterface.PHONK_MISSILES.(row).td2.str = "[*]";
+			GameInterface.PHONK_MISSILES.(row).td2.color = argb(255,255,222,120);
+			GameInterface.PHONK_MISSILES.(row).speccolor = argb(52,210,170,84);
+		}
+		else
+		{
+			GameInterface.PHONK_MISSILES.(row).td1.color = argb(255,216,226,236);
+			GameInterface.PHONK_MISSILES.(row).td2.str = "";
+		}
 		type = type + 1;
 		name = SeaPhonk_MissileName(type);
 		if (warheads) name = PhonkWarhead_Name(PhonkWarhead_Id(type));
 	}
-	if (selected < 1 || selected > type) selected = 1;
-	if (top < 0) top = 0;
-	if (selected <= top) top = selected - 1;
-	if (selected > top + 4) top = selected - 4;
+	if (selected < 1 || selected > type) selected = activeRow;
 	GameInterface.PHONK_MISSILES.select = selected;
-	GameInterface.PHONK_MISSILES.top = top;
+	GameInterface.PHONK_MISSILES.top = 0;
 	Table_UpdateWindow("PHONK_MISSILES");
 }
 
 void PhonkMissile_ListSelect(int type)
 {
 	if (!PhonkMissileSettings || type < 0) return;
-	if (PhonkMissileSection == 1) {
+	PhonkLastStatus = "";
+	if (PhonkMissileSection == 1)
+	{
 		int head = PhonkWarhead_Id(type);
 		if (head < 0) return;
 		Sea.Phonk.MissileWarhead = head;
-		PhonkMissile_Refresh();
+		GameInterface.PHONK_MISSILES.select = type + 1;
+		PhonkMissile_RefreshFull(true);
 		return;
 	}
 	if (PhonkMissileSection != 0 || SeaPhonk_MissileName(type) == "") return;
 	Sea.Phonk.MissileType = type;
 	Sea.Phonk.Weapon = 7;
-	PhonkMissile_Refresh();
+	GameInterface.PHONK_MISSILES.select = type + 1;
+	PhonkMissile_RefreshFull(true);
 }
 
 void PhonkMissile_TableClick()
@@ -232,185 +338,309 @@ void PhonkMissile_TableActivate()
 	if (node == "PHONK_MISSILES") PhonkMissile_ListSelect(row);
 }
 
-void PhonkMissile_Refresh()
+string PhonkMissile_SpawnSummary()
 {
+	string summary = "Корабль: " + PhonkMissile_SpawnClassName(sti(pchar.SeaPhonk.Spawn.ShipClass));
+	int dist = sti(pchar.SeaPhonk.Spawn.Distance);
+	if (dist > 0) summary += ", дист. " + dist + " м";
+	else summary += ", дист. авто";
+	if (sti(pchar.SeaPhonk.Spawn.Custom))
+	{
+		summary += NewStr() + "Оружие: " + SeaPhonk_MissileName(sti(pchar.SeaPhonk.Spawn.MissileType));
+		summary += " (" + PhonkWarhead_Name(sti(pchar.SeaPhonk.Spawn.Warhead)) + ")";
+		summary += ", залп " + sti(pchar.SeaPhonk.Spawn.Volley);
+		summary += ", пауза " + FloatToString(stf(pchar.SeaPhonk.Spawn.FireInterval), 1) + " с";
+	}
+	else
+	{
+		summary += NewStr() + "Оружие: случайное";
+	}
+	if (!sti(pchar.SeaPhonk.Spawn.DefenseEnabled))
+	{
+		summary += NewStr() + "ПВО цели: выключена";
+	}
+	else if (sti(pchar.SeaPhonk.Spawn.DefenseCustom))
+	{
+		summary += NewStr() + "ПВО цели: " + PhonkMissile_SpawnDefenseName(sti(pchar.SeaPhonk.Spawn.AirDefenseType));
+		summary += ", " + sti(pchar.SeaPhonk.Spawn.DefenseRange) + " м, до " + sti(pchar.SeaPhonk.Spawn.DefenseMax);
+	}
+	else
+	{
+		summary += NewStr() + "ПВО цели: случайные параметры";
+	}
+	return summary;
+}
+
+void PhonkMissile_RefreshFull(bool syncSliders)
+{
+	int i;
 	string label;
 	SendMessage(&GameInterface,"lsls",MSG_INTERFACE_MSG_TO_NODE,"CATEGORY0",0,"#Ракета");
 	SendMessage(&GameInterface,"lsls",MSG_INTERFACE_MSG_TO_NODE,"CATEGORY1",0,"#Боеголовка");
-	SendMessage(&GameInterface,"lsls",MSG_INTERFACE_MSG_TO_NODE,"CATEGORY2",0,"#ПВО");
-	SendMessage(&GameInterface,"lsls",MSG_INTERFACE_MSG_TO_NODE,"CATEGORY3",0,"#Корабли");
-	SendMessage(&GameInterface,"lsls",MSG_INTERFACE_MSG_TO_NODE,"CATEGORY4",0,"#ПВО корабля");
-	for (int i = 0; i < 8; i++) SetNodeUsing("SELECTED" + i, i == PhonkMissileSection);
+	SendMessage(&GameInterface,"lsls",MSG_INTERFACE_MSG_TO_NODE,"CATEGORY2",0,"#Моё ПВО");
+	SendMessage(&GameInterface,"lsls",MSG_INTERFACE_MSG_TO_NODE,"CATEGORY3",0,"#Спавн: корабль");
+	SendMessage(&GameInterface,"lsls",MSG_INTERFACE_MSG_TO_NODE,"CATEGORY4",0,"#Спавн: ПВО");
+	for (i = 0; i < 8; i++) SetNodeUsing("SELECTED" + i, i == PhonkMissileSection);
+
+	bool isListTab = PhonkMissileSection == 0 || PhonkMissileSection == 1;
+	SetNodeUsing("PHONK_MISSILES", isListTab);
+	SetSelectable("PHONK_MISSILES", isListTab);
+	SetNodeUsing("PHONK_MISSILES_SCROLL", false);
+	SetSelectable("PHONK_MISSILES_SCROLL", false);
+
+	int actionCount = 0;
+	if (PhonkMissileSection == 2 || PhonkMissileSection == 3) actionCount = 4;
+	if (PhonkMissileSection == 4) actionCount = 3;
+	for (i = 0; i < 4; i++)
+	{
+		bool showAct = i < actionCount;
+		SetNodeUsing("ACTION" + i, showAct);
+		SetSelectable("ACTION" + i, showAct);
+	}
+	SetNodeUsing("PHONK_LEFT_HINT", !isListTab);
+
+	SetNodeUsing("PHONK_TOGGLE0", PhonkMissileSection == 0);
+	SetSelectable("PHONK_TOGGLE0", PhonkMissileSection == 0);
+	SetNodeUsing("PHONK_RIGHT_HDR", PhonkMissileSection != 0);
+
+	for (i = 0; i < 4; i++) PhonkMissile_HideSlider(i);
+
 	bool nuclear = sti(Sea.Phonk.MissileWarhead) == 0;
 	bool cluster = sti(Sea.Phonk.MissileWarhead) == 2;
-	for (i = 0; i < 13; i++)
-	{
-		bool visible = (PhonkMissileSection == 2 && (i < 7 || i == 8 || i == 9 || i == 10 || i == 11)) || (PhonkMissileSection == 3 && (i < 5 || i == 6 || i == 8 || i == 9 || i == 10)) || (PhonkMissileSection == 4 && (i == 0 || i == 1 || i == 2 || i == 4 || i == 6 || i == 8 || i == 9 || i == 10));
-		if (PhonkMissileSection == 2 && (i == 3 || i == 5)) visible = false;
-		SetNodeUsing("ACTION" + i, visible);
-		SetSelectable("ACTION" + i, visible);
-		if (PhonkMissileSection == 2 && (i == 2 || i == 4 || i == 6)) SetSelectable("ACTION" + i, false);
-		if (PhonkMissileSection == 3 && (i == 4 || i == 6 || i == 10)) SetSelectable("ACTION" + i, false);
-		if (PhonkMissileSection == 4 && (i == 2 || i == 4 || i == 6)) SetSelectable("ACTION" + i, false);
-	}
-	bool missileList = PhonkMissileSection == 0;
-	bool warheadList = PhonkMissileSection == 1;
-	SetNodeUsing("PHONK_MISSILES",missileList || warheadList); SetSelectable("PHONK_MISSILES",missileList || warheadList);
-	SetNodeUsing("PHONK_MISSILES_SCROLL",missileList || warheadList); SetSelectable("PHONK_MISSILES_SCROLL",missileList || warheadList);
-	for (i = 0; i < 8; i++) { bool shown = missileList && (sti(Sea.Phonk.MissileType) != 3 || i < 3 || i == 7); if (warheadList) shown = ((i == 1 || i == 2) && (nuclear || cluster)) || ((i == 3 || i == 4) && sti(Sea.Phonk.MissileWarhead) != 5) || ((i == 5 || i == 6) && !nuclear && sti(Sea.Phonk.MissileWarhead) != 5); SetNodeUsing("PHONK_CONTROL" + i,shown); SetSelectable("PHONK_CONTROL" + i,shown); }
-	SetSelectable("PHONK_CONTROL7", false);
-	bool rangeSlide = missileList || PhonkMissileSection == 3;
-	SetNodeUsing("PHONK_RANGE_SLIDE", rangeSlide); SetSelectable("PHONK_RANGE_SLIDE", rangeSlide);
-	if (rangeSlide) SendMessage(&GameInterface,"lslf",MSG_INTERFACE_MSG_TO_NODE,"PHONK_RANGE_SLIDE",3,0.0);
-	if (PhonkMissileSection == 3) SendMessage(&GameInterface,"lsll",MSG_INTERFACE_MSG_TO_NODE,"PHONK_RANGE_SLIDE",1,80);
-	if (missileList) SendMessage(&GameInterface,"lsll",MSG_INTERFACE_MSG_TO_NODE,"PHONK_RANGE_SLIDE",1,390);
-	for (i = 0; i < 3; i++) { bool showSlide = PhonkMissileSection == 2 || PhonkMissileSection == 4 || (PhonkMissileSection == 3 && (i == 1 || i == 2)); SetNodeUsing("PHONK_SLIDE" + i, showSlide); SetSelectable("PHONK_SLIDE" + i, showSlide); }
-	if (PhonkMissileSection >= 2)
-	{
-		// Reset before changing the scale so an unchanged index cannot leave the pointer at its old position.
-		for (i = 0; i < 3; i++) SendMessage(&GameInterface,"lslf",MSG_INTERFACE_MSG_TO_NODE,"PHONK_SLIDE" + i,3,0.0);
-		SendMessage(&GameInterface,"lsll",MSG_INTERFACE_MSG_TO_NODE,"PHONK_SLIDE0",1,760);
-		if (PhonkMissileSection == 3)
-		{
-			SendMessage(&GameInterface,"lsll",MSG_INTERFACE_MSG_TO_NODE,"PHONK_SLIDE1",1,15);
-			SendMessage(&GameInterface,"lsll",MSG_INTERFACE_MSG_TO_NODE,"PHONK_SLIDE2",1,190);
-		}
-		else
-		{
-			SendMessage(&GameInterface,"lsll",MSG_INTERFACE_MSG_TO_NODE,"PHONK_SLIDE1",1,490);
-			SendMessage(&GameInterface,"lsll",MSG_INTERFACE_MSG_TO_NODE,"PHONK_SLIDE2",1,31);
-		}
-	}
+	int curMissile = sti(Sea.Phonk.MissileType);
+	int curWarhead = sti(Sea.Phonk.MissileWarhead);
+	if (curWarhead == 3) curWarhead = 1;
+
 	if (PhonkMissileSection == 0)
 	{
-		SetFormatedText("SECTION_TITLE","Ракета");
-		PhonkMissile_ListRefresh();
-		if (sti(Sea.Phonk.MissileHoming) != 0) label = "Наведение: вкл"; else label = "Наведение: выкл";
-		SendMessage(&GameInterface,"lsls",MSG_INTERFACE_MSG_TO_NODE,"PHONK_CONTROL0",0,"#" + label);
-		SendMessage(&GameInterface,"lsls",MSG_INTERFACE_MSG_TO_NODE,"PHONK_CONTROL1",0,"#Интервал -");
-		SendMessage(&GameInterface,"lsls",MSG_INTERFACE_MSG_TO_NODE,"PHONK_CONTROL2",0,"#Интервал +");
-		SendMessage(&GameInterface,"lsls",MSG_INTERFACE_MSG_TO_NODE,"PHONK_CONTROL3",0,"#Скорость -");
-		SendMessage(&GameInterface,"lsls",MSG_INTERFACE_MSG_TO_NODE,"PHONK_CONTROL4",0,"#Скорость +");
-		SendMessage(&GameInterface,"lsls",MSG_INTERFACE_MSG_TO_NODE,"PHONK_CONTROL5",0,"#Ускорение -");
-		SendMessage(&GameInterface,"lsls",MSG_INTERFACE_MSG_TO_NODE,"PHONK_CONTROL6",0,"#Ускорение +");
-		SendMessage(&GameInterface,"lsls",MSG_INTERFACE_MSG_TO_NODE,"PHONK_CONTROL7",0,"#Дальность: " + sti(Sea.Phonk.MissileRange) + " м");
-		SendMessage(&GameInterface,"lslf",MSG_INTERFACE_MSG_TO_NODE,"PHONK_RANGE_SLIDE",3,(stf(Sea.Phonk.MissileRange)-500.0)/19500.0 + 0.000001);
-		label = "Выбрана: " + SeaPhonk_MissileName(sti(Sea.Phonk.MissileType));
-		string missilePath = "SeaPhonk.Missile" + sti(Sea.Phonk.MissileType) + ".";
-		if (sti(Sea.Phonk.MissileType) != 3) label += NewStr() + "Скорость: x" + FloatToString(PhonkMissile_Multiplier(missilePath + "Speed"), 2) + "   Ускорение: x" + FloatToString(PhonkMissile_Multiplier(missilePath + "Acceleration"), 2);
-		label += NewStr() + "Интервал: " + FloatToString(stf(Sea.Phonk.NuclearInterval), 1) + " с (при мгновенной перезарядке)";
+		SetFormatedText("SECTION_TITLE", "Ракета  —  " + SeaPhonk_MissileName(curMissile));
+		if (syncSliders) PhonkMissile_ListRefresh();
+		if (sti(Sea.Phonk.MissileHoming) != 0) label = "Наведение: ВКЛ";
+		else label = "Наведение: ВЫКЛ";
+		SendMessage(&GameInterface,"lsls",MSG_INTERFACE_MSG_TO_NODE,"PHONK_TOGGLE0",0,"#" + label);
+
+		int intervalStep = makeint(stf(Sea.Phonk.NuclearInterval) * 10.0 + 0.5);
+		PhonkMissile_SetSlider(0, "Интервал залпа", FloatToString(stf(Sea.Phonk.NuclearInterval), 1) + " с", 100, intervalStep, syncSliders);
+
+		if (curMissile != 3)
+		{
+			string missilePath = "SeaPhonk.Missile" + curMissile + ".";
+			float speedMult = PhonkMissile_Multiplier(missilePath + "Speed");
+			float accelMult = PhonkMissile_Multiplier(missilePath + "Acceleration");
+			int speedStep = makeint((speedMult - 0.25) / 0.05 + 0.5);
+			int accelStep = makeint((accelMult - 0.25) / 0.05 + 0.5);
+			PhonkMissile_SetSlider(1, "Скорость", "x" + FloatToString(speedMult, 2), 75, speedStep, syncSliders);
+			PhonkMissile_SetSlider(2, "Ускорение", "x" + FloatToString(accelMult, 2), 75, accelStep, syncSliders);
+		}
+		int rangeVal = sti(Sea.Phonk.MissileRange);
+		int rangeStep = makeint((rangeVal - 500.0) / 250.0 + 0.5);
+		PhonkMissile_SetSlider(3, "Дальность пуска", rangeVal + " м", 78, rangeStep, syncSliders);
+
+		label = PhonkMissile_RoleDesc(curMissile);
+		label += NewStr() + "Активная БЧ: " + PhonkWarhead_Name(curWarhead) + "  |  Дальность: " + rangeVal + " м";
 	}
 	else if (PhonkMissileSection == 1)
 	{
-		SetFormatedText("SECTION_TITLE","Боеголовка");
-		PhonkMissile_ListRefresh();
-		if (cluster) label = "Суббоепр."; else label = "Боеголовки";
-		SendMessage(&GameInterface,"lsls",MSG_INTERFACE_MSG_TO_NODE,"PHONK_CONTROL1",0,"#" + label + " -");
-		SendMessage(&GameInterface,"lsls",MSG_INTERFACE_MSG_TO_NODE,"PHONK_CONTROL2",0,"#" + label + " +");
-		if (nuclear) label = "Мощность"; else label = "Урон x";
-		SendMessage(&GameInterface,"lsls",MSG_INTERFACE_MSG_TO_NODE,"PHONK_CONTROL3",0,"#" + label + " -");
-		SendMessage(&GameInterface,"lsls",MSG_INTERFACE_MSG_TO_NODE,"PHONK_CONTROL4",0,"#" + label + " +");
-		SendMessage(&GameInterface,"lsls",MSG_INTERFACE_MSG_TO_NODE,"PHONK_CONTROL5",0,"#Радиус x -");
-		SendMessage(&GameInterface,"lsls",MSG_INTERFACE_MSG_TO_NODE,"PHONK_CONTROL6",0,"#Радиус x +");
-		label = "Выбрана: ";
-		switch (sti(Sea.Phonk.MissileWarhead))
+		SetFormatedText("SECTION_TITLE", "Боеголовка  —  " + PhonkWarhead_Name(curWarhead));
+		if (syncSliders) PhonkMissile_ListRefresh();
+		if (curWarhead == 5)
 		{
-			case 0: label += "ядерная" + NewStr() + "Мощный взрыв и волна поражают большую область."; break;
-			case 1: label += "осколочно-фугасная" + NewStr() + "Взрыв и осколки поражают корпус, экипаж и паруса."; break;
-			case 2: label += "кассетная" + NewStr() + "Раскрывается в воздухе и накрывает область суббоеприпасами."; break;
-			case 3: label += "осколочно-фугасная" + NewStr() + "Взрыв и осколки поражают корпус, экипаж и паруса."; break;
-			case 4: label += "зажигательная" + NewStr() + "Взрыв может поджечь поражённые корабли."; break;
-			case 5: label += "случайная" + NewStr() + "Случайная неядерная боеголовка при каждом пуске."; break;
-			case PHONK_WARHEAD_TANDEM: label += SeaPhonk_FocusedImpactLabel() + NewStr() + "Носитель разделяется в воздухе на два самостоятельных суббоеприпаса."; break;
-			case PHONK_WARHEAD_THERMOBARIC: label += "термобарическая" + NewStr() + "Объёмный взрыв поражает экипаж и может поджечь корабль."; break;
+			SetFormatedText("PHONK_RIGHT_HDR", "Случайный выбор при каждом пуске");
 		}
-		if (nuclear) label += NewStr() + "Боеголовки: " + sti(Sea.Phonk.NuclearWarheads) + "   Уровень мощности: " + sti(Sea.Phonk.NuclearPowerLimit);
-		if (cluster) label += NewStr() + "Суббоеприпасы: " + sti(Sea.Phonk.ClusterCount);
-		if (!nuclear && sti(Sea.Phonk.MissileWarhead) != 5) {
-			string setting = "SeaPhonk.Warhead" + sti(Sea.Phonk.MissileWarhead);
-			string powerPath = setting + ".Power";
-			string radiusPath = setting + ".Radius";
-			float power = 1.0; float radius = 1.0;
-			if (CheckAttribute(pchar,powerPath)) power = stf(pchar.(powerPath));
-			if (CheckAttribute(pchar,radiusPath)) radius = stf(pchar.(radiusPath));
-			if (power < 0.5) power = 0.5; if (power > 2.0) power = 2.0;
-			if (radius < 0.5) radius = 0.5; if (radius > 2.0) radius = 2.0;
-			label += NewStr() + "Урон: x" + FloatToString(power, 2) + "   Радиус: x" + FloatToString(radius, 2);
+		else
+		{
+			SetFormatedText("PHONK_RIGHT_HDR", "Параметры боеголовки");
+			if (nuclear)
+			{
+				PhonkMissile_SetSlider(0, "Зарядов в ракете", "" + sti(Sea.Phonk.NuclearWarheads), 19, sti(Sea.Phonk.NuclearWarheads) - 1, syncSliders);
+				PhonkMissile_SetSlider(1, "Мощность (уровень)", "" + sti(Sea.Phonk.NuclearPowerLimit), 9, sti(Sea.Phonk.NuclearPowerLimit) - 1, syncSliders);
+			}
+			else
+			{
+				string wSetting = "SeaPhonk.Warhead" + curWarhead;
+				float wPower = PhonkMissile_WarheadScale(wSetting + ".Power");
+				float wRadius = PhonkMissile_WarheadScale(wSetting + ".Radius");
+				int pStep = makeint((wPower - 0.5) / 0.05 + 0.5);
+				int rStep = makeint((wRadius - 0.5) / 0.05 + 0.5);
+				if (cluster)
+				{
+					PhonkMissile_SetSlider(0, "Суббоеприпасы", "" + sti(Sea.Phonk.ClusterCount), 10, sti(Sea.Phonk.ClusterCount) - 20, syncSliders);
+					PhonkMissile_SetSlider(1, "Множитель урона", "x" + FloatToString(wPower, 2), 30, pStep, syncSliders);
+					PhonkMissile_SetSlider(2, "Радиус поражения", "x" + FloatToString(wRadius, 2), 30, rStep, syncSliders);
+				}
+				else
+				{
+					PhonkMissile_SetSlider(0, "Множитель урона", "x" + FloatToString(wPower, 2), 30, pStep, syncSliders);
+					PhonkMissile_SetSlider(1, "Радиус поражения", "x" + FloatToString(wRadius, 2), 30, rStep, syncSliders);
+				}
+			}
+		}
+		switch (curWarhead)
+		{
+			case 0: label = "Ядерная — мощный взрыв и ударная волна поражают большую акваторию."; break;
+			case 1: label = "Фугасная — сбалансированный взрыв: рвёт паруса и экипаж осколками, ровный урон по корпусу."; break;
+			case 2: label = "Кассетная — раскрывается в воздухе спиралью суббоеприпасов; при прямом попадании бьёт как фугасная."; break;
+			case 4: label = "Зажигательная — сниженный фугасный импульс, но сильный стойкий пожар по корпусу и рангоуту."; break;
+			case 5: label = "Случайная — при каждом пуске подбирает случайную неядерную боеголовку."; break;
+			case PHONK_WARHEAD_TANDEM: label = SeaPhonk_FocusedImpactLabel() + " — направленная кумулятивная струя пробивает корпус и форты по оси, слабый сплэш."; break;
+			case PHONK_WARHEAD_THERMOBARIC: label = "Термобарическая — широкий объёмный взрыв, ударный толчок по корпусу и тяжёлое поражение экипажа."; break;
 		}
 	}
 	else if (PhonkMissileSection == 2)
 	{
-		SetFormatedText("SECTION_TITLE","ПВО");
-		if (!CheckAttribute(&Sea,"Phonk.AirDefenseAvailable") || sti(Sea.Phonk.AirDefenseAvailable) == 0) label = "ПВО: недоступна";
-		else if (sti(Sea.Phonk.AirDefenseEnabled) != 0) label = "ПВО: включена"; else label = "ПВО: выключена";
+		SetFormatedText("SECTION_TITLE", "Моё ПВО (корабль игрока)");
+		SetFormatedText("PHONK_RIGHT_HDR", "Параметры авто-перехвата");
+		bool adAvail = CheckAttribute(&Sea,"Phonk.AirDefenseAvailable") && sti(Sea.Phonk.AirDefenseAvailable) != 0;
+		if (!adAvail) label = "ПВО: недоступна";
+		else if (sti(Sea.Phonk.AirDefenseEnabled) != 0) label = "ПВО: ВКЛ";
+		else label = "ПВО: ВЫКЛ";
 		SendMessage(&GameInterface,"lsls",MSG_INTERFACE_MSG_TO_NODE,"ACTION0",0,"#" + label);
-		SendMessage(&GameInterface,"lsls",MSG_INTERFACE_MSG_TO_NODE,"ACTION1",0,"#Создать врага");
-		SendMessage(&GameInterface,"lsls",MSG_INTERFACE_MSG_TO_NODE,"ACTION8",0,"#Создать союзника");
-		if (sti(Sea.Phonk.AirDefenseEconomy) != 0) label = "Режим: экономный"; else label = "Режим: полный";
-		SendMessage(&GameInterface,"lsls",MSG_INTERFACE_MSG_TO_NODE,"ACTION9",0,"#" + label);
-		SendMessage(&GameInterface,"lsls",MSG_INTERFACE_MSG_TO_NODE,"ACTION2",0,"#Дальность: " + sti(Sea.Phonk.AirDefenseRange) + " м");
-		SendMessage(&GameInterface,"lsls",MSG_INTERFACE_MSG_TO_NODE,"ACTION4",0,"#Интервал: " + FloatToString(stf(Sea.Phonk.AirDefenseInterval), 2) + " с");
-		SendMessage(&GameInterface,"lsls",MSG_INTERFACE_MSG_TO_NODE,"ACTION6",0,"#Одновременно в воздухе: " + sti(Sea.Phonk.AirDefenseMax));
-		label = "Панцирь";
-		if (sti(Sea.Phonk.AirDefenseType) == 1) label = "Patriot";
-		if (sti(Sea.Phonk.AirDefenseType) == 3) label = "Панцирь + Patriot 10%";
-		SendMessage(&GameInterface,"lsls",MSG_INTERFACE_MSG_TO_NODE,"ACTION10",0,"#Перехватчик: " + label);
-		SendMessage(&GameInterface,"lsls",MSG_INTERFACE_MSG_TO_NODE,"ACTION11",0,"#Макс. на цель: " + sti(Sea.Phonk.AirDefensePerTarget));
-		SendMessage(&GameInterface,"lslf",MSG_INTERFACE_MSG_TO_NODE,"PHONK_SLIDE0",3,(stf(Sea.Phonk.AirDefenseRange)-400.0)/7600.0 + 0.000001);
-		SendMessage(&GameInterface,"lslf",MSG_INTERFACE_MSG_TO_NODE,"PHONK_SLIDE1",3,(stf(Sea.Phonk.AirDefenseInterval)-0.1)/4.9 + 0.000001);
-		SendMessage(&GameInterface,"lslf",MSG_INTERFACE_MSG_TO_NODE,"PHONK_SLIDE2",3,(stf(Sea.Phonk.AirDefenseMax)-1.0)/31.0 + 0.000001);
-		label = "Интервал между пусками: " + FloatToString(stf(Sea.Phonk.AirDefenseInterval), 2) + " с" + NewStr() + "Одновременно в воздухе: " + sti(Sea.Phonk.AirDefenseMax);
+		if (sti(Sea.Phonk.AirDefenseEconomy) != 0) label = "Режим: экономный";
+		else label = "Режим: полный";
+		SendMessage(&GameInterface,"lsls",MSG_INTERFACE_MSG_TO_NODE,"ACTION1",0,"#" + label);
+		SendMessage(&GameInterface,"lsls",MSG_INTERFACE_MSG_TO_NODE,"ACTION2",0,"#Тип: " + PhonkMissile_PlayerDefenseName(sti(Sea.Phonk.AirDefenseType)));
+		SendMessage(&GameInterface,"lsls",MSG_INTERFACE_MSG_TO_NODE,"ACTION3",0,"#На цель: до " + sti(Sea.Phonk.AirDefensePerTarget));
+
+		int adRange = sti(Sea.Phonk.AirDefenseRange);
+		float adInt = stf(Sea.Phonk.AirDefenseInterval);
+		int adMax = sti(Sea.Phonk.AirDefenseMax);
+		PhonkMissile_SetSlider(0, "Дальность перехвата", adRange + " м", 76, makeint((adRange - 400.0) / 100.0 + 0.5), syncSliders);
+		PhonkMissile_SetSlider(1, "Интервал пуска", FloatToString(adInt, 2) + " с", 98, makeint((adInt - 0.1) / 0.05 + 0.5), syncSliders);
+		PhonkMissile_SetSlider(2, "Макс. в воздухе", "" + adMax, 31, adMax - 1, syncSliders);
+
+		SetFormatedText("PHONK_LEFT_HINT", "Экономный режим бережёт перехватчики на неопасные цели." + NewStr() + "Полный режим сбивает все ракеты в зоне.");
+		label = "Автоматическая ПВО вашего корабля: " + PhonkMissile_PlayerDefenseName(sti(Sea.Phonk.AirDefenseType)) + ", дальность " + adRange + " м, пауза " + FloatToString(adInt, 2) + " с, до " + adMax + " в воздухе.";
 	}
 	else if (PhonkMissileSection == 3)
 	{
-		SetFormatedText("SECTION_TITLE","Создание корабля");
-		if (sti(pchar.SeaPhonk.Spawn.Custom)) label = "Вооружение: своё"; else label = "Вооружение: случайное";
+		SetFormatedText("SECTION_TITLE", "Спавн: вооружение и корабль");
+		SetFormatedText("PHONK_RIGHT_HDR", "Залп и дистанция спавна");
+		if (sti(pchar.SeaPhonk.Spawn.Custom)) label = "Оружие: своё";
+		else label = "Оружие: случайное";
 		SendMessage(&GameInterface,"lsls",MSG_INTERFACE_MSG_TO_NODE,"ACTION0",0,"#" + label);
-		label = "случайный";
-		switch (sti(pchar.SeaPhonk.Spawn.ShipClass)) { case 1: label = "биланчета"; break; case 2: label = "корвет"; break; case 3: label = "фрегат"; break; case 4: label = "линкор"; break; case 5: label = "мановар"; break; }
-		SendMessage(&GameInterface,"lsls",MSG_INTERFACE_MSG_TO_NODE,"ACTION1",0,"#Корабль: " + label);
-		label = SeaPhonk_MissileName(sti(pchar.SeaPhonk.Spawn.MissileType));
-		SendMessage(&GameInterface,"lsls",MSG_INTERFACE_MSG_TO_NODE,"ACTION2",0,"#Ракета: " + label);
-		label = "случайная"; if (sti(pchar.SeaPhonk.Spawn.Warhead) == 1) label = "фугасная"; if (sti(pchar.SeaPhonk.Spawn.Warhead) == 2) label = "кассетная"; if (sti(pchar.SeaPhonk.Spawn.Warhead) == 4) label = "зажигательная"; if (sti(pchar.SeaPhonk.Spawn.Warhead) == PHONK_WARHEAD_THERMOBARIC) label = "термобарическая"; if (sti(pchar.SeaPhonk.Spawn.Warhead) == PHONK_WARHEAD_TANDEM) label = SeaPhonk_FocusedImpactLabel();
-		SendMessage(&GameInterface,"lsls",MSG_INTERFACE_MSG_TO_NODE,"ACTION3",0,"#БЧ: " + label);
-		SendMessage(&GameInterface,"lsls",MSG_INTERFACE_MSG_TO_NODE,"ACTION4",0,"#Ракет в залпе: " + sti(pchar.SeaPhonk.Spawn.Volley));
-		SendMessage(&GameInterface,"lsls",MSG_INTERFACE_MSG_TO_NODE,"ACTION6",0,"#Перерыв: " + FloatToString(stf(pchar.SeaPhonk.Spawn.FireInterval), 1) + " с");
-		SendMessage(&GameInterface,"lsls",MSG_INTERFACE_MSG_TO_NODE,"ACTION8",0,"#Создать врага");
-		SendMessage(&GameInterface,"lsls",MSG_INTERFACE_MSG_TO_NODE,"ACTION9",0,"#Создать союзника");
-		SendMessage(&GameInterface,"lslf",MSG_INTERFACE_MSG_TO_NODE,"PHONK_SLIDE1",3,(stf(pchar.SeaPhonk.Spawn.Volley)-1.0)/15.0 + 0.000001);
-		SendMessage(&GameInterface,"lslf",MSG_INTERFACE_MSG_TO_NODE,"PHONK_SLIDE2",3,(stf(pchar.SeaPhonk.Spawn.FireInterval)-1.0)/19.0 + 0.000001);
-		int spawnDistance = sti(pchar.SeaPhonk.Spawn.Distance);
-		label = "Дистанция: авто";
-		if (spawnDistance > 0) label = "Дистанция: " + spawnDistance + " м";
-		SendMessage(&GameInterface,"lsls",MSG_INTERFACE_MSG_TO_NODE,"ACTION10",0,"#" + label);
-		SendMessage(&GameInterface,"lslf",MSG_INTERFACE_MSG_TO_NODE,"PHONK_RANGE_SLIDE",3,spawnDistance / 20000.0 + 0.000001);
-		label = "Дистанция для врага и союзника. Авто: 8250 / 600 м." + NewStr() + "Настройки применяются к следующему кораблю.";
+		SendMessage(&GameInterface,"lsls",MSG_INTERFACE_MSG_TO_NODE,"ACTION1",0,"#Класс: " + PhonkMissile_SpawnClassName(sti(pchar.SeaPhonk.Spawn.ShipClass)));
+		SendMessage(&GameInterface,"lsls",MSG_INTERFACE_MSG_TO_NODE,"ACTION2",0,"#Ракета: " + SeaPhonk_MissileName(sti(pchar.SeaPhonk.Spawn.MissileType)));
+		SendMessage(&GameInterface,"lsls",MSG_INTERFACE_MSG_TO_NODE,"ACTION3",0,"#БЧ: " + PhonkWarhead_Name(sti(pchar.SeaPhonk.Spawn.Warhead)));
+
+		int spVolley = sti(pchar.SeaPhonk.Spawn.Volley);
+		float spInt = stf(pchar.SeaPhonk.Spawn.FireInterval);
+		int spDist = sti(pchar.SeaPhonk.Spawn.Distance);
+		string distStr = "авто";
+		if (spDist > 0) distStr = spDist + " м";
+		PhonkMissile_SetSlider(0, "Ракет в залпе", "" + spVolley, 15, spVolley - 1, syncSliders);
+		PhonkMissile_SetSlider(1, "Пауза между залпами", FloatToString(spInt, 1) + " с", 38, makeint((spInt - 1.0) / 0.5 + 0.5), syncSliders);
+		PhonkMissile_SetSlider(2, "Дистанция спавна", distStr, 80, makeint(spDist / 250.0 + 0.5), syncSliders);
+
+		SetFormatedText("PHONK_LEFT_HINT", "Авто-дистанция:" + NewStr() + "враг — 8250 м, союзник — 600 м." + NewStr() + "Кнопки создания — внизу.");
+		label = PhonkMissile_SpawnSummary();
 	}
 	else
 	{
-		SetFormatedText("SECTION_TITLE","ПВО создаваемого корабля");
-		if (sti(pchar.SeaPhonk.Spawn.DefenseEnabled)) label = "ПВО: включена"; else label = "ПВО: выключена";
+		SetFormatedText("SECTION_TITLE", "Спавн: ПВО создаваемого корабля");
+		SetFormatedText("PHONK_RIGHT_HDR", "Параметры ПВО цели");
+		if (sti(pchar.SeaPhonk.Spawn.DefenseEnabled)) label = "ПВО цели: ВКЛ";
+		else label = "ПВО цели: ВЫКЛ";
 		SendMessage(&GameInterface,"lsls",MSG_INTERFACE_MSG_TO_NODE,"ACTION0",0,"#" + label);
-		if (sti(pchar.SeaPhonk.Spawn.DefenseCustom)) label = "ПВО: своё"; else label = "ПВО: случайное";
+		if (sti(pchar.SeaPhonk.Spawn.DefenseCustom)) label = "Настройка: своя";
+		else label = "Настройка: случайная";
 		SendMessage(&GameInterface,"lsls",MSG_INTERFACE_MSG_TO_NODE,"ACTION1",0,"#" + label);
-		SendMessage(&GameInterface,"lsls",MSG_INTERFACE_MSG_TO_NODE,"ACTION2",0,"#Дальность: " + sti(pchar.SeaPhonk.Spawn.DefenseRange) + " м");
-		SendMessage(&GameInterface,"lsls",MSG_INTERFACE_MSG_TO_NODE,"ACTION4",0,"#Интервал: " + FloatToString(stf(pchar.SeaPhonk.Spawn.DefenseInterval), 2) + " с");
-		SendMessage(&GameInterface,"lsls",MSG_INTERFACE_MSG_TO_NODE,"ACTION6",0,"#В воздухе: " + sti(pchar.SeaPhonk.Spawn.DefenseMax));
-		label = "случайный"; if (sti(pchar.SeaPhonk.Spawn.AirDefenseType) == 0) label = "Панцирь"; if (sti(pchar.SeaPhonk.Spawn.AirDefenseType) == 1) label = "Patriot";
-		if (sti(pchar.SeaPhonk.Spawn.AirDefenseType) == 4) label = "Панцирь + Patriot 10%";
-		SendMessage(&GameInterface,"lsls",MSG_INTERFACE_MSG_TO_NODE,"ACTION10",0,"#Перехватчик: " + label);
-		SendMessage(&GameInterface,"lsls",MSG_INTERFACE_MSG_TO_NODE,"ACTION8",0,"#Создать врага");
-		SendMessage(&GameInterface,"lsls",MSG_INTERFACE_MSG_TO_NODE,"ACTION9",0,"#Создать союзника");
-		SendMessage(&GameInterface,"lslf",MSG_INTERFACE_MSG_TO_NODE,"PHONK_SLIDE0",3,(stf(pchar.SeaPhonk.Spawn.DefenseRange)-400.0)/7600.0 + 0.000001);
-		SendMessage(&GameInterface,"lslf",MSG_INTERFACE_MSG_TO_NODE,"PHONK_SLIDE1",3,(stf(pchar.SeaPhonk.Spawn.DefenseInterval)-0.1)/4.9 + 0.000001);
-		SendMessage(&GameInterface,"lslf",MSG_INTERFACE_MSG_TO_NODE,"PHONK_SLIDE2",3,(stf(pchar.SeaPhonk.Spawn.DefenseMax)-1.0)/31.0 + 0.000001);
-		if (sti(pchar.SeaPhonk.Spawn.DefenseCustom)) label = "ПВО: свои настройки."; else label = "ПВО: случайные параметры.";
+		SendMessage(&GameInterface,"lsls",MSG_INTERFACE_MSG_TO_NODE,"ACTION2",0,"#Тип: " + PhonkMissile_SpawnDefenseName(sti(pchar.SeaPhonk.Spawn.AirDefenseType)));
+
+		int sdRange = sti(pchar.SeaPhonk.Spawn.DefenseRange);
+		float sdInt = stf(pchar.SeaPhonk.Spawn.DefenseInterval);
+		int sdMax = sti(pchar.SeaPhonk.Spawn.DefenseMax);
+		PhonkMissile_SetSlider(0, "Дальность ПВО", sdRange + " м", 76, makeint((sdRange - 400.0) / 100.0 + 0.5), syncSliders);
+		PhonkMissile_SetSlider(1, "Интервал пуска", FloatToString(sdInt, 2) + " с", 98, makeint((sdInt - 0.1) / 0.05 + 0.5), syncSliders);
+		PhonkMissile_SetSlider(2, "Макс. в воздухе", "" + sdMax, 31, sdMax - 1, syncSliders);
+
+		SetFormatedText("PHONK_LEFT_HINT", "Изменение любого ползунка автоматически включает режим «своя настройка».");
+		label = PhonkMissile_SpawnSummary();
 	}
+
+	if (PhonkLastStatus != "") label = PhonkLastStatus + NewStr() + label;
 	SetFormatedText("DEBUGER_INFO", label);
+}
+
+void PhonkMissile_Refresh()
+{
+	PhonkMissile_RefreshFull(true);
+}
+
+void PhonkMissile_ResetSection()
+{
+	if (PhonkMissileSection == 0)
+	{
+		int mType = sti(Sea.Phonk.MissileType);
+		Sea.Phonk.MissileHoming = 1;
+		Sea.Phonk.NuclearInterval = 1.0;
+		Sea.Phonk.MissileRange = 9000;
+		if (mType != 3)
+		{
+			string mSpeedPath = "SeaPhonk.Missile" + mType + ".Speed";
+			string mAccelPath = "SeaPhonk.Missile" + mType + ".Acceleration";
+			pchar.(mSpeedPath) = 1.0;
+			pchar.(mAccelPath) = 1.0;
+		}
+		PhonkLastStatus = "Параметры ракеты сброшены к стандартным.";
+	}
+	else if (PhonkMissileSection == 1)
+	{
+		int wType = sti(Sea.Phonk.MissileWarhead);
+		if (wType == 3) wType = 1;
+		if (wType == 0)
+		{
+			Sea.Phonk.NuclearWarheads = 1;
+			Sea.Phonk.NuclearPowerLimit = 1;
+		}
+		else if (wType != 5)
+		{
+			if (wType == 2) Sea.Phonk.ClusterCount = 24;
+			string wPowerPath = "SeaPhonk.Warhead" + wType + ".Power";
+			string wRadiusPath = "SeaPhonk.Warhead" + wType + ".Radius";
+			pchar.(wPowerPath) = 1.0;
+			pchar.(wRadiusPath) = 1.0;
+		}
+		PhonkLastStatus = "Параметры боеголовки сброшены к стандартным.";
+	}
+	else if (PhonkMissileSection == 2)
+	{
+		Sea.Phonk.AirDefenseEconomy = 1;
+		Sea.Phonk.AirDefenseType = 0;
+		pchar.SeaPhonk.AirDefenseType = 0;
+		Sea.Phonk.AirDefensePerTarget = 2;
+		pchar.SeaPhonk.AirDefensePerTarget = 2;
+		Sea.Phonk.AirDefenseRange = 800;
+		Sea.Phonk.AirDefenseInterval = 0.25;
+		Sea.Phonk.AirDefenseMax = 8;
+		PhonkLastStatus = "Настройки вашего ПВО сброшены к стандартным.";
+	}
+	else if (PhonkMissileSection == 3)
+	{
+		pchar.SeaPhonk.Spawn.Custom = 0;
+		pchar.SeaPhonk.Spawn.ShipClass = 0;
+		pchar.SeaPhonk.Spawn.MissileType = 3;
+		pchar.SeaPhonk.Spawn.Warhead = 5;
+		pchar.SeaPhonk.Spawn.Volley = 3;
+		pchar.SeaPhonk.Spawn.FireInterval = 5.0;
+		pchar.SeaPhonk.Spawn.Distance = 0;
+		PhonkLastStatus = "Настройки спавна корабля сброшены.";
+	}
+	else
+	{
+		pchar.SeaPhonk.Spawn.DefenseEnabled = 1;
+		pchar.SeaPhonk.Spawn.DefenseCustom = 0;
+		pchar.SeaPhonk.Spawn.AirDefenseType = 2;
+		pchar.SeaPhonk.Spawn.DefenseRange = 1600;
+		pchar.SeaPhonk.Spawn.DefenseInterval = 0.3;
+		pchar.SeaPhonk.Spawn.DefenseMax = 4;
+		PhonkLastStatus = "Настройки ПВО создаваемого корабля сброшены.";
+	}
+	PhonkMissile_RefreshFull(true);
 }
 
 void PhonkMissile_Command(string node)
 {
+	PhonkLastStatus = "";
 	if (node == "CATEGORY0" || node == "CATEGORY1" || node == "CATEGORY2" || node == "CATEGORY3" || node == "CATEGORY4")
 	{
 		if (node == "CATEGORY0") PhonkMissileSection = 0;
@@ -418,92 +648,90 @@ void PhonkMissile_Command(string node)
 		if (node == "CATEGORY2") PhonkMissileSection = 2;
 		if (node == "CATEGORY3") PhonkMissileSection = 3;
 		if (node == "CATEGORY4") PhonkMissileSection = 4;
+		PhonkMissile_RefreshFull(true);
+		return;
 	}
-	else if (PhonkMissileSection == 0)
+	if (node == "PHONK_SPAWN_ENEMY")
 	{
-		if (node == "ACTION6" || node == "ACTION7" || node == "ACTION8" || node == "ACTION9")
-		{
-			string missilePath = "SeaPhonk.Missile" + sti(Sea.Phonk.MissileType) + ".";
-			if (node == "ACTION6" || node == "ACTION7") missilePath += "Speed"; else missilePath += "Acceleration";
-			float multiplier = PhonkMissile_Multiplier(missilePath);
-			if (node == "ACTION6" || node == "ACTION8") multiplier -= 0.05; else multiplier += 0.05;
-			if (multiplier < 0.25) multiplier = 0.25;
-			if (multiplier > 4.0) multiplier = 4.0;
-			pchar.(missilePath) = multiplier;
-			PhonkMissile_Refresh();
-			return;
-		}
-		switch (node)
-	{
-		case "ACTION2": Sea.Phonk.MissileHoming = !sti(Sea.Phonk.MissileHoming); break;
-		case "ACTION3": Sea.Phonk.NuclearInterval = stf(Sea.Phonk.NuclearInterval) - 0.1; if (stf(Sea.Phonk.NuclearInterval) < 0.0) Sea.Phonk.NuclearInterval = 0.0; break;
-		case "ACTION4": Sea.Phonk.NuclearInterval = stf(Sea.Phonk.NuclearInterval) + 0.1; if (stf(Sea.Phonk.NuclearInterval) > 10.0) Sea.Phonk.NuclearInterval = 10.0; break;
-		}
+		if (SeaPhonkTest_Start()) PhonkLastStatus = "Создан вражеский корабль.";
+		else PhonkLastStatus = "Не удалось создать врага (нужно море и свободный слот).";
+		PhonkMissile_RefreshFull(false);
+		return;
 	}
-	else if (PhonkMissileSection == 1)
+	if (node == "PHONK_SPAWN_ALLY")
 	{
-		if (sti(Sea.Phonk.MissileWarhead) != 0 && (node == "ACTION7" || node == "ACTION8" || node == "ACTION9" || node == "ACTION10")) {
-			string path = "SeaPhonk.Warhead" + sti(Sea.Phonk.MissileWarhead) + ".";
-			if (node == "ACTION7" || node == "ACTION8") path += "Power"; else path += "Radius";
-			float current = 1.0;
-			if (CheckAttribute(pchar,path)) current = stf(pchar.(path));
-			if (node == "ACTION7" || node == "ACTION9") current -= 0.05; else current += 0.05;
-			if (current < 0.5) current = 0.5;
-			if (current > 2.0) current = 2.0;
-			pchar.(path) = current;
-			PhonkMissile_Refresh();
-			return;
-		}
-		switch (node)
+		if (SeaPhonkTest_StartAlly()) PhonkLastStatus = "Создан союзный корабль.";
+		else PhonkLastStatus = "Не удалось создать союзника (нужно море и свободный слот).";
+		PhonkMissile_RefreshFull(false);
+		return;
+	}
+	if (node == "PHONK_RESET_BTN")
 	{
-		case "ACTION0": Sea.Phonk.MissileWarhead = 0; break;
-		case "ACTION1": Sea.Phonk.MissileWarhead = 1; break;
-		case "ACTION2": Sea.Phonk.MissileWarhead = 2; break;
-		case "ACTION3": Sea.Phonk.MissileWarhead = 4; break;
-		case "ACTION4": Sea.Phonk.MissileWarhead = PHONK_WARHEAD_THERMOBARIC; break;
-		case "ACTION11": Sea.Phonk.MissileWarhead = 5; break;
-		case "ACTION12": Sea.Phonk.MissileWarhead = PHONK_WARHEAD_TANDEM; break;
-		case "ACTION5": if (sti(Sea.Phonk.MissileWarhead) == 0 && sti(Sea.Phonk.NuclearWarheads) > 1) Sea.Phonk.NuclearWarheads = sti(Sea.Phonk.NuclearWarheads) - 1; else if (sti(Sea.Phonk.MissileWarhead) == 2 && sti(Sea.Phonk.ClusterCount) > 20) Sea.Phonk.ClusterCount = sti(Sea.Phonk.ClusterCount) - 1; break;
-		case "ACTION6": if (sti(Sea.Phonk.MissileWarhead) == 0 && sti(Sea.Phonk.NuclearWarheads) < 20) Sea.Phonk.NuclearWarheads = sti(Sea.Phonk.NuclearWarheads) + 1; else if (sti(Sea.Phonk.MissileWarhead) == 2 && sti(Sea.Phonk.ClusterCount) < 30) Sea.Phonk.ClusterCount = sti(Sea.Phonk.ClusterCount) + 1; break;
-		case "ACTION7": if (sti(Sea.Phonk.NuclearPowerLimit) > 1) Sea.Phonk.NuclearPowerLimit = sti(Sea.Phonk.NuclearPowerLimit) - 1; break;
-		case "ACTION8": if (sti(Sea.Phonk.NuclearPowerLimit) < 10) Sea.Phonk.NuclearPowerLimit = sti(Sea.Phonk.NuclearPowerLimit) + 1; break;
-		}
+		PhonkMissile_ResetSection();
+		return;
+	}
+	if (PhonkMissileSection == 0)
+	{
+		if (node == "PHONK_TOGGLE0") Sea.Phonk.MissileHoming = !sti(Sea.Phonk.MissileHoming);
 	}
 	else if (PhonkMissileSection == 2)
 	{
 		switch (node)
-	{
-		case "ACTION0": if (CheckAttribute(&Sea,"Phonk.AirDefenseAvailable") && sti(Sea.Phonk.AirDefenseAvailable) != 0) Sea.Phonk.AirDefenseEnabled = !sti(Sea.Phonk.AirDefenseEnabled); break;
-		case "ACTION1": SeaPhonkTest_Start(); break;
-		case "ACTION8": SeaPhonkTest_StartAlly(); break;
-		case "ACTION9": Sea.Phonk.AirDefenseEconomy = !sti(Sea.Phonk.AirDefenseEconomy); break;
-		case "ACTION10": Sea.Phonk.AirDefenseType = SeaPhonk_PlayerDefenseType((sti(Sea.Phonk.AirDefenseType) + 1) % 4); pchar.SeaPhonk.AirDefenseType = sti(Sea.Phonk.AirDefenseType); break;
-		case "ACTION11": Sea.Phonk.AirDefensePerTarget = sti(Sea.Phonk.AirDefensePerTarget) % 8 + 1; pchar.SeaPhonk.AirDefensePerTarget = sti(Sea.Phonk.AirDefensePerTarget); break;
-		case "ACTION2": Sea.Phonk.AirDefenseInterval = stf(Sea.Phonk.AirDefenseInterval) - 0.1; if (stf(Sea.Phonk.AirDefenseInterval) < 0.1) Sea.Phonk.AirDefenseInterval = 0.1; break;
-		case "ACTION3": Sea.Phonk.AirDefenseInterval = stf(Sea.Phonk.AirDefenseInterval) + 0.1; if (stf(Sea.Phonk.AirDefenseInterval) > 2.0) Sea.Phonk.AirDefenseInterval = 2.0; break;
-		case "ACTION4": if (sti(Sea.Phonk.AirDefenseMax) > 1) Sea.Phonk.AirDefenseMax = sti(Sea.Phonk.AirDefenseMax) - 1; break;
-		case "ACTION5": if (sti(Sea.Phonk.AirDefenseMax) < 12) Sea.Phonk.AirDefenseMax = sti(Sea.Phonk.AirDefenseMax) + 1; break;
-		case "ACTION6": break;
+		{
+			case "ACTION0":
+				if (CheckAttribute(&Sea,"Phonk.AirDefenseAvailable") && sti(Sea.Phonk.AirDefenseAvailable) != 0)
+					Sea.Phonk.AirDefenseEnabled = !sti(Sea.Phonk.AirDefenseEnabled);
+			break;
+			case "ACTION1":
+				Sea.Phonk.AirDefenseEconomy = !sti(Sea.Phonk.AirDefenseEconomy);
+			break;
+			case "ACTION2":
+				Sea.Phonk.AirDefenseType = SeaPhonk_PlayerDefenseType((sti(Sea.Phonk.AirDefenseType) + 1) % 4);
+				pchar.SeaPhonk.AirDefenseType = sti(Sea.Phonk.AirDefenseType);
+			break;
+			case "ACTION3":
+				Sea.Phonk.AirDefensePerTarget = sti(Sea.Phonk.AirDefensePerTarget) % 8 + 1;
+				pchar.SeaPhonk.AirDefensePerTarget = sti(Sea.Phonk.AirDefensePerTarget);
+			break;
 		}
 	}
 	else if (PhonkMissileSection == 3)
 	{
 		if (node == "ACTION0") pchar.SeaPhonk.Spawn.Custom = !sti(pchar.SeaPhonk.Spawn.Custom);
 		if (node == "ACTION1") pchar.SeaPhonk.Spawn.ShipClass = (sti(pchar.SeaPhonk.Spawn.ShipClass) + 1) % 6;
-		if (node == "ACTION2") { pchar.SeaPhonk.Spawn.MissileType = SeaPhonk_NextMissileType(sti(pchar.SeaPhonk.Spawn.MissileType)); pchar.SeaPhonk.Spawn.Custom = 1; }
-		if (node == "ACTION3") { int warhead = sti(pchar.SeaPhonk.Spawn.Warhead); if (warhead == 5) warhead = 1; else if (warhead == 1) warhead = 2; else if (warhead == 2) warhead = 4; else if (warhead == 4) warhead = PHONK_WARHEAD_THERMOBARIC; else if (warhead == PHONK_WARHEAD_THERMOBARIC) warhead = PHONK_WARHEAD_TANDEM; else warhead = 5; pchar.SeaPhonk.Spawn.Warhead = warhead; pchar.SeaPhonk.Spawn.Custom = 1; }
-		if (node == "ACTION8") SeaPhonkTest_Start();
-		if (node == "ACTION9") SeaPhonkTest_StartAlly();
+		if (node == "ACTION2")
+		{
+			pchar.SeaPhonk.Spawn.MissileType = SeaPhonk_NextMissileType(sti(pchar.SeaPhonk.Spawn.MissileType));
+			pchar.SeaPhonk.Spawn.Custom = 1;
+		}
+		if (node == "ACTION3")
+		{
+			int warhead = sti(pchar.SeaPhonk.Spawn.Warhead);
+			if (warhead == 5) warhead = 1;
+			else if (warhead == 1) warhead = 2;
+			else if (warhead == 2) warhead = 4;
+			else if (warhead == 4) warhead = PHONK_WARHEAD_THERMOBARIC;
+			else if (warhead == PHONK_WARHEAD_THERMOBARIC) warhead = PHONK_WARHEAD_TANDEM;
+			else warhead = 5;
+			pchar.SeaPhonk.Spawn.Warhead = warhead;
+			pchar.SeaPhonk.Spawn.Custom = 1;
+		}
 	}
-	else
+	else if (PhonkMissileSection == 4)
 	{
-		if (node == "ACTION0") { pchar.SeaPhonk.Spawn.DefenseEnabled = !sti(pchar.SeaPhonk.Spawn.DefenseEnabled); pchar.SeaPhonk.Spawn.DefenseCustom = 1; }
+		if (node == "ACTION0")
+		{
+			pchar.SeaPhonk.Spawn.DefenseEnabled = !sti(pchar.SeaPhonk.Spawn.DefenseEnabled);
+			pchar.SeaPhonk.Spawn.DefenseCustom = 1;
+		}
 		if (node == "ACTION1") pchar.SeaPhonk.Spawn.DefenseCustom = !sti(pchar.SeaPhonk.Spawn.DefenseCustom);
-		if (node == "ACTION10") pchar.SeaPhonk.Spawn.AirDefenseType = SeaPhonk_SpawnDefenseType((sti(pchar.SeaPhonk.Spawn.AirDefenseType) + 1) % 5);
-		if (node == "ACTION8") SeaPhonkTest_Start();
-		if (node == "ACTION9") SeaPhonkTest_StartAlly();
+		if (node == "ACTION2")
+		{
+			pchar.SeaPhonk.Spawn.AirDefenseType = SeaPhonk_SpawnDefenseType((sti(pchar.SeaPhonk.Spawn.AirDefenseType) + 1) % 5);
+			pchar.SeaPhonk.Spawn.DefenseCustom = 1;
+		}
 	}
-	PhonkMissile_Refresh();
+	PhonkMissile_RefreshFull(false);
 }
 
 void PhonkMissile_Slide()
@@ -512,30 +740,78 @@ void PhonkMissile_Slide()
 	int step = GetEventData();
 	float value = GetEventData();
 	if (!PhonkMissileSettings) return;
-	if (PhonkMissileSection == 0 && node == "PHONK_RANGE_SLIDE") {
-		Sea.Phonk.MissileRange = 500 + step * 50;
-	} else if (PhonkMissileSection == 2) {
-		if (node == "PHONK_SLIDE0") Sea.Phonk.AirDefenseRange = 400 + step * 10;
-		if (node == "PHONK_SLIDE1") Sea.Phonk.AirDefenseInterval = 0.1 + step * 0.01;
+	PhonkLastStatus = "";
+	if (PhonkMissileSection == 0)
+	{
+		if (node == "PHONK_SLIDE0") Sea.Phonk.NuclearInterval = step * 0.1;
+		if (node == "PHONK_SLIDE1")
+		{
+			string sPath = "SeaPhonk.Missile" + sti(Sea.Phonk.MissileType) + ".Speed";
+			pchar.(sPath) = 0.25 + step * 0.05;
+		}
+		if (node == "PHONK_SLIDE2")
+		{
+			string aPath = "SeaPhonk.Missile" + sti(Sea.Phonk.MissileType) + ".Acceleration";
+			pchar.(aPath) = 0.25 + step * 0.05;
+		}
+		if (node == "PHONK_SLIDE3") Sea.Phonk.MissileRange = 500 + step * 250;
+	}
+	else if (PhonkMissileSection == 1)
+	{
+		int warhead = sti(Sea.Phonk.MissileWarhead);
+		if (warhead == 3) warhead = 1;
+		if (warhead == 0)
+		{
+			if (node == "PHONK_SLIDE0") Sea.Phonk.NuclearWarheads = 1 + step;
+			if (node == "PHONK_SLIDE1") Sea.Phonk.NuclearPowerLimit = 1 + step;
+		}
+		else if (warhead == 2)
+		{
+			if (node == "PHONK_SLIDE0") Sea.Phonk.ClusterCount = 20 + step;
+			if (node == "PHONK_SLIDE1") pchar.SeaPhonk.Warhead2.Power = 0.5 + step * 0.05;
+			if (node == "PHONK_SLIDE2") pchar.SeaPhonk.Warhead2.Radius = 0.5 + step * 0.05;
+		}
+		else if (warhead != 5)
+		{
+			string pPath = "SeaPhonk.Warhead" + warhead + ".Power";
+			string rPath = "SeaPhonk.Warhead" + warhead + ".Radius";
+			if (node == "PHONK_SLIDE0") pchar.(pPath) = 0.5 + step * 0.05;
+			if (node == "PHONK_SLIDE1") pchar.(rPath) = 0.5 + step * 0.05;
+		}
+	}
+	else if (PhonkMissileSection == 2)
+	{
+		if (node == "PHONK_SLIDE0") Sea.Phonk.AirDefenseRange = 400 + step * 100;
+		if (node == "PHONK_SLIDE1") Sea.Phonk.AirDefenseInterval = 0.1 + step * 0.05;
 		if (node == "PHONK_SLIDE2") Sea.Phonk.AirDefenseMax = 1 + step;
-	} else if (PhonkMissileSection == 3) {
-		if (node == "PHONK_RANGE_SLIDE") pchar.SeaPhonk.Spawn.Distance = step * 250;
-		if (node == "PHONK_SLIDE1") pchar.SeaPhonk.Spawn.Volley = 1 + step;
-		if (node == "PHONK_SLIDE2") pchar.SeaPhonk.Spawn.FireInterval = 1.0 + step * 0.1;
-		if (node == "PHONK_SLIDE1" || node == "PHONK_SLIDE2") pchar.SeaPhonk.Spawn.Custom = 1;
-	} else if (PhonkMissileSection == 4) {
-		if (node == "PHONK_SLIDE0") pchar.SeaPhonk.Spawn.DefenseRange = 400 + step * 10;
-		if (node == "PHONK_SLIDE1") pchar.SeaPhonk.Spawn.DefenseInterval = 0.1 + step * 0.01;
+	}
+	else if (PhonkMissileSection == 3)
+	{
+		if (node == "PHONK_SLIDE0") { pchar.SeaPhonk.Spawn.Volley = 1 + step; pchar.SeaPhonk.Spawn.Custom = 1; }
+		if (node == "PHONK_SLIDE1") { pchar.SeaPhonk.Spawn.FireInterval = 1.0 + step * 0.5; pchar.SeaPhonk.Spawn.Custom = 1; }
+		if (node == "PHONK_SLIDE2") pchar.SeaPhonk.Spawn.Distance = step * 250;
+	}
+	else if (PhonkMissileSection == 4)
+	{
+		if (node == "PHONK_SLIDE0") pchar.SeaPhonk.Spawn.DefenseRange = 400 + step * 100;
+		if (node == "PHONK_SLIDE1") pchar.SeaPhonk.Spawn.DefenseInterval = 0.1 + step * 0.05;
 		if (node == "PHONK_SLIDE2") pchar.SeaPhonk.Spawn.DefenseMax = 1 + step;
 		pchar.SeaPhonk.Spawn.DefenseCustom = 1;
 	}
-	PhonkMissile_Refresh();
+	PhonkMissile_RefreshFull(false);
+}
+
+void PhonkMissile_FocusFirstSlider()
+{
+	if (GetSelectable("PHONK_TOGGLE0")) { SetCurrentNode("PHONK_TOGGLE0"); return; }
+	for (int s = 0; s < 4; s++)
+	{
+		if (GetSelectable("PHONK_SLIDE" + s)) { SetCurrentNode("PHONK_SLIDE" + s); return; }
+	}
 }
 
 void DebugMenu_Add(int group, string action, string label)
 {
-	if (group == 3) group = 2;
-	else if (group >= 4) group--;
 	string key = "a" + DebugMenuCount;
 	DebugMenu.actions.(key).group = group;
 	DebugMenu.actions.(key).action = action;
@@ -551,27 +827,23 @@ bool DebugMenu_CheatEnabled(string name)
 	return CheckAttribute(pchar,attribute) && sti(pchar.(attribute)) != 0;
 }
 
-string DebugMenu_CheatLabel(string name, string label)
+string DebugMenu_ActionTitle(string action, string label)
 {
-	if (DebugMenu_CheatEnabled(name)) label += ": вкл";
-	else label += ": выкл";
-	if (CheckAttribute(pchar,"DebugCheats.Pending." + name)) label += " (после залпа)";
+	if (action == "TSUNAMI_START" && IsEntity(&worldMap)) return "Цунами: дуга";
+	if (action == "WHIRLPOOL" && IsEntity(&Sea) && CheckAttribute(&Sea,"Whirlpool.Active") && sti(Sea.Whirlpool.Active)) return "Убрать водоворот";
 	return label;
 }
 
-string DebugMenu_PairLabel(string label, bool first, bool second, bool pending)
+// Returns badge text and sets DebugMenuLastState: 0 = plain action, 1 = ON, 2 = OFF, 3 = partial/pending, -1 = disabled.
+string DebugMenu_StatusText(string action)
 {
-	if (first && second) label += ": вкл";
-	else if (!first && !second) label += ": выкл";
-	else label += ": частично";
-	if (pending) label += " (после залпа)";
-	return label;
-}
-
-string DebugMenu_Label(string action, string label)
-{
-	bool state;
+	DebugMenuLastState = 0;
+	if (!DebugMenu_Enabled(action)) { DebugMenuLastState = -1; return "Н/Д"; }
+	bool state = false;
 	bool toggle = false;
+	bool first = false;
+	bool second = false;
+	bool pending = false;
 	switch (action)
 	{
 		case "BTN_SPECIAL1": state = bNoEatNoRats; toggle = true; break;
@@ -591,27 +863,46 @@ string DebugMenu_Label(string action, string label)
 		case "INFINITE_ENERGY": state = LAi_HasInfiniteEnergy(pchar); toggle = true; break;
 		case "ENEMY_ALL": state = CheckAttribute(pchar,"DebugEnemyAll") && sti(pchar.DebugEnemyAll); toggle = true; break;
 		case "INVISIBLE_AI": state = CheckAttribute(pchar,"DebugInvisibleAI") && sti(pchar.DebugInvisibleAI); toggle = true; break;
-		case "INSTANT_CANNON_RELOAD": return DebugMenu_CheatLabel("InstantCannonReload",label); break;
-		case "UNLIMITED_AMMO": return DebugMenu_CheatLabel("UnlimitedAmmo",label); break;
-		case "SURVIVAL_CHEATS": return DebugMenu_PairLabel(label,LAi_IsImmortal(pchar),LAi_HasInfiniteEnergy(pchar),false); break;
-		case "CANNON_CHEATS": return DebugMenu_PairLabel(label,DebugMenu_CheatEnabled("InstantCannonReload"),DebugMenu_CheatEnabled("UnlimitedAmmo"),CheckAttribute(pchar,"DebugCheats.Pending.InstantCannonReload") || CheckAttribute(pchar,"DebugCheats.Pending.UnlimitedAmmo")); break;
 		case "AUTOPILOT_TRADE": state = SeaAutopilot_Mode() == 1; toggle = true; break;
 		case "AUTOPILOT_HUNT": state = SeaAutopilot_Mode() == 2; toggle = true; break;
-		case "TSUNAMI_START":
-			if (IsEntity(&worldMap)) return "Цунами: дуга";
-			return label;
+		case "INSTANT_CANNON_RELOAD":
+			state = DebugMenu_CheatEnabled("InstantCannonReload");
+			pending = CheckAttribute(pchar,"DebugCheats.Pending.InstantCannonReload");
+			if (pending) { DebugMenuLastState = 3; if (state) return "ВКЛ*"; return "ВЫКЛ*"; }
+			toggle = true;
 		break;
-		case "WHIRLPOOL":
-			if (IsEntity(&Sea) && CheckAttribute(&Sea,"Whirlpool.Active") && sti(Sea.Whirlpool.Active)) return "Убрать водоворот";
-			return label;
+		case "UNLIMITED_AMMO":
+			state = DebugMenu_CheatEnabled("UnlimitedAmmo");
+			pending = CheckAttribute(pchar,"DebugCheats.Pending.UnlimitedAmmo");
+			if (pending) { DebugMenuLastState = 3; if (state) return "ВКЛ*"; return "ВЫКЛ*"; }
+			toggle = true;
+		break;
+		case "SURVIVAL_CHEATS":
+			first = LAi_IsImmortal(pchar);
+			second = LAi_HasInfiniteEnergy(pchar);
+			if (first && second) { DebugMenuLastState = 1; return "ВКЛ"; }
+			if (!first && !second) { DebugMenuLastState = 2; return "ВЫКЛ"; }
+			DebugMenuLastState = 3;
+			return "ЧАСТИЧНО";
+		break;
+		case "CANNON_CHEATS":
+			first = DebugMenu_CheatEnabled("InstantCannonReload");
+			second = DebugMenu_CheatEnabled("UnlimitedAmmo");
+			pending = CheckAttribute(pchar,"DebugCheats.Pending.InstantCannonReload") || CheckAttribute(pchar,"DebugCheats.Pending.UnlimitedAmmo");
+			if (pending) { DebugMenuLastState = 3; if (first && second) return "ВКЛ*"; if (!first && !second) return "ВЫКЛ*"; return "ЧАСТИЧНО*"; }
+			if (first && second) { DebugMenuLastState = 1; return "ВКЛ"; }
+			if (!first && !second) { DebugMenuLastState = 2; return "ВЫКЛ"; }
+			DebugMenuLastState = 3;
+			return "ЧАСТИЧНО";
 		break;
 	}
 	if (toggle)
 	{
-		if (state) return label + ": вкл";
-		return label + ": выкл";
+		if (state) { DebugMenuLastState = 1; return "ВКЛ"; }
+		DebugMenuLastState = 2;
+		return "ВЫКЛ";
 	}
-	return label;
+	return ">";
 }
 
 bool DebugMenu_Enabled(string action)
@@ -619,6 +910,8 @@ bool DebugMenu_Enabled(string action)
 	bool seaEffects = !bAbordageStarted && bSeaActive && IsEntity(&Sea) && !IsEntity(&worldMap);
 	switch (action)
 	{
+		case "PERF_CAPTURE": return true; break;
+		case "PERF_STRESS": return seaEffects; break;
 		case "TSUNAMI_START": return !bAbordageStarted && ((bSeaActive && IsEntity(&Sea)) || IsEntity(&worldMap)); break;
 		case "TSUNAMI_RING": return !bAbordageStarted && IsEntity(&worldMap); break;
 		case "WEATHER_TORNADO": return seaEffects; break;
@@ -642,6 +935,7 @@ void DebugMenu_Refresh()
 	if (CheckAttribute(&GameInterface,"DEBUG_ACTIONS.top")) top = sti(GameInterface.DEBUG_ACTIONS.top);
 	DeleteAttribute(&GameInterface,"DEBUG_ACTIONS");
 	int slot = 0;
+	int stateCode = 0;
 	for (int i = 0; i < DebugMenuCount; i++)
 	{
 		string key = "a" + i;
@@ -650,11 +944,44 @@ void DebugMenu_Refresh()
 		string node = "tr" + slot;
 		string action = DebugMenu.actions.(key).action;
 		DebugMenu.slots.(node) = action;
-		GameInterface.DEBUG_ACTIONS.(node).td1.str = DebugMenu_Label(action,DebugMenu.actions.(key).label);
-		if (!DebugMenu_Enabled(action)) GameInterface.DEBUG_ACTIONS.(node).td1.color = argb(255,128,128,128);
+		string badge = DebugMenu_StatusText(action);
+		stateCode = DebugMenuLastState;
+		GameInterface.DEBUG_ACTIONS.(node).td1.str = DebugMenu_ActionTitle(action, DebugMenu.actions.(key).label);
+		GameInterface.DEBUG_ACTIONS.(node).td2.str = badge;
+		GameInterface.DEBUG_ACTIONS.(node).td2.align = "right";
+		if (stateCode == -1)
+		{
+			GameInterface.DEBUG_ACTIONS.(node).td1.color = argb(255,115,122,130);
+			GameInterface.DEBUG_ACTIONS.(node).td2.color = argb(255,105,112,120);
+		}
+		else if (stateCode == 1)
+		{
+			GameInterface.DEBUG_ACTIONS.(node).td1.color = argb(255,234,248,238);
+			GameInterface.DEBUG_ACTIONS.(node).td2.color = argb(255,116,232,148);
+			GameInterface.DEBUG_ACTIONS.(node).speccolor = argb(34,76,196,118);
+		}
+		else if (stateCode == 2)
+		{
+			GameInterface.DEBUG_ACTIONS.(node).td1.color = argb(255,216,226,236);
+			GameInterface.DEBUG_ACTIONS.(node).td2.color = argb(255,134,146,160);
+		}
+		else if (stateCode == 3)
+		{
+			GameInterface.DEBUG_ACTIONS.(node).td1.color = argb(255,246,236,204);
+			GameInterface.DEBUG_ACTIONS.(node).td2.color = argb(255,244,204,112);
+			GameInterface.DEBUG_ACTIONS.(node).speccolor = argb(32,216,174,82);
+		}
+		else
+		{
+			GameInterface.DEBUG_ACTIONS.(node).td1.color = argb(255,222,232,242);
+			GameInterface.DEBUG_ACTIONS.(node).td2.color = argb(255,196,174,126);
+		}
 	}
 	if (selected < 1 || selected > slot) selected = 1;
-	if (top < 0 || top >= selected) top = 0;
+	if (top < 0) top = 0;
+	if (selected <= top) top = selected - 1;
+	if (selected > top + 11) top = selected - 11;
+	if (top < 0) top = 0;
 	GameInterface.DEBUG_ACTIONS.top = top;
 	GameInterface.DEBUG_ACTIONS.select = selected;
 	Table_UpdateWindow("DEBUG_ACTIONS");
@@ -664,13 +991,14 @@ string DebugMenu_GroupName(int group)
 {
 	switch (group)
 	{
-		case 0: return "Эффекты"; break;
-		case 1: return "Персонаж"; break;
-		case 2: return "Корабль"; break;
-		case 3: return "Мир и перемещение"; break;
-		case 4: return "Квесты"; break;
-		case 5: return "Камера"; break;
-		case 6: return "Диагностика"; break;
+		case 0: return "Бой и читы"; break;
+		case 1: return "Погода и море"; break;
+		case 2: return "Персонаж"; break;
+		case 3: return "Корабль"; break;
+		case 4: return "Мир и телепорт"; break;
+		case 5: return "Квесты"; break;
+		case 6: return "Камера и UI"; break;
+		case 7: return "Профиль и логи"; break;
 	}
 	return "";
 }
@@ -687,19 +1015,19 @@ void DebugMenu_SelectGroup(int group)
 	string hint;
 	switch (group)
 	{
-		case 0: hint = "В море ручные настройки погоды применятся при возврате. Двойной щелчок или Enter запускает выбранный эффект."; break;
-		case 1: hint = "Деньги, навыки, репутация и режим бессмертия."; break;
-		case 2: hint = "Наборы заменяют корабль, навыки, снаряжение и запасы героя. Кнопки классов заменяют корабль с экипажем и грузом."; break;
-		case 3: hint = "Погода, время, встречи и отношения наций. Для точного перехода введите: локация, группа, локатор."; break;
-		case 4: hint = "Состояние квестов и тестовый переход в истории проклятого идола."; break;
-		case 5: hint = "Камера, локаторы и интерфейс. Свободная камера требует включённых debug-клавиш в engine.ini."; break;
-		case 6: hint = "Автопилот эскадры, логи, атрибуты и обновление данных."; break;
+		case 0: hint = "Одиночный клик или Enter переключает режим. (* — применится после текущего залпа)"; break;
+		case 1: hint = "Ручные настройки погоды ниже применятся в море при выходе из меню."; break;
+		case 2: hint = "Деньги, очки навыков, перки, лечение, репутация и торговая лицензия."; break;
+		case 3: hint = "Готовые наборы героя и корабля, флаги команды и быстрая смена класса (1–7)."; break;
+		case 4: hint = "Время, встречи, отношения наций и перезагрузка. Внизу — быстрый телепорт: локация, группа, локатор."; break;
+		case 5: hint = "Состояние квестов и тестовые переходы."; break;
+		case 6: hint = "Камера, локаторы и скрытие UI. Свободная камера требует debug-клавиш в engine.ini."; break;
+		case 7: hint = "Профилировщик (5с CPU+GPU), автопилот эскадры, логи и статистика читов."; break;
 	}
-	if (group == 6 && !bSeaActive && !IsEntity(&worldMap))
-		hint = "Автопилот включается в море или на карте. Ручное управление можно вернуть всегда.";
 	SetFormatedText("SECTION_TITLE",title);
 	SetNodeUsing("DEBUGER_INFO",true);
-	SetNodeUsing("DEBUGER_SCROLL",true);
+	SetSelectable("DEBUGER_INFO",group != 1);
+	SetNodeUsing("DEBUGER_SCROLL",group != 1);
 	SetNodeUsing("DEBUGER_INFO_2",false);
 	SetFormatedText("DEBUGER_INFO",hint);
 	SendMessage(&GameInterface,"lsl",MSG_INTERFACE_MSG_TO_NODE,"DEBUGER_INFO",5);
@@ -708,6 +1036,14 @@ void DebugMenu_SelectGroup(int group)
 void DebugMenu_FirstAction()
 {
 	SetCurrentNode("DEBUG_ACTIONS");
+}
+
+void DebugMenu_TableClick()
+{
+	string node = GetEventData();
+	int row = GetEventData();
+	if (PhonkMissileSettings) return;
+	if (node == "DEBUG_ACTIONS") DebugMenu_ExecuteRow(row);
 }
 
 bool DebugEffects_Whirlpool()
@@ -754,6 +1090,14 @@ void DebugEffects_Run(string node)
 	bool resume = false;
 	switch (node)
 	{
+		case "PERF_CAPTURE":
+			SeaPhonk_StartPerfCapture();
+			resume = true;
+		break;
+		case "PERF_STRESS":
+			SeaPhonk_StartPerfStress();
+			resume = true;
+		break;
 		case "TSUNAMI_START": resume = DebugWeather_Tsunami(0); break;
 		case "TSUNAMI_RING": resume = DebugWeather_Tsunami(1); break;
 		case "WEATHER_STORM":
@@ -827,24 +1171,31 @@ void DebugMenu_ToggleCannons()
 
 void InitInterface(string iniName)
 {
- 	StartAboveForm(true);
-	
+	int i;
+	StartAboveForm(true);
+
 	DebugWeather_Restore();
 	SendMessage(&GameInterface,"ls",MSG_INTERFACE_INIT,iniName);
-	SetNodeUsing("ACTION12",false); SetSelectable("ACTION12",false);
 	SetNodeUsing("WEATHER_MODE",false); SetSelectable("WEATHER_MODE",false);
 	SetNodeUsing("WEATHER_STRENGTH",false); SetSelectable("WEATHER_STRENGTH",false);
 	SetNodeUsing("WEATHER_VALUE",false);
 	SetNodeUsing("WEATHER_WIND",false); SetSelectable("WEATHER_WIND",false);
 	SetNodeUsing("WEATHER_WIND_VALUE",false);
-	for (int slide = 0; slide < 3; slide++) { SetNodeUsing("PHONK_SLIDE" + slide,false); SetSelectable("PHONK_SLIDE" + slide,false); }
-	SetNodeUsing("PHONK_RANGE_SLIDE",false); SetSelectable("PHONK_RANGE_SLIDE",false);
+	for (i = 0; i < 4; i++) PhonkMissile_HideSlider(i);
+	for (i = 0; i < 4; i++) { SetNodeUsing("ACTION" + i,false); SetSelectable("ACTION" + i,false); }
+	SetNodeUsing("PHONK_TOGGLE0",false); SetSelectable("PHONK_TOGGLE0",false);
+	SetNodeUsing("PHONK_RIGHT_HDR",false);
+	SetNodeUsing("PHONK_LEFT_HINT",false);
+	SetNodeUsing("PHONK_SPAWN_ENEMY",false); SetSelectable("PHONK_SPAWN_ENEMY",false);
+	SetNodeUsing("PHONK_SPAWN_ALLY",false); SetSelectable("PHONK_SPAWN_ALLY",false);
+	SetNodeUsing("PHONK_RESET_BTN",false); SetSelectable("PHONK_RESET_BTN",false);
+	SetNodeUsing("PHONK_MISSILES",false); SetSelectable("PHONK_MISSILES",false);
+	SetNodeUsing("PHONK_MISSILES_SCROLL",false); SetSelectable("PHONK_MISSILES_SCROLL",false);
+
 	PhonkMissileSettings = CheckAttribute(&Sea,"Phonk.MissileSettings") && sti(Sea.Phonk.MissileSettings) != 0;
 	SetNodeUsing("DEBUG_ACTIONS",!PhonkMissileSettings); SetSelectable("DEBUG_ACTIONS",!PhonkMissileSettings);
 	SetNodeUsing("DEBUG_ACTIONS_SCROLL",!PhonkMissileSettings); SetSelectable("DEBUG_ACTIONS_SCROLL",!PhonkMissileSettings);
-	SetNodeUsing("PHONK_MISSILES",false); SetSelectable("PHONK_MISSILES",false);
-	SetNodeUsing("PHONK_MISSILES_SCROLL",false); SetSelectable("PHONK_MISSILES_SCROLL",false);
-	for (int control = 0; control < 8; control++) { SetNodeUsing("PHONK_CONTROL" + control,false); SetSelectable("PHONK_CONTROL" + control,false); }
+
 	if (PhonkMissileSettings)
 	{
 		if (!CheckAttribute(&Sea,"Phonk.MissileRange")) Sea.Phonk.MissileRange = 9000;
@@ -891,12 +1242,20 @@ void InitInterface(string iniName)
 		if (stf(pchar.SeaPhonk.Spawn.DefenseInterval) < 0.1) pchar.SeaPhonk.Spawn.DefenseInterval = 0.1;
 		if (!CheckAttribute(pchar,"SeaPhonk.Spawn.DefenseMax")) pchar.SeaPhonk.Spawn.DefenseMax = 4;
 		if (!CheckAttribute(pchar,"SeaPhonk.Spawn.DefenseSpeed")) pchar.SeaPhonk.Spawn.DefenseSpeed = 600;
+
 		PhonkMissileSection = 0;
+		PhonkListSection = -1;
+		PhonkLastStatus = "";
 		SetFormatedText("TITLE","Ракеты");
-		for (int i = 0; i < 8; i++) { SetNodeUsing("CATEGORY" + i,i < 5); SetSelectable("CATEGORY" + i,i < 5); SetNodeUsing("SELECTED" + i,false); }
-		for (i = 0; i < 12; i++) { SetNodeUsing("ACTION" + i,true); SetSelectable("ACTION" + i,true); }
+		for (i = 0; i < 8; i++) { SetNodeUsing("CATEGORY" + i,i < 5); SetSelectable("CATEGORY" + i,i < 5); SetNodeUsing("SELECTED" + i,false); }
 		SetNodeUsing("TELEPORT_EDIT",false); SetNodeUsing("V_TELEPORT_EDIT",false); SetNodeUsing("TELEPORT_BTN",false);
-		SetNodeUsing("DEBUGER_INFO",true); SetNodeUsing("DEBUGER_INFO_2",false); SetNodeUsing("DEBUGER_SCROLL",false);
+		SetNodeUsing("PHONK_SPAWN_ENEMY",true); SetSelectable("PHONK_SPAWN_ENEMY",true);
+		SetNodeUsing("PHONK_SPAWN_ALLY",true); SetSelectable("PHONK_SPAWN_ALLY",true);
+		SetNodeUsing("PHONK_RESET_BTN",true); SetSelectable("PHONK_RESET_BTN",true);
+		SendMessage(&GameInterface,"lsls",MSG_INTERFACE_MSG_TO_NODE,"PHONK_SPAWN_ENEMY",0,"#Создать врага");
+		SendMessage(&GameInterface,"lsls",MSG_INTERFACE_MSG_TO_NODE,"PHONK_SPAWN_ALLY",0,"#Создать союзника");
+		SendMessage(&GameInterface,"lsls",MSG_INTERFACE_MSG_TO_NODE,"PHONK_RESET_BTN",0,"#Сбросить");
+		SetNodeUsing("DEBUGER_INFO",true); SetSelectable("DEBUGER_INFO",false); SetNodeUsing("DEBUGER_INFO_2",false); SetNodeUsing("DEBUGER_SCROLL",false);
 		SendMessage(&GameInterface,"lsls",MSG_INTERFACE_MSG_TO_NODE,"CLOSE",0,"#Вернуться в игру");
 		SetEventHandler("InterfaceBreak","ProcessCancelExit",0);
 		SetEventHandler("exitCancel","ProcessCancelExit",0);
@@ -905,37 +1264,36 @@ void InitInterface(string iniName)
 		SetEventHandler("eSlideChange","PhonkMissile_Slide",0);
 		SetEventHandler("OnTableClick","PhonkMissile_TableClick",0);
 		SetEventHandler("TableActivate","PhonkMissile_TableActivate",0);
-		PhonkMissile_Refresh();
-		SetCurrentNode("CATEGORY0");
+		PhonkMissile_RefreshFull(true);
+		SetCurrentNode("PHONK_MISSILES");
 		return;
 	}
+
 	SetFormatedText("TITLE","Дебаг-меню");
-	for (int actionSlot = 0; actionSlot < 13; actionSlot++) { SetNodeUsing("ACTION" + actionSlot,false); SetSelectable("ACTION" + actionSlot,false); }
 	// TEXTBUTTON's INI string is a localization key; #literal is supported by message 0.
-	for (int category = 0; category < 7; category++)
+	for (i = 0; i < 8; i++)
 	{
-		SendMessage(&GameInterface,"lsls",MSG_INTERFACE_MSG_TO_NODE,"CATEGORY" + category,0,"#" + DebugMenu_GroupName(category));
+		SetNodeUsing("CATEGORY" + i,true);
+		SetSelectable("CATEGORY" + i,true);
+		SendMessage(&GameInterface,"lsls",MSG_INTERFACE_MSG_TO_NODE,"CATEGORY" + i,0,"#" + DebugMenu_GroupName(i));
 	}
-	SetNodeUsing("CATEGORY7",false);
-	SetSelectable("CATEGORY7",false);
 	SendMessage(&GameInterface,"lsls",MSG_INTERFACE_MSG_TO_NODE,"CLOSE",0,"#Вернуться в игру");
 	SendMessage(&GameInterface,"lsls",MSG_INTERFACE_MSG_TO_NODE,"TELEPORT_BTN",0,"#Телепорт");
 
 	CalculateInfoData();
-
 	CalculateCheatsInfo(); // Warship. Статистика - сколько читов юзали
 
 	DebugMenu_SelectGroup(0);
 
 	SetEventHandler("eSlideChange","DebugWeather_Slide",0);
 	SetEventHandler("evMenuWheelCorrection","DebugMenu_AdjustWheel",0);
-	SetEventHandler("InterfaceBreak","ProcessCancelExit",0); 
-	SetEventHandler("exitCancel","ProcessCancelExit",0); 
-	SetEventHandler("evntDoPostExit","DoPostExit",0); 
+	SetEventHandler("OnTableClick","DebugMenu_TableClick",0);
+	SetEventHandler("InterfaceBreak","ProcessCancelExit",0);
+	SetEventHandler("exitCancel","ProcessCancelExit",0);
+	SetEventHandler("evntDoPostExit","DoPostExit",0);
 	SetEventHandler("ievnt_command","ProcCommand",0);
-	//SetEventHandler("SetScrollerPos","SetScrollerPos",0);
 
-    GameInterface.teleport_edit.str = "Pirates_Shipyard, reload, reload1";
+	GameInterface.teleport_edit.str = "Pirates_Shipyard, reload, reload1";
 	DebugMenu_FirstAction();
 }
 
@@ -953,32 +1311,32 @@ void DebugMenu_AdjustWheel()
 
 void IDoExit(int exitCode)
 {
-    if (PhonkMissileSettings && IsEntity(&Sea)) DeleteAttribute(&Sea,"Phonk.MissileSettings");
-    EndAboveForm(true);
-	
+	if (PhonkMissileSettings && IsEntity(&Sea)) DeleteAttribute(&Sea,"Phonk.MissileSettings");
+	EndAboveForm(true);
+
 	DelEventHandler("InterfaceBreak","ProcessCancelExit");
 	DelEventHandler("exitCancel","ProcessCancelExit");
 	DelEventHandler("evntDoPostExit","DoPostExit");
 	DelEventHandler("ievnt_command","ProcCommand");
 	DelEventHandler("eSlideChange","DebugWeather_Slide");
 	DelEventHandler("evMenuWheelCorrection","DebugMenu_AdjustWheel");
-	if (PhonkMissileSettings) {
+	DelEventHandler("OnTableClick","DebugMenu_TableClick");
+	if (PhonkMissileSettings)
+	{
 		DelEventHandler("eSlideChange","PhonkMissile_Slide");
 		DelEventHandler("OnTableClick","PhonkMissile_TableClick");
 		DelEventHandler("TableActivate","PhonkMissile_TableActivate");
 	}
 	PhonkMissileSettings = false;
- 	//DelEventHandler("SetScrollerPos","SetScrollerPos");
 
 	if(bSeaActive)
-    {
-        RefreshBattleInterface();
-    }
-	
+	{
+		RefreshBattleInterface();
+	}
+
 	interfaceResultCommand = exitCode;
 	EndCancelInterface(true);
 }
-
 
 void DoPostExit()
 {
@@ -990,227 +1348,111 @@ void CalculateInfoData()
 {
 	DeleteAttribute(&DebugMenu,"");
 	DebugMenuCount = 0;
-	DebugMenu_Add(0,"TSUNAMI_START","Цунами");
-	DebugMenu_Add(0,"WHIRLPOOL","Водоворот");
-	DebugMenu_Add(0,"TSUNAMI_RING","Цунами: кольцо");
-	DebugMenu_Add(0,"WEATHER_STORM","Шторм (10 мин)");
-	DebugMenu_Add(0,"WEATHER_TORNADO","Показать торнадо");
-	DebugMenu_Add(0,"WEATHER_NEXT","Сменить погоду");
-	DebugMenu_Add(0,"PHONK","Фонк");
+
+	// 0: Бой и читы
 	DebugMenu_Add(0,"B_F10","Бессмертие героя и корабля");
+	DebugMenu_Add(0,"SURVIVAL_CHEATS","Бессмертие и энергия");
+	DebugMenu_Add(0,"CANNON_CHEATS","Пушки без перезарядки и БК");
+	DebugMenu_Add(0,"PHONK","Фонк-режим");
 	DebugMenu_Add(0,"PHONK_MUSIC","Фонк-музыка");
-	DebugMenu_Add(0,"CANNON_CHEATS","Боезапас и пушки без перезарядки");
 	DebugMenu_Add(0,"B_F14","Дробовик");
 	DebugMenu_Add(0,"ENEMY_ALL","Враг всем");
-	DebugMenu_Add(0,"INVISIBLE_AI","Невидимка");
-	DebugMenu_Add(1,"B_F1","Золото +200 000");
-	DebugMenu_Add(1,"B_F5","Очки навыков +35");
-	DebugMenu_Add(1,"B_F7","Все навыки — 100");
-	DebugMenu_Add(1,"ALL_PERKS","Все обычные перки");
-	DebugMenu_Add(1,"HEAL","Здоровье и энергия");
-	DebugMenu_Add(1,"SUPPLIES","Лекарства и патроны");
-	DebugMenu_Add(1,"SURVIVAL_CHEATS","Бессмертие и энергия");
-	DebugMenu_Add(1,"B_F11","Репутация +10");
-	DebugMenu_Add(1,"B_F27","Репутация -10");
-	DebugMenu_Add(1,"B_F19","Шкиперу: навыки +35");
-	DebugMenu_Add(1,"B_F24","Лицензия на 30 дней");
-	DebugMenu_Add(2,"B_F6","Ранг 20 и «Арабелла»");
-	DebugMenu_Add(2,"B_F31","Ранг 35 и «Сантисима»");
-	DebugMenu_Add(2,"B_F32","Ранг 10 и бриг");
+	DebugMenu_Add(0,"INVISIBLE_AI","Невидимка для ИИ");
+
+	// 1: Погода и море
+	DebugMenu_Add(1,"TSUNAMI_START","Цунами");
+	DebugMenu_Add(1,"TSUNAMI_RING","Цунами: кольцо (карта)");
+	DebugMenu_Add(1,"WHIRLPOOL","Водоворот");
+	DebugMenu_Add(1,"WEATHER_STORM","Шторм (10 мин)");
+	DebugMenu_Add(1,"WEATHER_TORNADO","Показать торнадо");
+	DebugMenu_Add(1,"WEATHER_NEXT","Сменить погоду");
+	DebugMenu_Add(1,"B_F9","Ветер 16,5");
+
+	// 2: Персонаж
+	DebugMenu_Add(2,"B_F1","Золото +200 000");
+	DebugMenu_Add(2,"B_F5","Очки навыков +35");
+	DebugMenu_Add(2,"B_F7","Все навыки — 100");
+	DebugMenu_Add(2,"ALL_PERKS","Все обычные перки");
+	DebugMenu_Add(2,"HEAL","Здоровье и энергия");
+	DebugMenu_Add(2,"SUPPLIES","Лекарства (20) и патроны (100)");
+	DebugMenu_Add(2,"B_F11","Репутация +10");
+	DebugMenu_Add(2,"B_F27","Репутация -10");
+	DebugMenu_Add(2,"B_F19","Шкиперу: навыки +35");
+	DebugMenu_Add(2,"B_F24","Лицензия на 30 дней");
+
+	// 3: Корабль
+	DebugMenu_Add(3,"B_F6","Ранг 20 и «Арабелла»");
+	DebugMenu_Add(3,"B_F31","Ранг 35 и «Сантисима»");
+	DebugMenu_Add(3,"B_F32","Ранг 10 и бриг");
 	DebugMenu_Add(3,"BTN_SPECIAL1","Без еды и крыс");
 	DebugMenu_Add(3,"BTN_SPECIAL3","Капитаны сдаются");
 	DebugMenu_Add(3,"B_F4","Опыт команды +10");
 	DebugMenu_Add(3,"B_F40","Следующая расцветка");
-	DebugMenu_Add(3,"B_F33","Заменить корабль: класс 7");
-	DebugMenu_Add(3,"B_F34","Заменить корабль: класс 6");
-	DebugMenu_Add(3,"B_F35","Заменить корабль: класс 5");
-	DebugMenu_Add(3,"B_F36","Заменить корабль: класс 4");
-	DebugMenu_Add(3,"B_F37","Заменить корабль: класс 3");
-	DebugMenu_Add(3,"B_F38","Заменить корабль: класс 2");
-	DebugMenu_Add(3,"B_F39","Заменить корабль: класс 1");
 	DebugMenu_Add(3,"B_F41","Обновить корабли");
-	DebugMenu_Add(4,"BTN_SPECIAL8","Пауза живого мира");
+	DebugMenu_Add(3,"B_F39","Заменить корабль: класс 1");
+	DebugMenu_Add(3,"B_F38","Заменить корабль: класс 2");
+	DebugMenu_Add(3,"B_F37","Заменить корабль: класс 3");
+	DebugMenu_Add(3,"B_F36","Заменить корабль: класс 4");
+	DebugMenu_Add(3,"B_F35","Заменить корабль: класс 5");
+	DebugMenu_Add(3,"B_F34","Заменить корабль: класс 6");
+	DebugMenu_Add(3,"B_F33","Заменить корабль: класс 7");
+
+	// 4: Мир и телепорт
+	DebugMenu_Add(4,"B_F25","Перезагрузить локацию");
 	DebugMenu_Add(4,"B_F8","Следующая таверна");
-	DebugMenu_Add(4,"B_F9","Ветер 16,5");
-	DebugMenu_Add(4,"B_F12","Награда за голову +50");
-	DebugMenu_Add(4,"B_F13","Встречи на карте");
 	DebugMenu_Add(4,"B_F15","Отношения наций");
+	DebugMenu_Add(4,"B_F13","Встречи на карте");
+	DebugMenu_Add(4,"BTN_SPECIAL8","Пауза живого мира");
 	DebugMenu_Add(4,"B_F16","Пропустить 5 дней");
 	DebugMenu_Add(4,"B_F30","Пропустить 20 дней");
-	DebugMenu_Add(4,"B_F20","Обновить свет маяков");
-	DebugMenu_Add(4,"B_F25","Перезагрузить локацию");
-	DebugMenu_Add(4,"B_F28","Летучий Голландец");
+	DebugMenu_Add(4,"B_F12","Награда за голову +50");
 	DebugMenu_Add(4,"B_F29","Награда за голову -50");
+	DebugMenu_Add(4,"B_F28","Летучий Голландец");
+	DebugMenu_Add(4,"B_F20","Обновить свет маяков");
+
+	// 5: Квесты
 	DebugMenu_Add(5,"B_F2","Запись об идоле");
 	DebugMenu_Add(5,"B_F17","Список квестов героя");
 	DebugMenu_Add(5,"B_F22","Аскольд и «Синяя птица»");
-	DebugMenu_Add(6,"BTN_SPECIAL4","Локаторы");
+
+	// 6: Камера и UI
 	DebugMenu_Add(6,"BTN_SPECIAL7","Свободная камера");
-	DebugMenu_Add(6,"B_F3","Локация и координаты");
-	DebugMenu_Add(6,"B_F18","Скрыть / показать UI");
 	DebugMenu_Add(6,"B_F21","Камера рядом с героем");
+	DebugMenu_Add(6,"B_F18","Скрыть / показать UI");
+	DebugMenu_Add(6,"BTN_SPECIAL4","Показывать локаторы");
+	DebugMenu_Add(6,"B_F3","Локация и координаты");
 	DebugMenu_Add(6,"B_F23","Данные камеры");
+
+	// 7: Профиль и логи
+	DebugMenu_Add(7,"PERF_CAPTURE","Снять профиль (5с CPU+GPU)");
+	DebugMenu_Add(7,"PERF_STRESS","Стресс-стенд (взрывы + 5с профиль)");
+	DebugMenu_Add(7,"AUTOPILOT_TRADE","Автопилот: торговля");
+	DebugMenu_Add(7,"AUTOPILOT_HUNT","Автопилот: охота");
+	DebugMenu_Add(7,"AUTOPILOT_OFF","Ручное управление");
+	DebugMenu_Add(7,"B_F26","Данные героя и корабля");
+	DebugMenu_Add(7,"DEBUG_STATS","Статистика читов");
 	DebugMenu_Add(7,"BTN_SPECIAL2","Логи квестов");
 	DebugMenu_Add(7,"BTN_SPECIAL5","Логи опыта");
 	DebugMenu_Add(7,"BTN_SPECIAL6","Логи капитанов");
 	DebugMenu_Add(7,"BTN_SPECIAL9","Бета-тест");
-	DebugMenu_Add(7,"B_F26","Данные героя и корабля");
 	DebugMenu_Add(7,"B_F42","Обновить локации");
-	DebugMenu_Add(7,"DEBUG_STATS","Статистика читов");
-	DebugMenu_Add(7,"AUTOPILOT_TRADE","Автопилот: торговля");
-	DebugMenu_Add(7,"AUTOPILOT_HUNT","Автопилот: охота");
-	DebugMenu_Add(7,"AUTOPILOT_OFF","Ручное управление");
 }
 
-void ProcCommand()
+void DebugMenu_ExecuteRow(int rowIndex)
 {
-	string comName = GetEventData();
-	string nodName = GetEventData();
-	if (PhonkMissileSettings)
-	{
-		if (nodName == "CLOSE" && (comName == "activate" || comName == "click")) { ProcessCancelExit(); return; }
-		if (nodName == "CLOSE" && comName == "upstep") { SetCurrentNode("CATEGORY4"); return; }
-		if (nodName == "CATEGORY4" && comName == "downstep") { SetCurrentNode("CLOSE"); return; }
-		for (int missileCategory = 0; missileCategory < 5; missileCategory++)
-		{
-			if (nodName != "CATEGORY" + missileCategory) continue;
-			if (comName == "activate" || comName == "click" || comName == "rightstep")
-			{
-				PhonkMissile_Command(nodName);
-				if (comName == "rightstep") { if (PhonkMissileSection == 0 || PhonkMissileSection == 1) SetCurrentNode("PHONK_MISSILES"); else SetCurrentNode("ACTION0"); }
-			}
-			return;
-		}
-		if ((PhonkMissileSection == 0 || PhonkMissileSection == 1) && nodName == "PHONK_MISSILES")
-		{
-			if (comName == "leftstep") SetCurrentNode("CATEGORY" + PhonkMissileSection);
-			if (comName == "rightstep") {
-				if (PhonkMissileSection == 0) SetCurrentNode("PHONK_CONTROL0");
-				else if (GetSelectable("PHONK_CONTROL1")) SetCurrentNode("PHONK_CONTROL1");
-				else if (GetSelectable("PHONK_CONTROL3")) SetCurrentNode("PHONK_CONTROL3");
-			}
+	if (rowIndex < 0) return;
+	string row = "tr" + (rowIndex + 1);
+	if (!CheckAttribute(&DebugMenu,"slots." + row)) return;
+	string action = DebugMenu.slots.(row);
+	if (!DebugMenu_Enabled(action)) return;
+	SetNodeUsing("DEBUGER_INFO",true);
+	SetNodeUsing("DEBUGER_SCROLL",DebugMenuGroup != 1);
+	SetNodeUsing("DEBUGER_INFO_2",false);
+	DebugMenu_ExecuteAction(action);
+}
 
-			return;
-		}
-		if (PhonkMissileSection == 1)
-		{
-			for (int headControl = 1; headControl <= 6; headControl++) {
-				if (nodName != "PHONK_CONTROL" + headControl || !GetSelectable(nodName)) continue;
-				if (comName == "activate" || comName == "click") { PhonkMissile_Command("ACTION" + (headControl + 4)); return; }
-				if (comName == "leftstep") { if (headControl % 2 == 0) SetCurrentNode("PHONK_CONTROL" + (headControl - 1)); else SetCurrentNode("PHONK_MISSILES"); return; }
-				if (comName == "rightstep" && headControl % 2 == 1) { SetCurrentNode("PHONK_CONTROL" + (headControl + 1)); return; }
-				int headNext = headControl;
-				if (comName == "upstep") headNext = headControl - 2;
-				if (comName == "downstep") headNext = headControl + 2;
-				if (headNext >= 1 && headNext <= 6 && GetSelectable("PHONK_CONTROL" + headNext)) SetCurrentNode("PHONK_CONTROL" + headNext);
-				else if (comName == "upstep") SetCurrentNode("PHONK_MISSILES");
-				return;
-			}
-		}
-		if (PhonkMissileSection == 0)
-		{
-			if (nodName == "PHONK_RANGE_SLIDE" && comName == "upstep") { if (GetSelectable("PHONK_CONTROL5")) SetCurrentNode("PHONK_CONTROL5"); else SetCurrentNode("PHONK_CONTROL1"); return; }
-			for (int control = 0; control < 8; control++)
-			{
-				if (nodName != "PHONK_CONTROL" + control || !GetSelectable(nodName)) continue;
-				if (comName == "activate" || comName == "click")
-				{
-					string action = "ACTION2";
-					if (control == 1) action = "ACTION3"; if (control == 2) action = "ACTION4";
-					if (control >= 3 && control <= 6) action = "ACTION" + (control + 3);
-					if (control == 7) action = "ACTION10";
-					PhonkMissile_Command(action);
-					return;
-				}
-				if (comName == "leftstep") { if (control == 2 || control == 4 || control == 6) SetCurrentNode("PHONK_CONTROL" + (control - 1)); else SetCurrentNode("PHONK_MISSILES"); return; }
-				if (comName == "rightstep" && (control == 1 || control == 3 || control == 5)) { SetCurrentNode("PHONK_CONTROL" + (control + 1)); return; }
-				int next = control;
-				if (comName == "downstep") { if (control == 0) next = 1; else if (control < 5) next = control + 2; else next = 7; }
-				if (comName == "upstep") { if (control == 7) next = 5; else if (control <= 2) next = 0; else next = control - 2; }
-				if (next >= 3 && next <= 6 && !GetSelectable("PHONK_CONTROL" + next)) { if (comName == "downstep") next = 7; else next = 1; }
-				if (next == 7) SetCurrentNode("PHONK_RANGE_SLIDE"); else if (next != control) SetCurrentNode("PHONK_CONTROL" + next);
-				return;
-			}
-		}
-		for (int missileSlot = 0; missileSlot < 13; missileSlot++)
-		{
-			if (nodName != "ACTION" + missileSlot) continue;
-			if (!GetSelectable(nodName)) return;
-			if (comName == "activate" || comName == "click") { PhonkMissile_Command(nodName); return; }
-			if (PhonkMissileSection == 2 && missileSlot == 1 && comName == "downstep") { SetCurrentNode("ACTION8"); return; }
-			if (PhonkMissileSection == 2 && missileSlot == 8 && comName == "upstep") { SetCurrentNode("ACTION1"); return; }
-			if (PhonkMissileSection == 4 && (missileSlot == 0 || missileSlot == 1) && comName == "downstep") { SetCurrentNode("ACTION8"); return; }
-			if (PhonkMissileSection == 4 && missileSlot == 8 && comName == "upstep") { SetCurrentNode("ACTION0"); return; }
-			if ((PhonkMissileSection == 2 || PhonkMissileSection == 4) && missileSlot == 9 && comName == "downstep") { SetCurrentNode("ACTION10"); return; }
-			if (comName == "leftstep") { if (missileSlot % 2 == 0) SetCurrentNode("CATEGORY" + PhonkMissileSection); else SetCurrentNode("ACTION" + (missileSlot - 1)); }
-			if (comName == "rightstep" && missileSlot < 12 && missileSlot % 2 == 0 && GetSelectable("ACTION" + (missileSlot + 1))) SetCurrentNode("ACTION" + (missileSlot + 1));
-			if (comName == "upstep" && missileSlot >= 2) SetCurrentNode("ACTION" + (missileSlot - 2));
-			if (comName == "downstep" && missileSlot < 11 && GetSelectable("ACTION" + (missileSlot + 2))) SetCurrentNode("ACTION" + (missileSlot + 2));
-			return;
-		}
-		return;
-	}
-	if (nodName == "WEATHER_MODE")
-	{
-		if (comName == "activate" || comName == "click")
-		{
-			DebugWeatherManual = !DebugWeatherManual;
-			InterfaceStates.DebugWeather.Manual = DebugWeatherManual;
-			DebugWeather_Show();
-		}
-		if (comName == "upstep" || comName == "leftstep") DebugMenu_FirstAction();
-		if (comName == "rightstep" && DebugWeatherManual) SetCurrentNode("WEATHER_STRENGTH");
-		return;
-	}
-	if (nodName == "WEATHER_STRENGTH")
-	{
-		if (comName == "upstep") DebugMenu_FirstAction();
-		if (comName == "downstep") SetCurrentNode("WEATHER_WIND");
-		return;
-	}
-	if (nodName == "WEATHER_WIND")
-	{
-		if (comName == "upstep") SetCurrentNode("WEATHER_STRENGTH");
-		if (comName == "downstep") SetCurrentNode("WEATHER_MODE");
-		return;
-	}
-	if (nodName == "CLOSE" && comName == "upstep") { SetCurrentNode("CATEGORY6"); return; }
-	if (nodName == "CATEGORY6" && comName == "downstep") { SetCurrentNode("CLOSE"); return; }
-	if (nodName == "CATEGORY2" && comName == "downstep") { SetCurrentNode("CATEGORY3"); return; }
-	for (int category = 0; category < 7; category++)
-	{
-		if (nodName != "CATEGORY" + category) continue;
-		if (comName == "activate" || comName == "click" || comName == "rightstep")
-		{
-			DebugMenu_SelectGroup(category);
-			DebugMenu_FirstAction();
-		}
-		return;
-	}
-	if (nodName == "CLOSE" && (comName == "activate" || comName == "click")) { ProcessCancelExit(); return; }
-	if ((nodName == "DEBUGER_INFO" || nodName == "DEBUGER_INFO_2") && comName == "leftstep") { SetCurrentNode("CATEGORY" + DebugMenuGroup); return; }
-	// A wheel operates the hovered node, not necessarily the one that has
-	// keyboard focus. Return must follow the row the player just selected.
-	if ((nodName == "DEBUG_ACTIONS" || nodName == "DEBUG_ACTIONS_SCROLL") &&
-		(comName == "upstep" || comName == "downstep" || comName == "speedup" || comName == "speeddown"))
-	{
-		DebugMenu_FirstAction();
-		return;
-	}
-	if (nodName == "DEBUG_ACTIONS")
-	{
-		if (comName == "leftstep") { SetCurrentNode("CATEGORY" + DebugMenuGroup); return; }
-		if (comName == "rightstep" && DebugMenuGroup == 0) { SetCurrentNode("WEATHER_MODE"); return; }
-		if (comName != "activate" && comName != "dblclick") return;
-		string row = "tr" + sti(GameInterface.DEBUG_ACTIONS.select);
-		if (!CheckAttribute(&DebugMenu,"slots." + row)) return;
-		nodName = DebugMenu.slots.(row);
-		if (!DebugMenu_Enabled(nodName)) return;
-		comName = "activate"; // Enter and a double-click activate the same legacy handlers.
-		SetNodeUsing("DEBUGER_INFO",true);
-		SetNodeUsing("DEBUGER_SCROLL",true);
-		SetNodeUsing("DEBUGER_INFO_2",false);
-	}
+void DebugMenu_ExecuteAction(string nodName)
+{
 	if (nodName == "DEBUG_STATS")
 	{
 		CalculateCheatsInfo();
@@ -1220,7 +1462,7 @@ void ProcCommand()
 		SetCurrentNode("DEBUGER_INFO_2");
 		return;
 	}
-	if (nodName == "TSUNAMI_START" || nodName == "TSUNAMI_RING" || nodName == "PHONK" || nodName == "PHONK_MUSIC" || nodName == "WHIRLPOOL" ||
+	if (nodName == "PERF_CAPTURE" || nodName == "PERF_STRESS" || nodName == "TSUNAMI_START" || nodName == "TSUNAMI_RING" || nodName == "PHONK" || nodName == "PHONK_MUSIC" || nodName == "WHIRLPOOL" ||
 		nodName == "WEATHER_STORM" || nodName == "WEATHER_TORNADO" || nodName == "WEATHER_NEXT" ||
 		nodName == "AUTOPILOT_TRADE" || nodName == "AUTOPILOT_HUNT" || nodName == "AUTOPILOT_OFF")
 	{
@@ -1250,371 +1492,241 @@ void ProcCommand()
 			SetFormatedText("DEBUGER_INFO","Получено 20 лечебных эликсиров и 100 пуль.");
 			Statistic_AddValue(pchar,"Cheats.Supplies",1);
 		break;
-		case "TELEPORT_BTN":
-		  if(comName=="activate" || comName=="click")
-		  {
-              ReloadByStr();
-		  }
-	    break;
-		
-		case "BTN_SPECIAL1":
-		  if(comName=="activate" || comName=="click")
-		  {
-		      CalculateInfoDataS1();
-		  }
-	    break;
-		
-		case "BTN_SPECIAL2":
-		  if(comName=="activate" || comName=="click")
-		  {
-		      CalculateInfoDataS2();
-		  }
-	    break;
-		
-		case "BTN_SPECIAL3":
-		  if(comName=="activate" || comName=="click")
-		  {
-		     CalculateInfoDataS3();
-		  }
-	    break;
-		
-		case "BTN_SPECIAL4":
-		  if(comName=="activate" || comName=="click")
-		  {
-		     CalculateInfoDataS4();
-		  }
-	    break;
-		
-		case "BTN_SPECIAL5":
-		  if(comName=="activate" || comName=="click")
-		  {
-		    CalculateInfoDataS5();
-		  }
-	    break;
-		
-		case "BTN_SPECIAL6":
-		  if(comName=="activate" || comName=="click")
-		  {
-		     CalculateInfoDataS6();
-		  }
-	    break;
-		
-		case "BTN_SPECIAL7":
-		  if(comName=="activate" || comName=="click")
-		  {
-		     CalculateInfoDataS7();
-		  }
-	    break;
-		
-		case "BTN_SPECIAL8":
-		  if(comName=="activate" || comName=="click")
-		  {
-		      CalculateInfoDataS8();
-		  }
-	    break;
-		
-		case "BTN_SPECIAL9":
-		  if(comName=="activate" || comName=="click")
-		  {
-		      CalculateInfoDataS9();
-		  }
-	    break;
-		
-	    case "B_F1":
-		  if(comName=="activate" || comName=="click")
-		  {
-		      CalculateInfoDataF1();
-		  }
-	    break;
-		
-	    case "B_F2":
-		  if(comName=="activate" || comName=="click")
-		  {
-		      CalculateInfoDataF2();
-		  }
-	    break;
-		
-	    case "B_F3":
-		  if(comName=="activate" || comName=="click")
-		  {
-		      CalculateInfoDataF3();
-		  }
-	    break;
-		
-	    case "B_F4":
-		  if(comName=="activate" || comName=="click")
-		  {
-		      CalculateInfoDataF4();
-		  }
-	    break;
-		
-	    case "B_F5":
-		  if(comName=="activate" || comName=="click")
-		  {
-		      CalculateInfoDataF5();
-		  }
-	    break;
-
-	    case "B_F6":
-		  if(comName=="activate" || comName=="click")
-		  {
-		      CalculateInfoDataF6();
-		  }
-	    break;
-
-	    case "B_F7":
-		  if(comName=="activate" || comName=="click")
-		  {
-		      CalculateInfoDataF7();
-		  }
-	    break;
-
-	    case "B_F8":
-		  if(comName=="activate" || comName=="click")
-		  {
-		      CalculateInfoDataF8();
-		  }
-	    break;
-
-	    case "B_F9":
-		  if(comName=="activate" || comName=="click")
-		  {
-		      CalculateInfoDataF9();
-		  }
-	    break;
-
-	    case "B_F10":
-		  if(comName=="activate" || comName=="click")
-		  {
-		      CalculateInfoDataF10();
-		  }
-	    break;
-
-	    case "B_F11":
-		  if(comName=="activate" || comName=="click")
-		  {
-		      CalculateInfoDataF11();
-		  }
-	    break;
-
-	    case "B_F12":
-		  if(comName=="activate" || comName=="click")
-		  {
-		      CalculateInfoDataF12();
-		  }
-	    break;
-
-	    case "B_F13":
-		  if(comName=="activate" || comName=="click")
-		  {
-		      CalculateInfoDataF13();
-		  }
-	    break;
-
-	    case "B_F14":
-		  if(comName=="activate" || comName=="click")
-		  {
-		      CalculateInfoDataF14();
-		  }
-	    break;
-
-	    case "B_F15":
-		  if(comName=="activate" || comName=="click")
-		  {
-		      CalculateInfoDataF15();
-		  }
-	    break;
-
-	    case "B_F16":
-		  if(comName=="activate" || comName=="click")
-		  {
-		      CalculateInfoDataF16();
-		  }
-	    break;
-
-	    case "B_F17":
-		  if(comName=="activate" || comName=="click")
-		  {
-		      CalculateInfoDataF17();
-		  }
-	    break;
-
-	    case "B_F18":
-		  if(comName=="activate" || comName=="click")
-		  {
-		      CalculateInfoDataF18();
-		  }
-	    break;
-	    
-	    case "B_F19":
-		  if(comName=="activate" || comName=="click")
-		  {
-		      CalculateInfoDataF19();
-		  }
-	    break;
-
-        case "B_F20":
-		  if(comName=="activate" || comName=="click")
-		  {
-		      CalculateInfoDataF20();
-		  }
-	    break;
-	    
-	    case "B_F21":
-		  if(comName=="activate" || comName=="click")
-		  {
-		      CalculateInfoDataF21();
-		  }
-	    break;
-		
-	    case "B_F22":
-		  if(comName=="activate" || comName=="click")
-		  {
-		      CalculateInfoDataF22();
-		  }
-	    break;
-		
-	    case "B_F23":
-		  if(comName=="activate" || comName=="click")
-		  {
-		      CalculateInfoDataF23();
-		  }
-	    break;
-		
-	    case "B_F24":
-		  if(comName=="activate" || comName=="click")
-		  {
-		      CalculateInfoDataF24();
-		  }
-	    break;
-		
-	    case "B_F25":
-		  if(comName=="activate" || comName=="click")
-		  {
-		      CalculateInfoDataF25();
-		  }
-	    break;
-		
-	    case "B_F26":
-		  if(comName=="activate" || comName=="click")
-		  {
-		      CalculateInfoDataF26();
-		  }
-	    break;
-		
-	    case "B_F27":
-		  if(comName=="activate" || comName=="click")
-		  {
-		      CalculateInfoDataF27();
-		  }
-	    break;
-		
-	    case "B_F28":
-		  if(comName=="activate" || comName=="click")
-		  {
-		      CalculateInfoDataF28();
-		  }
-	    break;
-		
-	    case "B_F29":
-		  if(comName=="activate" || comName=="click")
-		  {
-		      CalculateInfoDataF29();
-		  }
-	    break;
-		
-	    case "B_F30":
-		  if(comName=="activate" || comName=="click")
-		  {
-		      CalculateInfoDataF30();
-		  }
-	    break;
-		
-	    case "B_F31":
-		if(comName=="activate" || comName=="click")
-		{
-			CalculateInfoDataF31();
-		}
-	    break;
-		
-	    case "B_F32":
-		if(comName=="activate" || comName=="click")
-		{
-			CalculateInfoDataF32();
-		}
-	    break;
-
-		case "B_F33":
-			if (comName == "activate" || comName == "click")
-			{
-				CalculateInfoDataF33();
-			}
-			break;
-
-		case "B_F34":
-			if (comName == "activate" || comName == "click")
-			{
-				CalculateInfoDataF34();
-			}
-			break;
-
-		case "B_F35":
-			if (comName == "activate" || comName == "click")
-			{
-				CalculateInfoDataF35();
-			}
-			break;
-
-		case "B_F36":
-			if (comName == "activate" || comName == "click")
-			{
-				CalculateInfoDataF36();
-			}
-			break;
-
-		case "B_F37":
-			if (comName == "activate" || comName == "click")
-			{
-				CalculateInfoDataF37();
-			}
-			break;
-
-		case "B_F38":
-			if (comName == "activate" || comName == "click")
-			{
-				CalculateInfoDataF38();
-			}
-			break;
-		case "B_F39":
-			if (comName == "activate" || comName == "click")
-			{
-				CalculateInfoDataF39();
-			}
-			break;
-		case "B_F40":
-			if (comName == "activate" || comName == "click")
-			{
-				CalculateInfoDataF40();
-			}
-			break;
-		case "B_F41":
-			if (comName == "activate" || comName == "click")
-			{
-				CalculateInfoDataF41();
-			}
-			break;
-		case "B_F42":
-			if (comName == "activate" || comName == "click")
-			{
-				CalculateInfoDataF42();
-			}
-			break;
+		case "BTN_SPECIAL1": CalculateInfoDataS1(); break;
+		case "BTN_SPECIAL2": CalculateInfoDataS2(); break;
+		case "BTN_SPECIAL3": CalculateInfoDataS3(); break;
+		case "BTN_SPECIAL4": CalculateInfoDataS4(); break;
+		case "BTN_SPECIAL5": CalculateInfoDataS5(); break;
+		case "BTN_SPECIAL6": CalculateInfoDataS6(); break;
+		case "BTN_SPECIAL7": CalculateInfoDataS7(); break;
+		case "BTN_SPECIAL8": CalculateInfoDataS8(); break;
+		case "BTN_SPECIAL9": CalculateInfoDataS9(); break;
+		case "B_F1": CalculateInfoDataF1(); break;
+		case "B_F2": CalculateInfoDataF2(); break;
+		case "B_F3": CalculateInfoDataF3(); break;
+		case "B_F4": CalculateInfoDataF4(); break;
+		case "B_F5": CalculateInfoDataF5(); break;
+		case "B_F6": CalculateInfoDataF6(); break;
+		case "B_F7": CalculateInfoDataF7(); break;
+		case "B_F8": CalculateInfoDataF8(); break;
+		case "B_F9": CalculateInfoDataF9(); break;
+		case "B_F10": CalculateInfoDataF10(); break;
+		case "B_F11": CalculateInfoDataF11(); break;
+		case "B_F12": CalculateInfoDataF12(); break;
+		case "B_F13": CalculateInfoDataF13(); break;
+		case "B_F14": CalculateInfoDataF14(); break;
+		case "B_F15": CalculateInfoDataF15(); break;
+		case "B_F16": CalculateInfoDataF16(); break;
+		case "B_F17": CalculateInfoDataF17(); break;
+		case "B_F18": CalculateInfoDataF18(); break;
+		case "B_F19": CalculateInfoDataF19(); break;
+		case "B_F20": CalculateInfoDataF20(); break;
+		case "B_F21": CalculateInfoDataF21(); break;
+		case "B_F22": CalculateInfoDataF22(); break;
+		case "B_F23": CalculateInfoDataF23(); break;
+		case "B_F24": CalculateInfoDataF24(); break;
+		case "B_F25": CalculateInfoDataF25(); break;
+		case "B_F26": CalculateInfoDataF26(); break;
+		case "B_F27": CalculateInfoDataF27(); break;
+		case "B_F28": CalculateInfoDataF28(); break;
+		case "B_F29": CalculateInfoDataF29(); break;
+		case "B_F30": CalculateInfoDataF30(); break;
+		case "B_F31": CalculateInfoDataF31(); break;
+		case "B_F32": CalculateInfoDataF32(); break;
+		case "B_F33": CalculateInfoDataF33(); break;
+		case "B_F34": CalculateInfoDataF34(); break;
+		case "B_F35": CalculateInfoDataF35(); break;
+		case "B_F36": CalculateInfoDataF36(); break;
+		case "B_F37": CalculateInfoDataF37(); break;
+		case "B_F38": CalculateInfoDataF38(); break;
+		case "B_F39": CalculateInfoDataF39(); break;
+		case "B_F40": CalculateInfoDataF40(); break;
+		case "B_F41": CalculateInfoDataF41(); break;
+		case "B_F42": CalculateInfoDataF42(); break;
 	}
-	
+
 	// These original handlers close and unload this segment themselves.
 	if (nodName == "B_F2" || nodName == "B_F15" || nodName == "B_F25") return;
 	CalculateCheatsInfo(); // Статистика по читам
 	DebugMenu_Refresh();
+}
+
+void ProcCommand()
+{
+	string comName = GetEventData();
+	string nodName = GetEventData();
+	int idx;
+	int next;
+
+	if (PhonkMissileSettings)
+	{
+		if (nodName == "CLOSE")
+		{
+			if (comName == "activate" || comName == "click") { ProcessCancelExit(); return; }
+			if (comName == "upstep") { SetCurrentNode("CATEGORY4"); return; }
+			if (comName == "rightstep") { SetCurrentNode("PHONK_SPAWN_ENEMY"); return; }
+			return;
+		}
+		if (nodName == "CATEGORY4" && comName == "downstep") { SetCurrentNode("CLOSE"); return; }
+		for (idx = 0; idx < 5; idx++)
+		{
+			if (nodName != "CATEGORY" + idx) continue;
+			if (comName == "activate" || comName == "click" || comName == "rightstep")
+			{
+				PhonkMissile_Command(nodName);
+				if (PhonkMissileSection == 0 || PhonkMissileSection == 1) SetCurrentNode("PHONK_MISSILES");
+				else SetCurrentNode("ACTION0");
+			}
+			return;
+		}
+		if (nodName == "PHONK_SPAWN_ENEMY" || nodName == "PHONK_SPAWN_ALLY" || nodName == "PHONK_RESET_BTN")
+		{
+			if (comName == "activate" || comName == "click") { PhonkMissile_Command(nodName); return; }
+			if (comName == "leftstep")
+			{
+				if (nodName == "PHONK_SPAWN_ENEMY") SetCurrentNode("CLOSE");
+				if (nodName == "PHONK_SPAWN_ALLY") SetCurrentNode("PHONK_SPAWN_ENEMY");
+				if (nodName == "PHONK_RESET_BTN") SetCurrentNode("PHONK_SPAWN_ALLY");
+				return;
+			}
+			if (comName == "rightstep")
+			{
+				if (nodName == "PHONK_SPAWN_ENEMY") SetCurrentNode("PHONK_SPAWN_ALLY");
+				if (nodName == "PHONK_SPAWN_ALLY") SetCurrentNode("PHONK_RESET_BTN");
+				if (nodName == "PHONK_RESET_BTN") SetCurrentNode("CLOSE");
+				return;
+			}
+			if (comName == "upstep")
+			{
+				if (PhonkMissileSection == 0 || PhonkMissileSection == 1) SetCurrentNode("PHONK_MISSILES");
+				else SetCurrentNode("ACTION0");
+				return;
+			}
+			return;
+		}
+		if (nodName == "PHONK_MISSILES")
+		{
+			if (comName == "leftstep") SetCurrentNode("CATEGORY" + PhonkMissileSection);
+			if (comName == "rightstep") PhonkMissile_FocusFirstSlider();
+			return;
+		}
+		if (nodName == "PHONK_TOGGLE0")
+		{
+			if (comName == "activate" || comName == "click") { PhonkMissile_Command("PHONK_TOGGLE0"); return; }
+			if (comName == "leftstep" || comName == "upstep") { SetCurrentNode("PHONK_MISSILES"); return; }
+			if (comName == "downstep")
+			{
+				for (next = 0; next < 4; next++) { if (GetSelectable("PHONK_SLIDE" + next)) { SetCurrentNode("PHONK_SLIDE" + next); return; } }
+			}
+			return;
+		}
+		for (idx = 0; idx < 4; idx++)
+		{
+			if (nodName != "ACTION" + idx) continue;
+			if (!GetSelectable(nodName)) return;
+			if (comName == "activate" || comName == "click") { PhonkMissile_Command(nodName); return; }
+			if (comName == "leftstep") { SetCurrentNode("CATEGORY" + PhonkMissileSection); return; }
+			if (comName == "rightstep") { PhonkMissile_FocusFirstSlider(); return; }
+			if (comName == "upstep" && idx > 0 && GetSelectable("ACTION" + (idx - 1))) { SetCurrentNode("ACTION" + (idx - 1)); return; }
+			if (comName == "downstep")
+			{
+				if (idx < 3 && GetSelectable("ACTION" + (idx + 1))) SetCurrentNode("ACTION" + (idx + 1));
+				else SetCurrentNode("PHONK_SPAWN_ENEMY");
+				return;
+			}
+			return;
+		}
+		for (idx = 0; idx < 4; idx++)
+		{
+			if (nodName != "PHONK_SLIDE" + idx) continue;
+			if (comName == "upstep")
+			{
+				for (next = idx - 1; next >= 0; next--) { if (GetSelectable("PHONK_SLIDE" + next)) { SetCurrentNode("PHONK_SLIDE" + next); return; } }
+				if (GetSelectable("PHONK_TOGGLE0")) { SetCurrentNode("PHONK_TOGGLE0"); return; }
+				if (PhonkMissileSection == 0 || PhonkMissileSection == 1) SetCurrentNode("PHONK_MISSILES");
+				else SetCurrentNode("ACTION0");
+				return;
+			}
+			if (comName == "downstep")
+			{
+				for (next = idx + 1; next < 4; next++) { if (GetSelectable("PHONK_SLIDE" + next)) { SetCurrentNode("PHONK_SLIDE" + next); return; } }
+				SetCurrentNode("PHONK_RESET_BTN");
+				return;
+			}
+			return;
+		}
+		return;
+	}
+
+	if (nodName == "WEATHER_MODE")
+	{
+		if (comName == "activate" || comName == "click")
+		{
+			DebugWeatherManual = !DebugWeatherManual;
+			InterfaceStates.DebugWeather.Manual = DebugWeatherManual;
+			DebugWeather_Show();
+		}
+		if (comName == "upstep" || comName == "leftstep") DebugMenu_FirstAction();
+		if (comName == "rightstep" && DebugWeatherManual) SetCurrentNode("WEATHER_STRENGTH");
+		return;
+	}
+	if (nodName == "WEATHER_STRENGTH")
+	{
+		if (comName == "upstep") DebugMenu_FirstAction();
+		if (comName == "downstep") SetCurrentNode("WEATHER_WIND");
+		return;
+	}
+	if (nodName == "WEATHER_WIND")
+	{
+		if (comName == "upstep") SetCurrentNode("WEATHER_STRENGTH");
+		if (comName == "downstep") SetCurrentNode("WEATHER_MODE");
+		return;
+	}
+	if (nodName == "CLOSE")
+	{
+		if (comName == "activate" || comName == "click") { ProcessCancelExit(); return; }
+		if (comName == "upstep") { SetCurrentNode("CATEGORY7"); return; }
+		if (comName == "rightstep") { SetCurrentNode("TELEPORT_EDIT"); return; }
+		return;
+	}
+	if (nodName == "CATEGORY4" && comName == "downstep") { SetCurrentNode("CATEGORY5"); return; }
+	for (idx = 0; idx < 8; idx++)
+	{
+		if (nodName != "CATEGORY" + idx) continue;
+		if (comName == "activate" || comName == "click" || comName == "rightstep")
+		{
+			DebugMenu_SelectGroup(idx);
+			DebugMenu_FirstAction();
+		}
+		return;
+	}
+	if ((nodName == "DEBUGER_INFO" || nodName == "DEBUGER_INFO_2") && comName == "leftstep")
+	{
+		SetCurrentNode("CATEGORY" + DebugMenuGroup);
+		return;
+	}
+	// A wheel operates the hovered node, not necessarily the one that has
+	// keyboard focus. Return must follow the row the player just selected.
+	if ((nodName == "DEBUG_ACTIONS" || nodName == "DEBUG_ACTIONS_SCROLL") &&
+		(comName == "upstep" || comName == "downstep" || comName == "speedup" || comName == "speeddown"))
+	{
+		DebugMenu_FirstAction();
+		return;
+	}
+	if (nodName == "DEBUG_ACTIONS")
+	{
+		if (comName == "leftstep") { SetCurrentNode("CATEGORY" + DebugMenuGroup); return; }
+		if (comName == "rightstep" && DebugMenuGroup == 1) { SetCurrentNode("WEATHER_MODE"); return; }
+		// Single click executes via OnTableClick; Enter executes here; ignore dblclick to prevent double toggle.
+		if (comName != "activate") return;
+		DebugMenu_ExecuteRow(sti(GameInterface.DEBUG_ACTIONS.select) - 1);
+		return;
+	}
+	if (nodName == "TELEPORT_BTN" && (comName == "activate" || comName == "click"))
+	{
+		ReloadByStr();
+		return;
+	}
 }
 
 string descS1 = "Не потреблять провизию и не получать ущерб от крыс";

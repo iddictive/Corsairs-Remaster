@@ -21,6 +21,7 @@ extern "C" void StormMetalRebaseWorld(void*, const float*);
 
 #ifdef STORM_METAL_RENDERER_CONSUMERS
 extern "C" bool StormMetalSetDisplayColorRamp(void *, const uint16_t *);
+extern "C" bool StormMetalFlushFrameTrace(void *);
 #endif
 
 #ifdef __APPLE__
@@ -652,7 +653,7 @@ bool DX9RENDER::Init()
 
     pDropConveyorVBuffer = nullptr;
     rectsVBuffer = nullptr;
-    renderDevice->CreateVertexBuffer(2 * sizeof(CVECTOR), storm_render::usage::writeOnly, storm_render::vertexFormat::xyz, &pDropConveyorVBuffer);
+    renderDevice->CreateVertexBuffer(2 * sizeof(CVECTOR), storm_render::usage::writeOnly | storm_render::usage::dynamic, storm_render::vertexFormat::xyz, &pDropConveyorVBuffer);
     renderDevice->CreateVertexBuffer(rectsVBuffer_SizeInRects * 6 * sizeof(RECT_VERTEX), storm_render::usage::writeOnly | storm_render::usage::dynamic, RS_RECT_VERTEX_FORMAT, &rectsVBuffer); // D3DPOOL_MANAGED
     if (!pDropConveyorVBuffer || !rectsVBuffer)
     {
@@ -858,6 +859,7 @@ bool DX9RENDER::InitDevice(bool windowed, HWND _hwnd, int32_t width, int32_t hei
 //################################################################################
 bool DX9RENDER::ReleaseDevice()
 {
+    S_RELEASE(pDropConveyorVBuffer, 0);
     if (aniVBuffer)
         aniVBuffer->Release();
     aniVBuffer = nullptr;
@@ -882,6 +884,10 @@ bool DX9RENDER::ReleaseDevice()
             delete Textures[t].name;
         }
 
+#ifdef STORM_METAL_RENDERER_CONSUMERS
+    if (renderDevice != nullptr)
+        StormMetalFlushFrameTrace(renderDevice);
+#endif
     if (renderDevice != nullptr && CHECKD3DERR(renderDevice->Release()) == false)
         res = false;
     renderDevice = nullptr;
@@ -2455,7 +2461,7 @@ void DX9RENDER::RenderAnimation(int32_t ib, void *src, int32_t numVrts, int32_t 
                 aniVBuffer->Release();
             aniVBuffer = nullptr;
             numAniVerteces = 0;
-            if (CHECKD3DERR(renderDevice->CreateVertexBuffer(size, storm_render::usage::writeOnly, type, &aniVBuffer)) == true)
+            if (CHECKD3DERR(renderDevice->CreateVertexBuffer(size, storm_render::usage::writeOnly | storm_render::usage::dynamic, type, &aniVBuffer)) == true)
                 return;
             numAniVerteces = numVrts;
         }

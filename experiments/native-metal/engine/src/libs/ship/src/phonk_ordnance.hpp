@@ -7,108 +7,15 @@
 #include <array>
 #include <cmath>
 #include <cstdint>
+#include <functional>
 #include <limits>
 #include <memory>
 #include <vector>
 
+#include <ballistic_missiles/warheads.hpp>
+
 namespace storm::ship::phonk
 {
-inline constexpr float nuclearRange = 9000.f;
-inline constexpr float maximumMissileRange = 20000.f;
-inline float missileRange(float value) { return std::isfinite(value) ? std::clamp(value, 500.f, maximumMissileRange) : nuclearRange; }
-inline constexpr float nuclearRadius = 220.f;
-inline constexpr float nuclearReload = 1.f;
-inline constexpr float nuclearChargeTime = 3.f;
-inline constexpr float nuclearBlastLife = 9.f;
-inline constexpr float nuclearPressureLife = 8.f;
-inline constexpr float clusterAirDrag = .15f;
-inline constexpr float interceptionFragmentAirDrag = .08f;
-inline constexpr float kalibrEvasionRamp = .7f;
-inline constexpr float kalibrEvasionDuration = 1.7f;
-inline constexpr float kalibrEvasionAcceleration = 30.f * 9.81f;
-// Smoothstep's largest second derivative is six divided by ramp squared.
-inline constexpr float kalibrEvasionOffsetLimit =
-    kalibrEvasionAcceleration * kalibrEvasionRamp * kalibrEvasionRamp / 6.f;
-inline float dragTravelTime(float drag, float elapsed) { return -std::expm1(-drag * elapsed) / drag; }
-inline float clusterFallSeconds(float height, float verticalSpeed)
-{
-    float lo = 0.f, hi = 30.f;
-    const auto altitude = [&](float seconds) {
-        const float travel = dragTravelTime(clusterAirDrag, seconds);
-        return height + verticalSpeed * travel - 9.81f * (seconds - travel) / clusterAirDrag;
-    };
-    for (unsigned step = 0; step < 12 && altitude(hi) > 0.f; ++step) hi *= 2.f;
-    for (unsigned step = 0; step < 20; ++step) {
-        const float mid = (lo + hi) * .5f;
-        if (altitude(mid) > 0.f) lo = mid; else hi = mid;
-    }
-    return (lo + hi) * .5f;
-}
-inline float clusterFallTravel(float height, float verticalSpeed)
-{ return dragTravelTime(clusterAirDrag, clusterFallSeconds(height, verticalSpeed)); }
-struct NuclearYield
-{
-    uint32_t tier = 1;
-    float radius = nuclearRadius, effectRadius = 600.f, fireRadius = 200.f, visibleRadius = 2500.f;
-};
-inline NuclearYield nuclearYieldForTier(uint32_t tier)
-{
-    tier = std::clamp(tier, 1u, 10u);
-    NuclearYield yield;
-    yield.tier = tier;
-    yield.radius *= tier; yield.effectRadius *= tier; yield.fireRadius *= tier; yield.visibleRadius *= tier;
-    return yield;
-}
-inline NuclearYield nuclearYield(float severity)
-{
-    if (!std::isfinite(severity) || severity < 0.f || severity > 1.f) return {};
-    return nuclearYieldForTier(std::min(10u, 1u + uint32_t(severity * 10.f)));
-}
-inline NuclearYield nuclearChargedYield(float seconds)
-{
-    if (!std::isfinite(seconds)) return {};
-    // Frame-sized float additions must not leave an exact three-second hold at x9.
-    return nuclearYieldForTier(1u + uint32_t(9.f * std::clamp(seconds / nuclearChargeTime, 0.f, 1.f) + .0001f));
-}
-inline float nuclearPressureFront(const NuclearYield &yield, float age)
-{
-    return yield.visibleRadius * std::clamp(age / nuclearPressureLife, 0.f, 1.f);
-}
-inline float nuclearPressureStrength(const NuclearYield &yield, float distance)
-{
-    return std::clamp((yield.effectRadius - distance) / (yield.effectRadius - yield.radius), 0.f, 1.f);
-}
-inline float nuclearPressureDamage(const NuclearYield &yield, float distance)
-{
-    return std::min(1.f, .12f * yield.tier) * nuclearPressureStrength(yield, distance);
-}
-inline float nuclearPressureImpulse(const NuclearYield &yield, float distance)
-{
-    return 18.f * std::sqrt(float(yield.tier)) * nuclearPressureStrength(yield, distance);
-}
-struct NuclearPressureContact
-{
-    uint64_t ship = 0;
-    float signedDistance = 0.f;
-    bool initialized = false, arrived = false, directDamage = false;
-    bool Query(float distance, float front)
-    {
-        const float next = distance - front;
-        if (!initialized) {
-            initialized = true; signedDistance = next; arrived = next <= 0.f;
-            return false;
-        }
-        if (arrived) return false;
-        const bool crossed = signedDistance > 0.f && next <= 0.f;
-        signedDistance = next;
-        arrived |= crossed;
-        return crossed;
-    }
-};
-inline float nuclearFireStrength(const NuclearYield &yield, float distance)
-{
-    return std::clamp((yield.fireRadius - distance) / (yield.fireRadius * .5f), 0.f, 1.f);
-}
 struct KinzhalTiming
 {
     static constexpr int samples = 400;
@@ -144,11 +51,14 @@ struct NuclearMissile
     uint32_t shotId = 0;
     float damageScale = 1.f;
     float blastScale = 1.f;
+    float customAirDrag = 0.f;
     float terrainLift = 0.f;
     float nominalMeanSpeed = 0.f;
     missile::FlightVariation flightVariation{};
     uint32_t surrenderEpoch = 0;
     entid_t guidedShip = 0;
+    uint32_t guidedAirShotId = 0;
+    int32_t guidedAirOwner = -1;
     CVECTOR guidedOffset = CVECTOR(0.f);
     CVECTOR lastGuidedPosition = CVECTOR(0.f);
     bool hasLastGuidedPosition = false;
@@ -157,6 +67,11 @@ struct NuclearMissile
     CVECTOR guidanceAim = CVECTOR(0.f);
     float divertStart = -1.f;
     unsigned guidanceUpdates = 0;
+    bool hasGuidanceClock = false;
+    float guidanceCurveAge = 0.f;
+    float flightElapsed = 0.f;
+    float guidanceCurveDuration = 0.f;
+    float guidanceCurveRate = 1.f;
     bool seeker = false;
     bool reacquireLostTarget = false;
     float nextSeekerScan = 0.f;
@@ -188,6 +103,8 @@ struct NuclearMissile
     uint8_t durability = 1;
     uint8_t damageHits = 0;
     uint8_t aaBulletHits = 0;
+    CVECTOR smoothDeflect = CVECTOR(0.f);
+    float smoothDeflectStart = -1.f;
 };
 inline bool isClusterSubmunition(const NuclearMissile &missile)
 {
@@ -195,7 +112,7 @@ inline bool isClusterSubmunition(const NuclearMissile &missile)
 }
 inline bool isBallisticSubmunition(const NuclearMissile &missile)
 {
-    return (missile.cluster || missile.tandemChild) && missile.continueVelocity && !missile.coasting;
+    return missile.cluster && missile.continueVelocity && !missile.coasting;
 }
 // Spawn placement only: reuse the cluster drag/gravity trajectory with a
 // bounded time offset. Do not pass negative age to the clamped evaluator.
@@ -216,6 +133,7 @@ struct NuclearBlast
     float age = 0.f;
     bool active = false;
     bool intercepted = false;
+    bool allowOwner = false;
     // Renderer metadata from the existing event, never read by gameplay.
     BlastSmokeSurface smokeSurface = BlastSmokeSurface::Unconfirmed;
     float seed = 0.f;
@@ -339,11 +257,12 @@ struct OrdnanceState
     std::array<DefenseReaction, 64> airDefenseReaction{}, testDefenseReaction{};
     struct Interceptor { CVECTOR launch{}, target{}; float age = 0.f, duration = 1.f, arc = 140.f, lateral = 0.f; uint32_t serial = 0; entid_t missileShip = 0; uint32_t missileShot = 0, missileVariant = 0; bool finished = false, evasionTriggered = false; size_t missileHint = 0;
         bool patriot = false, diverting = false, patriotContact = false, sonicBoomPlayed = false;
-        CVECTOR position{}, previousPosition{}, visualPreviousPosition{}, velocity{}, seekerPosition{}, seekerVelocity{}, seekerAcceleration{}, divertExhaust{};
+        CVECTOR position{}, previousPosition{}, visualPreviousPosition{}, velocity{}, launchVelocity{}, seekerPosition{}, seekerVelocity{}, seekerAcceleration{}, divertExhaust{};
         float simulationDebt = 0.f, speedScale = 1.f, accelerationScale = 1.f;
         float seekerInterval = .05f, seekerTimer = 0.f, seekerElapsed = 0.f;
         bool seekerHasObservation = false;
         float lostTargetTime = 0.f, nextTargetSearch = 0.f;
+        float minTargetRange = std::numeric_limits<float>::infinity(), missCoastTime = 0.f;
         float evasionDetectionAge = -1.f, evasionReactionDelay = 0.f;
         float fuseAtAge = -1.f, fuseDelay = 0.f;
         float sensorEnableAge = std::numeric_limits<float>::infinity();
@@ -366,7 +285,7 @@ struct OrdnanceState
     bool retireTestInterceptors = false;
 };
 // Gameplay tuning, not real-world missile performance. Each launch varies by
-// +/-4%; the nominal motor reaches 600 m/s at .5 s, then 850 m/s.
+// +/-4%; the nominal motor reaches 1050 m/s at .5 s, then 1450 m/s at 2.5 s.
 inline float pantsirMotorScale(uint32_t serial)
 {
     uint32_t bits = serial * 0x9e3779b9u;
@@ -377,25 +296,28 @@ inline float pantsirDistance(float age, uint32_t serial)
 {
     const float t = std::max(0.f, age), scale = pantsirMotorScale(serial);
     const float boost = std::min(t, .5f);
-    const float sustain = std::min(std::max(0.f, t - .5f), 2.5f);
-    return scale * (600.f*boost*boost + 600.f*sustain + 50.f*sustain*sustain +
-                    850.f*std::max(0.f, t - 3.f));
+    const float sustain = std::min(std::max(0.f, t - .5f), 2.f);
+    return scale * (1050.f*boost*boost + 1050.f*sustain + 100.f*sustain*sustain +
+                    1450.f*std::max(0.f, t - 2.5f));
 }
 inline float pantsirFlightTime(float distance, uint32_t serial)
 {
     const float d = std::max(0.f, distance) / pantsirMotorScale(serial);
-    if (d <= 150.f) return std::sqrt(d / 600.f);
-    if (d <= 1962.5f) return .5f + 2.f*(d-150.f)/(600.f + std::sqrt(360000.f + 200.f*(d-150.f)));
-    return 3.f + (d-1962.5f)/850.f;
+    if (d <= 262.5f) return std::sqrt(d / 1050.f);
+    if (d <= 2762.5f) return .5f + 2.f*(d-262.5f)/(1050.f + std::sqrt(1102500.f + 400.f*(d-262.5f)));
+    return 2.5f + (d-2762.5f)/1450.f;
 }
-inline constexpr float interceptorMissCoastSeconds = 3.f;
+inline constexpr float interceptorMissCoastSeconds = 0.55f;
 inline float arcInterceptorArrivalAge(const OrdnanceState::Interceptor &interceptor)
 {
     return pantsirFlightTime(std::sqrt(~(interceptor.target - interceptor.launch)), interceptor.serial);
 }
 inline void initializeArcInterceptor(OrdnanceState::Interceptor &interceptor)
 {
-    interceptor.duration = arcInterceptorArrivalAge(interceptor) + interceptorMissCoastSeconds;
+    uint32_t bits = interceptor.serial * 0x9e3779b9u ^ 0x517cc1b7u;
+    bits ^= bits >> 16; bits *= 0x7feb352du; bits ^= bits >> 15;
+    const float missCoast = .22f + 1.05f * (float(bits & 65535u) / 65535.f);
+    interceptor.duration = arcInterceptorArrivalAge(interceptor) + missCoast;
 }
 inline float interceptorFinishAge(const OrdnanceState::Interceptor &interceptor, float seconds)
 {
@@ -423,6 +345,7 @@ inline CVECTOR interceptorPosition(const OrdnanceState::Interceptor &interceptor
     const float late = float(seed >> 16) / 32767.5f - 1.f;
     const auto bend = CVECTOR(0.f, interceptor.arc, 0.f) + lateral*interceptor.lateral;
     const float amplitude = std::min(3.f, distance * .004f);
+    CVECTOR pos;
     if (t >= 1.f) {
         // The authored curve ends before this object's lifetime. Carry its last
         // motion through the remaining frames, instead of parking at the last key.
@@ -430,11 +353,19 @@ inline CVECTOR interceptorPosition(const OrdnanceState::Interceptor &interceptor
         const float sample = std::min(.001f, arrival * .5f);
         const float rate = (distance - pantsirDistance(arrival - sample, interceptor.serial)) / (distance * sample);
         const auto endTangent = delta - bend - lateral*(amplitude * late);
-        return interceptor.target + endTangent * (rate * std::max(0.f, age - arrival));
+        pos = interceptor.target + endTangent * (rate * std::max(0.f, age - arrival));
+    } else {
+        const float correction = amplitude * t * (1.f-t) *
+                                 (early * (1.f-t) + late * t);
+        pos = interceptor.launch + delta*t + bend*(t*(1.f-t)) + lateral*correction;
     }
-    const float correction = amplitude * t * (1.f-t) *
-                             (early * (1.f-t) + late * t);
-    return interceptor.launch + delta*t + bend*(t*(1.f-t)) + lateral*correction;
+    if ((~interceptor.launchVelocity) > 1e-4f && age < interceptor.duration) {
+        const float u = std::clamp(age / std::max(.001f, interceptor.duration), 0.f, 1.f);
+        const float fade = 1.f - u * u;
+        const float carryTau = std::max(2.5f, interceptor.duration * .5f);
+        pos += interceptor.launchVelocity * (age * std::exp(-age / carryTau) * fade * fade);
+    }
+    return pos;
 }
 inline float kinzhalReferenceAge(const KinzhalTiming &timing, float age)
 {
@@ -456,11 +387,25 @@ inline bool kinzhalTimingActive(const NuclearMissile &missile)
 {
     return missile.kinzhalTiming && !missile.manualFlight && !missile.coasting && !missile.continueVelocity;
 }
+inline bool guidanceClockActive(const NuclearMissile &missile)
+{
+    return missile.hasGuidanceClock && !missile.manualFlight &&
+           !missile.coasting && !missile.continueVelocity && !missile.kinzhalReplanned;
+}
+inline float effectiveCurveAge(const NuclearMissile &missile, float age)
+{
+    if (!guidanceClockActive(missile)) return age;
+    return std::clamp(missile.guidanceCurveAge + missile.guidanceCurveRate * (age - missile.age),
+                      0.f, missile.guidanceCurveDuration);
+}
 inline float missileFlightProgress(const NuclearMissile &missile, float age)
 {
+    const bool guided = guidanceClockActive(missile);
+    const float baseAge = effectiveCurveAge(missile, age);
+    const float baseDuration = guided ? missile.guidanceCurveDuration : missile.duration;
     const bool mapped = kinzhalTimingActive(missile);
-    const float duration = mapped ? missile.kinzhalTiming->referenceDuration : missile.duration;
-    const float referenceAge = mapped ? kinzhalReferenceAge(*missile.kinzhalTiming, age) : age;
+    const float duration = mapped ? missile.kinzhalTiming->referenceDuration : baseDuration;
+    const float referenceAge = mapped ? kinzhalReferenceAge(*missile.kinzhalTiming, baseAge) : baseAge;
     return missile::trajectoryProgress(missile.type, std::clamp(referenceAge / duration, 0.f, 1.f),
                                        duration, missile.flightVariation);
 }
@@ -500,9 +445,12 @@ inline CVECTOR nuclearPosition(const NuclearMissile &missile, float age)
     if (missile.kinzhalReplanned && age >= missile.kinzhalReplanAge &&
         !missile.manualFlight && !missile.coasting && !missile.continueVelocity)
         return evasionDisplacement(missile, age);
+    const bool guided = guidanceClockActive(missile);
+    const float baseAge = effectiveCurveAge(missile, age);
+    const float baseDuration = guided ? missile.guidanceCurveDuration : missile.duration;
     const bool mapped = kinzhalTimingActive(missile);
-    const float curveDuration = mapped ? missile.kinzhalTiming->referenceDuration : missile.duration;
-    const float curveAge = mapped ? kinzhalReferenceAge(*missile.kinzhalTiming, age) : age;
+    const float curveDuration = mapped ? missile.kinzhalTiming->referenceDuration : baseDuration;
+    const float curveAge = mapped ? kinzhalReferenceAge(*missile.kinzhalTiming, baseAge) : baseAge;
     const float t = std::clamp(curveAge / curveDuration, 0.f, 1.f);
     const CVECTOR delta = missile.target - missile.launch;
     if (missile.manualFlight) return missile.launch + missile.manualVelocity * (t * missile.duration);
@@ -511,7 +459,9 @@ inline CVECTOR nuclearPosition(const NuclearMissile &missile, float age)
         if (missile.interceptionFragment || isBallisticSubmunition(missile)) {
             // Linear air resistance with gravity, evaluated from the initial
             // state so its result does not depend on frame rate.
-            const float drag = missile.interceptionFragment ? interceptionFragmentAirDrag : clusterAirDrag;
+            const float drag = missile.interceptionFragment
+                ? interceptionFragmentAirDrag
+                : (missile.customAirDrag > 0.f ? missile.customAirDrag : clusterAirDrag);
             const float travel = dragTravelTime(drag, elapsed);
             return missile.launch + missile.initialVelocity * travel +
                 CVECTOR(0.f, -9.81f * (elapsed - travel) / drag, 0.f);
@@ -530,80 +480,45 @@ inline CVECTOR nuclearPosition(const NuclearMissile &missile, float age)
         const float envelope = 4.f * progress * (1.f - progress);
         result.y += missile.terrainLift * envelope * envelope;
     }
-    if (missile.cluster && missile.split && !missile.intercepted && missile.type != missile::Type::Oreshnik) {
-        // Blend into a straight descending approach before release. The
-        // reference line still ends at the same guided aim point.
+    if (missile.cluster && missile.split && !missile.intercepted &&
+        missile.type != missile::Type::Oreshnik && missile.type != missile::Type::Zircon) {
+        // Blend into a straight descending approach before release. Keep Kalibr
+        // high enough to open its bomblets cleanly above deck/waves.
         const float horizontal2 = delta.x * delta.x + delta.z * delta.z;
         if (horizontal2 > 1.f) {
             const float progress = std::clamp(((result.x - missile.launch.x) * delta.x +
                                                (result.z - missile.launch.z) * delta.z) / horizontal2, 0.f, 1.f);
             if (progress > .55f) {
-                const float altitude = missile::arcAltitude(missile.type, std::sqrt(horizontal2), missile.flightVariation);
-                const float arc = missile::arcProgress(missile.type, .6f, missile.flightVariation);
-                const float anchor = missile.launch.y + delta.y * .6f + 4.f * altitude * arc * (1.f - arc);
+                const float horizontal = std::sqrt(horizontal2);
+                const float altitude = missile::arcAltitude(missile.type, horizontal, missile.flightVariation);
+                const float arc = missile::arcProgress(missile.type, .6f, missile.flightVariation, horizontal);
+                float anchor = missile.launch.y + delta.y * .6f + 4.f * altitude * arc * (1.f - arc);
+                if (missile.type == missile::Type::Kalibr && horizontal2 > 200.f * 200.f)
+                    anchor = std::max(anchor, missile.target.y + 42.f);
                 const float line = missile.target.y + (anchor - missile.target.y) * (1.f - progress) / .4f;
                 const float u = std::clamp((progress - .55f) / .2f, 0.f, 1.f);
                 result.y += (line - result.y) * u * u * (3.f - 2.f * u);
             }
         }
     }
-    if (missile.shotId) {
+    if (missile.shotId && (missile.type == missile::Type::Oreshnik || missile.type == missile::Type::Shtorm)) {
         const float horizontal = std::hypot(delta.x, delta.z);
         if (horizontal > .001f) {
             uint32_t seed = missile.shotId * 0x9e3779b9u ^ uint32_t(missile.owner);
             seed ^= seed >> 16; seed *= 0x7feb352du; seed ^= seed >> 15;
-            if (missile.type == missile::Type::Kinzhal) { seed *= 0x846ca68bu; seed ^= seed >> 16; }
             const float progress = missile::trajectoryProgress(missile.type, t, curveDuration, missile.flightVariation);
-            const float early = float(seed & 65535u) / 32767.5f - 1.f;
-            const float late = float(seed >> 16) / 32767.5f - 1.f;
-            // A bounded, aperiodic curve per shot. Both position and lateral
-            // slope converge to zero at launch and impact, including ejection.
             const float envelope = 16.f * progress * progress * (1.f-progress) * (1.f-progress);
-            const float limit = missile.type == missile::Type::Kalibr ? 90.f :
-                                missile.type == missile::Type::Shtorm ? 55.f : 75.f;
-            float bend = std::min(limit, horizontal * .02f) * envelope *
-                         (early * (1.f-progress) + late * progress);
-            // Some cruise missiles take one broad side approach; the curve
-            // rejoins the aim point smoothly instead of oscillating.
-            if (missile.type == missile::Type::Kalibr && (seed & 1u) == 0u) {
-                const float side = early < 0.f ? -1.f : 1.f;
-                const float peak = .30f + .40f * float((seed >> 18) & 255u) / 255.f;
-                const float u = std::clamp(progress / peak, 0.f, 1.f);
-                const float v = std::clamp((progress - peak) / (1.f - peak), 0.f, 1.f);
-                const float rise = u * u * (3.f - 2.f * u);
-                const float fall = 1.f - v * v * (3.f - 2.f * v);
-                bend += side * std::min(340.f, horizontal * .14f) * rise * fall *
-                        (.55f + .45f * std::abs(late));
-            }
-            // A committed side approach followed by a terminal turn, with a
-            // different direction and timing for each shot. It still converges
-            // on the selected impact point and never uses a periodic wave.
-            if (missile.type == missile::Type::Kinzhal) {
-                const float direction = early < 0.f ? -1.f : 1.f;
-                const float amplitude = std::min(140.f, horizontal * .12f) * (.65f + .35f * std::abs(late));
-                const float turnStart = late < 0.f ? .40f : .55f;
-                const float u = std::clamp(progress / turnStart, 0.f, 1.f);
-                const float v = std::clamp((progress - turnStart) / (1.f - turnStart), 0.f, 1.f);
-                const float rise = u * u * (3.f - 2.f * u);
-                const float fall = 1.f - v * v * (3.f - 2.f * v);
-                const unsigned approach = (seed >> 28) & 3u;
-                // One variant crosses the flight line once; another keeps a
-                // shallow offset for a mostly overhead approach.
-                const float shape = approach == 0 ? (1.f - 2.f * progress) :
-                                    approach == 1 ? .3f : 1.f;
-                bend += direction * amplitude * rise * fall * shape;
-            } else if (missile.type == missile::Type::Shtorm)
-                bend += std::min(200.f, horizontal * .268f) * early * progress * (1.f-progress) * (1.f-progress);
-            if (missile.type == missile::Type::Oreshnik || missile.type == missile::Type::Shtorm) {
-                // Small, shot-specific drift changes smoothly throughout flight.
-                // The existing envelope also preserves the launch and aim point.
-                const float phase = 6.2831853f * float((seed >> 8) & 65535u) / 65535.f;
-                const float rate = 1.2f + .55f * float((seed >> 24) & 255u) / 255.f;
-                const float amplitude = missile.type == missile::Type::Oreshnik ? 5.f : 3.f;
-                bend += amplitude * envelope * (std::sin(age * rate + phase) + .35f * std::sin(age * rate * 1.71f - phase));
-            }
-            result += CVECTOR(-delta.z / horizontal, 0.f, delta.x / horizontal) * bend;
+            const float phase = 6.2831853f * float((seed >> 8) & 65535u) / 65535.f;
+            const float rate = 1.2f + .55f * float((seed >> 24) & 255u) / 255.f;
+            const float amplitude = missile.type == missile::Type::Oreshnik ? 5.f : 3.f;
+            const float drift = amplitude * envelope * (std::sin(age * rate + phase) + .35f * std::sin(age * rate * 1.71f - phase));
+            result += CVECTOR(-delta.z / horizontal, 0.f, delta.x / horizontal) * drift;
         }
+    }
+    if (missile.smoothDeflectStart >= 0.f && age > missile.smoothDeflectStart) {
+        const float span = std::max(.15f, missile.duration - missile.smoothDeflectStart);
+        const float u = std::clamp((age - missile.smoothDeflectStart) / span, 0.f, 1.f);
+        result += missile.smoothDeflect * (u * u);
     }
     if (missile.evasionStart >= 0.f && !missile.kinzhalReplanned) {
         if (missile.type == missile::Type::Kinzhal || missile.type == missile::Type::Kalibr) {
@@ -631,8 +546,11 @@ inline CVECTOR nuclearPosition(const NuclearMissile &missile, float age)
     // displacement and its derivative both vanish at the planned endpoint,
     // so guidance and impact prediction use the same continuous path.
     const float elapsed = std::clamp(age, 0.f, missile.duration);
-    const float remaining = 1.f - t;
-    result += missile.launchVelocity * (elapsed * std::exp(-elapsed / 1.5f) * remaining * remaining);
+    if ((~missile.launchVelocity) > 1e-4f) {
+        const float fade = 1.f - t * t;
+        const float carryTau = std::max(3.0f, missile.duration * .6f);
+        result += missile.launchVelocity * (elapsed * std::exp(-elapsed / carryTau) * fade * fade);
+    }
     return result;
 }
 inline CVECTOR nuclearVelocity(const NuclearMissile &missile, float age)
@@ -644,7 +562,9 @@ inline CVECTOR nuclearVelocity(const NuclearMissile &missile, float age)
         return missile.evasionVelocity;
     if (missile.interceptionFragment || isBallisticSubmunition(missile)) {
         const float elapsed = t * missile.duration;
-        const float drag = missile.interceptionFragment ? interceptionFragmentAirDrag : clusterAirDrag;
+        const float drag = missile.interceptionFragment
+            ? interceptionFragmentAirDrag
+            : (missile.customAirDrag > 0.f ? missile.customAirDrag : clusterAirDrag);
         const float decay = std::exp(-drag * elapsed);
         return missile.initialVelocity * decay + CVECTOR(0.f, -9.81f * (1.f - decay) / drag, 0.f);
     }
@@ -661,17 +581,36 @@ inline CVECTOR nuclearVelocity(const NuclearMissile &missile, float age)
     auto sample = missile;
     // The first displacement can be much smaller than the precision of a
     // world-space float. Keep height absolute (air density depends on it).
-    if (missile.type == missile::Type::Oreshnik) {
-        sample.target.x -= sample.launch.x;
-        sample.target.z -= sample.launch.z;
-        sample.launch.x = sample.launch.z = 0.f;
-    }
+    sample.target.x -= sample.launch.x;
+    sample.target.z -= sample.launch.z;
+    sample.launch.x = sample.launch.z = 0.f;
     const auto target = sample.target;
     sample.target = target + missile.guidanceVelocity * (after - age);
     const auto future = nuclearPosition(sample, after);
     sample.target = target + missile.guidanceVelocity * (before - age);
     return (future - nuclearPosition(sample, before)) * (1.f / (after - before));
 }
+
+struct BlastSplashParams
+{
+    CVECTOR impact{};
+    float radius = 14.f;
+    float bombMultiplier = 24.f;
+    uint32_t damageWarhead = 1u;
+    int32_t owner = -1;
+    uint32_t surrenderEpoch = 0;
+    bool allowOwner = true;
+    bool interceptedEvent = true;
+    bool cumulative = false;
+    bool thermobaric = false;
+    bool oreshnikShove = false;
+    bool allowIgnite = false;
+    bool unsplitClusterHE = false;
+    bool isCluster = false;
+    CVECTOR incomingStepAxis{};
+};
+
+void StopPhonkOrdnanceAudio(OrdnanceState &state);
 }
 
 // Absolute-world center; age advances only with the game's simulation clock.
@@ -682,6 +621,7 @@ extern "C" void StormMetalDrawPhonkNuclearBlast(void *device, const float *cente
 extern "C" void StormMetalMissileVfxTick(void *device, uint64_t sea, float dt);
 extern "C" void StormMetalMissileVfxBurst(void *device, const float *position, unsigned type);
 extern "C" void StormMetalMissileVfxContactFlash(void *device, const float *position, unsigned type);
+extern "C" void StormMetalMissileVfxObservedSegment(void *device, const float *from, const float *to, float dt, float endLag, unsigned type);
 extern "C" void StormMetalMissileVfxSegment(void *device, const float *from, const float *to, float dt, unsigned type);
 extern "C" bool StormMetalMissileVfxCapture(void *device);
 extern "C" void StormMetalMissileVfxMotor(void *device, const float *tail, const float *direction, unsigned type, float phase);

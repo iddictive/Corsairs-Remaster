@@ -21,6 +21,8 @@ class AIShipCannonController
 
     bool bReload;         // we must start reload at next frame
     bool bNotEnoughBalls; // if we haven't enough balls
+    int8_t lastNotEnoughBalls{-1};
+    float aiBortsAttrTimer{0.f};
 
     bool debugDrawToggle{false};
     std::vector<std::tuple<CVECTOR, uint32_t, float>> debugFirePositions;

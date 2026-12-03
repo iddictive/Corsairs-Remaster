@@ -76,12 +76,20 @@ float AICannon::GetBallisticHeightScale(ATTRIBUTES *character)
 
 float AICannon::CalcHeightFireAngle(float _fSpeedV0, const CVECTOR &vOur, const CVECTOR &vEnemy) const
 {
+    auto *character = pAHolder->GetACharacter();
+    const bool fixedFrame = UsesFixedBallisticFrame(character);
+    const float heightScale = fixedFrame ? GetBallisticHeightScale(character) : 1.f;
+    return CalcHeightFireAngle(_fSpeedV0, vOur, vEnemy, fixedFrame, heightScale);
+}
+
+float AICannon::CalcHeightFireAngle(float _fSpeedV0, const CVECTOR &vOur, const CVECTOR &vEnemy, bool fixedFrame,
+                                    float heightScale) const
+{
     auto vTemp = vOur - vEnemy;
     vTemp.y = 0.0f;
     const double fDistance = sqrtf(~vTemp);
     const auto g = static_cast<double>(AIHelper::fGravity);
-    const double fHeight = (vEnemy.y - vOur.y) /
-        (UsesFixedBallisticFrame(pAHolder->GetACharacter()) ? GetBallisticHeightScale(pAHolder->GetACharacter()) : 1.f);
+    const double fHeight = (vEnemy.y - vOur.y) / (fixedFrame ? heightScale : 1.f);
     const double a = SQR(g) / 4.0f;
     const double b = (fHeight * g - SQR(_fSpeedV0));
     const double c = SQR(fHeight) + SQR(fDistance);

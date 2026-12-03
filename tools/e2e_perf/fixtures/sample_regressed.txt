@@ -1,0 +1,27 @@
+Analysis of sampling metal-engine (pid 88888) every 5 milliseconds
+Process:         metal-engine [88888]
+Report Version:  7
+----
+
+Call graph:
+    1000 Thread_2001: Main Thread   DispatchQueue_<multiple>
+    + 1000 start  (in dyld) + 100  [0x190d9cd7c]
+    +   1000 CoreImpl::Run()  (in metal-engine) + 100  [0x102f5c544]
+    +     120 SEA::EnvMap_Render()  (in metal-engine) + 100  [0x102ca7000]
+    +     100 TOUCH::TouchIsland(int)  (in metal-engine) + 100  [0x102e6aa00]
+    +     ! 50 TOUCH::IsIntersectIsland(int, TOUCH::IslandContact&)  (in metal-engine) + 100  [0x102e6c8fc]
+    +     120 ShipTracks::ShipTrack::Execute(float)  (in metal-engine) + 100  [0x102dc6b44]
+    +     ! 120 _platform_memmove  (in libsystem_platform.dylib) + 100  [0x195e39f78]
+    +     80 Sailors::Realize(unsigned int)  (in metal-engine) + 100  [0x102d00000]
+    +     120 SHIP::Realize(unsigned int)  (in metal-engine) + 100  [0x102d608e8]
+    +     460 CoreImpl::Idle()  (in metal-engine) + 100  [0x102f5d000]
+    400 Thread_2002
+      400 _pthread_start  (in libsystem_pthread.dylib) + 136  [0x190e70ce4]
+        400 storm::ship::material::convex::clip(storm::ship::material::convex::Piece const&, storm_ship_hull::Plane, storm::ship::material::convex::Piece&, storm::ship::material::convex::Budget&, bool)  (in metal-engine) + 100  [0x102a50000]
+          130 _platform_memmove  (in libsystem_platform.dylib) + 100  [0x195e39f78]
+    350 Thread_2003
+      350 _pthread_start  (in libsystem_pthread.dylib) + 136  [0x190e70ce4]
+        350 storm_ship_laser::linearSplit(std::vector<storm_ship_hull::Vertex> const&, storm_ship_hull::Plane const&, std::vector<storm_ship_hull::Vertex>&, std::vector<storm_ship_hull::Vertex>&)  (in metal-engine) + 100  [0x102a88ac0]
+
+Sort by top of stack, same collapsed (when >= 5):
+        _platform_memmove  (in libsystem_platform.dylib)        250

@@ -458,11 +458,19 @@ BOOL TOUCH::IsIntersectIsland(int32_t idx, IslandContact &contact)
         !ship->pShip->TouchMove(iDeltaTime, &ship->TP[0], &ship->TP[1]))
         return false;
     ship->shorePredictionValid = true;
+    const auto box = ship->pShip->GetBoxsize();
+    const float reach = .5f * std::sqrt(box.x * box.x + box.z * box.z) +
+        std::sqrt(~(ship->TP[1].vPos - ship->TP[0].vPos)) + 10.f;
+    if (!pIslandBase->IsWithinRange((ship->TP[0].vPos + ship->TP[1].vPos) * .5f, reach))
+        return false;
     const bool wet = ship->pShip->HasWaterContact();
-    std::vector<CVECTOR> contour;
+    static thread_local std::vector<CVECTOR> contour;
+    contour.clear();
     float lower = 0.f, upper = 0.f;
     if (!wet && !ship->pShip->GetHullContactContour(contour, lower, upper)) return false;
     const int count = wet ? ship->iNumCoastContour : int(contour.size());
+    const float cosAng[2] = {cosf(ship->TP[0].vAng.y), cosf(ship->TP[1].vAng.y)};
+    const float sinAng[2] = {sinf(ship->TP[0].vAng.y), sinf(ship->TP[1].vAng.y)};
     bool found = false;
     unsigned contacts = 0;
     for (int point = 0; point < count; ++point)
@@ -481,7 +489,7 @@ BOOL TOUCH::IsIntersectIsland(int32_t idx, IslandContact &contact)
             {
                 const auto local = wet ? ship->vCoastContour[point] : contour[point];
                 float x = local.x, z = local.z;
-                RotateAroundY(x, z, cosf(ship->TP[pose].vAng.y), sinf(ship->TP[pose].vAng.y));
+                RotateAroundY(x, z, cosAng[pose], sinAng[pose]);
                 const float y = (wet || level==3) ? 0.f : lower + (upper - lower) * (.5f * level) +
                     ship->TP[pose].vPos.y - ship->TP[0].vPos.y;
                 ends[pose] = CVECTOR(ship->TP[pose].vPos.x + x, y, ship->TP[pose].vPos.z + z);
@@ -769,14 +777,38 @@ void TOUCH::ResolveShips(bool reuseShorePredictions)
     const bool structuralContact = structuralContactEnabled();
     const double seconds = double(iDeltaTime) * .001;
     if (!(seconds > 0)) return;
-    std::vector<FrameBody> bodies;
-    std::vector<int> indices;
-    std::vector<HULL_CONTACT_MATERIAL> materials;
+    struct BroadCandidate { int idx; float x, z, radius; };
+    std::vector<BroadCandidate> candidates;
+    candidates.reserve(iNumShips);
     for (int i = 0; i < iNumShips; ++i)
     {
         auto *entry = pShips[i];
         if (!entry->pShip || (!(reuseShorePredictions && entry->shorePredictionValid) &&
             !entry->pShip->TouchMove(iDeltaTime, &entry->TP[0], &entry->TP[1]))) continue;
+        const auto box = entry->pShip->GetBoxsize();
+        const float dx = entry->TP[1].vPos.x - entry->TP[0].vPos.x;
+        const float dz = entry->TP[1].vPos.z - entry->TP[0].vPos.z;
+        const float radius = .5f * std::sqrt(box.x * box.x + box.z * box.z) + std::sqrt(dx * dx + dz * dz) + 15.f;
+        candidates.push_back({i, entry->TP[0].vPos.x, entry->TP[0].vPos.z, radius});
+    }
+    if (candidates.size() < 2) return;
+    std::vector<FrameBody> bodies;
+    std::vector<int> indices;
+    std::vector<HULL_CONTACT_MATERIAL> materials;
+    for (size_t c = 0; c < candidates.size(); ++c)
+    {
+        bool hasNeighbor = false;
+        for (size_t other = 0; other < candidates.size(); ++other)
+        {
+            if (c == other) continue;
+            const float dx = candidates[c].x - candidates[other].x;
+            const float dz = candidates[c].z - candidates[other].z;
+            const float r = candidates[c].radius + candidates[other].radius;
+            if (dx * dx + dz * dz <= r * r) { hasNeighbor = true; break; }
+        }
+        if (!hasNeighbor) continue;
+        const int i = candidates[c].idx;
+        auto *entry = pShips[i];
         FrameBody frame;
         if (entry->pShip->isDead() || entry->pShip->GetHullContourRevision())
         {

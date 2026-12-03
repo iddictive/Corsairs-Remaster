@@ -8,10 +8,14 @@
 #include "environment_variation.hpp"
 
 #include <array>
+#include <atomic>
 #include <chrono>
+#include <cmath>
+#include <cstring>
 #include <optional>
 #include <memory>
 #include <string>
+#include <string_view>
 #include <unordered_map>
 #include <vector>
 
@@ -62,6 +66,8 @@ class SoundService final : public VSoundService
         uint64_t revision{};
         bool interceptor{};
         bool kalibr{};
+        bool ownShip{};
+        float nearRange{-1.f}, farRange{-1.f}, reportSpread{};
         AudioClock::time_point refreshed{};
         bool arrived{};
     };
@@ -79,6 +85,7 @@ class SoundService final : public VSoundService
         eSoundType type{};
         eVolumeType volumeType{};
         float volume{1.0f};
+        float aliasVolume{1.0f};
         float mixGain{1.0f};
         float loopMixGain{1.f};
         float pitchVariation{1.0f};
@@ -89,10 +96,13 @@ class SoundService final : public VSoundService
         bool initialized{};
         bool looped{};
         bool paused{};
+        bool masterPaused{};
+        bool timeScalePaused{};
         bool terminalStopping{};
         bool focusSuspended{};
         bool volumeSuspended{};
         bool underwaterAmbience{};
+        bool fireLoop{};
         bool cinematicTail{};
         bool ownShipCannon{};
         bool movingFlyby{};
@@ -140,8 +150,188 @@ class SoundService final : public VSoundService
     void UpdateFlyby(Slot &, ma_uint64 frame);
     TSD_ID Play(const char *, eSoundType, eVolumeType, bool, bool, bool, int32_t,
                 const CVECTOR *, float, float, float, bool cinematicTail, float pitchVariation = 1.f, bool arrived = false);
+    class FxLimiterBus final : private ma_node_base
+    {
+      public:
+        FxLimiterBus() : ma_node_base{} {}
+        FxLimiterBus(const FxLimiterBus &) = delete;
+        FxLimiterBus &operator=(const FxLimiterBus &) = delete;
+
+        bool Attach(ma_engine &engine, ma_sound &voice) { return AttachOutput(engine, &voice); }
+
+        bool AttachOutput(ma_engine &engine, ma_node *upstream)
+        {
+            if (!attached_)
+            {
+                const auto channels = ma_engine_get_channels(&engine);
+                const auto rate = ma_engine_get_sample_rate(&engine);
+                if (channels != 2 || rate < 8000 || rate > 96000) return false;
+                static const ma_node_vtable vtable{Process, nullptr, 1, 1,
+                    MA_NODE_FLAG_CONTINUOUS_PROCESSING | MA_NODE_FLAG_ALLOW_NULL_INPUT};
+                auto config = ma_node_config_init();
+                config.vtable = &vtable;
+                config.pInputChannels = &channels;
+                config.pOutputChannels = &channels;
+                if (ma_node_init(ma_engine_get_node_graph(&engine), &config, nullptr, this) != MA_SUCCESS)
+                    return false;
+                if (ma_node_attach_output_bus(this, 0, ma_engine_get_endpoint(&engine), 0) != MA_SUCCESS)
+                {
+                    ma_node_uninit(this, nullptr);
+                    return false;
+                }
+                attack_ = 1.f - std::exp(-1.f / (0.0003f * static_cast<float>(rate)));
+                release_ = 1.f - std::exp(-1.f / (0.085f * static_cast<float>(rate)));
+                env_ = 0.f;
+                attached_ = true;
+            }
+            return ma_node_attach_output_bus(upstream, 0, this, 0) == MA_SUCCESS;
+        }
+
+        void Uninit()
+        {
+            if (!attached_) return;
+            ma_node_uninit(this, nullptr);
+            attached_ = false;
+            env_ = 0.f;
+        }
+
+      private:
+        static float SoftClipSample(float x)
+        {
+            constexpr float knee = 0.88f;
+            constexpr float ceiling = 0.98f;
+            const float ax = std::abs(x);
+            if (ax <= knee) return x;
+            const float y = knee + (ceiling - knee) * std::tanh((ax - knee) / (ceiling - knee));
+            return x < 0.f ? -y : y;
+        }
+
+        static void Process(ma_node *node, const float **input, ma_uint32 *read,
+                            float **output, ma_uint32 *written)
+        {
+            auto &bus = *static_cast<FxLimiterBus *>(static_cast<ma_node_base *>(node));
+            const auto frames = std::min(*read, *written);
+            if (!input || !input[0])
+            {
+                std::fill_n(output[0], frames * 2, 0.f);
+                if (bus.env_ > 1.e-6f)
+                {
+                    bus.env_ *= std::pow(1.f - bus.release_, static_cast<float>(frames));
+                    if (bus.env_ <= 1.e-6f) bus.env_ = 0.f;
+                }
+                *read = *written = frames;
+                return;
+            }
+            const float *in = input[0];
+            float *out = output[0];
+            constexpr float threshold = 0.85f;
+            for (ma_uint32 i = 0; i < frames; ++i)
+            {
+                const float l = in[2 * i];
+                const float r = in[2 * i + 1];
+                const float level = std::max(std::abs(l), std::abs(r));
+                const float coeff = level > bus.env_ ? bus.attack_ : bus.release_;
+                bus.env_ += coeff * (level - bus.env_);
+                const float gain = bus.env_ > threshold ? threshold / bus.env_ : 1.f;
+                out[2 * i] = SoftClipSample(l * gain);
+                out[2 * i + 1] = SoftClipSample(r * gain);
+            }
+            *read = *written = frames;
+        }
+
+        float attack_{};
+        float release_{};
+        float env_{};
+        bool attached_{};
+    };
+
+    class SeaCombatFxBus final : private ma_node_base
+    {
+      public:
+        SeaCombatFxBus() : ma_node_base{} {}
+        SeaCombatFxBus(const SeaCombatFxBus &) = delete;
+        SeaCombatFxBus &operator=(const SeaCombatFxBus &) = delete;
+
+        void SetScene(storm::metal::audio::AcousticSpace space, uint64_t location, float reflection = 1.f)
+        {
+            if (location != location_) { location_ = location; ++generation_; }
+            reflection_.store(reflection, std::memory_order_relaxed);
+            scene_.store((generation_ << 3) | static_cast<uint32_t>(space), std::memory_order_relaxed);
+        }
+
+        bool Attach(ma_engine &engine, FxLimiterBus &sink, ma_sound &voice) { return AttachOutput(engine, sink, &voice); }
+
+        bool AttachOutput(ma_engine &engine, FxLimiterBus &sink, ma_node *upstream)
+        {
+            if (!attached_)
+            {
+                const auto channels = ma_engine_get_channels(&engine);
+                const auto rate = ma_engine_get_sample_rate(&engine);
+                if (channels != 2 || rate < 8000 || rate > 96000) return false;
+                static const ma_node_vtable vtable{Process, nullptr, 1, 1,
+                    MA_NODE_FLAG_CONTINUOUS_PROCESSING | MA_NODE_FLAG_ALLOW_NULL_INPUT};
+                auto config = ma_node_config_init();
+                config.vtable = &vtable;
+                config.pInputChannels = &channels;
+                config.pOutputChannels = &channels;
+                effect_.emplace(rate);
+                if (ma_node_init(ma_engine_get_node_graph(&engine), &config, nullptr, this) != MA_SUCCESS)
+                {
+                    effect_.reset();
+                    return false;
+                }
+                if (!sink.AttachOutput(engine, this))
+                {
+                    ma_node_uninit(this, nullptr);
+                    effect_.reset();
+                    return false;
+                }
+                attached_ = true;
+            }
+            return ma_node_attach_output_bus(upstream, 0, this, 0) == MA_SUCCESS;
+        }
+
+        void Uninit()
+        {
+            if (!attached_) return;
+            ma_node_uninit(this, nullptr);
+            attached_ = false;
+            effect_.reset();
+        }
+
+      private:
+        static void Process(ma_node *node, const float **input, ma_uint32 *read,
+                            float **output, ma_uint32 *written)
+        {
+            auto &bus = *static_cast<SeaCombatFxBus *>(static_cast<ma_node_base *>(node));
+            const auto scene = bus.scene_.load(std::memory_order_relaxed);
+            if (scene >> 3 != bus.observedGeneration_)
+            {
+                bus.observedGeneration_ = scene >> 3;
+                bus.effect_->Reset();
+            }
+            const auto frames = std::min(*read, *written);
+            if (input && input[0])
+                std::memcpy(output[0], input[0], frames * 2 * sizeof(float));
+            else
+                std::fill_n(output[0], frames * 2, 0.f);
+            bus.effect_->Process(output[0], frames, static_cast<storm::metal::audio::AcousticSpace>(scene & 7u),
+                bus.reflection_.load(std::memory_order_relaxed));
+            *read = *written = frames;
+        }
+
+        std::optional<storm::metal::audio::AcousticEnvironment> effect_;
+        std::atomic<uint32_t> scene_{0};
+        std::atomic<float> reflection_{1.f};
+        uint64_t location_{0};
+        uint32_t generation_{0}, observedGeneration_{0};
+        bool attached_{false};
+    };
+
     ma_engine engine_{};
-    storm::metal::audio::AcousticEnvironmentBus acousticBus_, seaCombatBus_;
+    FxLimiterBus fxBus_;
+    storm::metal::audio::AcousticEnvironmentBus acousticBus_;
+    SeaCombatFxBus seaCombatBus_;
     bool seaCombatScene_{};
     storm::metal::audio::AcousticSpace acousticSpace_{};
     bool initialized_{};
@@ -159,8 +349,13 @@ class SoundService final : public VSoundService
     uint32_t underwaterRetryMs_{};
     bool underwaterAmbienceStopped_{};
     bool soundsStopped_{};
+    bool timeScalePaused_{};
     bool stoppingAll_{};
     bool active_{true};
+    AudioClock::time_point gameNow_{};
+    AudioClock::time_point lastWallNow_{};
+    AudioClock::time_point AdvanceAudioClock();
+    bool HasSchemeChannel(std::string_view aliasName) const;
     struct Choice { std::string name; float weight{1}; };
     struct Alias {
         std::vector<Choice> choices, cinematicTails;

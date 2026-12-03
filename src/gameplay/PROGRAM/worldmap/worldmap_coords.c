@@ -25,7 +25,7 @@ void SetMapCoordinateQuest(string _sQuest)
 
 void CheckMapCoordinateQuest() // Процессирование всего
 {
-	PostEvent(sCurCoordinateQuest, 10);
+	if (sCurCoordinateQuest != "") PostEvent(sCurCoordinateQuest, 10);
 }
 
 void DeleteMapCoordinateQuest(string _sQuest)

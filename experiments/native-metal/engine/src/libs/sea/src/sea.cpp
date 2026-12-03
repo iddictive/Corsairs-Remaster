@@ -1594,17 +1594,29 @@ void SEA::Realize(uint32_t dwDeltaTime)
     {
         reflectionUnderSea = bUnderSea;
         sunRoadPrimed = false;
+        envMapPrimed = false;
     }
 
-    if (bSimpleSea)
     {
-        EnvMap_Render2();
-        SunRoad_Render2();
-    }
-    else
-    {
-        EnvMap_Render();
-        SunRoad_Render();
+        const CMatrix mOldView = rs->GetView();
+        const CMatrix mOldProjection = rs->GetProjection();
+        rs->EndScene();
+        rs->PushRenderTarget();
+        if (bSimpleSea)
+        {
+            EnvMap_Render2();
+            SunRoad_Render2();
+        }
+        else
+        {
+            rs->SetProjection(CMatrix().BuildProjectionMatrix(PI / 2.0f, 256.0f, 256.0f, 1.0f, 4000.0f));
+            EnvMap_Render();
+            SunRoad_Render();
+        }
+        rs->PopRenderTarget();
+        rs->SetView(mOldView);
+        rs->SetProjection(mOldProjection);
+        rs->BeginScene();
     }
 
     pFrustumPlanes = rs->GetPlanes();
@@ -1696,8 +1708,11 @@ void SEA::Realize(uint32_t dwDeltaTime)
     // Disabled for ordinary play: the coarse exclusion exposes polygon facets.
     // Retain the old path only behind an explicit diagnostic opt-in.
     std::vector<HullWaterCutout> waterCutouts;
-    const char *cutoutMode = std::getenv("STORM_METAL_SEA_HULL_CUTOUT");
-    if (cutoutMode && cutoutMode[0] == '1' && cutoutMode[1] == '\0')
+    static const bool hullCutoutEnabled = []() {
+        const char *cutoutMode = std::getenv("STORM_METAL_SEA_HULL_CUTOUT");
+        return cutoutMode && cutoutMode[0] == '1' && cutoutMode[1] == '\0';
+    }();
+    if (hullCutoutEnabled)
         for (const auto shipId : core.GetEntityIds("ship")) {
             auto *ship = static_cast<SHIP_BASE *>(core.GetEntityPointer(shipId));
             if (!ship) continue;
@@ -1902,17 +1917,10 @@ void SEA::Realize(uint32_t dwDeltaTime)
             if (!StormMetalGetSeaPhysicalProjection(device, (float *)&physicalProjection))
                 return;
 
-            CMatrix drawView = rs->GetView();
-#ifndef OLD_WORLD_POS
-            drawView.MoveInversePosition(-vWorldOffset.x, 0.f, -vWorldOffset.z);
-#endif
-            CMatrix drawWorldView, physicalWvp, logicalWvp;
-            drawWorldView.EqMultiply(mWorld, drawView);
-            physicalWvp.EqMultiply(drawWorldView, physicalProjection);
-            logicalWvp.EqMultiply(drawWorldView, rs->GetProjection());
+            CMatrix physicalWvp;
+            physicalWvp.EqMultiply(mWorldView, physicalProjection);
             physicalWvp.Transposition4x4();
-            logicalWvp.Transposition4x4();
-            StormMetalSetSeaDrawMatrices(device, (const float *)&physicalWvp, (const float *)&logicalWvp);
+            StormMetalSetSeaDrawMatrices(device, (const float *)&physicalWvp, (const float *)&mWorldViewProj);
 #endif
         };
         const auto drawSeaFoam = [&] {
@@ -2670,6 +2678,8 @@ uint32_t SEA::AttributeChanged(ATTRIBUTES *pAttribute)
         if (*pAttribute == "SimpleSea")
         {
             bSimpleSea = pAttribute->GetAttributeAsDword() != 0;
+            envMapPrimed = false;
+            sunRoadPrimed = false;
             BuildVolumeTexture();
             return 0;
         }
@@ -2736,6 +2746,8 @@ uint32_t SEA::AttributeChanged(ATTRIBUTES *pAttribute)
 void SEA::LostRender()
 {
     sunRoadPrimed = false;
+    envMapPrimed = false;
+    reflectionLowerColor = 0u;
     rs->Release(pReflection);
     rs->Release(pReflectionSunroad);
     rs->Release(pEnvMap);
@@ -2748,6 +2760,8 @@ void SEA::LostRender()
 
 void SEA::RestoreRender()
 {
+    envMapPrimed = false;
+    reflectionLowerColor = 0u;
     shipWake.clear();
     impactWaves.Clear();
     ResetTsunami();

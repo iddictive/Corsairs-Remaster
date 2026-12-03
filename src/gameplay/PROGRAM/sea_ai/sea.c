@@ -1761,8 +1761,8 @@ void Sea_FirstInit()
 	{
 		SeaPhonk_InitControls();
 		SeaPhonk_SetActive(true);
-		Sea.Phonk.Weapon = 6;
-		if (CheckAttribute(pchar, "SeaPhonk.Weapon")) Sea.Phonk.Weapon = sti(pchar.SeaPhonk.Weapon);
+		Sea.Phonk.Weapon = 7;
+		if (CheckAttribute(pchar, "SeaPhonk.Weapon") && sti(pchar.SeaPhonk.Weapon) != 6) Sea.Phonk.Weapon = sti(pchar.SeaPhonk.Weapon);
 		if (CheckAttribute(pchar, "SeaPhonk.NuclearPower")) Sea.Phonk.NuclearPower = stf(pchar.SeaPhonk.NuclearPower);
 		if (CheckAttribute(pchar, "SeaPhonk.NuclearInterval")) Sea.Phonk.NuclearInterval = stf(pchar.SeaPhonk.NuclearInterval);
 		if (CheckAttribute(pchar, "SeaPhonk.NuclearMode")) Sea.Phonk.NuclearMode = sti(pchar.SeaPhonk.NuclearMode);

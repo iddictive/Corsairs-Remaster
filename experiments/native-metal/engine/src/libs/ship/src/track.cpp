@@ -414,17 +414,37 @@ void ShipTracks::ShipTrack::Execute(float fDeltaTime)
     ageRows(aTrack1);
     ageRows(aTrack2);
 
+    CVECTOR camPos, camAng;
+    float camPersp = 0.f;
+    pRS->GetCamera(camPos, camAng, camPersp);
+    const float camDx = vCurPos.x - camPos.x, camDz = vCurPos.z - camPos.z;
+    const float camDistSq = camDx * camDx + camDz * camDz;
+    if (camDistSq > 1200.f * 1200.f)
+        return;
+
     if (Reserve1(aTrack1.size()))
         if (aTrack1.size() > 1)
         {
             auto *pV = static_cast<TrackVertex *>(pRS->LockVertexBuffer(iVTmpBuffer1, storm_render::lock::discard));
             const double wrapOrigin = std::floor(aTrack1.front().distance / outerPeriod);
+            const bool closeToCam = camDistSq < 200.f * 200.f;
             for (int32_t i = 0; i < aTrack1.size(); i++)
             {
                 auto &T = aTrack1[i];
                 const float width = ship_track_surface::evolveWidth(T.fWidth, T.fSpeed, T.fTime, T.lifetime);
                 const auto foam = ship_track_surface::foam(T.distance, outerPeriod, wrapOrigin, T.fTime / T.lifetime,
                     seed ^ (0x9e3779b9u * (T.segment + 1u)));
+                float waveLeft = 0.f, waveRight = 0.f;
+                if (closeToCam) {
+                    float lx = width * -0.5f, lz = 0.f;
+                    RotateAroundY(lx, lz, T.fCos, T.fSin);
+                    float rx = width * 0.5f, rz = 0.f;
+                    RotateAroundY(rx, rz, T.fCos, T.fSin);
+                    waveLeft = pSea->WaveXZ(T.vPos.x + lx, T.vPos.z + lz);
+                    waveRight = pSea->WaveXZ(T.vPos.x + rx, T.vPos.z + rz);
+                } else {
+                    waveLeft = waveRight = pSea->WaveXZ(T.vPos.x, T.vPos.z);
+                }
                 int32_t xxx = 0;
                 for (float xx = 0; xx < fTrackStep1; xx++)
                 {
@@ -434,7 +454,8 @@ void ShipTracks::ShipTrack::Execute(float fDeltaTime)
                     RotateAroundY(x, z, T.fCos, T.fSin);
                     x += T.vPos.x;
                     z += T.vPos.z;
-                    auto vPos = CVECTOR(x, fWaveUP * (1.4f - fabsf((k * 2.0f) - 1.0f)) + pSea->WaveXZ(x, z), z);
+                    const float waveY = waveLeft + (waveRight - waveLeft) * k;
+                    auto vPos = CVECTOR(x, fWaveUP * (1.4f - fabsf((k * 2.0f) - 1.0f)) + waveY, z);
                     pV[i * dwTrackStep1 + xxx].vPos = vPos - vCurPos;
                     const auto sample = foam.at(k);
                     pV[i * dwTrackStep1 + xxx].tu = sample.u;
@@ -457,6 +478,7 @@ void ShipTracks::ShipTrack::Execute(float fDeltaTime)
                 const float width = ship_track_surface::evolveWidth(T.fWidth, -T.fSpeed, T.fTime, T.lifetime);
                 const auto foam = ship_track_surface::foam(T.distance, keelPeriod, wrapOrigin, T.fTime / T.lifetime,
                     seed ^ (0x723137e9u * (T.segment + 1u)));
+                const float waveY = pSea->WaveXZ(T.vPos.x, T.vPos.z);
                 int32_t xxx = 0;
                 for (float xx = 0; xx < fTrackStep2; xx++)
                 {
@@ -466,7 +488,7 @@ void ShipTracks::ShipTrack::Execute(float fDeltaTime)
                     RotateAroundY(x, z, T.fCos, T.fSin);
                     x += T.vPos.x;
                     z += T.vPos.z;
-                    auto vPos = CVECTOR(x, fWaveUP + pSea->WaveXZ(x, z), z);
+                    auto vPos = CVECTOR(x, fWaveUP + waveY, z);
                     pV[i * dwTrackStep2 + xxx].vPos = vPos - vCurPos;
                     const auto sample = foam.at(k);
                     pV[i * dwTrackStep2 + xxx].tu = sample.u;
@@ -507,9 +529,17 @@ void ShipTracks::ShipTrack::Realize(float fDeltaTime)
     if (!pShip || !pSea)
         return;
 
+    CVECTOR camPos, camAng;
+    float camPersp = 0.f;
+    pRS->GetCamera(camPos, camAng, camPersp);
+    const CVECTOR shipPos = pShip->GetPos();
+    const float camDx = shipPos.x - camPos.x, camDz = shipPos.z - camPos.z;
+    if (camDx * camDx + camDz * camDz > 1200.f * 1200.f)
+        return;
+
     // pRS->SetTransform(D3DTS_WORLD, CMatrix());
     const CMatrix m;
-    m.Pos() = pShip->GetPos();
+    m.Pos() = shipPos;
     pRS->SetTransform(storm_render::TransformWorld, m);
 
     // Keep the full wake, but reuse a bounded local-index grid. On long fast

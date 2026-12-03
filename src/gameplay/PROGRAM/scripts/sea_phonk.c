@@ -29,14 +29,22 @@ string SeaPhonk_MissileName(int type)
     if (type == 2) return "Шторм";
     if (type == 3) return "Случайная";
     if (type == 4) return "Орешник";
+    if (type == 5) return "Пэтриот (ПВО)";
+    if (type == 6) return "Панцирь (ПВО)";
+    if (type == 7) return "Циркон";
     return "";
 }
 
 int SeaPhonk_NextMissileType(int type)
 {
-    type = type + 1;
-    if (SeaPhonk_MissileName(type) == "") return 0;
-    return type;
+    if (type == 3) return 0;
+    if (type == 0) return 7;
+    if (type == 7) return 1;
+    if (type == 1) return 2;
+    if (type == 2) return 4;
+    if (type == 4) return 5;
+    if (type == 5) return 6;
+    return 3;
 }
 
 // Presentation only; the existing saved/native profile ID remains unchanged.
@@ -107,17 +115,11 @@ void SeaPhonk_InitControls()
     SeaPhonk_DeckCameraControl("Phonk_DeckCameraUp", "KEY_Z", false);
     SeaPhonk_DeckCameraControl("Phonk_DeckCameraDown", "KEY_X", false);
     SeaPhonk_FlightControl(false);
-    if (!CheckAttribute(&objControlsState, "keygroups.Sailing3Pers.Phonk_Laser") ||
-        objControlsState.keygroups.Sailing3Pers.Phonk_Laser == "KEY_6")
-    {
-        CI_CreateAndSetControls("Sailing3Pers", "Phonk_Laser", CI_GetKeyCode("KEY_7"), 0, true);
-        MapControlToGroup("Phonk_Laser", "Sailing1Pers");
-        MapControlToGroup("Phonk_Laser", "BattleInterfaceControls");
-    }
     if (!CheckAttribute(&objControlsState, "keygroups.Sailing3Pers.Phonk_Nuclear") ||
-        objControlsState.keygroups.Sailing3Pers.Phonk_Nuclear == "KEY_7")
+        objControlsState.keygroups.Sailing3Pers.Phonk_Nuclear == "KEY_8" ||
+        objControlsState.keygroups.Sailing3Pers.Phonk_Nuclear == "KEY_6")
     {
-        CI_CreateAndSetControls("Sailing3Pers", "Phonk_Nuclear", CI_GetKeyCode("KEY_8"), 0, true);
+        CI_CreateAndSetControls("Sailing3Pers", "Phonk_Nuclear", CI_GetKeyCode("KEY_7"), 0, true);
         MapControlToGroup("Phonk_Nuclear", "Sailing1Pers");
         MapControlToGroup("Phonk_Nuclear", "BattleInterfaceControls");
     }
@@ -371,11 +373,41 @@ bool SeaPhonk_Toggle()
     // Register on entry as well: controls restored from an older save lack 6/7.
     SeaPhonk_InitControls();
     SeaPhonk_SetActive(true);
-    Sea.Phonk.Weapon = 6;
+    Sea.Phonk.Weapon = 7;
     Sea.Phonk.ReturnMusic = musicName;
     SetEventHandler("frame", "SeaPhonk_Frame", 0);
     SeaPhonk_Music(SEA_PHONK_TRACK);
     return true;
+}
+
+void SeaPhonk_StartPerfCapture()
+{
+    Sea.Phonk.PerfCapture = 5.0;
+    Sea.Phonk.PerfCaptureDone = 0;
+    SetEventHandler("frame", "SeaPhonk_PerfCaptureFrame", 0);
+    Log_SetStringToLog("Запись профиля 5с (CPU + GPU)...");
+}
+
+void SeaPhonk_StartPerfStress()
+{
+    if (!SeaPhonk_IsActive()) SeaPhonk_Toggle();
+    SeaAutopilot_SetMode(2);
+    Sea.Phonk.PerfStress = 5.2;
+    Sea.Phonk.PerfCapture = 5.0;
+    Sea.Phonk.PerfCaptureDone = 0;
+    SetEventHandler("frame", "SeaPhonk_PerfCaptureFrame", 0);
+    Log_SetStringToLog("Стресс-стенд 5с: бой + волны + взрывы + профиль...");
+}
+
+void SeaPhonk_PerfCaptureFrame()
+{
+    if (CheckAttribute(&Sea, "Phonk.PerfCaptureDone") && sti(Sea.Phonk.PerfCaptureDone) != 0)
+    {
+        Sea.Phonk.PerfCaptureDone = 0;
+        Sea.Phonk.PerfStress = 0.0;
+        DelEventHandler("frame", "SeaPhonk_PerfCaptureFrame");
+        Log_SetStringToLog("Профиль 5с снят -> Logs/perf-capture-latest.md");
+    }
 }
 
 void SeaPhonk_Frame()
@@ -512,8 +544,6 @@ void SeaPhonk_ClusterFlame()
     if (surface == 1)
     {
         Ball_CreateNavalEffect("large_smoke", x, y, z, 0.0, 0.0, 0.0, 0, 10);
-        Ball_CreateNavalEffect("FortFire", x, y, z, 0.0, 0.0, 0.0, 5, 10);
-        Ball_CreateNavalEffect("GunFire", x, y, z, 0.0, 0.0, 0.0, 0, 10);
     }
 }
 
@@ -604,15 +634,24 @@ void SeaPhonk_ApplyConventionalDamage(ref target, int owner, float power, float 
     // Crew and rigging scale with blast falloff and configured warhead power.
     float crewPercent = 6.0;
     if (warhead == 1 || warhead == 3) crewPercent = 15.0;
-    if (warhead == 4) crewPercent = 4.0;
-    if (warhead == PHONK_WARHEAD_THERMOBARIC) crewPercent = 22.0;
+    if (warhead == 4) crewPercent = 5.0;
+    if (warhead == PHONK_WARHEAD_THERMOBARIC) crewPercent = 24.0;
+    if (warhead == PHONK_WARHEAD_TANDEM) crewPercent = 18.0;
     float effectPower = Clampf(power) * bombMultiplier / 48.0;
     Ship_ApplyCrewHitpoints(target, Ship_AmmoCrewLoss(target, crewPercent * effectPower));
     float sailDamage = Ship_SailHitDamageToSP(target, stf(Goods[GOOD_BOMBS].DamageRig) * bombMultiplier * Clampf(power));
+    if (warhead == 1 || warhead == 3) sailDamage *= 1.35;
+    if (warhead == 4) sailDamage *= 1.45;
+    if (warhead == PHONK_WARHEAD_THERMOBARIC) sailDamage *= 1.15;
+    if (warhead == PHONK_WARHEAD_TANDEM) sailDamage *= 0.35;
     if (sailDamage > 0.0) MakeSailDmg(sti(target.index), sailDamage);
     // GOOD_BOMBS owns the reference HP; ordinary hull perks and kill attribution
     // remain in Ship_ApplyHullHitpoints instead of being reproduced here.
-    Ship_ApplyProjectileHullHitpoints(target, stf(Goods[GOOD_BOMBS].DamageHull) * bombMultiplier * Clampf(power), damageOwner, surrenderBetrayal);
+    float hullDamage = stf(Goods[GOOD_BOMBS].DamageHull) * bombMultiplier * Clampf(power);
+    if (warhead == 4) hullDamage *= 0.85;
+    if (warhead == PHONK_WARHEAD_THERMOBARIC) hullDamage *= 1.05;
+    if (warhead == PHONK_WARHEAD_TANDEM) hullDamage *= 1.30;
+    Ship_ApplyProjectileHullHitpoints(target, hullDamage, damageOwner, surrenderBetrayal);
 }
 
 void SeaPhonk_FragmentHit()

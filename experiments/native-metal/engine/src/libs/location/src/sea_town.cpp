@@ -291,7 +291,7 @@ private:
     std::vector<std::string> models;
     std::string patch, animation;
     int actorCount = 32;
-    float activationDistance = 1800.0f;
+    float activationDistance = 650.0f;
     bool retired = false, failed = false;
 };
 CREATE_CLASS(SeaTown)

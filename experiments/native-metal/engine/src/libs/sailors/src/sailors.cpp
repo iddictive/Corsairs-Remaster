@@ -1798,6 +1798,11 @@ void Sailors::Realize(uint32_t dltTime)
             walk->AdvanceHeelFall(man, dltTime);
             if (man.heelFall.phase != deck_fall::Phase::falling)
                 man.UpdatePos(dltTime, walk->sailorsPoints, walk->shipState);
+            if (!shipDetailVisible)
+            {
+                man.detailVisible = false;
+                continue;
+            }
             man.SetPos(walk->shipModel, walk->ship, dltTime, walk->shipState);
 
             // The body owns drying even if this crewman is briefly hidden.

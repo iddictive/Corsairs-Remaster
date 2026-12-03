@@ -1,0 +1,36 @@
+Analysis of sampling metal-engine (pid 99999) every 5 milliseconds
+Process:         metal-engine [99999]
+Report Version:  7
+----
+
+Call graph:
+    100 Thread_1001: Main Thread   DispatchQueue_<multiple>
+    + 100 start  (in dyld) + 6652  [0x190d9cd7c]
+    +   100 main  (in metal-engine) + 1848  [0x102f39174]
+    +     100 CoreImpl::Run()  (in metal-engine) + 1080  [0x102f5c544]
+    +       60 CoreImpl::ProcessRealize()  (in metal-engine) + 324  [0x102f5d33c]
+    +       ! 40 Sailors::Realize(unsigned int)  (in metal-engine) + 120  [0x102d00000]
+    +       ! : 20 Sailors::Realize(unsigned int)  (in metal-engine) + 240  [0x102d00078]
+    +       ! : | 10 NODER::Draw(char const*, unsigned int, GEOS*)  (in metal-engine) + 88  [0x102b00000]
+    +       ! : |   10 NODER::Draw(char const*, unsigned int, GEOS*)  (in metal-engine) + 144  [0x102b00038]
+    +       ! : 20 Sailors::Update(float)  (in metal-engine) + 40  [0x102d00100]
+    +       ! 20 SEA::Realize(unsigned int)  (in metal-engine) + 100  [0x102ca0000]
+    +       !   5 SEA::EnvMap_Render()  (in metal-engine) + 200  [0x102ca7000]
+    +       40 CoreImpl::ProcessExecute()  (in metal-engine) + 200  [0x102f5d100]
+    +         30 TOUCH::Execute(unsigned int)  (in metal-engine) + 100  [0x102e6a000]
+    +           3 TOUCH::TouchIsland(int)  (in metal-engine) + 64  [0x102e6aa00]
+    15 Thread_1002
+      15 _pthread_start  (in libsystem_pthread.dylib) + 136  [0x190e70ce4]
+        15 storm::ship::material::convex::clip(storm::ship::material::convex::Piece const&, storm_ship_hull::Plane, storm::ship::material::convex::Piece&, storm::ship::material::convex::Budget&, bool)  (in metal-engine) + 100  [0x102a50000]
+          10 mi_new  (in metal-engine) + 80  [0x102f8d200]
+    500 Thread_1003
+      500 _pthread_wqthread  (in libsystem_pthread.dylib) + 100  [0x190e70000]
+        500 __workq_kernreturn  (in libsystem_kernel.dylib) + 8  [0x190e30000]
+
+Total number in stack (recursive counted multiple, when >=5):
+        60       Sailors::Realize(unsigned int)  (in metal-engine) + 0
+
+Sort by top of stack, same collapsed (when >= 5):
+        __workq_kernreturn  (in libsystem_kernel.dylib)        500
+        Sailors::Update(float)  (in metal-engine)        20
+        mi_new  (in metal-engine)        10

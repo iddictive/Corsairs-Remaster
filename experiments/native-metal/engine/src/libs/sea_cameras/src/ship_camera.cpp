@@ -2,6 +2,7 @@
 #include "save_load.h"
 #include "ship_camera.h"
 #include "ship_base.h"
+#include "camera_borrower.h"
 
 #include "math_inlines.h"
 
@@ -49,7 +50,8 @@ void SHIP_CAMERA::Execute(uint32_t dwDeltaTime)
     const auto * mtx = &pModel->mtx;
     vCenter = mtx->Pos();
 
-    fModelAy = atan2(mtx->Vz().x, mtx->Vz().z);
+    if (mtx->Vz().x * mtx->Vz().x + mtx->Vz().z * mtx->Vz().z > 1e-4f)
+        fModelAy = atan2(mtx->Vz().x, mtx->Vz().z);
 
     Move(fDeltaTime);
 }
@@ -71,7 +73,7 @@ void SHIP_CAMERA::Move(float fDeltaTime)
     if (zoomTarget < 0.f || fDeltaTime <= 0.f)
         zoomTarget = fDistance;
 
-    if (fDeltaTime > 0.f)
+    if (fDeltaTime > 0.f && !storm_sea_cameras::FollowActive())
     {
         CONTROL_STATE cs{};
         const auto dt = std::min(fDeltaTime, .1f);
@@ -107,16 +109,21 @@ void SHIP_CAMERA::Move(float fDeltaTime)
 
     const auto *modelMtx = GetAIObj()->GetMatrix();
     auto boxSize = GetAIObj()->GetBoxsize();
+    const float hullY = modelMtx->v.pos.y;
     // Physical field translation must not change the camera's hull dimensions.
     // Ordinary wave/immersion framing retains its inherited zero-field behavior.
-    const float seaReference = pSea->GetWhirlpoolSample(modelMtx->v.pos.x, modelMtx->v.pos.z).height;
-    const auto *ship = dynamic_cast<const SHIP_BASE *>(GetAIObj());
-    // Rigid flight translates the camera with the ship's waterline frame;
-    // altitude is not an increase in hull size or a sea-level look target.
-    const bool airborne = ship && (ship->HasRigidFlight() || ship->GetPos().y > seaReference + 0.5f);
-    const float framingReference = airborne ? ship->GetPos().y : seaReference;
+    const float rawWaveY = pSea->WaveXZ(modelMtx->v.pos.x, modelMtx->v.pos.z);
+    if (!hasSmoothedWaveRef || fDeltaTime <= 0.f) {
+        smoothedWaveRef = rawWaveY;
+        hasSmoothedWaveRef = true;
+    } else {
+        smoothedWaveRef += (rawWaveY - smoothedWaveRef) * (1.f - std::exp(-3.5f * std::min(fDeltaTime, .1f)));
+    }
+    // Continuous waterline/flight reference: submerged hull uses smoothed sea level,
+    // while rising above water or flying tracks hullY smoothly with zero step jump.
+    const float framingReference = std::max(smoothedWaveRef, hullY);
     // Recalculate box size: (box size + immersion) * hand-fitted scale
-    boxSize.y += modelMtx->v.pos.y - framingReference;
+    boxSize.y += hullY - framingReference;
     boxSize *= CVECTOR(SCMR_BOXSCALE_X * 0.5f, SCMR_BOXSCALE_Y * 0.5f, SCMR_BOXSCALE_Z * 0.5f);
     // Project real height (with masts)
     const auto realBoxSize = GetAIObj()->GetRealBoxsize();
@@ -152,8 +159,7 @@ void SHIP_CAMERA::Move(float fDeltaTime)
     }
     vPos = CMatrix(CVECTOR(0.0f, fModelAy, 0.0f), vCenter) * vPos;
     vCenter.y += fDistance * 2.0f * boxSize.y;
-    if (!airborne)
-        vCenter.y = std::min(vCenter.y, framingReference + boxSize.y);
+    vCenter.y = std::min(vCenter.y, framingReference + boxSize.y);
     if (vAng.x > 0.0f)
         vCenter.y += realBoxSize.y * vAng.x * 6.0f;
     // Limit the height from the bottom
@@ -169,8 +175,18 @@ void SHIP_CAMERA::Move(float fDeltaTime)
         ShipsCollision(vPos);
         IslandCollision(vPos);
     }
-    // Keep vCenter stable on the ship without wave-jerk
+    // Smooth camera height relative to the ship hull so wave chop never shakes the camera,
+    // while takeoff and flight track vertical ship motion with zero step jump or lag.
     (void)oldPosY;
+    const float relPosY = vPos.y - hullY;
+    if (!hasSmoothedPosY || fDeltaTime <= 0.f) {
+        smoothedPosY = relPosY;
+        hasSmoothedPosY = true;
+    } else {
+        const float rate = relPosY > smoothedPosY ? 14.f : 8.f;
+        smoothedPosY += (relPosY - smoothedPosY) * (1.f - std::exp(-rate * std::min(fDeltaTime, .1f)));
+        vPos.y = std::max(hullY + smoothedPosY, fWaveY + fMinHeightOnSea * 0.5f);
+    }
     // Set new camera
     pRS->SetCamera(vPos, vCenter, CVECTOR(0.0f, 1.0f, 0.0f));
     pRS->SetPerspective(GetPerspective());
@@ -181,6 +197,8 @@ void SHIP_CAMERA::SetCharacter(ATTRIBUTES *_pACharacter)
     // Deck/exterior hand-offs and save restores resume the visible zoom, not
     // an unseen wheel destination from before the switch.
     zoomTarget = -1.f;
+    hasSmoothedWaveRef = false;
+    hasSmoothedPosY = false;
     pACharacter = _pACharacter;
     if (_pACharacter) FindShip();
     pSea = static_cast<SEA_BASE *>(core.GetEntityPointer(core.GetEntityId("sea")));

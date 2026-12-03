@@ -92,10 +92,20 @@ void CreateILogAndActions(int loadType)
 		CreateWorldMapActionsEnvironment();
 	}
 	SendMessage(&ILogAndActions,"lll",LOG_AND_ACTIONS_CHANGE,sti(InterfaceStates.BattleShow.FastCommand),sti(InterfaceStates.BattleShow.LogString));
-	Log_SetActiveAction(g_ActiveActionName);
+    // CHANGE rebuilds the native icon and text even when the action name
+    // survived a sea/map/land transition or a UI settings change.
+    Log_PublishActiveAction(g_ActiveActionName);
 }
 
 void Log_SetActiveAction(string actionName)
+{
+    // BI_Frame asks for the current command every frame. The native setter
+    // traverses the icon tree and reapplies its text; only transitions need it.
+    if (ILogAndActions.type == "sea" && actionName != "" && g_ActiveActionName == actionName) return;
+    Log_PublishActiveAction(actionName);
+}
+
+void Log_PublishActiveAction(string actionName)
 {
 	if( ILogAndActions.type=="sea" && g_ActiveActionName!=actionName ) {
 		RefreshBattleInterface();

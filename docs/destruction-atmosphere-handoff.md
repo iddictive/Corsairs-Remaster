@@ -17,6 +17,10 @@
 
 ### От какой версии продолжать
 
+- **Обновление 30 ноября 2026 (установленный `metal-engine` SHA-256 `5200feddf87d0fcae9811154c62400cf379b2adb5bd662b725c85df69b1eab54`, в т.ч. встроенный 5с CPU+GPU профайлер `PERF_CAPTURE` -> `Logs/perf-capture-latest.md`):**
+  - **VFX & GPU (`cluster_impact_render.hpp`, `backend.mm`):** убраны `+ 0.2f` купольные гало в `coolCrevice`, полосы волн (`depthFade` у `stop`), срез края дыма (`ign` шаг 0.62f) и лишний 4-lobe/3D-noise цикл тени в smoke raymarch; добавлены вариативность размеров/наклона/зеркала/3D-noise (`volumeParams.zw`, `mirror`, `noiseOffset`), back-to-front сортировка `clusterImpacts` + отложенных `nuclearBlasts`, и отсечение 3D-flush после `hudSceneSnapshotReady || shipFireSceneClosed`.
+  - **Двойной дым/взрывы и траектории (`phonk_ordnance.cpp`, `phonk_missile_profiles.hpp`):** отключён дублирующий `Ball_BombExplosion` при активном Metal VFX на старте и повторный `ClusterImpact` в `FinishPhonkInterceptorLate`; `Shtorm` переведён на чистую параболу с однократной плавной коррекцией на апогее (`guidanceAccel = 75`, `leadQuality = 0.65`), `Kalibr` занижен по `arcScale`, `Oreshnik` не корректируется по живым целям в полёте (только `reacquireLostTarget` при гибели исходной цели).
+  - **Проверки после финальной правки:** `run.sh --stage-only` + `sync_metal_gameplay.py check` (`0 files pending`), offscreen `render_matrix` PNGs (`w1-game42m`, `w6-sea`, `air-w1`), `check_recorded_combat_audio.py`, `audio-voice-policy-probe`, `ordnance_verify`, `traj_check`, `slowmo_probe`, `dolly_probe`. **Живой бой в игре** (`И`) по-прежнему остаётся на проверку игроку (игра не запускалась).
 - Сохранённый checkout `/Users/md/05_Repo/Corsairs`, `main@70b002d` на момент
   чтения. Проект: нативный macOS/Apple Silicon порт, C++/Storm Script VM,
   собственный Metal renderer и native miniaudio. Это не веб-движок.

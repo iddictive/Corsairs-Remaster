@@ -1,0 +1,271 @@
+{
+  "hardware": "Apple M5 Max",
+  "resolution": [
+    2056,
+    1329
+  ],
+  "vsync": true,
+  "max_fps": 120,
+  "msaa": false,
+  "upscaling": false,
+  "source_commit": "307f1cef25ca17548fadb07d286dfe5e58af5f6f + working-tree script changes",
+  "measurements": {
+    "dawn-preserved-weather": {
+      "before": {
+        "all": {
+          "frames": 800,
+          "median_ms": 11.0,
+          "p95_ms": 21,
+          "p99_ms": 27,
+          "mean_ms": 12.4575,
+          "fps_from_total_elapsed": 80.27,
+          "frames_at_least_20ms": 44
+        },
+        "per_run": [
+          {
+            "frames": 400,
+            "median_ms": 11.0,
+            "p95_ms": 22,
+            "p99_ms": 27,
+            "mean_ms": 12.4575,
+            "fps_from_total_elapsed": 80.27,
+            "frames_at_least_20ms": 21
+          },
+          {
+            "frames": 400,
+            "median_ms": 11.0,
+            "p95_ms": 21,
+            "p99_ms": 27,
+            "mean_ms": 12.4575,
+            "fps_from_total_elapsed": 80.27,
+            "frames_at_least_20ms": 23
+          }
+        ]
+      },
+      "after": {
+        "all": {
+          "frames": 800,
+          "median_ms": 11.0,
+          "p95_ms": 19,
+          "p99_ms": 26,
+          "mean_ms": 12.2287,
+          "fps_from_total_elapsed": 81.77,
+          "frames_at_least_20ms": 36
+        },
+        "per_run": [
+          {
+            "frames": 400,
+            "median_ms": 11.0,
+            "p95_ms": 20,
+            "p99_ms": 27,
+            "mean_ms": 12.3875,
+            "fps_from_total_elapsed": 80.73,
+            "frames_at_least_20ms": 21
+          },
+          {
+            "frames": 400,
+            "median_ms": 11.0,
+            "p95_ms": 18,
+            "p99_ms": 26,
+            "mean_ms": 12.07,
+            "fps_from_total_elapsed": 82.85,
+            "frames_at_least_20ms": 15
+          }
+        ]
+      }
+    },
+    "night-legacy-weather": {
+      "before": {
+        "all": {
+          "frames": 1200,
+          "median_ms": 11.0,
+          "p95_ms": 18,
+          "p99_ms": 25,
+          "mean_ms": 11.4125,
+          "fps_from_total_elapsed": 87.62,
+          "frames_at_least_20ms": 54
+        },
+        "per_run": [
+          {
+            "frames": 400,
+            "median_ms": 11.0,
+            "p95_ms": 20,
+            "p99_ms": 25,
+            "mean_ms": 11.85,
+            "fps_from_total_elapsed": 84.39,
+            "frames_at_least_20ms": 21
+          },
+          {
+            "frames": 400,
+            "median_ms": 11.0,
+            "p95_ms": 18,
+            "p99_ms": 26,
+            "mean_ms": 12.3525,
+            "fps_from_total_elapsed": 80.96,
+            "frames_at_least_20ms": 18
+          },
+          {
+            "frames": 400,
+            "median_ms": 9.0,
+            "p95_ms": 15,
+            "p99_ms": 23,
+            "mean_ms": 10.035,
+            "fps_from_total_elapsed": 99.65,
+            "frames_at_least_20ms": 15
+          }
+        ]
+      },
+      "after": {
+        "all": {
+          "frames": 800,
+          "median_ms": 10.0,
+          "p95_ms": 17,
+          "p99_ms": 24,
+          "mean_ms": 11.4738,
+          "fps_from_total_elapsed": 87.16,
+          "frames_at_least_20ms": 39
+        },
+        "per_run": [
+          {
+            "frames": 400,
+            "median_ms": 11.0,
+            "p95_ms": 17,
+            "p99_ms": 24,
+            "mean_ms": 11.6125,
+            "fps_from_total_elapsed": 86.11,
+            "frames_at_least_20ms": 18
+          },
+          {
+            "frames": 400,
+            "median_ms": 10.0,
+            "p95_ms": 20,
+            "p99_ms": 24,
+            "mean_ms": 11.335,
+            "fps_from_total_elapsed": 88.22,
+            "frames_at_least_20ms": 21
+          }
+        ]
+      }
+    },
+    "day-legacy-weather": {
+      "before": {
+        "all": {
+          "frames": 400,
+          "median_ms": 10.0,
+          "p95_ms": 21,
+          "p99_ms": 24,
+          "mean_ms": 11.2075,
+          "fps_from_total_elapsed": 89.23,
+          "frames_at_least_20ms": 23
+        },
+        "per_run": [
+          {
+            "frames": 400,
+            "median_ms": 10.0,
+            "p95_ms": 21,
+            "p99_ms": 24,
+            "mean_ms": 11.2075,
+            "fps_from_total_elapsed": 89.23,
+            "frames_at_least_20ms": 23
+          }
+        ]
+      },
+      "after": {
+        "all": {
+          "frames": 400,
+          "median_ms": 9.0,
+          "p95_ms": 15,
+          "p99_ms": 23,
+          "mean_ms": 9.5075,
+          "fps_from_total_elapsed": 105.18,
+          "frames_at_least_20ms": 16
+        },
+        "per_run": [
+          {
+            "frames": 400,
+            "median_ms": 9.0,
+            "p95_ms": 15,
+            "p99_ms": 23,
+            "mean_ms": 9.5075,
+            "fps_from_total_elapsed": 105.18,
+            "frames_at_least_20ms": 16
+          }
+        ]
+      }
+    }
+  },
+  "capture_replays": {
+    "dawn-before": {
+      "unscaled_captured_frame_sha256": "fa14f669671fc5d319f3b5651bd1177e8ad082d4963b8e598fc5d98e7ce86657",
+      "frame_in_full_sea_scene": 270,
+      "sampled_frame_count": 210,
+      "median_script_instructions_per_frame": 15946.5,
+      "missing_island_fog_errors": 54
+    },
+    "dawn-after": {
+      "unscaled_captured_frame_sha256": "b346bcdc2055bca0b9dda38874a49f90747f2326222ff1fa0c5bf028c7815d24",
+      "frame_in_full_sea_scene": 270,
+      "sampled_frame_count": 210,
+      "median_script_instructions_per_frame": 14177.0,
+      "missing_island_fog_errors": 0
+    },
+    "night-before": {
+      "unscaled_captured_frame_sha256": "85343c6d5d3d99b823edf59bbb32e766845b71ac83b916ff87864d30d983d34e",
+      "frame_in_full_sea_scene": 270,
+      "sampled_frame_count": 210,
+      "median_script_instructions_per_frame": 15988.0,
+      "missing_island_fog_errors": 54
+    },
+    "night-after": {
+      "unscaled_captured_frame_sha256": "bb92254492d59bdc963ebbf9364c55774d52d577bd5ac17f43997692553d2a39",
+      "frame_in_full_sea_scene": 270,
+      "sampled_frame_count": 210,
+      "median_script_instructions_per_frame": 13326.0,
+      "missing_island_fog_errors": 0
+    },
+    "day-before": {
+      "unscaled_captured_frame_sha256": "4ba8777b28555c2a199f96e85e1a457860cd769c5bf7991fcd2c4b9a02fc5aa8",
+      "frame_in_full_sea_scene": 270,
+      "sampled_frame_count": 210,
+      "median_script_instructions_per_frame": 14255.0,
+      "missing_island_fog_errors": 54
+    },
+    "day-after": {
+      "unscaled_captured_frame_sha256": "4b4499c894fc72679b41bd2952da823e3f8d165c800ed6f55ccbfcf473e4c69a",
+      "frame_in_full_sea_scene": 270,
+      "sampled_frame_count": 210,
+      "median_script_instructions_per_frame": 12892.0,
+      "missing_island_fog_errors": 0
+    }
+  },
+  "installed_executable_sha256": "07431960b86f1ca1f4ad60b73a28bc567f62d7a49effc8efd9a69162bf5855ff",
+  "guarded_player_files": 16,
+  "player_files_fingerprint": "9ce0a286c0623fd41814b132f2698f8e57a07adde95b7a81c1ebb78c10438f08",
+  "regression_probe": [
+    "HUD_CHANGED_REPEAT_REBUILT 1",
+    "SOLAR_CACHED_REBUILT 1 1",
+    "COORDINATE 1"
+  ],
+  "installed_replay": {
+    "success_exit_code": 0,
+    "sea_frames": 500,
+    "protected_binary_sha256": "07431960b86f1ca1f4ad60b73a28bc567f62d7a49effc8efd9a69162bf5855ff",
+    "save_copy_sha256": "f1973387cd49b90f4f981c9bd6f14754951518bcbf55faff047a59b865ef3033",
+    "codesign_deep_strict": true,
+    "canonical_dev_and_installed_sha256": {
+      "PROGRAM/battle_interface/loginterface.c": "fee7b34054a3d957401237eeaca72d958ddd845ae91b1fd318d2ea967248e615",
+      "PROGRAM/sea_ai/sea.c": "9f8f4bf3fb46cc2dae4c9f64a19c70d02a89c1da0e358272112e6f8ce15ca432",
+      "PROGRAM/weather/WhrSea.c": "50479db699bf848e56f333097633736a081303c26e6b1bc828c71ff04352f6c4",
+      "PROGRAM/weather/WhrSeaPresets.c": "cc9562a54ac113f2dc0b2a73a095f9d4c1da53546c251cb71e8edb19d833ff4d",
+      "PROGRAM/weather/WhrSky.c": "6d1cfeef5ea232f341cfcb2e4a3b879640744281920eb75fe8b4ea5e78e04f43",
+      "PROGRAM/weather/WhrSun.c": "6efebe9f5b3fb72f60e6906ca398bc9f5cffca0d039745ae8ef3c818c2985231",
+      "PROGRAM/weather/WhrWeather.c": "c2685e9694ccda17e47c609d137346f16af56ea3c9aa424263a31deabbdf6dc7",
+      "PROGRAM/worldmap/worldmap_coords.c": "784a039d63acd6b5d7d6febf929ad321df652b2565806d794fed8c47a62b6ecf"
+    },
+    "focused_checks": [
+      "HUD_CHANGED_REPEAT_REBUILT 1",
+      "SOLAR_CACHED_REBUILT 1 1",
+      "COORDINATE 1"
+    ]
+  }
+}

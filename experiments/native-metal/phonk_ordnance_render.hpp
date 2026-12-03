@@ -23,9 +23,11 @@ class PhonkNuclearRenderer
 {
     id<MTLLibrary> library = nil;
     id<MTLRenderPipelineState> pipeline = nil;
+    id<MTLRenderPipelineState> compositePipeline = nil;
     id<MTLTexture> noise = nil;
     id<MTLTexture> smokeSprite = nil;
     id<MTLTexture> scene = nil;
+    id<MTLTexture> halfTarget = nil;
     MTLPixelFormat format = MTLPixelFormatInvalid;
     bool prepare(id<MTLDevice> device, MTLPixelFormat requested)
     {
@@ -85,6 +87,16 @@ class PhonkNuclearRenderer
         color.destinationRGBBlendFactor = color.destinationAlphaBlendFactor = MTLBlendFactorOneMinusSourceAlpha;
         pipeline = [device newRenderPipelineStateWithDescriptor:descriptor error:&error];
         if (!pipeline) { fprintf(stderr,"[StormMetal] nuclear pipeline: %s\n",error.localizedDescription.UTF8String); return false; }
+        auto compDesc = [MTLRenderPipelineDescriptor new];
+        compDesc.vertexFunction = [library newFunctionWithName:@"phonk_nuclear_comp_vs"];
+        compDesc.fragmentFunction = [library newFunctionWithName:@"phonk_nuclear_comp_fs"];
+        auto compColor = compDesc.colorAttachments[0];
+        compColor.pixelFormat = requested;
+        compColor.blendingEnabled = YES;
+        compColor.sourceRGBBlendFactor = compColor.sourceAlphaBlendFactor = MTLBlendFactorOne;
+        compColor.destinationRGBBlendFactor = compColor.destinationAlphaBlendFactor = MTLBlendFactorOneMinusSourceAlpha;
+        compositePipeline = [device newRenderPipelineStateWithDescriptor:compDesc error:&error];
+        if (!compositePipeline) { fprintf(stderr,"[StormMetal] nuclear composite pipeline: %s\n",error.localizedDescription.UTF8String); return false; }
         format = requested;
         return true;
     }
@@ -124,8 +136,10 @@ class PhonkNuclearRenderer
         float minX=viewport.x+viewport.z,minY=viewport.y+viewport.w,maxX=viewport.x,maxY=viewport.y;
         bool crossesNear=false;
         const float band=uniform.eye.w;
-        const float horizontal=age<opticsLife?std::max(1.6f,pressureFront/radius+2.f*band):1.6f;
-        for (float x:{-horizontal,horizontal}) for (float y:{-.25f,3.7f}) for (float z:{-horizontal,horizontal})
+        const float horizontal=age<opticsLife?std::max(1.65f,pressureFront/radius+2.85f*band):1.65f;
+        const float lowY=age<opticsLife?std::min(-.26f,-.15f*band):-.26f;
+        const float highY=age<opticsLife?std::max(3.2f,3.05f*band):3.2f;
+        for (float x:{-horizontal,horizontal}) for (float y:{lowY,highY}) for (float z:{-horizontal,horizontal})
         {
             const auto corner=uniform.sourceRadius.xyz+simd_make_float3(x,y,z)*radius;
             const auto clip=simd_mul(uniform.viewProjection,simd_make_float4(corner,1.f));
@@ -134,9 +148,9 @@ class PhonkNuclearRenderer
             const float py=viewport.y+(.5f-clip.y/clip.w*.5f)*viewport.w;
             minX=std::min(minX,px);minY=std::min(minY,py);maxX=std::max(maxX,px);maxY=std::max(maxY,py);
         }
-        // Receiver relief is not bounded by the mushroom's source-height box.
-        // Never cull the volumetric blast early under camera tilts or near-field views
-        minX=viewport.x;minY=viewport.y;maxX=viewport.x+viewport.z;maxY=viewport.y+viewport.w;
+        if (crossesNear) {
+            minX=viewport.x;minY=viewport.y;maxX=viewport.x+viewport.z;maxY=viewport.y+viewport.w;
+        }
         const auto left=NSUInteger(std::clamp(std::floor(minX)-2.f,0.f,float(target.width)));
         const auto top=NSUInteger(std::clamp(std::floor(minY)-2.f,0.f,float(target.height)));
         const auto right=NSUInteger(std::clamp(std::ceil(maxX)+2.f,0.f,float(target.width)));
@@ -151,21 +165,44 @@ class PhonkNuclearRenderer
                 snapshot.storageMode=MTLStorageModePrivate;snapshot.usage=MTLTextureUsageShaderRead;
                 scene=[device newTextureWithDescriptor:snapshot];if(!scene)return false;
             }
+            const auto padX=NSUInteger(std::ceil(0.013f*float(target.width)))+4u;
+            const auto padY=NSUInteger(std::ceil(0.013f*float(target.height)))+4u;
+            const auto copyLeft=left>padX?left-padX:NSUInteger(0);
+            const auto copyTop=top>padY?top-padY:NSUInteger(0);
+            const auto copyRight=std::min(target.width,right+padX);
+            const auto copyBottom=std::min(target.height,bottom+padY);
             auto blit=[command blitCommandEncoder];if(!blit)return false;
-            [blit copyFromTexture:target sourceSlice:0 sourceLevel:0 sourceOrigin:MTLOriginMake(0,0,0)
-                sourceSize:MTLSizeMake(target.width,target.height,1) toTexture:scene destinationSlice:0
-                destinationLevel:0 destinationOrigin:MTLOriginMake(0,0,0)];
+            [blit copyFromTexture:target sourceSlice:0 sourceLevel:0 sourceOrigin:MTLOriginMake(copyLeft,copyTop,0)
+                sourceSize:MTLSizeMake(copyRight-copyLeft,copyBottom-copyTop,1) toTexture:scene destinationSlice:0
+                destinationLevel:0 destinationOrigin:MTLOriginMake(copyLeft,copyTop,0)];
             [blit endEncoding];
         }
+        const NSUInteger hw = std::max<NSUInteger>(1, target.width / 2);
+        const NSUInteger hh = std::max<NSUInteger>(1, target.height / 2);
+        if (!halfTarget || halfTarget.width != hw || halfTarget.height != hh || halfTarget.pixelFormat != target.pixelFormat) {
+            auto hDesc = [MTLTextureDescriptor texture2DDescriptorWithPixelFormat:target.pixelFormat width:hw height:hh mipmapped:NO];
+            hDesc.storageMode = MTLStorageModePrivate;
+            hDesc.usage = MTLTextureUsageShaderRead | MTLTextureUsageRenderTarget;
+            halfTarget = [device newTextureWithDescriptor:hDesc];
+            if (!halfTarget) return false;
+        }
+        const float sx = float(hw) / float(target.width), sy = float(hh) / float(target.height);
+        uniform.viewport = {viewport.x * sx, viewport.y * sy, std::max(1.f, viewport.z * sx), std::max(1.f, viewport.w * sy)};
+        const auto hLeft = NSUInteger(std::clamp(std::floor(float(left) * sx) - 1.f, 0.f, float(hw)));
+        const auto hTop = NSUInteger(std::clamp(std::floor(float(top) * sy) - 1.f, 0.f, float(hh)));
+        const auto hRight = NSUInteger(std::clamp(std::ceil(float(right) * sx) + 1.f, 0.f, float(hw)));
+        const auto hBottom = NSUInteger(std::clamp(std::ceil(float(bottom) * sy) + 1.f, 0.f, float(hh)));
+        if (hRight <= hLeft || hBottom <= hTop) return true;
         auto pass=[MTLRenderPassDescriptor renderPassDescriptor];
-        pass.colorAttachments[0].texture=target;
-        pass.colorAttachments[0].loadAction=MTLLoadActionLoad;
+        pass.colorAttachments[0].texture=halfTarget;
+        pass.colorAttachments[0].loadAction=MTLLoadActionClear;
+        pass.colorAttachments[0].clearColor=MTLClearColorMake(0,0,0,0);
         pass.colorAttachments[0].storeAction=MTLStoreActionStore;
         auto encoder=[command renderCommandEncoderWithDescriptor:pass];
         if (!encoder) return false;
         [encoder setRenderPipelineState:pipeline];
-        [encoder setViewport:MTLViewport{viewport.x,viewport.y,viewport.z,viewport.w,0,1}];
-        [encoder setScissorRect:MTLScissorRect{left,top,right-left,bottom-top}];
+        [encoder setViewport:MTLViewport{uniform.viewport.x,uniform.viewport.y,uniform.viewport.z,uniform.viewport.w,0,1}];
+        [encoder setScissorRect:MTLScissorRect{hLeft,hTop,hRight-hLeft,hBottom-hTop}];
         [encoder setFragmentBytes:&uniform length:sizeof(uniform) atIndex:0];
         [encoder setFragmentTexture:depth atIndex:0];
         [encoder setFragmentTexture:noise atIndex:1];
@@ -173,6 +210,18 @@ class PhonkNuclearRenderer
         [encoder setFragmentTexture:scene atIndex:3];
         [encoder drawPrimitives:MTLPrimitiveTypeTriangle vertexStart:0 vertexCount:3];
         [encoder endEncoding];
+        auto compPass = [MTLRenderPassDescriptor renderPassDescriptor];
+        compPass.colorAttachments[0].texture = target;
+        compPass.colorAttachments[0].loadAction = MTLLoadActionLoad;
+        compPass.colorAttachments[0].storeAction = MTLStoreActionStore;
+        auto comp = [command renderCommandEncoderWithDescriptor:compPass];
+        if (!comp) return false;
+        [comp setRenderPipelineState:compositePipeline];
+        [comp setViewport:MTLViewport{viewport.x,viewport.y,viewport.z,viewport.w,0,1}];
+        [comp setScissorRect:MTLScissorRect{left,top,right-left,bottom-top}];
+        [comp setFragmentTexture:halfTarget atIndex:0];
+        [comp drawPrimitives:MTLPrimitiveTypeTriangle vertexStart:0 vertexCount:3];
+        [comp endEncoding];
         return true;
     }
 };

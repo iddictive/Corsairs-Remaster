@@ -1494,31 +1494,24 @@ ref GetCurrentCharge()
 			BI_intNRetValue[0] = -7;
 			string missileName = SeaPhonk_MissileName(sti(Sea.Phonk.MissileType));
 			if (CheckAttribute(&Sea,"Phonk.MissileWarhead") && (sti(Sea.Phonk.MissileWarhead) == 1 || sti(Sea.Phonk.MissileWarhead) == 3))
-				BattleInterface.textinfo.Ammo.text = "8: " + missileName + " (осколочно-фугасная)";
+				BattleInterface.textinfo.Ammo.text = "7: " + missileName + " (осколочно-фугасная)";
 			else if (CheckAttribute(&Sea,"Phonk.MissileWarhead") && sti(Sea.Phonk.MissileWarhead) == 4)
-				BattleInterface.textinfo.Ammo.text = "8: " + missileName + " (зажигательная)";
+				BattleInterface.textinfo.Ammo.text = "7: " + missileName + " (зажигательная)";
 			else if (CheckAttribute(&Sea,"Phonk.MissileWarhead") && sti(Sea.Phonk.MissileWarhead) == PHONK_WARHEAD_THERMOBARIC)
-				BattleInterface.textinfo.Ammo.text = "8: " + missileName + " (термобарическая)";
+				BattleInterface.textinfo.Ammo.text = "7: " + missileName + " (термобарическая)";
 			else if (CheckAttribute(&Sea,"Phonk.MissileWarhead") && sti(Sea.Phonk.MissileWarhead) == PHONK_WARHEAD_TANDEM)
-				BattleInterface.textinfo.Ammo.text = "8: " + missileName + " (" + SeaPhonk_FocusedImpactLabel() + ")";
+				BattleInterface.textinfo.Ammo.text = "7: " + missileName + " (" + XI_ConvertString("PhonkFocusedImpactLower") + ")";
 			else if (CheckAttribute(&Sea,"Phonk.MissileWarhead") && sti(Sea.Phonk.MissileWarhead) == 2)
-				BattleInterface.textinfo.Ammo.text = "8: " + missileName + " (кассетная)";
+				BattleInterface.textinfo.Ammo.text = "7: " + missileName + " (кассетная)";
 			else if (CheckAttribute(&Sea,"Phonk.MissileWarhead") && sti(Sea.Phonk.MissileWarhead) == 5)
-				BattleInterface.textinfo.Ammo.text = "8: " + missileName + " (случайная)";
-			else BattleInterface.textinfo.Ammo.text = "8: " + missileName + " (ядерная)";
+				BattleInterface.textinfo.Ammo.text = "7: " + missileName + " (случайная)";
+			else BattleInterface.textinfo.Ammo.text = "7: " + missileName + " (ядерная)";
 			if (CheckAttribute(&Sea, "Phonk.NuclearRapid") && sti(Sea.Phonk.NuclearRapid))
 				BattleInterface.textinfo.Powder.text = "Интервал: " + FloatToString(stf(Sea.Phonk.NuclearInterval), 1) + " с";
 			else if (CheckAttribute(&Sea, "Phonk.NuclearChargeTier") && sti(Sea.Phonk.NuclearChargeTier) > 0)
 				BattleInterface.textinfo.Powder.text = "Мощность: x" + sti(Sea.Phonk.NuclearChargeTier);
 			else if (CheckAttribute(&Sea, "Phonk.NuclearReload"))
 				BattleInterface.textinfo.Powder.text = "Перезарядка: " + FloatToString(stf(Sea.Phonk.NuclearReload), 1) + " с";
-		}
-		else if (CheckAttribute(&Sea, "Phonk.Weapon") && sti(Sea.Phonk.Weapon) == 6)
-		{
-			BI_intNRetValue[0] = -6;
-			BattleInterface.textinfo.Ammo.text = "7: Лазер";
-			if (CheckAttribute(&Sea, "Phonk.LaserCharge"))
-				BattleInterface.textinfo.Powder.text = "Заряд: " + makeint(stf(Sea.Phonk.LaserCharge) * 100.0 + 0.5) + "%";
 		}
 		else if (CheckAttribute(&Sea, "Phonk.Weapon") && sti(Sea.Phonk.Weapon) == 8)
 		{

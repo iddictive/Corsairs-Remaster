@@ -7,7 +7,9 @@
 #include <cmath>
 #include <cstdint>
 #include <cstdio>
+#include <cstring>
 #include <vector>
+#include "frame_arena.hpp"
 
 namespace storm_metal {
 enum class MissileVfxType { Kinzhal, Kalibr, Interceptor, Shtorm, Fragment, OreshnikCarrier, OreshnikReentry, Patriot = 7, KalibrEject = 8, ShockCone = 9 };
@@ -33,7 +35,7 @@ static const char *missileVfxMSL=R"MSL(
 using namespace metal;
 struct S { float4 positionSize, axisLength, params, color, bend; };
 struct V { float4x4 vp; float4 eye, right, up, viewport; };
-struct O { float4 p [[position]]; float2 uv, bend; float4 params, color; float axial; };
+struct O { float4 p [[position]]; float2 uv, bend; float4 params, color; float axial, mach; float3 wpos, wnorm; };
 float missile_hash(float2 p) { return fract(sin(dot(p,float2(127.1,311.7)))*43758.5453); }
 float missile_noise(float2 p) { float2 a=floor(p),f=fract(p); f=f*f*(3.-2.*f); return mix(mix(missile_hash(a),missile_hash(a+float2(1,0)),f.x),mix(missile_hash(a+float2(0,1)),missile_hash(a+1.),f.x),f.y); }
 vertex O missile_vfx_vs(uint v [[vertex_id]], uint i [[instance_id]], constant V& view [[buffer(0)]], device const S* s [[buffer(1)]]) {
@@ -52,11 +54,30 @@ vertex O missile_vfx_vs(uint v [[vertex_id]], uint i [[instance_id]], constant V
   float3 world=a.positionSize.xyz+axis*a.axisLength.w*(2.*along-1.)+radial*a.positionSize.w*(1.-along);
   float3 normal=normalize(radial+axis*(a.positionSize.w/max(2.*a.axisLength.w,.001)));
   float3 sight=normalize(view.eye.xyz-world);
-  float fresnel=pow(clamp(1.-abs(dot(normal,sight)),0.,1.),1.5);
-  O o; o.p=view.vp*float4(world,1); o.uv=float2(angle/6.28318530718,along); o.bend=float2(0.); o.params=a.params; o.color=a.color; o.axial=fresnel; return o;
+  float fresnel=pow(clamp(1.-abs(dot(normal,sight)),0.,1.),2.0);
+  O o; o.p=view.vp*float4(world,1); o.uv=float2(angle/6.28318530718,along); o.bend=float2(0.); o.params=a.params; o.color=a.color; o.axial=fresnel; o.mach=a.bend.w; o.wpos=world; o.wnorm=normal; return o;
  }
  float2 xy=q[v]; float3 r=view.right.xyz, u=view.up.xyz; float bend=0., expansion=1., axial=0.; float3 faceUp=float3(0.);
- if((a.params.z>0.5 && a.params.z<1.5) || a.params.z>2.5) {
+ if(a.params.z>.5 && a.params.z<1.5 && a.params.y>=9.5) {
+  u=normalize(a.axisLength.xyz);
+  float3 ref=abs(u.y)<.9 ? float3(0,1,0) : float3(1,0,0);
+  float3 r0=normalize(cross(u,ref)), f0=cross(r0,u);
+  float ang=(a.params.y-10.)*1.04719755;
+  r=r0*cos(ang)+f0*sin(ang);
+  float3 nrm=normalize(cross(u,r));
+  float3 toEye=view.eye.xyz-a.positionSize.xyz;
+  float3 sight=dot(toEye,toEye)>1e-8 ? normalize(toEye) : normalize(cross(view.right.xyz,view.up.xyz));
+  axial=smoothstep(.08,.45,abs(dot(nrm,sight)));
+  bend=clamp(dot(a.bend.xyz,r)*a.axisLength.w/max(a.positionSize.w,.01),-1.5,1.5);
+  expansion=1.+abs(bend);
+  r*=expansion;
+  float4 center=view.vp*float4(a.positionSize.xyz,1.);
+  float4 edge=view.vp*float4(a.positionSize.xyz+r*a.positionSize.w,1.);
+  if(center.w>1e-4 && edge.w>1e-4) {
+   float halfPixels=length((edge.xy/edge.w-center.xy/center.w)*view.viewport.zw*.5);
+   r*=clamp(1.5/max(halfPixels,1e-4),1.,4.);
+  }
+ } else if((a.params.z>0.5 && a.params.z<1.5) || a.params.z>2.5) {
   u=normalize(a.axisLength.xyz); float3 toEye=view.eye.xyz-a.positionSize.xyz;
   float3 sight=dot(toEye,toEye)>1e-8 ? normalize(toEye) : normalize(cross(view.right.xyz,view.up.xyz));
   r=cross(u,sight);
@@ -70,22 +91,19 @@ vertex O missile_vfx_vs(uint v [[vertex_id]], uint i [[instance_id]], constant V
    faceUp=normalize(cross(sight,r));
    if(dot(faceUp,u)<0.) faceUp=-faceUp;
   }
-  if(a.params.z>.5 && a.params.z<1.5) { bend=clamp(dot(a.bend.xyz,r)*a.axisLength.w/max(a.positionSize.w,.01),-1.5,1.5); expansion=1.+abs(bend); r*=expansion; }
-  // Screen-space readability is specific to the hot reentry sprite; keep its
-  // bright head anchored while scaling the short wake, with a finite cap.
+  if(a.params.z>.5 && a.params.z<1.5) { bend=0.; expansion=1.; }
+  // Bounded screen-space readability for distant hot reentry streaks without
+  // foreshortening blow-up or multi-decametre pale screen-space bloating.
   float4 center=view.vp*float4(a.positionSize.xyz,1.);
   float4 edge=view.vp*float4(a.positionSize.xyz+r*a.positionSize.w,1.);
   if(a.params.z>2.5 && a.params.z<3.5 && center.w>1e-4 && edge.w>1e-4) {
-   float4 tip=view.vp*float4(a.positionSize.xyz+u*a.axisLength.w,1.);
-   if(tip.w>1e-4) {
-    float halfWidth=length((edge.xy/edge.w-center.xy/center.w)*view.viewport.zw*.5);
-    float halfLength=length((tip.xy/tip.w-center.xy/center.w)*view.viewport.zw*.5);
-    float wScale=clamp(4./max(halfWidth,1e-4),1.,96.);
-    float lScale=clamp(6./max(halfLength,1e-4),1.,96.);
-    r*=wScale;
-    a.positionSize.xyz+=u*a.axisLength.w*.6*(1.-lScale);
-    u*=lScale;
-   }
+   float halfWidth=length((edge.xy/edge.w-center.xy/center.w)*view.viewport.zw*.5);
+   float unforeshortenedHalfLen=halfWidth*(a.axisLength.w/max(a.positionSize.w,1e-4));
+   float wScale=clamp(2.0/max(halfWidth,1e-4),1.,6.);
+   float lScale=clamp(3.5/max(unforeshortenedHalfLen,1e-4),1.,6.);
+   r*=wScale;
+   a.positionSize.xyz+=u*a.axisLength.w*.6*(1.-lScale);
+   u*=lScale;
   } else if(a.params.z<1.5 && center.w>1e-4 && edge.w>1e-4) {
    float halfPixels=length((edge.xy/edge.w-center.xy/center.w)*view.viewport.zw*.5);
    r*=clamp(1.5/max(halfPixels,1e-4),1.,4.);
@@ -100,11 +118,11 @@ vertex O missile_vfx_vs(uint v [[vertex_id]], uint i [[instance_id]], constant V
  }
  // Retain the side silhouette and its world-space center, but give an
  // end-on view a finite circular cross-section instead of an edge-on quad.
- float3 span=mix(u*a.axisLength.w,faceUp*a.positionSize.w,axial);
+ float3 span=(a.params.z>.5 && a.params.z<1.5 && a.params.y>=9.5) ? (u*a.axisLength.w) : mix(u*a.axisLength.w,faceUp*a.positionSize.w,axial);
  float3 world=a.positionSize.xyz+r*xy.x*a.positionSize.w+span*xy.y;
- O o; o.p=view.vp*float4(world,1); o.uv=xy*.5+.5; o.bend=float2(bend,expansion); o.params=a.params; o.color=a.color; o.axial=axial; return o;
+ O o; o.p=view.vp*float4(world,1); o.uv=xy*.5+.5; o.bend=float2(bend,expansion); o.params=a.params; o.color=a.color; o.axial=axial; o.mach=a.bend.w; o.wpos=0.; o.wnorm=0.; return o;
 }
-fragment float4 missile_vfx_fs(O i [[stage_in]], texture2d<float> smoke [[texture(0)]]) {
+fragment float4 missile_vfx_fs(O i [[stage_in]], constant V& view [[buffer(0)]], texture2d<float> smoke [[texture(0)]]) {
  if(i.params.z<.5) {
   constexpr sampler sm(coord::normalized,address::clamp_to_edge,filter::linear);
   float variation=fract(sin(i.params.w*37.73)*43758.5453);
@@ -129,11 +147,17 @@ fragment float4 missile_vfx_fs(O i [[stage_in]], texture2d<float> smoke [[textur
  }
  float2 p=i.uv*2.-1.;
  if(i.params.z>3.5) {
-  // One translucent surface with a soft end and view-dependent rim.
-  float fade=smoothstep(0.,.16,i.uv.y)*(1.-smoothstep(.85,1.,i.uv.y));
+  // Sharp leading shock front / Prandtl-Glauert condensation shell: crisp forward lip,
+  // hollow interior via rim Fresnel, and turbulent trailing breakup.
+  float3 sight=normalize(view.eye.xyz-i.wpos);
+  float3 nrm=length(i.wnorm)>1e-4 ? normalize(i.wnorm) : sight;
+  float fresnel=pow(clamp(1.-abs(dot(nrm,sight)),0.,1.),2.8);
   float angle=i.uv.x*6.28318530718;
-  float ripple=missile_noise(float2(cos(angle)*2.+i.uv.y*7.-i.params.w, sin(angle)*2.+i.params.w*.35));
-  float alpha=(.25+.75*i.axial)*fade*i.color.a*(.65+.35*ripple);
+  float ripple=missile_noise(float2(cos(angle)*3.2+i.uv.y*11.-i.params.w*1.6, sin(angle)*3.2+i.params.w*.6));
+  float frontLip=smoothstep(0.01,0.12,i.uv.y)*(1.-smoothstep(0.14,0.68,i.uv.y));
+  float thinEdge=pow(clamp(1.-abs(i.uv.y-.16)*3.2,0.,1.),2.0);
+  float tailBreakup=mix(.45,1.15,ripple);
+  float alpha=clamp(((.05+.95*fresnel)*frontLip*tailBreakup + thinEdge*(.22+.55*fresnel)),0.,1.)*i.color.a;
   return float4(i.color.rgb*alpha,alpha);
  }
  if(i.params.z>2.5) {
@@ -152,32 +176,41 @@ fragment float4 missile_vfx_fs(O i [[stage_in]], texture2d<float> smoke [[textur
   return float4(tint*alpha,alpha);
  }
  if(i.params.z>1.5) { float r=length(p); float a=(1.-smoothstep(.12,1.,r))*i.color.a; return float4(mix(i.color.rgb,float3(1.,.95,.78),1.-smoothstep(0.,.45,r))*a,a); }
- // Motor only. The nozzle is at along=1; the luminous gases expand and
- // cool downstream while the separate smoke particles remain in world space.
+ // Motor only. The nozzle is at along=1; the supersonic jet forms standing
+ // Mach shock diamonds before cooling and tapering downstream.
  float along=(p.y+1.)*.5;
  float downstream=1.-along;
- p.x=p.x*i.bend.y-i.bend.x*downstream*downstream;
- float noise=missile_noise(float2(p.x*2.5,downstream*8.-i.params.w*3.));
- float fine=missile_noise(float2(p.x*5.+noise,downstream*15.-i.params.w*4.3));
- float width=mix(.42,.88,smoothstep(0.,.65,downstream));
- width*=mix(1.,.76+.38*noise,smoothstep(.05,.8,downstream));
- float x=abs(p.x+(noise-.5)*.18*downstream);
- float body=1.-smoothstep(width*.48,width,x);
- float core=1.-smoothstep(width*.12,width*.52,x);
- float ends=smoothstep(0.,.23,along);
- float cells=.5+.5*cos(downstream*24.+x*3.);
- float build=smoothstep(downstream-.10,downstream+.10,i.params.x)*smoothstep(.10,.38,i.params.x);
- float diamonds=smoothstep(.65,.97,cells)*core*build*(1.-smoothstep(.55,.95,downstream));
- float glow=clamp(core*(.52+.28*along)+diamonds*.33,0.,1.);
- float variation=mix(1.,.62+.55*fine,smoothstep(.04,.85,downstream));
- float alpha=body*ends*i.color.a*variation*(.6+.4*core);
- float3 outer=i.color.rgb*mix(.65,1.,along);
+ float machVal=max(i.mach,.5);
+ float machFactor=smoothstep(.85,1.50,machVal);
+ float shockFreq=mix(8.0,3.6,clamp((machVal-1.)/4.5,0.,1.));
+ float flowRate=1.2+.55*clamp(machVal-1.,0.,4.);
+ float noise=missile_noise(float2(p.x*3.6,downstream*11.-i.params.w*5.2*flowRate));
+ float fine=missile_noise(float2(p.x*6.8+noise,downstream*20.-i.params.w*7.4*flowRate));
+ float build=smoothstep(downstream-.08,downstream+.08,i.params.x)*smoothstep(.08,.34,i.params.x);
+ float shockPos=downstream*shockFreq;
+ float cellFrac=fract(shockPos);
+ float cellFade=(1.-smoothstep(.06,.82,downstream))*build*machFactor;
+ float nozzleProfile=mix(.24,.39,smoothstep(0.,.10,downstream))*(1.-.78*smoothstep(.18,1.,downstream));
+ float pinch=1.-.18*cellFade*pow(sin(cellFrac*3.14159265),1.3);
+ float width=nozzleProfile*pinch*mix(1.,.82+.34*noise,smoothstep(.12,.95,downstream));
+ float x=abs(p.x+(noise-.5)*.06*downstream);
+ float body=pow(clamp(1.-smoothstep(width*.22,width,x),0.,1.),1.35);
+ float core=pow(clamp(1.-smoothstep(width*.04,width*.38,x),0.,1.),1.25);
+ float ends=smoothstep(0.,.42,along)*smoothstep(0.,.035,downstream+.02);
+ float axialDist=abs(cellFrac-.5)*2.;
+ float radialDist=x/max(width*.55,.015);
+ float diamonds=(1.-smoothstep(.16,.88,axialDist+radialDist*.82))*cellFade;
+ float glow=clamp(core*(.58+.42*along)+diamonds*.75,0.,1.);
+ float variation=mix(1.,.72+.42*fine,smoothstep(.08,.90,downstream));
+ float alpha=body*ends*i.color.a*variation*(.48+.52*core);
+ float3 outer=i.color.rgb*mix(.42,1.05,along);
  float radius=length(i.uv*2.-1.);
- float endBody=1.-smoothstep(.48,.9,radius);
- float endCore=1.-smoothstep(.12,.5,radius);
- float endAlpha=endBody*i.color.a*variation*(.6+.4*endCore);
- float3 sideColor=mix(outer,float3(1.,.92,.76),glow);
- float3 endColor=mix(i.color.rgb*.8,float3(1.,.92,.76),endCore*.8);
+ float endBody=1.-smoothstep(.42,.88,radius);
+ float endCore=1.-smoothstep(.10,.48,radius);
+ float endAlpha=endBody*i.color.a*variation*(.55+.45*endCore);
+ float3 hotCore=mix(float3(1.,.94,.80),float3(.88,.96,1.),clamp((machVal-1.4)/3.5,0.,1.)*.45);
+ float3 sideColor=mix(outer,hotCore,glow);
+ float3 endColor=mix(i.color.rgb*.8,hotCore,endCore*.85);
  float3 premul=mix(sideColor*alpha,endColor*endAlpha,i.axial);
  return float4(premul,mix(alpha,endAlpha,i.axial));
 }
@@ -189,16 +222,17 @@ class MissileTrailVfx {
     struct Flash { simd_float3 position; double birth; MissileVfxType type; };
     // Nine one-second cohorts cover the maximum eight-second lifetime,
     // including both partially occupied end seconds.
-    static constexpr size_t cohortCount=9, cohortCapacity=320, capacity=cohortCount*cohortCapacity, maxHeads=192;
+    static constexpr size_t cohortCount=9, cohortCapacity=320, capacity=cohortCount*cohortCapacity, maxHeads=1024;
     struct Cohort { int64_t second=INT64_MIN; uint64_t seen=0; size_t count=0; };
     std::array<Puff,capacity> puffs{}; std::array<Cohort,cohortCount> cohorts{}; size_t count=0;
     static constexpr size_t retirementCapacity=256;
     static constexpr float retirementDuration=.25f;
     std::array<RetiringPuff,retirementCapacity> retiring{}; size_t retireNext=0, retireCount=0;
     std::array<MissileVfxSprite,maxHeads> heads{}; size_t headCount=0, secondaryCount=0, shockCount=0;
-    static constexpr size_t maxSecondaryHeads=128, maxShockHeads=40;
+    static constexpr size_t maxSecondaryHeads=512, maxShockHeads=40;
     bool canAddSecondary() const { return headCount<maxHeads && secondaryCount<maxSecondaryHeads; }
     std::array<Flash,128> flashes{}; size_t flashNext=0, flashCount=0;
+    std::vector<MissileVfxSprite> sprites{};
     double lastEmission=-100.0;
     double clock=0, reentryClock=0; uint32_t serial=1;
     id<MTLDevice> owner=nil; id<MTLLibrary> library=nil; id<MTLRenderPipelineState> pipeline=nil;
@@ -336,20 +370,23 @@ public:
         };
         if(type==MissileVfxType::ShockCone) {
             if (!canAddSecondary() || shockCount >= maxShockHeads) return;
-            // phase is physical speed in m/s. Sound speed is a fixed reference;
-            // density changes the visible envelope, not the Mach angle.
-            float onset=std::clamp((phase-330.f)/100.f,0.f,1.f);
+            // Transonic Prandtl-Glauert condensation collar around Mach 0.92..1.45,
+            // transitioning to a crisp, thin Mach shock edge at higher supersonic speeds.
+            float onset=std::clamp((phase-315.f)/45.f,0.f,1.f);
             onset=onset*onset*(3.f-2.f*onset);
             if(onset<=0.f) return;
             float load=airLoad();
             float mach=std::max(std::min(phase,12000.f)/343.f,1.01f);
+            float transonic=std::exp(-std::pow((mach-1.08f)/.32f,2.f));
             float phaseTime=float(reentryClock)*(6.2831853f/1024.f)*310.f;
-            float pulse=.95f+.05f*std::sin(phaseTime+direction.x*2.f+direction.z);
-            float length=(10.f+24.f*load)*pulse, width=std::clamp(length/std::sqrt(mach*mach-1.f),1.2f,12.f);
+            float pulse=.96f+.04f*std::sin(phaseTime+direction.x*2.f+direction.z);
+            float length=(3.8f+6.2f*load)*(1.f-.30f*transonic)*pulse;
+            float width=std::clamp(length/std::sqrt(mach*mach-1.f),1.1f,6.5f);
             const float hot=std::isfinite(heat) ? std::clamp(heat,0.f,1.f) : 0.f;
-            const auto color=simd_make_float3(.72f,.84f,1.f)*(1.f-hot*.55f)+simd_make_float3(1.f,.62f,.34f)*(hot*.55f);
-            heads[headCount++]={simd_make_float4(tail-direction*(length*.5f),width),
-                simd_make_float4(direction,length*.5f),{0,1,4,phaseTime},simd_make_float4(color,(.055f+.13f*load)*onset*(1.f-.60f*hot))};
+            const auto color=simd_make_float3(.88f,.94f,1.f)*(1.f-hot*.25f)+simd_make_float3(1.f,.82f,.68f)*(hot*.25f);
+            float baseAlpha=(.08f+.14f*load+.16f*transonic)*onset*(1.f-.45f*hot);
+            heads[headCount++]={simd_make_float4(tail-direction*(length*.35f),width),
+                simd_make_float4(direction,length*.5f),{0,1,4,phaseTime},simd_make_float4(color,baseAlpha)};
             ++secondaryCount; ++shockCount;
             return;
         }
@@ -382,7 +419,7 @@ public:
             ++secondaryCount;
             return;
         }
-        float length=type==MissileVfxType::KalibrEject?4.f:type==MissileVfxType::Fragment?1.4f:type==MissileVfxType::OreshnikCarrier?20.f:type==MissileVfxType::Patriot?11.f:type==MissileVfxType::Kinzhal?16.f:9.f;
+        float length=type==MissileVfxType::KalibrEject?4.f:type==MissileVfxType::Fragment?1.4f:type==MissileVfxType::OreshnikCarrier?28.f:type==MissileVfxType::Patriot?13.f:type==MissileVfxType::Kinzhal?22.f:type==MissileVfxType::Kalibr?7.5f:11.f;
         // The shader's nozzle half-width is .42 of this billboard width.
         // Match the model's tail radius before the plume expands downstream.
         float width=type==MissileVfxType::KalibrEject?.65f:type==MissileVfxType::Fragment?.28f:type==MissileVfxType::OreshnikCarrier?2.86f:type==MissileVfxType::Patriot?.81f:type==MissileVfxType::Interceptor?.50f:type==MissileVfxType::Kinzhal?1.10f:type==MissileVfxType::Kalibr?1.f:1.67f;
@@ -403,6 +440,7 @@ public:
             ++secondaryCount;
         }
         float formation=0.f;
+        float mach=(std::isfinite(jetSpeed) && jetSpeed>=0.f) ? std::clamp(jetSpeed/343.f, 0.5f, 6.f) : 1.5f;
         if(std::isfinite(jetSpeed) && jetSpeed>=0.f && std::isfinite(jetAge)) {
             const auto look=missileJetLook(jetSpeed,jetAge);
             length*=look.length;
@@ -413,7 +451,11 @@ public:
         // the overlap against the missile body rather than leaving a seam.
         constexpr float overlap=.25f;
         if(!finite(bend)) bend={0,0,0};
-        heads[headCount++]={simd_make_float4(tail-direction*(length-overlap)*.5f,width),simd_make_float4(direction,(length+overlap)*.5f),{formation,1,1,phase},color,simd_make_float4(bend,0)};
+        if(type==MissileVfxType::Fragment) {
+            heads[headCount++]={simd_make_float4(tail-direction*(length-overlap)*.5f,width),simd_make_float4(direction,(length+overlap)*.5f),{formation,1,1,phase},color,simd_make_float4(bend,mach)};
+        } else {
+            heads[headCount++]={simd_make_float4(tail-direction*(length-overlap)*.5f,width),simd_make_float4(direction,(length+overlap)*.5f),{formation,1,1,phase},color,simd_make_float4(0,0,0,mach)};
+        }
     }
     // Heat is accumulated and cooled by the caller, not by this renderer.
     void reentry(simd_float3 head, simd_float3 direction, float speed, float heat, unsigned style, uint32_t seed, float bodyLength, float bodyRadius) {
@@ -429,12 +471,12 @@ public:
         const float directionLength=simd_length(direction);
         if(!std::isfinite(directionLength) || directionLength<1e-4f) return;
         const auto axis=direction/directionLength;
-        const float length=(style==1 ? 20.f : 12.f)*(.65f+.35f*glow);
-        const float width=(style==1 ? 6.f : 3.6f)*(.65f+.35f*glow);
+        const float length=(style==1 ? 14.f : 9.f)*(.65f+.35f*glow);
+        const float width=(style==1 ? 3.2f : 2.1f)*(.65f+.35f*glow);
         const float phase=float(seed&65535u)*(6.2831853f/65536.f);
         const float motion=phase+1.1f*std::sin(float(reentryClock)*(6.2831853f/1024.f)*1200.f+phase);
         heads[headCount++]={simd_make_float4(head-axis*(length*.5f),width),simd_make_float4(axis,length*.5f),
-            {.4f,hot,3,motion},{1.f,.34f+.42f*glow,.12f+.33f*glow,.38f*glow}};
+            {.4f,hot,3,motion},{1.f,.34f+.42f*glow,.12f+.33f*glow,.28f*glow}};
         ++secondaryCount;
     }
     // One instantaneous lateral attitude-motor jet. Caller supplies the
@@ -465,9 +507,10 @@ public:
     // eye share absolute coordinates; no hidden origin conversion is performed.
     // reverseZ describes both vp and the attached depth, not the render target globally.
     bool encode(id<MTLDevice> device,id<MTLCommandBuffer> command,id<MTLTexture> target,id<MTLTexture> depth,id<MTLTexture> atlas,
-                simd_float4x4 vp,simd_float3 eye,simd_float3 right,simd_float3 up,simd_float4 viewport,simd_float3 worldOrigin={0,0,0},bool reverseZ=false) {
+                simd_float4x4 vp,simd_float3 eye,simd_float3 right,simd_float3 up,simd_float4 viewport,simd_float3 worldOrigin={0,0,0},bool reverseZ=false,FrameArena *arena=nullptr) {
         if(!device||!command||!target||!depth||!atlas||atlas.device!=device||target.sampleCount!=1||depth.sampleCount!=1||target.width!=depth.width||target.height!=depth.height||!finite(eye)||!finite(right)||!finite(up)||viewport.z<=0||viewport.w<=0) return false;
-        std::vector<MissileVfxSprite> sprites; sprites.reserve(count+retireCount+headCount+flashCount);
+        sprites.clear();
+        sprites.reserve(count+retireCount+headCount+flashCount);
         auto appendPuff=[&](const Puff &p,size_t slot,float retirementFade) { float age=clock-p.birth; if(age<0||age>=p.life||retirementFade<=0) return;
             float turbulence=std::sin(age*1.4f+p.seed)*age*.22f;
             auto pos=p.origin+worldOrigin+p.drift*age+simd_make_float3(turbulence,0,std::cos(age*1.1f+p.seed)*age*.18f);
@@ -509,15 +552,27 @@ public:
         for(size_t i=0;i<headCount;i++) if(heads[i].params.z>3.5f && heads[i].params.z<4.5f) { auto cone=heads[i]; cone.positionSize.xyz+=worldOrigin; sprites.push_back(cone); }
         if(sprites.empty())return true;
         if(!prepare(device,target.pixelFormat,depth.pixelFormat))return false;
-        auto buffer=[device newBufferWithBytes:sprites.data() length:sprites.size()*sizeof(MissileVfxSprite) options:MTLResourceStorageModeShared]; if(!buffer)return false;
+        const size_t bytes=sprites.size()*sizeof(MissileVfxSprite);
+        id<MTLBuffer> buffer=nil;
+        NSUInteger bufferOffset=0;
+        if(arena) {
+            auto slice=arena->allocate(device,bytes);
+            if(!slice.buffer)return false;
+            std::memcpy(slice.data,sprites.data(),bytes);
+            buffer=slice.buffer;
+            bufferOffset=slice.offset;
+        } else {
+            buffer=[device newBufferWithBytes:sprites.data() length:bytes options:MTLResourceStorageModeShared];
+            if(!buffer)return false;
+        }
         MissileVfxView view{vp,simd_make_float4(eye,1),simd_make_float4(right,0),simd_make_float4(up,0),viewport};
         auto pass=[MTLRenderPassDescriptor renderPassDescriptor]; pass.colorAttachments[0].texture=target; pass.colorAttachments[0].loadAction=MTLLoadActionLoad; pass.colorAttachments[0].storeAction=MTLStoreActionStore;
         pass.depthAttachment.texture=depth; pass.depthAttachment.loadAction=MTLLoadActionLoad; pass.depthAttachment.storeAction=MTLStoreActionStore;
         auto e=[command renderCommandEncoderWithDescriptor:pass]; if(!e)return false; [e setRenderPipelineState:pipeline]; [e setDepthStencilState:depthStates[reverseZ?1:0]];
-        [e setViewport:MTLViewport{viewport.x,viewport.y,viewport.z,viewport.w,0,1}]; [e setVertexBytes:&view length:sizeof(view) atIndex:0]; [e setVertexBuffer:buffer offset:0 atIndex:1]; [e setFragmentTexture:atlas atIndex:0];
+        [e setViewport:MTLViewport{viewport.x,viewport.y,viewport.z,viewport.w,0,1}]; [e setVertexBytes:&view length:sizeof(view) atIndex:0]; [e setFragmentBytes:&view length:sizeof(view) atIndex:0]; [e setVertexBuffer:buffer offset:bufferOffset atIndex:1]; [e setFragmentTexture:atlas atIndex:0];
         if(coneStart) [e drawPrimitives:MTLPrimitiveTypeTriangle vertexStart:0 vertexCount:6 instanceCount:coneStart];
         if(coneStart<sprites.size()) {
-            [e setVertexBuffer:buffer offset:coneStart*sizeof(MissileVfxSprite) atIndex:1];
+            [e setVertexBuffer:buffer offset:bufferOffset+coneStart*sizeof(MissileVfxSprite) atIndex:1];
             [e drawPrimitives:MTLPrimitiveTypeTriangle vertexStart:0 vertexCount:48 instanceCount:sprites.size()-coneStart];
         }
         [e endEncoding]; return true;

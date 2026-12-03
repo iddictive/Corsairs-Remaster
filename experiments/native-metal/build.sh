@@ -1,6 +1,9 @@
 #!/bin/bash
 set -euo pipefail
-metal_build_jobs=${CORSAIRS_METAL_BUILD_JOBS:-2}
+_ncpu=$(sysctl -n hw.ncpu 2>/dev/null || echo 4)
+_default_jobs=$(( _ncpu * 4 / 5 ))
+(( _default_jobs < 1 )) && _default_jobs=1
+metal_build_jobs=${CORSAIRS_METAL_BUILD_JOBS:-$_default_jobs}
 if [[ ! "$metal_build_jobs" =~ ^[1-9][0-9]*$ ]]; then
  echo 'CORSAIRS_METAL_BUILD_JOBS must be a positive integer.' >&2
  exit 2

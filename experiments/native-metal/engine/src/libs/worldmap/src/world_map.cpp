@@ -606,6 +606,15 @@ void WorldMap::Execute(uint32_t delta_time)
     if (worldReleased) return;
     if (seaTraffic)
     {
+        seaResidencyMs += delta_time;
+        if (seaResidencyMs >= 1000) {
+            seaResidencyMs = 0;
+            core.Event("SeaTraffic_Residency");
+        }
+        seaTrafficAccumMs += delta_time;
+        if (loadComplete && seaTime >= 0.f && seaTrafficAccumMs < 2000)
+            return;
+        seaTrafficAccumMs = 0;
         PrepareMapView();
         auto *result = core.Event("SeaTraffic_SceneState");
         auto *scene = result ? result->GetAClass() : nullptr;
@@ -644,11 +653,6 @@ void WorldMap::Execute(uint32_t delta_time)
         if (region && seaIsland != region) {
             seaIsland = region;
             if (!seaIsland.empty()) core.PostEvent("Sea_DirectSailArea", 0, "s", seaIsland.c_str());
-        }
-        seaResidencyMs += delta_time;
-        if (seaResidencyMs >= 1000) {
-            seaResidencyMs = 0;
-            core.Event("SeaTraffic_Residency");
         }
         return;
     }

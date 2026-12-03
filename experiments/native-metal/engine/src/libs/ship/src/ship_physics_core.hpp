@@ -105,9 +105,9 @@ inline void FollowWaterEntry(CVECTOR &angles, CVECTOR &rates, const CVECTOR &sur
     const float pitchFrequency = std::clamp(4.8f * std::sqrt(9.81f / std::max(4.f, hull.dimensions.z)), 1.3f, 3.6f);
     const float baseRollFrequency = std::clamp(4.8f * std::sqrt(9.81f / std::max(2.f, hull.dimensions.x)), 1.8f, 4.8f);
     const float rollFrequency = std::lerp(baseRollFrequency, 6.f, planing.fast);
-    FollowWaterplane(angles.x, rates.x, std::clamp(surface.x, -.55f, .55f) * (1.f - .9f * planing.load), pitchFrequency, dt);
-    const float waveRoll = surface.z * (1.f - .48f * planing.fast);
-    FollowWaterplane(angles.z, rates.z, std::clamp(waveRoll + planing.heel, -.65f, .65f), rollFrequency, dt);
+    FollowWaterplane(angles.x, rates.x, std::clamp(surface.x, -.95f, .95f) * (1.f - .25f * planing.load), pitchFrequency, dt);
+    const float waveRoll = surface.z * (1.f - .20f * planing.fast);
+    FollowWaterplane(angles.z, rates.z, std::clamp(waveRoll + planing.heel, -1.15f, 1.15f), rollFrequency, dt);
 }
 
 inline void StepSailingSwell(float &height, float &heaveRate, CVECTOR &angle, CVECTOR &waveRate,

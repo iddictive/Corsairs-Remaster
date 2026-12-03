@@ -111,7 +111,8 @@ constexpr SpatialVoicePolicy SpatialPolicyForAlias(std::string_view lowerAlias)
     // Water fragments may use either alias; missile impacts also layer bomb2bort.
     // The authored maximum is a silence boundary for these positional effects.
     if (lowerAlias == "debris_splash" || lowerAlias == "mast_fall" ||
-        lowerAlias == "ball_land_hit" || lowerAlias.starts_with("phonk_missile_impact") ||
+        lowerAlias == "ball_land_hit" || lowerAlias == "fort_aa_autocannon" ||
+        lowerAlias.starts_with("phonk_missile_impact") ||
         lowerAlias == "phonk_missile_flyby" ||
         lowerAlias == "phonk_missile_heavy" || lowerAlias.starts_with("phonk_missile_launch_") ||
         lowerAlias == "phonk_missile_interceptor" || lowerAlias == "phonk_missile_interceptor_patriot")
@@ -119,6 +120,10 @@ constexpr SpatialVoicePolicy SpatialPolicyForAlias(std::string_view lowerAlias)
     if (lowerAlias == "ball_splash" ||
         lowerAlias.starts_with("phonk_missile_"))
         return {true, 1.0f, 1.0f};
+    if (lowerAlias == "ship_explosion" || lowerAlias == "ship_wreck_aftershock" ||
+        lowerAlias == "blastfort" || lowerAlias == "fort_cann_explode" ||
+        lowerAlias == "cannon_explosion")
+        return {false, 0.45f, 1.0f, true};
     // Ordinary effects decay smoothly instead of cutting off at the authored range.
     return {false, 0.45f, 1.0f};
 }
@@ -145,11 +150,29 @@ constexpr std::string_view ClusteredCombatVoiceKey(std::string_view alias, bool 
     return ClusteredVoiceKey(alias);
 }
 
+inline constexpr std::size_t kMaxMotorVoices = 16;
+inline constexpr std::size_t kMaxInterceptorMotorVoices = 4;
+
 constexpr bool AdmitRecordedMotor(std::size_t active, std::size_t defensive, bool interceptor)
 {
     // The four new defensive loops never consume all of the existing motor
     // budget during a salvo. One-shots have their original independent paths.
-    return active < 16 && (!interceptor || defensive < 4);
+    return active < kMaxMotorVoices && (!interceptor || defensive < kMaxInterceptorMotorVoices);
+}
+
+constexpr float MotorReplacementPriority(float audibility, bool ownShip)
+{
+    // Give player-owned missiles a modest preference while still letting
+    // imminent close-range threats displace far-horizon motors.
+    return audibility * (ownShip ? 1.5f : 1.0f);
+}
+
+constexpr bool PreferCloserMotor(float incomingPriority, float activePriority,
+                                 float incomingDistance, float activeDistance)
+{
+    if (incomingPriority > 0.f || activePriority > 0.f)
+        return incomingPriority > activePriority * 1.15f;
+    return incomingDistance + 20.f < activeDistance;
 }
 
 constexpr float KalibrContinuousBedGain(float bedGain)
@@ -162,7 +185,8 @@ constexpr float KalibrContinuousBedGain(float bedGain)
 constexpr std::size_t MaxClusteredVoices(std::string_view key)
 {
     if (key == "hull_contact" || key == "debris_splash") return 3;
-    if (key == "mast_fall") return 2;
+    if (key == "mast_fall" || key == "blastfort") return 2;
+    if (key == "fort_aa_autocannon") return 4;
     if (key == "phonk_missile_launch") return 6;
     if (key == "phonk_player_launch") return 4;
     if (key == "phonk_missile_cruise" || key == "phonk_missile_sonic") return 4;
@@ -188,14 +212,17 @@ constexpr bool IsClusteredImpactAlias(std::string_view lowerAlias)
            lowerAlias == "ball2bort" || lowerAlias == "bomb2bort" || lowerAlias == "grapes2bort" ||
            lowerAlias == "ball2sail" || lowerAlias == "knippel2sail" || lowerAlias == "grapes2sail" ||
            lowerAlias == "mast_fall" || lowerAlias == "coll_ship2rock" || lowerAlias == "coll_ship2ship" ||
-           lowerAlias == "fort_cann_explode" || lowerAlias == "cannon_explosion" || (lowerAlias == "ship_explosion" || lowerAlias == "ship_wreck_aftershock") ||
+           lowerAlias == "fort_cann_explode" || lowerAlias == "cannon_explosion" ||
+           lowerAlias == "fort_aa_autocannon" || lowerAlias == "blastfort" ||
+           (lowerAlias == "ship_explosion" || lowerAlias == "ship_wreck_aftershock") ||
            lowerAlias == "episode_boom";
 }
 
-constexpr float ImpactMixGain(std::size_t activeVoices)
+inline float ImpactMixGain(std::size_t activeVoices)
 {
-    // Bound only nearby copies of the same effect, including coherent samples.
-    return activeVoices > 1 ? 1.0f / static_cast<float>(activeVoices) : 1.0f;
+    // Power-preserving attenuation across nearby overlapping copies;
+    // the FX postmix limiter protects aggregate headroom.
+    return activeVoices > 1 ? 1.0f / std::sqrt(static_cast<float>(activeVoices)) : 1.0f;
 }
 
 constexpr bool ValidAuthoredFade(float nearDistance, float farDistance)
@@ -266,7 +293,9 @@ constexpr bool IsSeaCombatReport(std::string_view key)
            key == "fort_aa_autocannon" || key == "bomb2bort" || key == "ball2bort" ||
            key == "grapes2bort" || key == "ball_land_hit" || key == "ball_splash" ||
            key == "bomb_water_impact" || key == "phonk_water_payload_impact" ||
-           key == "phonk_laser_fire" || key == "thunder" || key == "ship_explosion" || key == "ship_wreck_aftershock";
+           key == "phonk_laser_fire" || key == "thunder" || key == "ship_explosion" ||
+           key == "ship_wreck_aftershock" || key == "blastfort" ||
+           key == "fort_cann_explode" || key == "cannon_explosion";
 }
 
 constexpr VoiceClass ClassifyAlias(std::string_view lowerAlias)
@@ -292,14 +321,15 @@ constexpr ReportPerspective WorldReportPerspective(std::string_view key, bool ow
                 std::clamp(far * (fort ? .37f : .34f), 250.f, fort ? 2450.f : 2080.f)};
     }
     if (key.starts_with("phonk_missile_impact"))
-        return key.ends_with("_oreshnik") ? ReportPerspective{175.f, 2250.f} :
+        return key.ends_with("_oreshnik") ? ReportPerspective{240.f, 5400.f} :
                key.ends_with("_shtorm") ? ReportPerspective{125.f, 1530.f} :
                ReportPerspective{90.f, 1120.f};
     if (key.starts_with("phonk_missile_launch_"))
-        return {ownLaunch ? 46.f : 70.f, key.ends_with("_kalibr") ? 1050.f : 1880.f};
+        return key.ends_with("_oreshnik") ? ReportPerspective{ownLaunch ? 60.f : 115.f, 4800.f} :
+               ReportPerspective{ownLaunch ? 46.f : 70.f, key.ends_with("_kalibr") ? 1050.f : 1880.f};
     if (key == "phonk_missile_cruise") return {20.f, 440.f};
     if (key == "phonk_motor_light") return {24.f, 290.f};
-    if (key == "phonk_motor_heavy") return {35.f, 450.f};
+    if (key == "phonk_motor_heavy") return {55.f, 1250.f};
     if (key == "phonk_motor_interceptor") return {24.f, 270.f};
     if (key == "phonk_motor_kalibr") return {28.f, 625.f};
     if (key == "phonk_missile_sonic" || key == "phonk_missile_separation") return {55.f, 650.f};
@@ -308,20 +338,44 @@ constexpr ReportPerspective WorldReportPerspective(std::string_view key, bool ow
     if (key == "phonk_missile_water_splash") return {25.f, 185.f};
     if (key == "fort_aa_autocannon") return {45.f, 760.f};
     if (key.starts_with("naval_muzzle_")) return {26.f, std::clamp(far * .42f, 185.f, 790.f)};
+    if (key.starts_with("naval_pass_")) return {8.f, std::clamp(far * .45f, 22.f, 35.f)};
+    if (key == "naval_water_grape") return {10.f, 65.f};
+    if (key == "naval_water_chain") return {14.f, 120.f};
+    if (key == "naval_ground_grape") return {16.f, 140.f};
+    if (key == "naval_ground_chain") return {24.f, 260.f};
+    if (key == "naval_hull_chain") return {22.f, 200.f};
     if (key == "thunder") return {265.f, 1650.f};
-    if (key == "bomb2bort") return {115.f, 1000.f};
+    if (key == "ship_explosion") return {120.f, 1500.f};
+    if (key == "ship_wreck_aftershock") return {65.f, 560.f};
+    if (key == "blastfort") return {135.f, 1550.f};
+    if (key == "fort_cann_explode") return {90.f, 1100.f};
+    if (key == "cannon_explosion") return {75.f, 920.f};
+    if (key == "ball2bort") return {28.f, 260.f};
+    if (key == "bomb2bort") return {90.f, 980.f};
+    if (key == "grapes2bort") return {24.f, 140.f};
+    if (key == "ball_land_hit") return {35.f, 680.f};
+    if (key == "ball_splash") return {18.f, 160.f};
+    if (key == "bomb_water_impact") return {24.f, 520.f};
+    if (key == "phonk_water_payload_impact") return {22.f, 180.f};
+    if (key == "debris_splash") return {8.f, 45.f};
+    if (key == "ship_sink") return {35.f, 260.f};
     if (key == "phonk_laser_fire") return {85.f, 1450.f};
     return {};
 }
 
-// Use the engine's world spatializer with less hard angular isolation, not
-// an extra fader that assumes a speaker or copies one channel to the other.
+// Use the engine's world spatializer with subtle directional emphasis so
+// turning away keeps coherent 3D world presence (< 3 dB front/rear delta)
+// instead of miniaudio's -14 dB rear-hemisphere swallow.
 constexpr float ReportDirectionalFocus(std::string_view key)
 {
-    if (key == "phonk_missile_flyby" || key.starts_with("phonk_motor_")) return .64f;
-    if (key.starts_with("phonk_missile_") || key == "bomb_water_impact") return .57f;
-    if (ClassifyAlias(key) == VoiceClass::cannon || key.starts_with("naval_")) return .63f;
-    return 1.f;
+    if (key == "phonk_missile_flyby" || key.starts_with("phonk_motor_")) return .36f;
+    if (ClassifyAlias(key) == VoiceClass::cannon || key.starts_with("naval_")) return .35f;
+    if (key.starts_with("phonk_missile_") || key == "bomb_water_impact" ||
+        key == "ship_explosion" || key == "ship_wreck_aftershock" ||
+        key == "blastfort" || key == "ball2bort" || key == "bomb2bort" ||
+        key == "ball_land_hit" || key == "ball_splash" || key == "fort_aa_autocannon")
+        return .32f;
+    return .34f;
 }
 
 constexpr bool IsPlayerCannonCue(std::string_view alias)

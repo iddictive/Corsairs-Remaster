@@ -616,7 +616,7 @@ void Grass::Realize(uint32_t delta_time)
     // The historical 1000-unit range hid it before an island filled the sea
     // view. Extend only the compact GPU-instanced sea consumer; locations keep
     // their authored near range and density.
-    constexpr float kSeaIslandVegetationDistance = 3000.0f;
+    constexpr float kSeaIslandVegetationDistance = 1500.0f;
     m_fFrameVisibleDist = eidIsland ? std::max(m_fMaxVisibleDist, kSeaIslandVegetationDistance) : m_fMaxVisibleDist;
     if (eidIsland
 #ifdef STORM_METAL_GRASS_BRIDGE

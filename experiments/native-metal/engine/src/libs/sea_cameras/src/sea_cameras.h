@@ -15,6 +15,7 @@ class SEA_CAMERAS : public Entity
     friend bool storm_dart_view::ReferencesCharacter(int index);
     friend bool storm_sea_cameras::ReferencesCharacter(int index);
     friend bool storm_sea_cameras::FollowOwnsZoomKeys();
+    friend bool storm_sea_cameras::FollowActive();
     std::vector<COMMON_CAMERA *> CamerasArray;
     bool bActive;
     VDX9RENDER *render = nullptr;
@@ -49,12 +50,16 @@ class SEA_CAMERAS : public Entity
     storm::spectator_camera::Dolly spectatorDolly;
     int spectatorKeyDirection = 0;
     bool spectatorOwnsZoomKeys = false;
+    bool missileControlView = false;
     CVECTOR missileSmoothFocus = CVECTOR(0.f);
     float missileSmoothRadius = 220.f;
     bool missileClusterSeen = false;
     std::chrono::steady_clock::time_point missileSmoothTime{};
     std::chrono::steady_clock::time_point dartStarted{}, dartLastHit{};
 
+    struct MissileViewContext;
+    bool QueryMissileView(MissileViewContext &ctx) const;
+    bool IsMissileViewActive() const;
     void RestoreDartView();
     void CancelDartView();
     void ClearMissileControl();

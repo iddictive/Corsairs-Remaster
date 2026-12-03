@@ -24,7 +24,7 @@ AIShip::AIShip(AI_OBJTYPE shiptype)
 
     dtFireTime.Setup(FRAND(3.0f), 1.0f, 3.0f);
     dtCheckSituation.Setup(FRAND(2.0f), 1.0f, 2.0f);
-    dtUpdateSeaAIAttributes.Setup(0.6f, 0.4f, 0.5f);
+    dtUpdateSeaAIAttributes.Setup(0.2f + FRAND(1.0f), 0.8f, 1.2f);
 
     SetObjType(shiptype);
 }
@@ -361,12 +361,36 @@ bool AIShip::isCanFire(const CVECTOR &vFirePos) const
     auto v2 = (vFirePos - vOurPos) / fCos;
     RotateAroundY(v2.x, v2.z, fCos, -fSin);
 
+    const CVECTOR fireDelta = vFirePos - vOurPos;
+    const float fireLenSq = fireDelta.x * fireDelta.x + fireDelta.z * fireDelta.z;
+    const float fireLen = std::sqrt(fireLenSq);
+    const float maxFriendRadius = fireLen + 120.0f;
+    const float maxFriendRadiusSq = maxFriendRadius * maxFriendRadius;
+    const float invFireLen = fireLen > 1.0f ? (1.0f / fireLen) : 0.0f;
+    const float dirX = fireDelta.x * invFireLen;
+    const float dirZ = fireDelta.z * invFireLen;
+    const float sinSector = fSin;
+
     for (auto &AIShip : AIShips)
     {
-        if (this != AIShip && isFriend(*AIShip))
+        if (this == AIShip || AIShip->isDead())
+            continue;
+        const CVECTOR delta = AIShip->GetPos() - vOurPos;
+        const float distSq = delta.x * delta.x + delta.z * delta.z;
+        if (distSq > maxFriendRadiusSq)
+            continue;
+        if (invFireLen > 0.0f)
         {
-            if (AIShip->isDead())
+            const float proj = delta.x * dirX + delta.z * dirZ;
+            if (proj < -60.0f || proj > fireLen + 60.0f)
                 continue;
+            const float perp = std::abs(delta.x * dirZ - delta.z * dirX);
+            const float coneHalfWidth = std::max(0.0f, proj) * sinSector + 55.0f;
+            if (perp > coneHalfWidth)
+                continue;
+        }
+        if (isFriend(*AIShip))
+        {
             if (AIShip->GetTouchController()->isCollision2D(vOurPos, vFirePos))
                 return false;
             if (AIShip->GetTouchController()->isCollision2D(vOurPos, vOurPos + v1))

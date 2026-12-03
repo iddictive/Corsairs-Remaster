@@ -66,6 +66,8 @@ struct SeaU {
     float4 solarSpectrum;   // same atmospheric spectrum as the clouds and geometry
     float4 reflectionCameraOffset; // main camera minus capture origin; W: current valid faces
     float4 logicalClipZRow; // forward WVP row 2, supplied separately for reverse-Z draws
+    float4 reflectionFaceOffsets[6]; // main camera minus per-face capture origin; W: face has geometry
+    uint reflectionGeometryMask; uint reflectionPad0; uint reflectionPad1; uint reflectionPad2;
 };
 struct SeaO {
     float4 position [[position]];
@@ -460,7 +462,7 @@ float4 seaFoamModernColor(SeaO o,constant SeaU& u,array<texture2d<float>,8> t,ar
         alpha=amount*(.13f+.87f*cells);
         pigment=mix(float3(.70f),float3(1.f),saturate(foam.r));
     }
-    float4 ordinary=seaFog(float4(pigment*tint,alpha),o,u);
+    float4 ordinary=(o.viewToEye.y<0.f||u.depthPad1!=0u)?saturate(float4(pigment*tint,alpha*(u.fogEnabled?saturate(o.fog):1.f))):seaFog(float4(pigment*tint,alpha),o,u);
     if(u.vc[240].x>.5f&&(u.vc[240].y>0.f||u.vc[245].w>0.f||u.vc[243].z>0.f)&&u.stride>=40u)
         return seaCombinedFoam(ordinary,o,u,t[0],s[0]);
     return ordinary;
@@ -611,6 +613,59 @@ float3 modernSeaLocalContribution(float3 water,float3 coverage,float4 transport)
 bool seaSceneClearDepth(float depth,constant SeaU&u) {
     return u.sceneReverseZ?depth<=0.f:depth>=1.f;
 }
+struct SeaUnderwaterOptics {
+    bool active;
+    float3 refl;
+    float3 trans;
+    float3 tirColor;
+    float3 tRayR;
+    float3 tRayG;
+    float3 tRayB;
+};
+bool seaUnderSurface(SeaO o,constant SeaU&u) {
+    return o.viewToEye.y<0.f||u.depthPad1!=0u;
+}
+SeaUnderwaterOptics evalSeaUnderwaterOptics(SeaO o,constant SeaU&u,float3 normal) {
+    SeaUnderwaterOptics out{false,float3(0.f),float3(0.f),float3(0.f),float3(0.f),float3(0.f),float3(0.f)};
+    if(!seaUnderSurface(o,u))return out;
+    out.active=true;
+    float3 eye=seaNormalize(o.viewToEye);
+    float3 nFace=-normal;
+    float3 I=-eye;
+    float3 tirRay=reflect(I,nFace);
+    float tirHorizon=1.f-saturate(-tirRay.y);
+    float3 body=o.waterBody*(.72f+.28f*saturate(normal.y));
+    out.tirColor=body*mix(.18f,.70f,tirHorizon)+float3(.003f,.026f,.042f)*(.25f+.75f*tirHorizon);
+    if(o.viewToEye.y>=0.f) {
+        out.refl=float3(1.f);
+        out.trans=float3(0.f);
+        out.tRayR=out.tRayG=out.tRayB=tirRay;
+        return out;
+    }
+    float cosI=saturate(dot(nFace,eye));
+    const float3 etaRGB=float3(1.320f,1.334f,1.352f);
+    for(uint c=0u;c<3u;++c) {
+        float eta=etaRGB[c];
+        float sin2T=eta*eta*max(0.f,1.f-cosI*cosI);
+        float k=1.f-sin2T;
+        float R=1.f;
+        float3 tRay=tirRay;
+        if(k>0.f) {
+            float cosT=sqrt(k);
+            tRay=seaNormalize(eta*I+(eta*cosI-cosT)*nFace);
+            if(tRay.y<.002f)tRay=seaNormalize(float3(tRay.x,.002f,tRay.z));
+            float rs=(eta*cosI-cosT)/max(eta*cosI+cosT,1.e-5f);
+            float rp=(cosI-eta*cosT)/max(cosI+eta*cosT,1.e-5f);
+            R=saturate(.5f*(rs*rs+rp*rp));
+        }
+        out.refl[c]=R;
+        out.trans[c]=1.f-R;
+        if(c==0u)out.tRayR=tRay;
+        else if(c==1u)out.tRayG=tRay;
+        else out.tRayB=tRay;
+    }
+    return out;
+}
 float4 modernSeaDepthComposite(SeaO o,constant SeaU&u,float3 normal,float3 env,float3 sun,
                                texture2d<float> scene,depth2d<float> depth,float cell,float4 localTransport=float4(0,0,0,1)) {
     constexpr sampler depthSampler(coord::normalized,address::clamp_to_edge,filter::nearest);
@@ -618,6 +673,38 @@ float4 modernSeaDepthComposite(SeaO o,constant SeaU&u,float3 normal,float3 env,f
     float2 pixel=o.position.xy,uv=pixel*u.sceneSize.zw;
     float depth0=depth.sample(depthSampler,uv);
     float3 eye=seaNormalize(o.viewToEye);
+    if(seaUnderSurface(o,u)) {
+        SeaUnderwaterOptics optics=evalSeaUnderwaterOptics(o,u,normal);
+        float3 refractedSky=modernSeaLinear(env)*optics.trans;
+        float3 airLight=refractedSky;
+        bool behindWater=!seaSceneClearDepth(depth0,u)&&(u.sceneReverseZ?depth0<=o.position.z:depth0>=o.position.z);
+        if(behindWater&&any(optics.trans>0.f)) {
+            float3 sceneCol=float3(0.f);
+            float3 viewDeflR=(u.viewMatrix*float4(optics.tRayR+eye,0.f)).xyz;
+            float3 viewDeflG=(u.viewMatrix*float4(optics.tRayG+eye,0.f)).xyz;
+            float3 viewDeflB=(u.viewMatrix*float4(optics.tRayB+eye,0.f)).xyz;
+            float2 shifts[3]={
+                clamp(float2(viewDeflR.x,-viewDeflR.y)*.10f,float2(-.035f),float2(.035f)),
+                clamp(float2(viewDeflG.x,-viewDeflG.y)*.10f,float2(-.035f),float2(.035f)),
+                clamp(float2(viewDeflB.x,-viewDeflB.y)*.10f,float2(-.035f),float2(.035f))
+            };
+            float3 centerScene=modernSeaLinear(scene.sample(sceneSampler,uv,level(0.f)).rgb);
+            for(uint c=0u;c<3u;++c) {
+                if(optics.trans[c]<=0.f)continue;
+                float2 uvC=clamp(uv+shifts[c],float2(.001f),float2(.999f));
+                float dC=depth.sample(depthSampler,uvC);
+                if(!seaSceneClearDepth(dC,u)) {
+                    bool behindC=u.sceneReverseZ?dC<=o.position.z:dC>=o.position.z;
+                    sceneCol[c]=behindC?modernSeaLinear(scene.sample(sceneSampler,uvC,level(0.f)).rgb)[c]:centerScene[c];
+                } else {
+                    sceneCol[c]=refractedSky[c]/max(optics.trans[c],1.e-5f);
+                }
+            }
+            airLight=sceneCol*optics.trans;
+        }
+        float3 newWater=optics.tirColor*optics.refl+airLight+modernSeaLinear(sun);
+        return float4(saturate(modernSeaDisplay(newWater)),0);
+    }
     // Macro grazing still reflects when fine ripples temporarily face the eye.
     float fresnel=max(modernSeaFresnel(dot(normal,eye)),modernSeaFresnel(dot(seaNormalize(o.surfaceNormal),eye)));
     float3 transmission=float3(0),transmitted=float3(0);
@@ -760,15 +847,64 @@ float3 modernSeaCubeNormal(SeaO o,constant SeaU& u,texture2d<float> flat,texture
 }
 // Preserve the depth of the existing same-frame cube capture, without rendering
 // the scene again. The cube's 2D-array view shares its six R32F faces.
-kernel void sea_reflection_depth(depth2d<float,access::read> source [[texture(0)]],texture2d_array<float,access::write> destination [[texture(1)]],constant float4x4& inverseProjection [[buffer(0)]],constant uint& face [[buffer(1)]],uint2 pixel [[thread_position_in_grid]]) {
-    if(any(pixel>=uint2(destination.get_width(),destination.get_height())))return;
-    float z=source.read(pixel),distance=0.f;
-    if(z<1.f) {
-        float2 uv=(float2(pixel)+.5f)/float2(destination.get_width(),destination.get_height());
-        float4 p=inverseProjection*float4(uv.x*2.f-1.f,1.f-uv.y*2.f,z,1);
-        distance=length(p.xyz/p.w);
+kernel void sea_reflection_depth(depth2d_array<float,access::read> source [[texture(0)]],
+                                 texture2d_array<float,access::write> destination [[texture(1)]],
+                                 texture2d_array<float,access::write> coarseDestination [[texture(2)]],
+                                 texture2d_array<float,access::write> coarseTopDestination [[texture(3)]],
+                                 constant float4x4& inverseProjection [[buffer(0)]],
+                                 constant uint2& faceClear [[buffer(1)]],
+                                 uint2 pixel [[thread_position_in_grid]],
+                                 uint2 gid [[threadgroup_position_in_grid]],
+                                 uint2 lid [[thread_position_in_threadgroup]],
+                                 uint tid [[thread_index_in_threadgroup]]) {
+    const uint face=faceClear.x;
+    const bool clearOnly=faceClear.y!=0u;
+    const uint2 dstSize=uint2(destination.get_width(),destination.get_height());
+    const bool inBounds=all(pixel<dstSize);
+    float distance=0.f;
+    if(inBounds) {
+        if(!clearOnly) {
+            float z=source.read(pixel,face);
+            if(z<1.f) {
+                float2 uv=(float2(pixel)+.5f)/float2(dstSize);
+                float4 p=inverseProjection*float4(uv.x*2.f-1.f,1.f-uv.y*2.f,z,1);
+                distance=length(p.xyz/p.w);
+            }
+        }
+        destination.write(float4(distance),pixel,face);
     }
-    destination.write(float4(distance),pixel,face);
+    threadgroup float tmin[256],tmax[256];
+    tmin[tid]=(inBounds&&distance>0.f)?distance:1.e30f;
+    tmax[tid]=inBounds?distance:0.f;
+    threadgroup_barrier(mem_flags::mem_threadgroup);
+    if((lid.x&1u)==0u&&(lid.y&1u)==0u) {
+        tmin[tid]=min(min(tmin[tid],tmin[tid+1u]),min(tmin[tid+16u],tmin[tid+17u]));
+        tmax[tid]=max(max(tmax[tid],tmax[tid+1u]),max(tmax[tid+16u],tmax[tid+17u]));
+    }
+    threadgroup_barrier(mem_flags::mem_threadgroup);
+    if((lid.x&3u)==0u&&(lid.y&3u)==0u) {
+        float m0=min(min(tmin[tid],tmin[tid+2u]),min(tmin[tid+32u],tmin[tid+34u]));
+        float x0=max(max(tmax[tid],tmax[tid+2u]),max(tmax[tid+32u],tmax[tid+34u]));
+        tmin[tid]=m0;tmax[tid]=x0;
+        uint2 c4=pixel>>2u;
+        if(all(c4<uint2(coarseDestination.get_width(),coarseDestination.get_height()))) {
+            coarseDestination.write(float4(x0>0.f?m0:0.f,x0,0.f,0.f),c4,face);
+        }
+    }
+    threadgroup_barrier(mem_flags::mem_threadgroup);
+    if((lid.x&7u)==0u&&(lid.y&7u)==0u) {
+        tmin[tid]=min(min(tmin[tid],tmin[tid+4u]),min(tmin[tid+64u],tmin[tid+68u]));
+        tmax[tid]=max(max(tmax[tid],tmax[tid+4u]),max(tmax[tid+64u],tmax[tid+68u]));
+    }
+    threadgroup_barrier(mem_flags::mem_threadgroup);
+    if(tid==0u) {
+        float m0=min(min(tmin[0u],tmin[8u]),min(tmin[128u],tmin[136u]));
+        float x0=max(max(tmax[0u],tmax[8u]),max(tmax[128u],tmax[136u]));
+        if(coarseTopDestination.get_width()<coarseDestination.get_width()&&
+           all(gid<uint2(coarseTopDestination.get_width(),coarseTopDestination.get_height()))) {
+            coarseTopDestination.write(float4(x0>0.f?m0:0.f,x0,0.f,0.f),gid,face);
+        }
+    }
 }
 uint seaCubeFace(float3 v) {
     float3 a=abs(v);
@@ -776,75 +912,304 @@ uint seaCubeFace(float3 v) {
     if(a.y>=a.z)return v.y>=0.f?2u:3u;
     return v.z>=0.f?4u:5u;
 }
-float3 modernSeaCubeReflection(SeaO o,constant SeaU&u,float3 ray,
-                             texturecube<float> color,texturecube<float> radialDepth,
-                             texturecube<float> background,sampler state) {
-    uint mask=uint(u.reflectionCameraOffset.w);
-    if(!(mask&(1u<<seaCubeFace(ray))))return color.sample(state,ray).rgb;
-    float3 origin=u.reflectionCameraOffset.xyz-o.viewToEye;
-    float radius=length(origin);
-    if(radius<.01f)return color.sample(state,ray).rgb;
-    constexpr sampler depthState(coord::normalized,address::clamp_to_edge,filter::nearest);
-    float angle=acos(clamp(dot(origin/radius,ray),-1.f,1.f));
-    if(angle<.5f/float(radialDepth.get_width()))return color.sample(state,ray).rgb;
-    // Traverse angular texels along the physical ray, not from the cube origin.
-    // t=r*f/(1-f) supplies fine nearby coverage and reaches the capture's far range.
-    uint steps=uint(clamp(ceil(angle*float(radialDepth.get_width())*1.5f),4.f,48.f));
-    float maxDistance=8000.f+radius,limit=maxDistance/(maxDistance+radius);
-    float previous=0.f;
-    for(uint step=1;step<=steps;step++) {
-        float current=limit*float(step)/float(steps),middle=(previous+current)*.5f;
-        float3 direction=origin+ray*(radius*middle/(1.f-middle));
-        if(!(mask&(1u<<seaCubeFace(direction))))return color.sample(state,ray).rgb;
-        float depth=radialDepth.sample(depthState,direction).r;
-        if(depth>0.f) {
-            float ra=length(origin+ray*(radius*previous/(1.f-previous)));
-            float rb=length(origin+ray*(radius*current/(1.f-current)));
-            float tolerance=max(.1f,depth*2.f/float(radialDepth.get_width()));
-            if(min(ra,rb)<=depth+tolerance&&max(ra,rb)>=depth) {
-                float lo=previous,hi=current;
-                for(uint refine=0;refine<6;refine++) {
-                    float f=(lo+hi)*.5f;
-                    float3 p=origin+ray*(radius*f/(1.f-f));
-                    if(!(mask&(1u<<seaCubeFace(p))))return color.sample(state,ray).rgb;
-                    float sampled=radialDepth.sample(depthState,p).r;
-                    if(sampled>0.f&&length(p)>=sampled)hi=f;else lo=f;
-                }
-                float f=(lo+hi)*.5f;
-                float3 p=origin+ray*(radius*f/(1.f-f));
-                if(!(mask&(1u<<seaCubeFace(p))))return color.sample(state,ray).rgb;
-                float sampled=radialDepth.sample(depthState,p).r;
-                if(sampled>0.f&&abs(length(p)-sampled)<=tolerance)return color.sample(state,p).rgb;
-            }
-        }
-        previous=current;
-    }
+float3 seaClampMissingLowerCubeRay(float3 ray,uint mask,texturecube<float> background) {
     // A miss must reveal the captured sky/clouds, not the displaced finite
     // geometry in the old direction; that would leave a second ghost image.
     // The separate sky-only copy contains just the captured faces. Seamless
     // bilinear sampling can otherwise pull stale lower-face texels into the
     // last half-texel of an adjacent face, even if the centre ray is valid.
-    if(!(mask&(1u<<3u)) && ray.y<0.f){
+    if(!(mask&(1u<<3u)) && ray.y<0.f) {
         float side=max(abs(ray.x),abs(ray.z));
         ray.y=max(ray.y,-side*(1.f-1.f/float(background.get_width())));
     }
-    return background.sample(state,ray).rgb;
+    return ray;
 }
-float4 sea2ModernColor(SeaO o,constant SeaU& u,array<texture2d<float>,8> t,texture3d<float> bump,texturecube<float> reflection,array<sampler,8> s,texture2d<float> scene,depth2d<float> sceneDepth,texturecube<float> reflectionDepth,texturecube<float> reflectionBackground,float4 localTransport=float4(0,0,0,1)) {
+struct SeaCubeSample {
+    uint face;
+    bool valid;
+    float3 p;
+    float r;
+};
+inline SeaCubeSample seaEvalCubeSample(float3 origin0,float3 ray,float t,float r0,uint originFace,
+                                       uint mask,constant SeaU&u,float3 viewToEye) {
+    SeaCubeSample out;
+    float3 dir0=origin0+ray*t;
+    uint f=seaCubeFace(dir0);
+    if(f==originFace){out.face=f;out.valid=(mask&(1u<<f))!=0u;out.p=dir0;out.r=r0;return out;}
+    if(!(mask&(1u<<f))||u.reflectionFaceOffsets[f].w<=0.f){out.face=f;out.valid=false;out.p=dir0;out.r=r0;return out;}
+    float3 pF=(u.reflectionFaceOffsets[f].xyz-viewToEye)+ray*t;
+    uint f2=seaCubeFace(pF);
+    if(f2==f){out.face=f;out.valid=true;out.p=pF;out.r=length(pF);return out;}
+    if(!(mask&(1u<<f2))||u.reflectionFaceOffsets[f2].w<=0.f){out.face=f2;out.valid=false;out.p=pF;out.r=r0;return out;}
+    float3 pF2=(u.reflectionFaceOffsets[f2].xyz-viewToEye)+ray*t;
+    out.face=f2;out.valid=(seaCubeFace(pF2)==f2);out.p=pF2;out.r=length(pF2);
+    return out;
+}
+float3 modernSeaCubeReflection(SeaO o,constant SeaU&u,float3 ray,float fresnel,float viewDist,
+                             texturecube<float> color,texturecube<float> radialDepth,
+                             texturecube<float> background,texturecube<float> radialDepthCoarse,sampler state) {
+    uint mask=uint(u.reflectionCameraOffset.w);
+    if(mask==0u)return color.sample(state,ray).rgb;
+    uint initialFace=seaCubeFace(ray);
+    float3 missRay=seaClampMissingLowerCubeRay(ray,mask,background);
+    if(!(mask&(1u<<initialFace))&&initialFace!=3u)return color.sample(state,ray).rgb;
+    if(u.fogEnabled&&saturate(o.fog)<=.015f)
+        return background.sample(state,missRay).rgb;
+    if(u.reflectionGeometryMask==0u)
+        return background.sample(state,missRay).rgb;
+    uint originFace=(mask&(1u<<initialFace))?initialFace:seaCubeFace(missRay);
+    float3 originOff0=u.reflectionFaceOffsets[originFace].xyz;
+    float3 origin=originOff0-o.viewToEye;
+    if(!(mask&(1u<<3u))&&origin.y<=0.f&&ray.y<0.f)
+        return background.sample(state,missRay).rgb;
+    float r2=dot(origin,origin);
+    float radius=sqrt(r2);
+    if(radius<.01f)return (mask&(1u<<initialFace))?color.sample(state,ray).rgb:background.sample(state,missRay).rgb;
+    float oDotR=dot(origin,ray);
+    float c=clamp(oDotR/radius,-1.f,1.f);
+    float angle=sqrt(max(0.f,2.f*(1.f-c)));
+    float fineWidth=float(radialDepth.get_width());
+    if(angle<.5f/fineWidth)return (mask&(1u<<initialFace))?color.sample(state,ray).rgb:background.sample(state,missRay).rgb;
+    constexpr sampler depthState(coord::normalized,address::clamp_to_edge,filter::nearest,mip_filter::nearest);
+    float maxDistance=8000.f+radius;
+    if(!(mask&(1u<<3u))&&origin.y>0.f&&ray.y<-1.e-4f)
+        maxDistance=min(maxDistance,-origin.y/ray.y);
+    if(maxDistance<=0.f)return background.sample(state,missRay).rgb;
+    float limit=maxDistance/(maxDistance+radius);
+    uint mipCount=radialDepthCoarse.get_num_mip_levels();
+    uint topLod=mipCount>0u?(mipCount-1u):0u;
+    float topMip=float(topLod);
+    float coarse4Width=float(radialDepthCoarse.get_width());
+    float coarseTopWidth=float(radialDepthCoarse.get_width(topLod));
+    uint outerSteps=uint(clamp(ceil(angle*coarseTopWidth),2.f,16.f));
+    const float tPeak=-oDotR;
+    const float rMinPeak=sqrt(max(0.f,r2-oDotR*oDotR));
+    uint fineStepBudget=64u;
+    uint fineDepthBudget=48u;
+    float prevDepth=0.f,prevMidF=0.f,prevMidR=radius;
+    uint prevFace=originFace;
+    float outerPrevF=0.f,outerTa=0.f,outerRa=radius;
+    float2 prevTop=float2(0.f);
+    float prevTopShift=0.f;
+    {
+        SeaCubeSample sp0=seaEvalCubeSample(origin,ray,0.f,radius,originFace,mask,u,o.viewToEye);
+        if(sp0.valid&&u.reflectionFaceOffsets[sp0.face].w>0.f) {
+            prevTop=radialDepthCoarse.sample(depthState,sp0.p,level(topMip)).rg;
+            if(sp0.face!=originFace)prevTopShift=length(u.reflectionFaceOffsets[sp0.face].xyz-originOff0);
+        }
+    }
+    const bool wideAngle=(angle*coarseTopWidth)>float(outerSteps);
+    for(uint step=1u;step<=outerSteps&&fineStepBudget>0u&&fineDepthBudget>0u;++step) {
+        float outerCurrF=limit*float(step)/float(outerSteps);
+        float outerTb=radius*outerCurrF/(1.f-outerCurrF);
+        float outerRb=sqrt(max(0.f,fma(outerTb,outerTb+2.f*oDotR,r2)));
+        float2 currTop=float2(0.f);
+        float currTopShift=0.f;
+        {
+            SeaCubeSample spB=seaEvalCubeSample(origin,ray,outerTb,outerRb,originFace,mask,u,o.viewToEye);
+            if(spB.valid&&u.reflectionFaceOffsets[spB.face].w>0.f) {
+                currTop=radialDepthCoarse.sample(depthState,spB.p,level(topMip)).rg;
+                if(spB.face!=originFace)currTopShift=length(u.reflectionFaceOffsets[spB.face].xyz-originOff0);
+            }
+        }
+        float outerMin=1.e30f,outerMax=0.f,outerShift=max(prevTopShift,currTopShift);
+        if(prevTop.y>0.f){outerMin=min(outerMin,prevTop.x);outerMax=max(outerMax,prevTop.y);}
+        if(currTop.y>0.f){outerMin=min(outerMin,currTop.x);outerMax=max(outerMax,currTop.y);}
+        if(wideAngle) {
+            float midTopF=(outerPrevF+outerCurrF)*.5f;
+            float tm=radius*midTopF/(1.f-midTopF);
+            float rm=sqrt(max(0.f,fma(tm,tm+2.f*oDotR,r2)));
+            SeaCubeSample spM=seaEvalCubeSample(origin,ray,tm,rm,originFace,mask,u,o.viewToEye);
+            if(spM.valid&&u.reflectionFaceOffsets[spM.face].w>0.f) {
+                float2 midTop=radialDepthCoarse.sample(depthState,spM.p,level(topMip)).rg;
+                if(midTop.y>0.f){outerMin=min(outerMin,midTop.x);outerMax=max(outerMax,midTop.y);}
+                if(spM.face!=originFace)outerShift=max(outerShift,length(u.reflectionFaceOffsets[spM.face].xyz-originOff0));
+            }
+        }
+        float rLoOuter=min(outerRa,outerRb);
+        if(outerTa<tPeak&&tPeak<outerTb)rLoOuter=min(rLoOuter,rMinPeak);
+        rLoOuter-=outerShift;
+        float rHiOuter=max(outerRa,outerRb)+outerShift;
+        float outerTol=max(.1f,outerMax*2.f/fineWidth);
+        if(outerMax>0.f&&rLoOuter<=outerMax+outerTol&&rHiOuter>=outerMin-outerTol) {
+            float cosOuter=clamp((r2+oDotR*(outerTa+outerTb)+outerTa*outerTb)/max(outerRa*outerRb,1.e-8f),-1.f,1.f);
+            float outerStepAngle=sqrt(max(0.f,2.f*(1.f-cosOuter)));
+            uint midSteps=max(2u,uint(ceil(outerStepAngle*coarse4Width*1.1f)));
+            float midPrevF=outerPrevF,midTa=outerTa,midRa=outerRa;
+            float2 prevTile=float2(0.f);
+            float prevTileShift=0.f;
+            {
+                SeaCubeSample spMA=seaEvalCubeSample(origin,ray,midTa,midRa,originFace,mask,u,o.viewToEye);
+                if(spMA.valid&&u.reflectionFaceOffsets[spMA.face].w>0.f) {
+                    prevTile=radialDepthCoarse.sample(depthState,spMA.p,level(0.f)).rg;
+                    if(spMA.face!=originFace)prevTileShift=length(u.reflectionFaceOffsets[spMA.face].xyz-originOff0);
+                }
+            }
+            for(uint m=1u;m<=midSteps&&fineStepBudget>0u&&fineDepthBudget>0u;++m) {
+                float midCurrF=mix(outerPrevF,outerCurrF,float(m)/float(midSteps));
+                float midTb=radius*midCurrF/(1.f-midCurrF);
+                float midRb=sqrt(max(0.f,fma(midTb,midTb+2.f*oDotR,r2)));
+                float2 currTile=float2(0.f);
+                float currTileShift=0.f;
+                {
+                    SeaCubeSample spMB=seaEvalCubeSample(origin,ray,midTb,midRb,originFace,mask,u,o.viewToEye);
+                    if(spMB.valid&&u.reflectionFaceOffsets[spMB.face].w>0.f) {
+                        currTile=radialDepthCoarse.sample(depthState,spMB.p,level(0.f)).rg;
+                        if(spMB.face!=originFace)currTileShift=length(u.reflectionFaceOffsets[spMB.face].xyz-originOff0);
+                    }
+                }
+                float tileMin=1.e30f,tileMax=0.f,tileShift=max(prevTileShift,currTileShift);
+                if(prevTile.y>0.f){tileMin=min(tileMin,prevTile.x);tileMax=max(tileMax,prevTile.y);}
+                if(currTile.y>0.f){tileMin=min(tileMin,currTile.x);tileMax=max(tileMax,currTile.y);}
+                float mLo=min(midRa,midRb);
+                if(midTa<tPeak&&tPeak<midTb)mLo=min(mLo,rMinPeak);
+                mLo-=tileShift;
+                float mHi=max(midRa,midRb)+tileShift;
+                float tileTol=max(.1f,tileMax*2.f/fineWidth);
+                if(tileMax>0.f&&mLo<=tileMax+tileTol&&mHi>=tileMin-tileTol) {
+                    float cosMid=clamp((r2+oDotR*(midTa+midTb)+midTa*midTb)/max(midRa*midRb,1.e-8f),-1.f,1.f);
+                    float midStepAngle=sqrt(max(0.f,2.f*(1.f-cosMid)));
+                    uint desiredSub=max(2u,uint(ceil(midStepAngle*fineWidth*1.1f)));
+                    float subPrevF=midPrevF,tSubA=midTa,subRa=midRa;
+                    for(uint sub=1u;sub<=desiredSub&&fineStepBudget>0u&&fineDepthBudget>0u;++sub) {
+                        fineStepBudget--;
+                        float subCurrF=mix(midPrevF,midCurrF,float(sub)/float(desiredSub));
+                        float subMidF=(subPrevF+subCurrF)*.5f;
+                        float tMid=radius*subMidF/(1.f-subMidF);
+                        float rMid0=sqrt(max(0.f,fma(tMid,tMid+2.f*oDotR,r2)));
+                        SeaCubeSample spMid=seaEvalCubeSample(origin,ray,tMid,rMid0,originFace,mask,u,o.viewToEye);
+                        float tSubB=radius*subCurrF/(1.f-subCurrF);
+                        float subRb=sqrt(max(0.f,fma(tSubB,tSubB+2.f*oDotR,r2)));
+                        if(spMid.valid&&u.reflectionFaceOffsets[spMid.face].w>0.f) {
+                            float depth=radialDepth.sample(depthState,spMid.p).r;
+                            if(depth>0.f) {
+                                fineDepthBudget--;
+                                float stepRa=subRa,stepRb=subRb;
+                                if(spMid.face!=originFace) {
+                                    float3 originStep=u.reflectionFaceOffsets[spMid.face].xyz-o.viewToEye;
+                                    stepRa=length(originStep+ray*tSubA);
+                                    stepRb=length(originStep+ray*tSubB);
+                                }
+                                float rMin=min(stepRa,stepRb);
+                                if(spMid.face==originFace&&tSubA<tPeak&&tPeak<tSubB)rMin=min(rMin,rMinPeak);
+                                float rMax=max(stepRa,stepRb);
+                                float tolerance=max(.1f,depth*2.f/fineWidth);
+                                bool intervalHit=(rMin<=depth+tolerance)&&(rMax>=depth-tolerance);
+                                float slopeLimit=max(.5f,min(prevDepth,depth)*8.f/fineWidth);
+                                bool sameSurface=(prevFace==spMid.face&&prevDepth>0.f&&abs(prevDepth-depth)<=slopeLimit);
+                                bool crossed=sameSurface&&
+                                             ((prevMidR<=prevDepth+tolerance&&spMid.r>=depth-tolerance)||
+                                              (prevMidR>=prevDepth-tolerance&&spMid.r<=depth+tolerance));
+                                if(intervalHit||crossed) {
+                                    float lo=(crossed&&!intervalHit)?min(prevMidF,subMidF):subPrevF;
+                                    float hi=(crossed&&!intervalHit)?max(prevMidF,subMidF):subCurrF;
+                                    float loDepth=(crossed&&!intervalHit)?prevDepth:depth;
+                                    float hiDepth=depth;
+                                    float tMidRef=radius*((lo+hi)*.5f)/(1.f-(lo+hi)*.5f);
+                                    bool rInc=(tMidRef>=tPeak);
+                                    float lastHitF=subMidF;
+                                    for(uint refine=0u;refine<4u;++refine) {
+                                        float f=(lo+hi)*.5f;
+                                        float tf=radius*f/(1.f-f);
+                                        float rf=sqrt(max(0.f,fma(tf,tf+2.f*oDotR,r2)));
+                                        SeaCubeSample spF=seaEvalCubeSample(origin,ray,tf,rf,originFace,mask,u,o.viewToEye);
+                                        float sampled=(spF.valid&&u.reflectionFaceOffsets[spF.face].w>0.f)?radialDepth.sample(depthState,spF.p).r:0.f;
+                                        if(sampled>0.f) {
+                                            lastHitF=f;
+                                            bool goLeft=rInc?(spF.r>=sampled):(spF.r<=sampled);
+                                            if(goLeft){hi=f;hiDepth=sampled;}
+                                            else{lo=f;loDepth=sampled;}
+                                        } else {
+                                            if(f>lastHitF)hi=f;else lo=f;
+                                        }
+                                    }
+                                    float f=(lo+hi)*.5f;
+                                    float tf=radius*f/(1.f-f);
+                                    float rf=sqrt(max(0.f,fma(tf,tf+2.f*oDotR,r2)));
+                                    SeaCubeSample spFinal=seaEvalCubeSample(origin,ray,tf,rf,originFace,mask,u,o.viewToEye);
+                                    float sampled=(spFinal.valid&&u.reflectionFaceOffsets[spFinal.face].w>0.f)?radialDepth.sample(depthState,spFinal.p).r:0.f;
+                                    if(sampled>0.f) {
+                                        float finalTol=max(.1f,sampled*2.f/fineWidth);
+                                        if(abs(spFinal.r-sampled)<=finalTol)
+                                            return color.sample(state,seaClampMissingLowerCubeRay(spFinal.p,mask,color)).rgb;
+                                        float bracketLimit=max(.5f,min(loDepth,hiDepth)*8.f/fineWidth);
+                                        if(loDepth>0.f&&hiDepth>0.f&&abs(loDepth-hiDepth)<=bracketLimit&&
+                                           spFinal.r>=min(loDepth,hiDepth)-finalTol&&
+                                           spFinal.r<=max(loDepth,hiDepth)+finalTol)
+                                            return color.sample(state,seaClampMissingLowerCubeRay(spFinal.p,mask,color)).rgb;
+                                    }
+                                    if(intervalHit)
+                                        return color.sample(state,seaClampMissingLowerCubeRay(spMid.p,mask,color)).rgb;
+                                }
+                                prevDepth=depth;
+                                prevMidF=subMidF;
+                                prevMidR=spMid.r;
+                                prevFace=spMid.face;
+                            } else {
+                                prevDepth=0.f;
+                            }
+                        } else {
+                            prevDepth=0.f;
+                        }
+                        subPrevF=subCurrF;
+                        tSubA=tSubB;
+                        subRa=subRb;
+                    }
+                } else {
+                    prevDepth=0.f;
+                }
+                midPrevF=midCurrF;
+                midTa=midTb;
+                midRa=midRb;
+                prevTile=currTile;
+                prevTileShift=currTileShift;
+            }
+        } else {
+            prevDepth=0.f;
+        }
+        outerPrevF=outerCurrF;
+        outerTa=outerTb;
+        outerRa=outerRb;
+        prevTop=currTop;
+        prevTopShift=currTopShift;
+    }
+    return background.sample(state,missRay).rgb;
+}
+float4 sea2ModernColor(SeaO o,constant SeaU& u,array<texture2d<float>,8> t,texture3d<float> bump,texturecube<float> reflection,array<sampler,8> s,texture2d<float> scene,depth2d<float> sceneDepth,texturecube<float> reflectionDepth,texturecube<float> reflectionBackground,texturecube<float> reflectionDepthCoarse,float4 localTransport=float4(0,0,0,1)) {
     float cell,returnLight;float3 n=modernSeaCubeNormal(o,u,t[0],bump,s[0],cell,returnLight);
     seaRainBody(o,u,returnLight);
-    float3 eye=seaNormalize(o.viewToEye);
+    float viewDist=length(o.viewToEye);
+    float3 eye=o.viewToEye/max(viewDist,1.e-10f);
+    if(seaUnderSurface(o,u)) {
+        SeaUnderwaterOptics optics=evalSeaUnderwaterOptics(o,u,n);
+        float3 env=float3(0.f);
+        if(any(optics.trans>0.f)) {
+            uint mask=uint(u.reflectionCameraOffset.w);
+            float3 rayC=optics.trans.g>0.f?optics.tRayG:optics.tRayR;
+            float3 envC=weatherBoundedReflection(modernSeaCubeReflection(o,u,rayC,1.f-optics.trans.g,viewDist,reflection,reflectionDepth,reflectionBackground,reflectionDepthCoarse,s[3]),u);
+            float3 bgC=weatherBoundedReflection((mask?reflectionBackground:reflection).sample(s[3],seaClampMissingLowerCubeRay(rayC,mask,reflectionBackground)).rgb,u);
+            float skyMatch=1.f-saturate(length(envC-bgC)*3.f);
+            float bgR=optics.trans.r>0.f?weatherBoundedReflection((mask?reflectionBackground:reflection).sample(s[3],seaClampMissingLowerCubeRay(optics.tRayR,mask,reflectionBackground)).rgb,u).r:0.f;
+            float bgB=optics.trans.b>0.f?weatherBoundedReflection((mask?reflectionBackground:reflection).sample(s[3],seaClampMissingLowerCubeRay(optics.tRayB,mask,reflectionBackground)).rgb,u).b:0.f;
+            env.r=optics.trans.r>0.f?mix(envC.r,bgR,skyMatch):0.f;
+            env.g=optics.trans.g>0.f?envC.g:0.f;
+            env.b=optics.trans.b>0.f?mix(envC.b,bgB,skyMatch):0.f;
+        }
+        if(u.depthRefractionEnabled)return seaWaterHalo(modernSeaDepthComposite(o,u,n,env,float3(0),scene,sceneDepth,cell,localTransport),o,u,localTransport.a);
+        return seaWaterHalo(float4(saturate(modernSeaDisplay(optics.tirColor*optics.refl+modernSeaLinear(env)*optics.trans)),0.f),o,u);
+    }
+    float fresnel=max(modernSeaFresnel(dot(n,eye)),modernSeaFresnel(dot(seaNormalize(o.surfaceNormal),eye)));
     float3 ray=reflect(-eye,n);
-    float3 env=weatherBoundedReflection(modernSeaCubeReflection(o,u,ray,reflection,reflectionDepth,reflectionBackground,s[3]),u);
+    float3 env=weatherBoundedReflection(modernSeaCubeReflection(o,u,ray,fresnel,viewDist,reflection,reflectionDepth,reflectionBackground,reflectionDepthCoarse,s[3]),u);
     if(u.depthRefractionEnabled)return seaWaterHalo(modernSeaDepthComposite(o,u,n,env,float3(0),scene,sceneDepth,cell,localTransport),o,u,localTransport.a);
     // SunRoad is still rendered by the unchanged subsequent additive pass.
     return seaWaterHalo(modernSeaComposite(modernSeaMaterial(o,u,n,eye,env),o,u,float3(0)),o,u);
 }
-fragment float4 sea2_modern_fs(SeaO o [[stage_in]],constant SeaU& u [[buffer(1)]],array<texture2d<float>,8> t [[texture(0)]],texture3d<float> bump [[texture(8)]],texturecube<float> reflection [[texture(9)]],array<sampler,8> s [[sampler(0)]],texture2d<float> scene [[texture(10)]],depth2d<float> sceneDepth [[texture(11)]],texturecube<float> reflectionDepth [[texture(14)]],texturecube<float> reflectionBackground [[texture(15)]]) {
-    return sea2ModernColor(o,u,t,bump,reflection,s,scene,sceneDepth,reflectionDepth,reflectionBackground);
+fragment float4 sea2_modern_fs(SeaO o [[stage_in]],constant SeaU& u [[buffer(1)]],array<texture2d<float>,8> t [[texture(0)]],texture3d<float> bump [[texture(8)]],texturecube<float> reflection [[texture(9)]],array<sampler,8> s [[sampler(0)]],texture2d<float> scene [[texture(10)]],depth2d<float> sceneDepth [[texture(11)]],texturecube<float> reflectionDepth [[texture(14)]],texturecube<float> reflectionBackground [[texture(15)]],texturecube<float> reflectionDepthCoarse [[texture(16)]]) {
+    return sea2ModernColor(o,u,t,bump,reflection,s,scene,sceneDepth,reflectionDepth,reflectionBackground,reflectionDepthCoarse);
 }
-fragment SeaAimOutput sea2_modern_fs_aim(SeaO o [[stage_in]],constant SeaU& u [[buffer(1)]],array<texture2d<float>,8> t [[texture(0)]],texture3d<float> bump [[texture(8)]],texturecube<float> reflection [[texture(9)]],array<sampler,8> s [[sampler(0)]],texture2d<float> scene [[texture(10)]],depth2d<float> sceneDepth [[texture(11)]],texturecube<float> reflectionDepth [[texture(14)]],texturecube<float> reflectionBackground [[texture(15)]],constant uint2& identity [[buffer(7)]]) {
-    return seaAimOutput(sea2ModernColor(o,u,t,bump,reflection,s,scene,sceneDepth,reflectionDepth,reflectionBackground),o,identity);
+fragment SeaAimOutput sea2_modern_fs_aim(SeaO o [[stage_in]],constant SeaU& u [[buffer(1)]],array<texture2d<float>,8> t [[texture(0)]],texture3d<float> bump [[texture(8)]],texturecube<float> reflection [[texture(9)]],array<sampler,8> s [[sampler(0)]],texture2d<float> scene [[texture(10)]],depth2d<float> sceneDepth [[texture(11)]],texturecube<float> reflectionDepth [[texture(14)]],texturecube<float> reflectionBackground [[texture(15)]],texturecube<float> reflectionDepthCoarse [[texture(16)]],constant uint2& identity [[buffer(7)]]) {
+    return seaAimOutput(sea2ModernColor(o,u,t,bump,reflection,s,scene,sceneDepth,reflectionDepth,reflectionBackground,reflectionDepthCoarse),o,identity);
 }
 // Match the modern base-water reflection direction for the separate sun pass.
 // Sun/moon radiance is a localized specular source, not the broad fog-colored
@@ -861,10 +1226,21 @@ float seaSolarVisibility(constant SeaU& u,depth2d<float> sceneDepth,texture2d<fl
 }
 float4 seaSunModernColor(SeaO o,constant SeaU& u,array<texture2d<float>,8> t,texture3d<float> bump,texturecube<float> reflection,array<sampler,8> s,texture2d<float> cloudFrom,texture2d<float> cloudTo,depth2d<float> sceneDepth) {
     float cell,returnLight;float3 n=modernSeaCubeNormal(o,u,t[0],bump,s[0],cell,returnLight);
+    float visibility=seaSolarVisibility(u,sceneDepth,cloudFrom,cloudTo);
+    float3 spec=u.solarSpectrum.w>0?u.solarSpectrum.rgb:float3(1);
+    if(seaUnderSurface(o,u)) {
+        SeaUnderwaterOptics optics=evalSeaUnderwaterOptics(o,u,n);
+        if(!any(optics.trans>0.f))return float4(0.f);
+        float3 sunRGB=float3(0.f);
+        if(optics.trans.r>0.f)sunRGB.r=reflection.sample(s[3],optics.tRayR).r;
+        if(optics.trans.g>0.f)sunRGB.g=reflection.sample(s[3],optics.tRayG).g;
+        if(optics.trans.b>0.f)sunRGB.b=reflection.sample(s[3],optics.tRayB).b;
+        return float4(saturate(modernSeaDisplay(modernSeaLinear(sunRGB)*spec*optics.trans*visibility)),0.f);
+    }
     float3 eye=seaNormalize(o.viewToEye),ray=reflect(-eye,n);
     float4 sunRoad=reflection.sample(s[3],ray);
-    float visibility=seaSolarVisibility(u,sceneDepth,cloudFrom,cloudTo);
-    sunRoad.rgb=modernSeaDisplay(modernSeaLinear(sunRoad.rgb)*(u.solarSpectrum.w>0?u.solarSpectrum.rgb:float3(1))*modernSeaFresnel(dot(n,eye))*visibility);
+    const float sunFresnel=mix(.30f,1.f,modernSeaFresnel(dot(n,eye)));
+    sunRoad.rgb=modernSeaDisplay(modernSeaLinear(sunRoad.rgb)*spec*sunFresnel*visibility);
     // The water body already contributes fog scattering. This additive pass
     // only transmits solar radiance; adding the fog color creates a second veil.
     sunRoad=saturate(sunRoad);
@@ -896,10 +1272,38 @@ float4 sea3ModernColor(SeaO o,constant SeaU& u,array<texture2d<float>,8> t,textu
     }
     // Original projected coordinates/targets are retained, with centered distortion.
     float2 screenUV=(o.position.xy-u.viewport.xy)/u.viewport.zw;
+    float visibility=seaSolarVisibility(u,sceneDepth,cloudFrom,cloudTo);
+    float3 spec=u.solarSpectrum.w>0?u.solarSpectrum.rgb:float3(1);
+    if(seaUnderSurface(o,u)) {
+        SeaUnderwaterOptics optics=evalSeaUnderwaterOptics(o,u,n);
+        float3 eye=seaNormalize(o.viewToEye);
+        float3 env=float3(0.f),sunRGB=float3(0.f);
+        if(any(optics.trans>0.f)) {
+            float3 viewDeflR=(u.viewMatrix*float4(optics.tRayR+eye,0.f)).xyz;
+            float3 viewDeflG=(u.viewMatrix*float4(optics.tRayG+eye,0.f)).xyz;
+            float3 viewDeflB=(u.viewMatrix*float4(optics.tRayB+eye,0.f)).xyz;
+            float2 shifts[3]={
+                clamp(float2(viewDeflR.x,-viewDeflR.y)*.08f,float2(-.03f),float2(.03f)),
+                clamp(float2(viewDeflG.x,-viewDeflG.y)*.08f,float2(-.03f),float2(.03f)),
+                clamp(float2(viewDeflB.x,-viewDeflB.y)*.08f,float2(-.03f),float2(.03f))
+            };
+            float2 envBase=screenUV+o.surfaceNormal.xz*.25f+seaBumpOffset(perturb,u.bump1);
+            float2 sunBase=screenUV+seaBumpOffset(perturb,u.bump3);
+            for(uint c=0u;c<3u;++c) {
+                if(optics.trans[c]<=0.f)continue;
+                float2 uvEnv=clamp(envBase+shifts[c],float2(.001f),float2(.999f));
+                float2 uvSun=clamp(sunBase+shifts[c],float2(.001f),float2(.999f));
+                env[c]=weatherBoundedReflection(t[1].sample(s[1],uvEnv).rgb,u)[c];
+                sunRGB[c]=t[3].sample(s[3],uvSun).rgb[c];
+            }
+        }
+        float3 sun=modernSeaDisplay(modernSeaLinear(sunRGB)*spec*optics.trans*visibility);
+        if(u.depthRefractionEnabled)return seaWaterHalo(modernSeaDepthComposite(o,u,n,env,sun,scene,sceneDepth,.58f*samples.coarse.a+.42f*samples.fine.a,localTransport),o,u,localTransport.a);
+        return seaWaterHalo(float4(saturate(modernSeaDisplay(optics.tirColor*optics.refl+modernSeaLinear(env)*optics.trans+modernSeaLinear(sun))),0.f),o,u);
+    }
     float3 env=weatherBoundedReflection(t[1].sample(s[1],screenUV+o.surfaceNormal.xz+seaBumpOffset(perturb,u.bump1)).rgb,u);
     float3 sun=t[3].sample(s[3],screenUV+seaBumpOffset(perturb,u.bump3)).rgb;
-    float visibility=seaSolarVisibility(u,sceneDepth,cloudFrom,cloudTo);
-    sun=modernSeaDisplay(modernSeaLinear(sun)*(u.solarSpectrum.w>0?u.solarSpectrum.rgb:float3(1))*visibility);
+    sun=modernSeaDisplay(modernSeaLinear(sun)*spec*visibility);
     if(u.depthRefractionEnabled)return seaWaterHalo(modernSeaDepthComposite(o,u,n,env,sun,scene,sceneDepth,.58f*samples.coarse.a+.42f*samples.fine.a,localTransport),o,u,localTransport.a);
     float4 material=modernSeaMaterial(o,u,n,seaNormalize(o.viewToEye),env);
     // Preserve the previous linear-space sun energy without the redundant
@@ -942,32 +1346,42 @@ float4 seaLocalFallback(float4 color,float4 transport,bool additive=false) {
     return color;
 }
 fragment float4 seafoam_modern_fs_skyfog(SeaO o [[stage_in]],constant SeaU& u [[buffer(1)]],array<texture2d<float>,8> t [[texture(0)]],array<sampler,8> s [[sampler(0)]],texture3d<float> heights [[texture(8)]],constant SkyFogDraw&fogDraw [[buffer(9)]],texture2d<float>fogEnvironment [[texture(26)]],texture3d<float>localVolume [[texture(27)]]) {
-    o.fogColor=skyFogColor(o.position.xy,u.fogColor.rgb,fogDraw,fogEnvironment);return skyLocalComposite(seaFoamModernColor(o,u,t,s,heights),o.position.xyz,fogDraw,localVolume,true);}
-fragment float4 sea2_modern_fs_skyfog(SeaO o [[stage_in]],constant SeaU& u [[buffer(1)]],array<texture2d<float>,8> t [[texture(0)]],texture3d<float> bump [[texture(8)]],texturecube<float> reflection [[texture(9)]],array<sampler,8> s [[sampler(0)]],texture2d<float> scene [[texture(10)]],depth2d<float> sceneDepth [[texture(11)]],texturecube<float> reflectionDepth [[texture(14)]],texturecube<float> reflectionBackground [[texture(15)]],constant SkyFogDraw&fogDraw [[buffer(9)]],texture2d<float>fogEnvironment [[texture(26)]],texture3d<float>localVolume [[texture(27)]]) {
-    o.fogColor=seaAngularFog(o,u,fogDraw,fogEnvironment);
-    float4 transport=seaLocalTransport(o,u,fogDraw,localVolume);
-    float4 color=sea2ModernColor(o,u,t,bump,reflection,s,scene,sceneDepth,reflectionDepth,reflectionBackground,transport);
-    return u.depthRefractionEnabled?color:seaLocalFallback(color,transport);
+    o.fogColor=skyFogColor(o.position.xy,u.fogColor.rgb,fogDraw,fogEnvironment);
+    float4 foam=seaFoamModernColor(o,u,t,s,heights);
+    return seaUnderSurface(o,u)?foam:skyLocalComposite(foam,o.position.xyz,fogDraw,localVolume,true);
 }
-fragment SeaAimOutput sea2_modern_fs_skyfog_aim(SeaO o [[stage_in]],constant SeaU& u [[buffer(1)]],array<texture2d<float>,8> t [[texture(0)]],texture3d<float> bump [[texture(8)]],texturecube<float> reflection [[texture(9)]],array<sampler,8> s [[sampler(0)]],texture2d<float> scene [[texture(10)]],depth2d<float> sceneDepth [[texture(11)]],texturecube<float> reflectionDepth [[texture(14)]],texturecube<float> reflectionBackground [[texture(15)]],constant uint2& identity [[buffer(7)]],constant SkyFogDraw&fogDraw [[buffer(9)]],texture2d<float>fogEnvironment [[texture(26)]],texture3d<float>localVolume [[texture(27)]]) {
+fragment float4 sea2_modern_fs_skyfog(SeaO o [[stage_in]],constant SeaU& u [[buffer(1)]],array<texture2d<float>,8> t [[texture(0)]],texture3d<float> bump [[texture(8)]],texturecube<float> reflection [[texture(9)]],array<sampler,8> s [[sampler(0)]],texture2d<float> scene [[texture(10)]],depth2d<float> sceneDepth [[texture(11)]],texturecube<float> reflectionDepth [[texture(14)]],texturecube<float> reflectionBackground [[texture(15)]],texturecube<float> reflectionDepthCoarse [[texture(16)]],constant SkyFogDraw&fogDraw [[buffer(9)]],texture2d<float>fogEnvironment [[texture(26)]],texture3d<float>localVolume [[texture(27)]]) {
     o.fogColor=seaAngularFog(o,u,fogDraw,fogEnvironment);
-    float4 transport=seaLocalTransport(o,u,fogDraw,localVolume);
-    float4 color=sea2ModernColor(o,u,t,bump,reflection,s,scene,sceneDepth,reflectionDepth,reflectionBackground,transport);
-    return seaAimOutput(u.depthRefractionEnabled?color:seaLocalFallback(color,transport),o,identity);
+    bool under=seaUnderSurface(o,u);
+    float4 transport=under?float4(0,0,0,1):seaLocalTransport(o,u,fogDraw,localVolume);
+    float4 color=sea2ModernColor(o,u,t,bump,reflection,s,scene,sceneDepth,reflectionDepth,reflectionBackground,reflectionDepthCoarse,transport);
+    return (u.depthRefractionEnabled||under)?color:seaLocalFallback(color,transport);
+}
+fragment SeaAimOutput sea2_modern_fs_skyfog_aim(SeaO o [[stage_in]],constant SeaU& u [[buffer(1)]],array<texture2d<float>,8> t [[texture(0)]],texture3d<float> bump [[texture(8)]],texturecube<float> reflection [[texture(9)]],array<sampler,8> s [[sampler(0)]],texture2d<float> scene [[texture(10)]],depth2d<float> sceneDepth [[texture(11)]],texturecube<float> reflectionDepth [[texture(14)]],texturecube<float> reflectionBackground [[texture(15)]],texturecube<float> reflectionDepthCoarse [[texture(16)]],constant uint2& identity [[buffer(7)]],constant SkyFogDraw&fogDraw [[buffer(9)]],texture2d<float>fogEnvironment [[texture(26)]],texture3d<float>localVolume [[texture(27)]]) {
+    o.fogColor=seaAngularFog(o,u,fogDraw,fogEnvironment);
+    bool under=seaUnderSurface(o,u);
+    float4 transport=under?float4(0,0,0,1):seaLocalTransport(o,u,fogDraw,localVolume);
+    float4 color=sea2ModernColor(o,u,t,bump,reflection,s,scene,sceneDepth,reflectionDepth,reflectionBackground,reflectionDepthCoarse,transport);
+    return seaAimOutput((u.depthRefractionEnabled||under)?color:seaLocalFallback(color,transport),o,identity);
 }
 fragment float4 seasun_modern_fs_skyfog(SeaO o [[stage_in]],constant SeaU& u [[buffer(1)]],array<texture2d<float>,8> t [[texture(0)]],texture3d<float> bump [[texture(8)]],texturecube<float> reflection [[texture(9)]],array<sampler,8> s [[sampler(0)]],texture2d<float> cloudFrom [[texture(12)]],texture2d<float> cloudTo [[texture(13)]],constant SkyFogDraw&fogDraw [[buffer(9)]],texture2d<float>fogEnvironment [[texture(26)]],texture3d<float>localVolume [[texture(27)]],depth2d<float> sceneDepth [[texture(11)]]) {
-    o.fogColor=skyFogColor(o.position.xy,u.fogColor.rgb,fogDraw,fogEnvironment);return skyLocalComposite(seaSunModernColor(o,u,t,bump,reflection,s,cloudFrom,cloudTo,sceneDepth),o.position.xyz,fogDraw,localVolume,true);}
+    o.fogColor=skyFogColor(o.position.xy,u.fogColor.rgb,fogDraw,fogEnvironment);
+    float4 sun=seaSunModernColor(o,u,t,bump,reflection,s,cloudFrom,cloudTo,sceneDepth);
+    return seaUnderSurface(o,u)?sun:skyLocalComposite(sun,o.position.xyz,fogDraw,localVolume,true);
+}
 fragment float4 sea3_modern_fs_skyfog(SeaO o [[stage_in]],constant SeaU& u [[buffer(1)]],array<texture2d<float>,8> t [[texture(0)]],texture3d<float> bump [[texture(8)]],array<sampler,8> s [[sampler(0)]],texture2d<float> scene [[texture(10)]],depth2d<float> sceneDepth [[texture(11)]],texture2d<float> cloudFrom [[texture(12)]],texture2d<float> cloudTo [[texture(13)]],constant SkyFogDraw&fogDraw [[buffer(9)]],texture2d<float>fogEnvironment [[texture(26)]],texture3d<float>localVolume [[texture(27)]]) {
     o.fogColor=seaAngularFog(o,u,fogDraw,fogEnvironment);
-    float4 transport=seaLocalTransport(o,u,fogDraw,localVolume);
+    bool under=seaUnderSurface(o,u);
+    float4 transport=under?float4(0,0,0,1):seaLocalTransport(o,u,fogDraw,localVolume);
     float4 color=sea3ModernColor(o,u,t,bump,s,scene,sceneDepth,cloudFrom,cloudTo,transport);
-    return u.depthRefractionEnabled?color:seaLocalFallback(color,transport,true);
+    return (u.depthRefractionEnabled||under)?color:seaLocalFallback(color,transport,true);
 }
 fragment SeaAimOutput sea3_modern_fs_skyfog_aim(SeaO o [[stage_in]],constant SeaU& u [[buffer(1)]],array<texture2d<float>,8> t [[texture(0)]],texture3d<float> bump [[texture(8)]],array<sampler,8> s [[sampler(0)]],texture2d<float> scene [[texture(10)]],depth2d<float> sceneDepth [[texture(11)]],constant uint2& identity [[buffer(7)]],texture2d<float> cloudFrom [[texture(12)]],texture2d<float> cloudTo [[texture(13)]],constant SkyFogDraw&fogDraw [[buffer(9)]],texture2d<float>fogEnvironment [[texture(26)]],texture3d<float>localVolume [[texture(27)]]) {
     o.fogColor=seaAngularFog(o,u,fogDraw,fogEnvironment);
-    float4 transport=seaLocalTransport(o,u,fogDraw,localVolume);
+    bool under=seaUnderSurface(o,u);
+    float4 transport=under?float4(0,0,0,1):seaLocalTransport(o,u,fogDraw,localVolume);
     float4 color=sea3ModernColor(o,u,t,bump,s,scene,sceneDepth,cloudFrom,cloudTo,transport);
-    return seaAimOutput(u.depthRefractionEnabled?color:seaLocalFallback(color,transport,true),o,identity);
+    return seaAimOutput((u.depthRefractionEnabled||under)?color:seaLocalFallback(color,transport,true),o,identity);
 }
 )MSL";
 inline const char* seaShaderSource=seaShaderSourceStorage.c_str();

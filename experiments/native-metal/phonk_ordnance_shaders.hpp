@@ -10,6 +10,21 @@ vertex float4 phonk_nuclear_vs(uint index [[vertex_id]]) {
     constexpr float2 corners[3]={float2(-1,-1),float2(3,-1),float2(-1,3)};
     return float4(corners[index],0,1);
 }
+struct PhonkNuclearCompositeOut {
+    float4 position [[position]];
+    float2 uv;
+};
+vertex PhonkNuclearCompositeOut phonk_nuclear_comp_vs(uint index [[vertex_id]]) {
+    constexpr float2 corners[3]={float2(-1,-1),float2(3,-1),float2(-1,3)};
+    PhonkNuclearCompositeOut o;
+    o.position=float4(corners[index],0,1);
+    o.uv=corners[index]*float2(.5f,-.5f)+.5f;
+    return o;
+}
+fragment float4 phonk_nuclear_comp_fs(PhonkNuclearCompositeOut in [[stage_in]],texture2d<float> halfTex [[texture(0)]]) {
+    constexpr sampler s(filter::linear,address::clamp_to_edge);
+    return halfTex.sample(s,in.uv);
+}
 float3 phonkNuclearUnproject(float2 pixel,float depth,constant PhonkNuclearUniforms &u) {
     float2 ndc=(pixel-u.viewport.xy)/u.viewport.zw*float2(2,-2)+float2(-1,1);
     float4 p=u.inverseViewProjection*float4(ndc,depth,1);
@@ -31,7 +46,7 @@ float phonkContactVeil(float3 sourcePoint,float age,float growth,float surface) 
     float horizontal=1.f-smoothstep(.20f*spread,spread,length(sourcePoint.xz));
     float vertical=smoothstep(-.024f,.038f,sourcePoint.y)*
         (1.f-smoothstep(.055f,water?.26f:.20f,sourcePoint.y));
-    return horizontal*vertical*(1.f-smoothstep(.58f,2.5f,age));
+    return horizontal*vertical*(1.f-smoothstep(.40f,1.35f,age));
 }
 float phonkSoftUnion(float a,float b,float softness) {
     float blend=saturate(.5f+.5f*(b-a)/softness);
@@ -48,12 +63,14 @@ float2 phonkNuclearField(float3 q,float age,float4 variant,float smokeSurface,te
     float radial=length(q.xz),capY=q.y-height;
     float rollRadius=spread*.70f;
     float2 roll=float2(radial-rollRadius,capY);
-    float turn=age*(.40f+variant.x*.30f);
+    float turn=age*(.55f+variant.x*.35f);
     float2 rolled=float2(cos(turn)*roll.x-sin(turn)*roll.y,sin(turn)*roll.x+cos(turn)*roll.y);
-    // Offset the advected lattice by blast identity; rebasing the camera or
-    // advancing time must not reshuffle an existing cloud.
-    float3 flow=float3(q.x,q.y-age*(.15f+variant.w*.08f),q.z);
-    float rollWeight=exp(-dot(roll,roll)*2.f);
+    // Single buoyant vortex ring flow: fluid circulates up the core, rolls over
+    // the cap and curls back under, while base advection locks off as it lifts.
+    float baseLock=smoothstep(.45f,1.25f,q.y);
+    float advectAge=mix(min(age,1.8f),age,baseLock);
+    float3 flow=float3(q.x,q.y-advectAge*(.15f+variant.w*.08f),q.z);
+    float rollWeight=exp(-dot(roll,roll)*2.4f);
     flow.y+=rollWeight*(rolled.y-roll.y);
     flow.xz*=1.f+rollWeight*(rolled.x-roll.x)/max(radial,.15f);
     float3 identity=(variant.xyz-.5f)*31.f;
@@ -68,48 +85,34 @@ float2 phonkNuclearField(float3 q,float age,float4 variant,float smokeSurface,te
     float2 axis9=float2(axis8.x*axis.x-axis8.y*axis.y,axis8.x*axis.y+axis8.y*axis.x);
     float2 axis13=float2(axis9.x*axis4.x-axis9.y*axis4.y,axis9.x*axis4.y+axis9.y*axis4.x);
     float lobes=dot(axis9,float2(variant.y-.5f,variant.z-.5f)*.24f)+dot(axis13,float2(variant.w-.5f,variant.x-.5f)*.14f);
-    // Large uneven lobes carry the seed through the silhouette; fine noise
-    // alone cannot distinguish otherwise identical mushroom shapes.
     float broad=dot(axis,float2(variant.z-.5f,variant.w-.5f)*.25f)
                +dot(axis2,float2(variant.x-.5f,variant.y-.5f)*.22f);
+    float torusRadius=(.07f+growth*.34f)*(1.f+lobes);
+    float vortexTorus=length(float2(radial-rollRadius,capY+.06f*growth))-torusRadius;
     float head=(length(float3(q.x/spread,capY/(.12f+growth*(.37f+variant.z*.13f)),q.z/spread))-1.f-broad*growth)*spread;
-    float curl=length(float2(radial-rollRadius,capY+.10f*growth))-(.06f+growth*.31f)*(1.f+lobes);
-    float stemRadius=(.12f+growth*.20f)*(1.f+.26f*sin(q.y*8.f-age*.9f+variant.x*6.28f));
-    float2 stemCenter=float2(sin(q.y*3.2f-age*.27f+variant.y*6.28f),cos(q.y*4.1f-age*.21f+variant.z*6.28f))*.075f*growth;
-    float stem=max(length(q.xz-stemCenter)-stemRadius,max(-q.y-.04f,q.y-height));
+    float airCloud=phonkSoftUnion(head,vortexTorus,.16f);
     float ball=length(q-float3(0,.35f*growth,0))-(.06f+growth*.95f);
-    float mushroom=min(min(head,curl),stem);
-    float cloud=mix(ball,mushroom,smoothstep(.45f,1.9f,age));
+    float cloud=mix(ball,airCloud,smoothstep(.45f,1.9f,age));
     if(smokeSurface>.5f) {
-        // For a confirmed surface, evolve one connected shape from short
-        // grounded lobes rather than crossfading a sphere and a cap.
+        // Surface detonation: buoyant vortex pulls a tapered entrained wake from
+        // the contact point that naturally pinches off and lifts into the torus.
         bool water=smokeSurface<1.5f;
-        float footY=.10f+.055f*growth;
-        float span=(water?.42f:.28f)*(.30f+.70f*growth);
-        float3 feet=contactPoint-float3(0,footY,0);
-        feet.y*=water?3.4f:2.65f;
-        float foot=length(feet)-span*(1.f+broad*.55f);
-        float together=smoothstep(.18f,1.35f,age);
-        // The rolls begin beside the footprint and lift along a continuously
-        // connected stem, rather than appearing above a smaller base.
-        float crownY=mix(.10f+.12f*growth,height,together);
-        float crownW=spread*mix(.58f,1.f,together);
-        float crownH=.11f+growth*(.20f+.25f*together);
-        float crown=(length(float3(q.x/crownW,(q.y-crownY)/crownH,q.z/crownW))-1.f-broad*growth)*crownW;
-        float crownRoll=length(float2(radial-.70f*crownW,q.y-crownY+.10f*growth))-
-                           (.055f+growth*.29f)*(1.f+lobes);
-        float connector=max(length(q.xz-stemCenter)-(stemRadius*.88f+rollWeight*.095f),
-                             max(-q.y+.015f,q.y-crownY));
-        float cap=phonkSoftUnion(crown,crownRoll,.15f);
-        float rising=phonkSoftUnion(cap,connector,.16f);
-        cloud=phonkSoftUnion(rising,foot,.14f);
+        float together=smoothstep(.16f,1.25f,age);
+        float pinchFade=1.f-smoothstep(1.8f,6.5f,age);
+        float crownY=mix(.12f+.12f*growth,height,together);
+        float wakeBottom=mix(.01f,max(.22f,crownY*.45f),smoothstep(2.2f,7.2f,age));
+        float wakeT=saturate((q.y-wakeBottom)/max(crownY-wakeBottom,.1f));
+        float wakeR=mix((water?.34f:.28f)*pinchFade+.10f,.16f+growth*.22f,wakeT);
+        float2 wakeAxis=float2(sin(q.y*3.2f-age*.27f+variant.y*6.28f),cos(q.y*4.1f-age*.21f+variant.z*6.28f))*.075f*growth;
+        float wake=max(length(q.xz-wakeAxis)-wakeR,max(wakeBottom-q.y,q.y-crownY));
+        float rising=phonkSoftUnion(airCloud,wake,.18f);
+        cloud=mix(ball,rising,smoothstep(.20f,1.15f,age));
     }
     float density=1.f-smoothstep(-.065f,.035f,cloud+churn);
     density*=.32f+.98f*smoothstep(.28f,.70f,coarse*.30f+medium*.48f+fine*.22f);
     if(smokeSurface>.5f) {
-        // Only the recorded water contact has a level lower edge. Hard
-        // surfaces still use the scene's real depth for slope/ship relief.
-        if(smokeSurface<1.5f)density*=smoothstep(-.028f,.025f,contactPoint.y);
+        // Soften the water intersection with advected turbulence instead of a razor-flat cut.
+        if(smokeSurface<1.5f)density*=smoothstep(-.035f,.055f,contactPoint.y+(coarse-.5f)*.055f);
         density=max(density,.63f*phonkContactVeil(contactPoint,age,growth,smokeSurface));
     }
     density*=smoothstep(0.f,.06f,age)*(1.f-smoothstep(7.f,9.f,age));
@@ -202,10 +205,12 @@ float4 phonkPressureComposite(float4 effect,float4 pressure,float2 pixel,float3 
     if(center.w>1.e-5f && displaced.w>1.e-5f)
         offset=(displaced.xy/displaced.w-center.xy/center.w)*float2(.5f,-.5f);
     offset*=min(1.f,.0125f/max(length(offset),1.e-5f));
-    float2 uv=pixel/float2(scene.get_width(),scene.get_height());
+    float2 dScale=float2(depth.get_width(),depth.get_height())/max(u.viewport.zw,float2(1.f));
+    float2 uv=(pixel-u.viewport.xy)/max(u.viewport.zw,float2(1.f));
     float2 shifted=clamp(uv+offset,float2(0),float2(1));
     uint2 at=min(uint2(shifted*float2(depth.get_width(),depth.get_height())),uint2(depth.get_width()-1,depth.get_height()-1));
-    float shiftedDepth=depth.read(at),sourceDepth=depth.read(uint2(pixel));
+    uint2 srcAt=min(uint2(pixel*dScale),uint2(depth.get_width()-1,depth.get_height()-1));
+    float shiftedDepth=depth.read(at),sourceDepth=depth.read(srcAt);
     bool reverseZ=u.depthConvention.x>0.5f;
     bool sourceHasScene=reverseZ?sourceDepth>0.f:sourceDepth<1.f;
     bool shiftedHasScene=reverseZ?shiftedDepth>0.f:shiftedDepth<1.f;
@@ -214,7 +219,7 @@ float4 phonkPressureComposite(float4 effect,float4 pressure,float2 pixel,float3 
         discontinuity|=!shiftedHasScene;
         if(shiftedHasScene) {
             float3 source=phonkNuclearUnproject(pixel,sourceDepth,u);
-            float3 receiver=phonkNuclearUnproject(shifted*float2(depth.get_width(),depth.get_height()),shiftedDepth,u);
+            float3 receiver=phonkNuclearUnproject(shifted*u.viewport.zw+u.viewport.xy,shiftedDepth,u);
             discontinuity|=length(receiver-source)>u.eye.w*u.sourceRadius.w*8.f;
         }
     }
@@ -225,7 +230,8 @@ float4 phonkPressureComposite(float4 effect,float4 pressure,float2 pixel,float3 
 fragment float4 phonk_nuclear_fs(float4 pixel [[position]],constant PhonkNuclearUniforms &u [[buffer(0)]],
                                 depth2d<float,access::read> depth [[texture(0)]],texture3d<float> noise [[texture(1)]],
                                 texture2d<float> smokeSprite [[texture(2)]],texture2d<float> scene [[texture(3)]]) {
-    uint2 location=min(uint2(pixel.xy),uint2(depth.get_width()-1,depth.get_height()-1));
+    float2 dScale=float2(depth.get_width(),depth.get_height())/max(u.viewport.zw,float2(1.f));
+    uint2 location=min(uint2(pixel.xy*dScale),uint2(depth.get_width()-1,depth.get_height()-1));
     float sceneDepth=depth.read(location);
     bool reverseZ=u.depthConvention.x>0.5f;
     float3 ray=normalize(phonkNuclearUnproject(pixel.xy,reverseZ?0.f:1.f,u)-u.eye.xyz);
@@ -313,7 +319,7 @@ fragment float4 phonk_nuclear_fs(float4 pixel [[position]],constant PhonkNuclear
     float far=min(stop/radius,min(min(max(first,last).x,max(first,last).y),max(first,last).z));
     if(far<=near || age>=9.f)return phonkPressureComposite(mix(ground,sprite+ground*(1.f-sprite.a),faceAmount),
         pressure.haze.a*fade>.001f?pressure.bend:float4(0),pixel.xy,ray,u,depth,scene);
-    constexpr uint steps=64;
+    constexpr uint steps=36;
     float step=(far-near)/float(steps),transmission=1.f;
     float3 color=0;
     for(uint i=0;i<steps;i++) {
@@ -322,10 +328,8 @@ fragment float4 phonk_nuclear_fs(float4 pixel [[position]],constant PhonkNuclear
         float2 field=phonkNuclearField(point,u.params.x,variation,u.depthConvention.y,noise);
         float opacity=1.f-exp(-field.x*step*6.f);
         if(opacity>.001f) {
-            // Two bounded optical-depth taps, following the volume-fire model.
             float3 light=float3(-.48f,.81f,-.32f);
-            float shadow=phonkNuclearField(point+light*.18f,u.params.x,variation,u.depthConvention.y,noise).x*.18f
-                        +phonkNuclearField(point+light*.48f,u.params.x,variation,u.depthConvention.y,noise).x*.30f;
+            float shadow=phonkNuclearField(point+light*.28f,u.params.x,variation,u.depthConvention.y,noise).x*.40f;
             float lighting=.20f+.66f*exp(-shadow*3.5f)+.14f*exp(-shadow*.9f);
             float3 soot=float3(.30f,.285f,.26f)*lighting;
             if(u.depthConvention.y>.5f) {

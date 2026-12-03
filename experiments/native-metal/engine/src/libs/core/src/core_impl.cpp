@@ -13,7 +13,9 @@
 #include <fstream>
 #include <cstdio>
 #include <cstdlib>
+#include <typeinfo>
 
+#include "shared/perf_capture.hpp"
 #include "string_compare.hpp"
 #include <SDL2/SDL.h>
 
@@ -247,8 +249,57 @@ bool CoreImpl::Run()
     debugWindowKeyDown = debugWindowKeyPressed;
 #endif
 
+    if (auto *seaVar = static_cast<VDATA *>(GetScriptVariable("Sea")))
+    {
+        if (auto *seaAttr = seaVar->GetAClass())
+        {
+            if (auto *phonkAttr = seaAttr->FindAClass(seaAttr, "Phonk"))
+            {
+                const float reqSec = phonkAttr->GetAttributeAsFloat("PerfCapture", 0.f);
+                if (reqSec > 0.f)
+                {
+                    phonkAttr->SetAttributeUseFloat("PerfCapture", 0.f);
+                    phonkAttr->SetAttributeUseDword("PerfCaptureDone", 0);
+                    storm::perf::Start(static_cast<double>(reqSec));
+                }
+            }
+        }
+    }
+    static bool autoCaptureTriggered = false;
+    if (!autoCaptureTriggered)
+    {
+        if (const char *autoSecStr = std::getenv("STORM_PERF_AUTOCAPTURE"))
+        {
+            const double autoSec = std::atof(autoSecStr);
+            if (autoSec > 0.0 && GetEntityId("sea"))
+            {
+                static double seaWarmup = 0.0;
+                seaWarmup += std::min(0.1, Timer.GetDeltaTime() * 0.001);
+                if (seaWarmup >= 2.0)
+                {
+                    autoCaptureTriggered = true;
+                    if (const char *stressFlag = std::getenv("STORM_PERF_STRESS"); stressFlag && *stressFlag == '1')
+                    {
+                        if (auto *seaVar = static_cast<VDATA *>(GetScriptVariable("Sea")))
+                            if (auto *seaAttr = seaVar->GetAClass())
+                                if (auto *phonkAttr = seaAttr->VerifyAttributeClass("Phonk"))
+                                    phonkAttr->SetAttributeUseFloat("PerfStress", static_cast<float>(autoSec + 0.5));
+                    }
+                    storm::perf::Start(autoSec);
+                }
+            }
+        }
+    }
+
+    const bool perfActive = storm::perf::IsActive();
+    if (perfActive)
+        storm::perf::BeginFrame();
+
+    const auto tScript0 = perfActive ? storm::perf::CaptureState::Clock::now() : storm::perf::CaptureState::Clock::time_point{};
     Compiler->ProcessFrame(Timer.GetDeltaTime());
     Compiler->ProcessEvent("frame");
+    if (perfActive)
+        storm::perf::State().curScriptMs += std::chrono::duration<double, std::milli>(storm::perf::CaptureState::Clock::now() - tScript0).count();
 
     ProcessStateLoading();
 
@@ -256,23 +307,50 @@ bool CoreImpl::Run()
     if (stopFrameProcessing_)
     {
         // service asked to skip current frame processing
+        if (perfActive)
+            storm::perf::EndFrameAndMaybeFinish();
         return true;
     }
 
+    const auto tExec0 = perfActive ? storm::perf::CaptureState::Clock::now() : storm::perf::CaptureState::Clock::time_point{};
     ProcessExecute(); // transfer control to objects via Execute() function
+    const auto tExec1 = perfActive ? storm::perf::CaptureState::Clock::now() : storm::perf::CaptureState::Clock::time_point{};
+    if (perfActive)
+        storm::perf::State().curExecuteMs += std::chrono::duration<double, std::milli>(tExec1 - tExec0).count();
+
     ProcessRealize(); // transfer control to objects via Realize() function
+    const auto tReal1 = perfActive ? storm::perf::CaptureState::Clock::now() : storm::perf::CaptureState::Clock::time_point{};
+    if (perfActive)
+        storm::perf::State().curRealizeMs += std::chrono::duration<double, std::milli>(tReal1 - tExec1).count();
 
     steamapi::SteamApi::getInstance().RunCallbacks();
 
+    const auto tCtrl0 = perfActive ? storm::perf::CaptureState::Clock::now() : storm::perf::CaptureState::Clock::time_point{};
     if (Controls)
         Controls->Update(Timer.rDelta_Time);
 
     if (Controls)
         ProcessControls();
+    const auto tCtrl1 = perfActive ? storm::perf::CaptureState::Clock::now() : storm::perf::CaptureState::Clock::time_point{};
+    if (perfActive)
+        storm::perf::State().curControlsMs += std::chrono::duration<double, std::milli>(tCtrl1 - tCtrl0).count();
 
     entity_manager_.NewLifecycle();
+    if (perfActive)
+        storm::perf::State().curLifecycleMs += std::chrono::duration<double, std::milli>(storm::perf::CaptureState::Clock::now() - tCtrl1).count();
 
     ProcessRunEnd(SECTION_ALL);
+
+    if (perfActive && storm::perf::EndFrameAndMaybeFinish())
+    {
+        if (auto *seaVar = static_cast<VDATA *>(GetScriptVariable("Sea")))
+            if (auto *seaAttr = seaVar->GetAClass())
+                if (auto *phonkAttr = seaAttr->FindAClass(seaAttr, "Phonk"))
+                    phonkAttr->SetAttributeUseDword("PerfCaptureDone", 1);
+        if (const char *exitFlag = std::getenv("STORM_PERF_EXIT"))
+            if (*exitFlag == '1')
+                Exit();
+    }
 
     return true;
 }
@@ -608,13 +686,24 @@ void CoreImpl::ProcessExecute()
 
     ProcessRunStart(SECTION_EXECUTE);
 
+    const bool perfActive = storm::perf::IsActive();
     const auto deltatime = Timer.GetDeltaTime();
     const auto &entIds = core.GetEntityIds(layer_type_t::execute);
     for (auto id : entIds)
     {
         if (auto *ptr = core.GetEntityPointerSafe(id))
         {
-            ptr->ProcessStage(Entity::Stage::execute, deltatime);
+            if (perfActive)
+            {
+                const auto t0 = storm::perf::CaptureState::Clock::now();
+                ptr->ProcessStage(Entity::Stage::execute, deltatime);
+                const double ms = std::chrono::duration<double, std::milli>(storm::perf::CaptureState::Clock::now() - t0).count();
+                storm::perf::RecordEntitySample(false, typeid(*ptr).name(), ms);
+            }
+            else
+            {
+                ptr->ProcessStage(Entity::Stage::execute, deltatime);
+            }
         }
     }
 
@@ -645,7 +734,19 @@ void CoreImpl::ProcessRealize()
         for (auto id : entity_manager_.GetEntityIds(layer))
         {
             if (auto *ptr = core.GetEntityPointerSafe(id))
-                ptr->ProcessStage(Entity::Stage::realize, deltatime);
+            {
+                if (storm::perf::IsActive())
+                {
+                    const auto t0 = storm::perf::CaptureState::Clock::now();
+                    ptr->ProcessStage(Entity::Stage::realize, deltatime);
+                    const double ms = std::chrono::duration<double, std::milli>(storm::perf::CaptureState::Clock::now() - t0).count();
+                    storm::perf::RecordEntitySample(true, typeid(*ptr).name(), ms);
+                }
+                else
+                {
+                    ptr->ProcessStage(Entity::Stage::realize, deltatime);
+                }
+            }
         }
     }
 #else

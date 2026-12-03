@@ -61,15 +61,28 @@ static bool SameAcousticPatch(const CVECTOR &a, const CVECTOR &b, const ma_vec3f
     return dot > 0.f && dot*dot >= .64f*uu*vv;
 }
 
+static std::string Lower(std::string value)
+{
+    std::transform(value.begin(), value.end(), value.begin(), [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
+    return value;
+}
+
+static bool IsPauseableFxType(eVolumeType volumeType, eSoundType type, bool looped)
+{
+    const bool spatial = type == PCM_3D || type == MP3_3D;
+    return volumeType == VOLUME_FX && (spatial || looped);
+}
+
 SoundService::SoundService() = default;
 
 SoundService::~SoundService()
 {
-    for (auto &slot : slots_) Release(slot);
+    for (auto &slot : slots_) Release(slot, false);
     for (auto &bus : environmentBuses_)
         if (bus.attached) ma_lpf_node_uninit(&bus.node, nullptr);
     acousticBus_.Uninit();
     seaCombatBus_.Uninit();
+    fxBus_.Uninit();
     if (initialized_) ma_engine_uninit(&engine_);
 }
 
@@ -78,8 +91,46 @@ bool SoundService::Init()
     const ma_engine_config config = ma_engine_config_init();
     initialized_ = ma_engine_init(&config, &engine_) == MA_SUCCESS;
     core.Trace(initialized_ ? "Native audio: miniaudio initialized" : "Native audio: device initialization failed");
-    if (initialized_) InitAliases();
+    if (initialized_)
+    {
+        lastWallNow_ = AudioClock::now();
+        gameNow_ = lastWallNow_;
+        InitAliases();
+    }
     return initialized_;
+}
+
+SoundService::AudioClock::time_point SoundService::AdvanceAudioClock()
+{
+    const auto wallNow = AudioClock::now();
+    if (lastWallNow_ == AudioClock::time_point{})
+    {
+        lastWallNow_ = wallNow;
+        gameNow_ = wallNow;
+        return gameNow_;
+    }
+    const auto wallDelta = wallNow - lastWallNow_;
+    lastWallNow_ = wallNow;
+    if (wallDelta <= AudioClock::duration::zero() || !active_ || !enabled_ || soundsStopped_)
+        return gameNow_;
+    const float rawScale = core.GetTimeScale();
+    if (!(rawScale > 0.f) || !std::isfinite(rawScale))
+        return gameNow_;
+    const double clampedScale = std::clamp(static_cast<double>(rawScale), 0.0, 16.0);
+    const auto boundedWall = std::min(
+        wallDelta, std::chrono::duration_cast<AudioClock::duration>(std::chrono::milliseconds(2000)));
+    const auto scaledDelta = std::chrono::duration_cast<AudioClock::duration>(
+        std::chrono::duration<double, AudioClock::duration::period>(
+            static_cast<double>(boundedWall.count()) * clampedScale));
+    gameNow_ += scaledDelta;
+    return gameNow_;
+}
+
+bool SoundService::HasSchemeChannel(std::string_view aliasName) const
+{
+    for (const auto &channel : schemes_)
+        if (Lower(channel.name) == aliasName) return true;
+    return false;
 }
 
 void SoundService::SyncListener()
@@ -101,6 +152,45 @@ void SoundService::SyncListener()
 void SoundService::RunStart()
 {
     if (!initialized_) return;
+    const float rawScale = core.GetTimeScale();
+    const bool nowTimeScalePaused = !(rawScale > 0.f) || !std::isfinite(rawScale);
+    if (nowTimeScalePaused != timeScalePaused_)
+    {
+        timeScalePaused_ = nowTimeScalePaused;
+        if (timeScalePaused_)
+        {
+            for (auto &slot : slots_)
+            {
+                if (!slot.initialized || !IsPauseableFxType(slot.volumeType, slot.type, slot.looped)) continue;
+                if (slot.terminalStopping)
+                {
+                    ma_sound_stop(&slot.sound);
+                    Release(slot, false);
+                    continue;
+                }
+                if (!slot.timeScalePaused)
+                {
+                    slot.timeScalePaused = true;
+                    if (!slot.paused && !slot.focusSuspended && !slot.volumeSuspended &&
+                        !slot.masterPaused && !slot.environmentArrival && ma_sound_is_playing(&slot.sound))
+                        ma_sound_stop(&slot.sound);
+                }
+            }
+        }
+        else
+        {
+            for (auto &slot : slots_)
+            {
+                if (!slot.initialized || !slot.timeScalePaused) continue;
+                slot.timeScalePaused = false;
+                if (slot.terminalStopping || slot.paused || slot.focusSuspended ||
+                    slot.volumeSuspended || slot.masterPaused || slot.environmentArrival || soundsStopped_)
+                    continue;
+                if (slot.looped || !ma_sound_at_end(&slot.sound))
+                    ApplyVolumeLifecycle(slot, true);
+            }
+        }
+    }
     const float depth = storm::sea_camera_medium::depth();
     // LoadLocation creates the entity directly from the authored location
     // record, so its type and environment.sea reflect the current scene.
@@ -116,7 +206,7 @@ void SoundService::RunStart()
     const auto seaScene = core.GetEntityId("sea");
     seaCombatScene_ = seaScene != 0;
     const float reflection = std::isfinite(depth) ? .22f + .78f/(1.f + std::abs(depth)/110.f) : .65f;
-    seaCombatBus_.SetScene(!seaCombatScene_ || core.GetTimeScale() <= 0.f ?
+    seaCombatBus_.SetScene(!seaCombatScene_ || timeScalePaused_ ?
         storm::metal::audio::AcousticSpace::unknown : depth > 0.f ?
         storm::metal::audio::AcousticSpace::submerged : storm::metal::audio::AcousticSpace::seaCombatWater,
         seaScene, reflection);
@@ -124,27 +214,31 @@ void SoundService::RunStart()
     const float target = std::isfinite(depth) ? std::clamp(depth / 1.5f, 0.0f, 1.0f) : 0.0f;
     const float oldBlend = underwaterBlend_;
     const float step = std::min(core.GetDeltaTime() * 0.002f, 0.2f);
-    if (!std::isfinite(depth) && core.GetTimeScale() <= 0.0f)
+    if (!std::isfinite(depth) && timeScalePaused_)
         underwaterBlend_ = 0.0f;
-    else
+    else if (!timeScalePaused_)
         underwaterBlend_ += std::clamp(target - underwaterBlend_, -step, step);
     const bool mediumChanged = oldBlend != underwaterBlend_;
     SyncListener();
-    const auto now = AudioClock::now();
+    const auto now = AdvanceAudioClock();
     AdvanceAirReports(now);
     AdvanceCinematicTails(now);
     const auto audioFrame = ma_engine_get_time_in_pcm_frames(&engine_);
     const auto pauseRevision = pendingEnvironmentCues_ ? core.GetScenePauseRevision() : 0;
-    const bool sceneRunning = !pendingEnvironmentCues_ || (active_ && core.GetTimeScale() > 0.0f);
+    const bool sceneRunning = !pendingEnvironmentCues_ || (active_ && !soundsStopped_ && !timeScalePaused_);
     const auto listener = ma_engine_listener_get_position(&engine_, 0);
-    const bool combatBedChanged = AdvanceCombatBed(core.GetDeltaTime() * .001f);
+    const float bedStepSec = (timeScalePaused_ || soundsStopped_ || !active_ || !enabled_)
+        ? 0.f
+        : (core.GetDeltaTime() * .001f * std::clamp(rawScale, 0.f, 16.f));
+    const bool combatBedChanged = AdvanceCombatBed(bedStepSec);
     bool cannonPerspectiveChanged = false;
     for (auto &slot : slots_)
     {
         if (!slot.initialized) continue;
         if (slot.motor && !slot.terminalStopping &&
             !AdvanceMotorVoice(slot, now, storm::metal::audio::ReflectAudioZ(listener))) continue;
-        if (slot.movingFlyby) UpdateFlyby(slot, audioFrame);
+        if (slot.movingFlyby && !slot.timeScalePaused && !slot.masterPaused && !soundsStopped_)
+            UpdateFlyby(slot, audioFrame);
         const bool distanceChanged = RefreshAuthoredDistance(slot, listener);
         cannonPerspectiveChanged |= distanceChanged && slot.voiceClass == storm::metal::audio::VoiceClass::cannon;
         if (slot.environmentArrival)
@@ -153,33 +247,40 @@ void SoundService::RunStart()
             if (!AdvanceEnvironmentArrival(slot, now, pauseRevision, sceneRunning)) continue;
         }
         if (slot.terminalStopping && !ma_sound_is_playing(&slot.sound)) { Release(slot); continue; }
-        if (!slot.looped && !slot.paused && !slot.focusSuspended && ma_sound_at_end(&slot.sound)) { Release(slot); continue; }
-        const bool bedChanged = combatBedChanged && slot.looped && slot.volumeType == VOLUME_FX;
+        if (!slot.looped && !slot.paused && !slot.focusSuspended && !slot.masterPaused && !slot.timeScalePaused &&
+            ma_sound_at_end(&slot.sound)) { Release(slot); continue; }
+        const bool bedChanged = combatBedChanged && slot.looped && slot.volumeType == VOLUME_FX &&
+            !slot.underwaterAmbience && !slot.motor && !slot.fireLoop;
         if ((mediumChanged || distanceChanged || bedChanged) && !slot.underwaterAmbience)
         {
-            if ((slot.volumeSuspended || (distanceChanged && slot.looped)) && !soundsStopped_) ApplyVolumeLifecycle(slot);
+            if ((slot.volumeSuspended || (distanceChanged && slot.looped)) && !soundsStopped_ && !timeScalePaused_)
+                ApplyVolumeLifecycle(slot);
             else ma_sound_set_volume(&slot.sound, EffectiveVolume(slot));
         }
     }
     if (cannonPerspectiveChanged) RebalanceCannonVoices();
+    const bool schemeOwnsUnderwater = HasSchemeChannel("underwater_al");
     auto *ambience = Find(underwaterAmbience_);
-    if (underwaterBlend_ <= 0.0f)
+    if (underwaterBlend_ <= 0.0f || schemeOwnsUnderwater)
     {
         if (ambience) Release(*ambience);
         underwaterAmbience_ = SOUND_INVALID_ID;
-        underwaterRetryMs_ = 0;
-        underwaterAmbienceStopped_ = false;
+        if (underwaterBlend_ <= 0.0f)
+        {
+            underwaterRetryMs_ = 0;
+            underwaterAmbienceStopped_ = false;
+        }
     }
     else if (ambience)
     {
         if (mediumChanged)
         {
             ambience->volume = 0.35f * underwaterBlend_;
-            if (ambience->volumeSuspended && !soundsStopped_) ApplyVolumeLifecycle(*ambience);
+            if (ambience->volumeSuspended && !soundsStopped_ && !timeScalePaused_) ApplyVolumeLifecycle(*ambience);
             else ma_sound_set_volume(&ambience->sound, EffectiveVolume(*ambience));
         }
     }
-    else if (!underwaterAmbienceStopped_ && !soundsStopped_ && active_ && step > 0.0f)
+    else if (!underwaterAmbienceStopped_ && !soundsStopped_ && !timeScalePaused_ && active_ && step > 0.0f)
     {
         const uint32_t elapsed = core.GetDeltaTime();
         underwaterRetryMs_ = elapsed >= underwaterRetryMs_ ? 0 : underwaterRetryMs_ - elapsed;
@@ -198,12 +299,6 @@ void SoundService::RunStart()
         }
     }
     ProcessSchemes();
-}
-
-static std::string Lower(std::string value)
-{
-    std::transform(value.begin(), value.end(), value.begin(), [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
-    return value;
 }
 
 std::string SoundService::ResolvePath(const char *name) const
@@ -235,9 +330,9 @@ float SoundService::EffectiveVolume(const Slot &slot) const
     if (slot.volumeType == VOLUME_MUSIC) group = musicVolume_;
     else if (slot.volumeType == VOLUME_SPEECH) group = speechVolume_;
     const float mediumGain = slot.underwaterAmbience ? 1.0f : 1.0f - 0.65f * underwaterBlend_;
-    const float bedGain = slot.motor && slot.motor->kalibr
-        ? storm::metal::audio::KalibrContinuousBedGain(combatBedGain_)
-        : slot.looped && slot.volumeType == VOLUME_FX && !slot.underwaterAmbience ? combatBedGain_ : 1.f;
+    const float bedGain = (slot.looped && slot.volumeType == VOLUME_FX &&
+                           !slot.underwaterAmbience && !slot.motor && !slot.fireLoop)
+        ? combatBedGain_ : 1.f;
     return enabled_ ? slot.volume * slot.mixGain * slot.loopMixGain * group * mediumGain * slot.distanceGain * bedGain * slot.flybyGain : 0.0f;
 }
 
@@ -249,7 +344,8 @@ void SoundService::NoteForegroundCombat(float audibleLevel)
     if (target >= combatBedGain_) return;
     combatBedGain_ = target;
     for (auto &slot : slots_)
-        if (slot.initialized && slot.looped && slot.volumeType == VOLUME_FX && !slot.underwaterAmbience)
+        if (slot.initialized && slot.looped && slot.volumeType == VOLUME_FX &&
+            !slot.underwaterAmbience && !slot.motor && !slot.fireLoop)
             ma_sound_set_volume(&slot.sound, EffectiveVolume(slot));
 }
 
@@ -370,6 +466,8 @@ void SoundService::ApplyVolumeLifecycle(Slot &slot, bool allowOneShotStart)
         if (!slot.paused) slot.focusSuspended = true;
         return;
     }
+    if (slot.masterPaused || slot.timeScalePaused)
+        return;
     constexpr float EPSILON = 0.001f;
     const ma_uint64 fadeMs = slot.motor && slot.motor->kalibr ? 125 : 200;
     const bool movingFade = slot.looped && storm::metal::audio::ValidAuthoredFade(slot.fadeNear, slot.fadeFar);
@@ -406,13 +504,15 @@ void SoundService::ClearEnvironmentArrival(Slot &slot)
     --pendingEnvironmentCues_;
 }
 
-bool SoundService::AdvanceEnvironmentArrival(Slot &slot, AudioClock::time_point now, uint64_t pauseRevision, bool sceneRunning)
+bool SoundService::AdvanceEnvironmentArrival(Slot &slot, AudioClock::time_point now, uint64_t, bool sceneRunning)
 {
-    if (!sceneRunning || slot.environmentPauseRevision != pauseRevision)
+    if (!active_ || !enabled_)
     {
         Release(slot);
         return false;
     }
+    if (!sceneRunning || soundsStopped_ || slot.masterPaused || slot.timeScalePaused)
+        return true;
     if (*slot.environmentArrival > now) return true;
     ClearEnvironmentArrival(slot);
     if (!slot.impactAlias.empty()) RebalanceImpactVoices();
@@ -441,7 +541,8 @@ bool SoundService::AttachEnvironmentFilter(ma_sound &sound, uint8_t band, bool s
             ma_lpf_uninit(&bus.node.lpf, nullptr);
             return false;
         }
-        if (!(seaCombat && seaCombatBus_.AttachOutput(engine_, &bus.node)) &&
+        if (!(seaCombat && seaCombatBus_.AttachOutput(engine_, fxBus_, &bus.node)) &&
+            !fxBus_.AttachOutput(engine_, &bus.node) &&
             ma_node_attach_output_bus(&bus.node, 0, ma_engine_get_endpoint(&engine_), 0) != MA_SUCCESS)
         {
             ma_lpf_node_uninit(&bus.node, nullptr);
@@ -455,16 +556,24 @@ bool SoundService::AttachEnvironmentFilter(ma_sound &sound, uint8_t band, bool s
 
 void SoundService::ApplyEnvironmentCue(Slot &slot, storm::metal::audio::EnvironmentCueProcessing cue, bool seaCombat)
 {
+    const bool directFxRoute = IsPauseableFxType(slot.volumeType, slot.type, slot.looped);
     // Filtering may fail without invalidating the authored arrival time.
     if (cue.lowPassBand) {
-        if (!AttachEnvironmentFilter(slot.sound, cue.lowPassBand, seaCombat) && seaCombat)
-            seaCombatBus_.Attach(engine_, slot.sound);
-    } else if (seaCombat) seaCombatBus_.Attach(engine_, slot.sound);
+        if (!AttachEnvironmentFilter(slot.sound, cue.lowPassBand, seaCombat)) {
+            if (seaCombat && seaCombatBus_.Attach(engine_, fxBus_, slot.sound)) {}
+            else if (directFxRoute) fxBus_.Attach(engine_, slot.sound);
+        }
+    } else if (seaCombat) {
+        if (!seaCombatBus_.Attach(engine_, fxBus_, slot.sound) && directFxRoute)
+            fxBus_.Attach(engine_, slot.sound);
+    } else if (directFxRoute) {
+        fxBus_.Attach(engine_, slot.sound);
+    }
     if (!cue.delayMs) return;
 
     // A disconnected or silent miniaudio graph may not advance its clock.
     // Delayed one-shots must be able to start the graph themselves.
-    slot.environmentArrival = AudioClock::now() + std::chrono::milliseconds(cue.delayMs);
+    slot.environmentArrival = gameNow_ + std::chrono::milliseconds(cue.delayMs);
     slot.environmentPauseRevision = core.GetScenePauseRevision();
     ++pendingEnvironmentCues_;
     // Do not arm a device callback before the gameplay pause gate sees it.
@@ -511,11 +620,11 @@ void SoundService::QueueAirReport(AirReport cue)
 void SoundService::AdvanceAirReports(AudioClock::time_point now)
 {
     if (!airReportCount_) return;
-    if (!active_ || !enabled_ || soundsStopped_ || core.GetTimeScale() <= 0.f) {
+    if (!active_ || !enabled_) {
         ClearAirReports();
         return;
     }
-    const auto revision = core.GetScenePauseRevision();
+    if (soundsStopped_ || !(core.GetTimeScale() > 0.f)) return;
     const auto listener = storm::metal::audio::ReflectAudioZ(ma_engine_listener_get_position(&engine_, 0));
     // A pending wavefront is cheap metadata, not a voice or decoder. First
     // admit it to the mix once the listener can actually hear it.
@@ -523,14 +632,12 @@ void SoundService::AdvanceAirReports(AudioClock::time_point now)
     size_t count = 0;
     for (size_t i = 0; i < airReportCount_;) {
         auto &cue = airReports_[i];
-        if (cue.revision == revision) {
-            const auto ms = storm::metal::audio::GameSoundPropagationMs(
-                std::sqrt(ListenerDistanceSquared(cue.position, listener)), cue.freeNear);
-            cue.arrival = cue.emitted + std::chrono::milliseconds(ms);
-            if (cue.arrival > now && now - cue.emitted < std::chrono::minutes(2)) { ++i; continue; }
-            if (cue.arrival <= now && now - cue.emitted < std::chrono::minutes(2))
-                due[count++] = std::move(cue);
-        }
+        const auto ms = storm::metal::audio::GameSoundPropagationMs(
+            std::sqrt(ListenerDistanceSquared(cue.position, listener)), cue.freeNear);
+        cue.arrival = cue.emitted + std::chrono::milliseconds(ms);
+        if (cue.arrival > now && now - cue.emitted < std::chrono::minutes(2)) { ++i; continue; }
+        if (cue.arrival <= now && now - cue.emitted < std::chrono::minutes(2))
+            due[count++] = std::move(cue);
         --airReportCount_;
         if (i != airReportCount_) cue = std::move(airReports_[airReportCount_]);
         airReports_[airReportCount_] = {};
@@ -577,16 +684,16 @@ bool SoundService::QueueCinematicTail(PendingCinematicTail cue)
 void SoundService::AdvanceCinematicTails(AudioClock::time_point now)
 {
     if (!cinematicTailCount_) return;
-    if (!active_ || !enabled_ || core.GetTimeScale() <= 0.f) {
+    if (!active_ || !enabled_) {
         ClearCinematicTails();
         return;
     }
+    if (soundsStopped_ || !(core.GetTimeScale() > 0.f)) return;
     // Output frames are not a clock when the graph has nothing to render.
-    const auto revision = core.GetScenePauseRevision();
     const auto grace = std::chrono::milliseconds(220);
     for (size_t i=0; i<cinematicTailCount_;) {
         const auto &cue = cinematicTails_[i];
-        if (cue.pauseRevision != revision || (now>cue.arrival && now-cue.arrival>grace)) {
+        if (now>cue.arrival && now-cue.arrival>grace) {
             --cinematicTailCount_;
             if (i != cinematicTailCount_) cinematicTails_[i] = std::move(cinematicTails_[cinematicTailCount_]);
             cinematicTails_[cinematicTailCount_] = {};
@@ -639,13 +746,15 @@ TSD_ID SoundService::Play(const char *name, eSoundType type, eVolumeType volumeT
                          float maxDistance, float volume, bool cinematicTail, float pitchVariation, bool arrived)
 {
     if (!initialized_) return SOUND_INVALID_ID;
+    const auto now = AdvanceAudioClock();
     const float inputVolume = volume, inputNear = minDistance, inputFar = maxDistance;
     std::string selected = name ? name : "";
     std::string aliasKey = Lower(selected);
     const bool ownShipCannon = storm::metal::audio::IsPlayerCannonCue(aliasKey);
     const bool ownLaunch = aliasKey.starts_with("player_phonk_missile_launch_");
     const bool ownAmmoLayer = aliasKey.starts_with("player_naval_muzzle_");
-    if (ownShipCannon || ownLaunch || ownAmmoLayer) {
+    const bool ownMotor = aliasKey.starts_with("player_phonk_motor_");
+    if (ownShipCannon || ownLaunch || ownAmmoLayer || ownMotor) {
         // Same authored recording as the matching calibre; only the mix
         // budget and the close camera-to-ship range belong to the player.
         aliasKey.erase(0, 7);
@@ -663,8 +772,7 @@ TSD_ID SoundService::Play(const char *name, eSoundType type, eVolumeType volumeT
     const bool spatial = type == PCM_3D || type == MP3_3D;
     const bool motor = spatial && looped && position && aliasKey.starts_with("phonk_motor_");
     const bool interceptorMotor = aliasKey == "phonk_motor_interceptor";
-    if (motor && (!storm::metal::audio::AdmitRecordedMotor(motorVoices_, interceptorMotorVoices_, interceptorMotor) ||
-                  !active_ || !enabled_ || soundsStopped_ ||
+    if (motor && (!active_ || !enabled_ || soundsStopped_ ||
                   core.GetTimeScale() <= 0.f || !std::isfinite(~(*position)))) return SOUND_INVALID_ID;
     const bool seaReflection = seaCombatScene_ && spatial && position && !looped && !simpleCache &&
         !cached && !cinematicTail && volumeType == VOLUME_FX && storm::metal::audio::IsSeaCombatReport(aliasKey);
@@ -697,6 +805,7 @@ TSD_ID SoundService::Play(const char *name, eSoundType type, eVolumeType volumeT
         }
         minDistance = storm::metal::audio::CannonReferenceDistance(minDistance, true);
     }
+    const float authoredBaseVolume = (authoredAlias && authoredAlias->volume > 0.f) ? authoredAlias->volume : 1.f;
     const auto perspective = storm::metal::audio::WorldReportPerspective(aliasKey, ownShipCannon, ownLaunch, maxDistance);
     if (perspective.nearCap > 0.f && minDistance >= 0.f) minDistance = std::min(minDistance, perspective.nearCap);
     float reportSpread = perspective.spread;
@@ -706,7 +815,7 @@ TSD_ID SoundService::Play(const char *name, eSoundType type, eVolumeType volumeT
         minDistance = heavyWater ? 80.f : 45.f;
         reportSpread = retainedShtorm ? 380.f : heavyWater ? 1000.f : 650.f;
         volume *= retainedShtorm ? .72f : .75f;
-    } else if (waterBlast) reportSpread = 150.f;
+    } else if (waterBlast && reportSpread <= 0.f) reportSpread = 150.f;
     const bool variation = authoredAlias && authoredAlias->variation && active_ && enabled_ && fxVolume_ > 0.f &&
         spatial && position && (!looped || motor) && !simpleCache && volumeType == VOLUME_FX;
     const auto spatialPolicy = storm::metal::audio::SpatialPolicyForAlias(aliasKey);
@@ -723,7 +832,7 @@ TSD_ID SoundService::Play(const char *name, eSoundType type, eVolumeType volumeT
         spatial && position && volumeType == VOLUME_FX && !cinematicTail;
     const bool airPropagation = authoredAlias && authoredAlias->airPropagation && spatial && position &&
         !looped && !simpleCache && !cached && volumeType == VOLUME_FX && !cinematicTail;
-    const bool needsListener = localLinear || environmentCue || cinematic || authoredFade || airPropagation;
+    const bool needsListener = localLinear || environmentCue || cinematic || authoredFade || airPropagation || motor;
     const auto listener = needsListener ? storm::metal::audio::ReflectAudioZ(ma_engine_listener_get_position(&engine_, 0)) :
                                        ma_vec3f{};
     const float distanceSquared = needsListener ? ListenerDistanceSquared(*position, listener) : 0.0f;
@@ -737,7 +846,7 @@ TSD_ID SoundService::Play(const char *name, eSoundType type, eVolumeType volumeT
             listenerRange < audibleRange) {
             const float rank = volume * (0.12f + storm::metal::audio::SpatialReportGain(
                 listenerRange, minDistance, audibleRange, reportSpread));
-            const auto emitted = AudioClock::now();
+            const auto emitted = now;
             QueueAirReport({name, *position, type, fadeMs, inputNear, inputFar, inputVolume, rank,
                 emitted, emitted + std::chrono::milliseconds(travelDelay), core.GetScenePauseRevision(), freeNear});
         }
@@ -761,7 +870,7 @@ TSD_ID SoundService::Play(const char *name, eSoundType type, eVolumeType volumeT
                             std::max(missileWater ? 0.f : .55f, reportSpread/
                                 (reportSpread+std::max(0.f,authoredAlias->cinematicStart-minDistance))) : 1.f),
                         authoredAlias->cinematicEnd, take.pitch,
-                        AudioClock::now() + std::chrono::milliseconds(airPropagation ? travelDelay : cue.delayMs),
+                        now + std::chrono::milliseconds(airPropagation ? travelDelay : cue.delayMs),
                         core.GetScenePauseRevision()})) {
                     authoredAlias->tailVariationState = take.next;
                     volume *= cue.direct;
@@ -777,8 +886,7 @@ TSD_ID SoundService::Play(const char *name, eSoundType type, eVolumeType volumeT
         return SOUND_INVALID_ID;
     const bool clusteredImpact = spatial && position && !looped && !simpleCache && volumeType == VOLUME_FX &&
         storm::metal::audio::IsClusteredImpactAlias(aliasKey);
-    const auto impactStarted = clusteredImpact ? std::chrono::steady_clock::now() :
-        std::chrono::steady_clock::time_point{};
+    const auto impactStarted = clusteredImpact ? now : AudioClock::time_point{};
     const auto hullContact = clusteredImpact ? storm::metal::audio::HullContactKindForAlias(aliasKey) :
         storm::metal::audio::HullContactKind::none;
     if (hullContact != storm::metal::audio::HullContactKind::none &&
@@ -812,7 +920,8 @@ TSD_ID SoundService::Play(const char *name, eSoundType type, eVolumeType volumeT
     if (clusteredImpact)
     {
         const bool rankByAudibility = aliasKey != "phonk_missile_flyby" &&
-                                      localLinear && spatialPolicy.preferNearby && !environmentProcessing.delayMs &&
+                                      (localLinear || authoredFade) && spatialPolicy.preferNearby &&
+                                      !environmentProcessing.delayMs &&
                                       enabled_ && active_ && !soundsStopped_ && fxVolume_ > 0.0f;
         float quietest = 0.0f;
         size_t activeImpacts = 0, localImpacts = 0;
@@ -843,11 +952,10 @@ TSD_ID SoundService::Play(const char *name, eSoundType type, eVolumeType volumeT
                 std::chrono::milliseconds(storm::metal::audio::kSpatialRepeatIntervalMs))
                 return SOUND_INVALID_ID;
         }
-        const auto localLimit = aliasKey == "phonk_missile_flyby" ? 6u : storm::metal::audio::kMaxLocalImpactVoices;
+        const auto localLimit = aliasKey == "phonk_missile_flyby" ? 6u :
+            (aliasKey == "fort_aa_autocannon" ? 3u : storm::metal::audio::kMaxLocalImpactVoices);
         if (localImpacts >= localLimit) return SOUND_INVALID_ID;
-        // Propagated reports at opposite bearings are separate events,
-        // even when they picked the same recording. Only nearby repeats share a cap.
-        const auto limit = airPropagation ? slots_.size() : storm::metal::audio::MaxClusteredVoices(impactKey);
+        const auto limit = storm::metal::audio::MaxClusteredVoices(impactKey);
         if (activeImpacts < limit) quietCollision = nullptr;
         else
         {
@@ -861,7 +969,7 @@ TSD_ID SoundService::Play(const char *name, eSoundType type, eVolumeType volumeT
         }
     }
     Slot *cannonToReplace = nullptr;
-    const auto cannonStarted = std::chrono::steady_clock::now();
+    const auto cannonStarted = now;
     size_t activeCannons = 0, worldCannons = 0;
     if (voiceClass == storm::metal::audio::VoiceClass::cannon)
         for (const auto &slot : slots_)
@@ -916,6 +1024,63 @@ TSD_ID SoundService::Play(const char *name, eSoundType type, eVolumeType volumeT
     }
     if (voiceClass == storm::metal::audio::VoiceClass::chargeSelection)
         PrepareChargeReplacement();
+    Slot *motorToReplace = nullptr;
+    if (motor && !storm::metal::audio::AdmitRecordedMotor(motorVoices_, interceptorMotorVoices_, interceptorMotor))
+    {
+        const bool needInterceptorSlot = interceptorMotor &&
+            interceptorMotorVoices_ >= storm::metal::audio::kMaxInterceptorMotorVoices;
+        const float incomingDistanceGain = authoredFade
+            ? storm::metal::audio::SpatialReportGain(listenerRange, minDistance, maxDistance, reportSpread) : 1.f;
+        const float incomingLoopMix = authoredAlias ? authoredAlias->loopMixGain : 1.f;
+        const float incomingAudibility = std::max(0.f, volume) * incomingLoopMix * incomingDistanceGain;
+        const float incomingPriority = storm::metal::audio::MotorReplacementPriority(incomingAudibility, ownMotor);
+        Slot *terminalVictim = nullptr;
+        Slot *activeVictim = nullptr;
+        float activeVictimPriority = std::numeric_limits<float>::max();
+        float activeVictimDistance = 0.f;
+        for (auto &slot : slots_)
+        {
+            if (!slot.initialized || !slot.motor) continue;
+            if (needInterceptorSlot && !slot.motor->interceptor) continue;
+            if (slot.terminalStopping)
+            {
+                if (!terminalVictim || slot.motor->refreshed < terminalVictim->motor->refreshed)
+                    terminalVictim = &slot;
+                continue;
+            }
+            float activeDist = storm::metal::audio::ValidAuthoredFade(slot.fadeNear, slot.fadeFar) ? slot.fadeFar : 2000.f;
+            if (slot.motor->arrived)
+            {
+                const auto p = storm::metal::audio::ReflectAudioZ(ma_sound_get_position(&slot.sound));
+                activeDist = std::sqrt(ListenerDistanceSquared(CVECTOR(p.x, p.y, p.z), listener));
+            }
+            else if (slot.motor->count)
+            {
+                const auto size = slot.motor->samples.size();
+                const auto &latest = slot.motor->samples[(slot.motor->head + size - 1) % size];
+                activeDist = std::sqrt(ListenerDistanceSquared(latest.world, listener));
+            }
+            const float activeGain = storm::metal::audio::ValidAuthoredFade(slot.fadeNear, slot.fadeFar)
+                ? storm::metal::audio::SpatialReportGain(activeDist, slot.fadeNear, slot.fadeFar, slot.reportSpread)
+                : slot.distanceGain;
+            const float activeAudibility = std::max(0.f, slot.volume) * slot.loopMixGain * activeGain;
+            const float activePriority = storm::metal::audio::MotorReplacementPriority(activeAudibility, slot.motor->ownShip);
+            if (!activeVictim || activePriority < activeVictimPriority ||
+                (activePriority == activeVictimPriority && activeDist > activeVictimDistance))
+            {
+                activeVictim = &slot;
+                activeVictimPriority = activePriority;
+                activeVictimDistance = activeDist;
+            }
+        }
+        if (terminalVictim)
+            motorToReplace = terminalVictim;
+        else if (activeVictim && storm::metal::audio::PreferCloserMotor(
+                     incomingPriority, activeVictimPriority, listenerRange, activeVictimDistance))
+            motorToReplace = activeVictim;
+        else
+            return SOUND_INVALID_ID;
+    }
     const std::string path = ResolvePath(selected.c_str());
     if (path.empty()) return SOUND_INVALID_ID;
     if (spatial) volume *= spatialPolicy.volumeGain;
@@ -946,6 +1111,11 @@ TSD_ID SoundService::Play(const char *name, eSoundType type, eVolumeType volumeT
 
     // Retire a tail only after the incoming shot has decoded successfully.
     if (cannonToReplace) RetireCannonVoice(*cannonToReplace);
+    if (motorToReplace)
+    {
+        ma_sound_stop(&motorToReplace->sound);
+        Release(*motorToReplace, false);
+    }
 
     const size_t index = static_cast<size_t>(it - slots_.begin());
     const TSD_ID id = TSD_ID::createId(static_cast<uint16_t>(index));
@@ -959,6 +1129,8 @@ TSD_ID SoundService::Play(const char *name, eSoundType type, eVolumeType volumeT
     it->type = type;
     it->volumeType = volumeType;
     it->volume = volume;
+    it->aliasVolume = authoredBaseVolume;
+    it->fireLoop = looped && volumeType == VOLUME_FX && aliasKey == "ship_onfire";
     if (looped && volumeType == VOLUME_FX && authoredAlias) it->loopMixGain = authoredAlias->loopMixGain;
     if (authoredFade) {
         it->fadeNear = minDistance;
@@ -980,6 +1152,10 @@ TSD_ID SoundService::Play(const char *name, eSoundType type, eVolumeType volumeT
         it->motor->revision = core.GetScenePauseRevision();
         it->motor->interceptor = interceptorMotor;
         it->motor->kalibr = aliasKey == "phonk_motor_kalibr";
+        it->motor->ownShip = ownMotor;
+        it->motor->nearRange = minDistance;
+        it->motor->farRange = maxDistance;
+        it->motor->reportSpread = reportSpread;
         ++motorVoices_;
         if (interceptorMotor) ++interceptorMotorVoices_;
         SoundTrackMotor(id, *position);
@@ -987,6 +1163,8 @@ TSD_ID SoundService::Play(const char *name, eSoundType type, eVolumeType volumeT
     it->looped = looped;
     it->cinematicTail = cinematicTail;
     it->paused = simpleCache;
+    it->timeScalePaused = timeScalePaused_ && IsPauseableFxType(volumeType, type, looped);
+    it->masterPaused = soundsStopped_ && IsPauseableFxType(volumeType, type, looped);
     ma_sound_set_looping(&it->sound, looped ? MA_TRUE : MA_FALSE);
     it->pitchVariation = pitchVariation;
     ma_sound_set_pitch(&it->sound, pitch_ * it->pitchVariation);
@@ -1005,14 +1183,21 @@ TSD_ID SoundService::Play(const char *name, eSoundType type, eVolumeType volumeT
         ApplySpatialRange(it->sound);
     }
     FadeVoiceIn(it->sound, fadeMs);
-    if (cinematicTail) AttachEnvironmentFilter(it->sound, 4);
+    const bool directFxRoute = IsPauseableFxType(volumeType, type, looped);
+    if (cinematicTail && !AttachEnvironmentFilter(it->sound, 4) && directFxRoute)
+        fxBus_.Attach(engine_, it->sound);
     if (environmentCue) ApplyEnvironmentCue(*it, environmentProcessing, seaReflection);
-    else if (seaReflection) seaCombatBus_.Attach(engine_, it->sound);
+    else if (seaReflection) {
+        if (!seaCombatBus_.Attach(engine_, fxBus_, it->sound) && directFxRoute)
+            fxBus_.Attach(engine_, it->sound);
+    }
     else if (!cinematicTail && !simpleCache && !looped && authoredAlias && spatial && position && volumeType == VOLUME_FX &&
              (acousticSpace_ == storm::metal::audio::AcousticSpace::interior ||
               acousticSpace_ == storm::metal::audio::AcousticSpace::shoreline) &&
              storm::metal::audio::IsAcousticFootfall(aliasKey))
         acousticBus_.Attach(engine_, it->sound); // On failure retain the normal dry route.
+    else if (!cinematicTail && directFxRoute)
+        fxBus_.Attach(engine_, it->sound);
     // Looped sounds created at effective volume zero are kept stopped until SoundSetVolume raises them.
     // This avoids silent streaming of ambient ship loops at game start.
     it->volumeSuspended = looped && EffectiveVolume(*it) <= 0.001f;
@@ -1023,7 +1208,7 @@ TSD_ID SoundService::Play(const char *name, eSoundType type, eVolumeType volumeT
     const bool stoppedVictim = quietCollision && !quietCollision->environmentArrival;
     if (stoppedVictim) ma_sound_stop(&quietCollision->sound);
     if (clusteredImpact && !it->environmentArrival) RebalanceImpactVoices(quietCollision);
-    if (!simpleCache && !it->volumeSuspended && !it->environmentArrival &&
+    if (!simpleCache && !it->volumeSuspended && !it->environmentArrival && !it->timeScalePaused && !it->masterPaused &&
         ma_sound_start(&it->sound) != MA_SUCCESS)
     {
         Release(*it);
@@ -1086,10 +1271,11 @@ TSD_ID SoundService::SoundDuplicate(TSD_ID source)
 bool SoundService::SoundTrackMotor(TSD_ID id, const CVECTOR &position)
 {
     auto *slot = Find(id);
-    if (!slot || !slot->motor || slot->terminalStopping ||
-        slot->motor->revision != core.GetScenePauseRevision() || !std::isfinite(~position)) return false;
+    if (!slot || !slot->motor || slot->terminalStopping || !std::isfinite(~position)) return false;
     auto &path = *slot->motor;
-    const auto now = AudioClock::now();
+    const auto now = AdvanceAudioClock();
+    if (slot->timeScalePaused || slot->masterPaused || soundsStopped_ || !(core.GetTimeScale() > 0.f))
+        return true;
     path.refreshed = now;
     if (!path.count || now - path.samples[(path.head + path.samples.size() - 1) % path.samples.size()].time >=
                       std::chrono::milliseconds(storm::metal::audio::kMotorEmissionIntervalMs)) {
@@ -1103,11 +1289,13 @@ bool SoundService::SoundTrackMotor(TSD_ID id, const CVECTOR &position)
 bool SoundService::AdvanceMotorVoice(Slot &slot, AudioClock::time_point now, const ma_vec3f &worldListener)
 {
     const auto &trace = *slot.motor;
-    if (!active_ || !enabled_ || soundsStopped_ || core.GetTimeScale() <= 0.f ||
-        trace.revision != core.GetScenePauseRevision() || !trace.count) {
+    if (!trace.count) {
         Release(slot);
         return false;
     }
+    if (!active_ || !enabled_ || soundsStopped_ || !(core.GetTimeScale() > 0.f) ||
+        slot.masterPaused || slot.timeScalePaused)
+        return false;
     const auto arrival = [&](const MotorTrace::Emission &sample) {
         return sample.time + std::chrono::milliseconds(storm::metal::audio::GameSoundPropagationMs(
             std::sqrt(ListenerDistanceSquared(sample.world, worldListener)), 0.f));
@@ -1124,7 +1312,7 @@ bool SoundService::AdvanceMotorVoice(Slot &slot, AudioClock::time_point now, con
         }
         if (now > lastArrival + std::chrono::milliseconds(70) ||
             now - trace.refreshed > std::chrono::seconds(4)) {
-            if (slot.motor->arrived) StopVoice(slot, 125);
+            if (slot.motor->arrived) StopVoice(slot, 40);
             else Release(slot);
             return false;
         }
@@ -1207,12 +1395,33 @@ void SoundService::SoundStop(TSD_ID id, int32_t fadeMs)
 {
     if (id.master() || static_cast<int32_t>(id) == SOUND_INVALID_ID)
     {
-        soundsStopped_ = true;
         hullContactEpisodes_.Clear();
-        ClearCinematicTails();
-        ClearAirReports();
         stoppingAll_ = true;
-        for (auto &s : slots_) if (s.initialized) StopVoice(s, fadeMs);
+        if (fadeMs <= 0)
+        {
+            soundsStopped_ = false;
+            ClearCinematicTails();
+            ClearAirReports();
+            for (auto &s : slots_) if (s.initialized) Release(s, false);
+        }
+        else
+        {
+            soundsStopped_ = true;
+            for (auto &s : slots_)
+            {
+                if (!s.initialized) continue;
+                if (s.terminalStopping)
+                {
+                    ma_sound_stop(&s.sound);
+                    Release(s, false);
+                    continue;
+                }
+                if (!IsPauseableFxType(s.volumeType, s.type, s.looped)) continue;
+                s.masterPaused = true;
+                if (!s.environmentArrival && ma_sound_is_playing(&s.sound))
+                    ma_sound_stop_with_fade_in_milliseconds(&s.sound, fadeMs);
+            }
+        }
         stoppingAll_ = false;
         return;
     }
@@ -1224,6 +1433,24 @@ void SoundService::StopVoice(Slot &slot, int32_t fadeMs)
 {
     if (slot.underwaterAmbience && !stoppingAll_) underwaterAmbienceStopped_ = true;
     if (slot.environmentArrival) { Release(slot); return; }
+    if (slot.motor)
+    {
+        if (fadeMs > 0)
+        {
+            ma_sound_stop_with_fade_in_milliseconds(&slot.sound, std::clamp(fadeMs, 30, 45));
+            slot.terminalStopping = true;
+            return;
+        }
+        if (ma_sound_is_playing(&slot.sound))
+        {
+            ma_sound_stop_with_fade_in_milliseconds(&slot.sound, 35);
+            slot.terminalStopping = true;
+            return;
+        }
+        ma_sound_stop(&slot.sound);
+        Release(slot);
+        return;
+    }
     if (fadeMs > 0) { ma_sound_stop_with_fade_in_milliseconds(&slot.sound, fadeMs); slot.terminalStopping = true; }
     else { ma_sound_stop(&slot.sound); Release(slot); }
 }
@@ -1232,8 +1459,8 @@ void SoundService::SoundRelease(TSD_ID id) { if (auto *slot = Find(id)) { if (sl
 void SoundService::SoundSetVolume(TSD_ID id, float volume)
 {
     auto *s = Find(id);
-    if (!s) return;
-    s->volume = volume;
+    if (!s || s->terminalStopping || !std::isfinite(volume)) return;
+    s->volume = std::clamp(volume, 0.f, 1.f) * s->aliasVolume;
     ApplyVolumeLifecycle(*s);
     if (s->voiceClass == storm::metal::audio::VoiceClass::cannon)
         RebalanceCannonVoices();
@@ -1245,14 +1472,13 @@ void SoundService::SoundRestart(TSD_ID id)
     if (auto *s = Find(id))
     {
         s->paused = false;
+        s->masterPaused = false;
+        s->timeScalePaused = timeScalePaused_ && IsPauseableFxType(s->volumeType, s->type, s->looped);
         s->terminalStopping = false;
         if (s->environmentArrival)
         {
-            if (s->environmentPauseRevision != core.GetScenePauseRevision() || !(core.GetTimeScale() > 0.0f))
-            {
-                Release(*s);
+            if (soundsStopped_ || !(core.GetTimeScale() > 0.0f))
                 return;
-            }
             ClearEnvironmentArrival(*s);
             if (!s->impactAlias.empty()) RebalanceImpactVoices();
         }
@@ -1266,16 +1492,18 @@ void SoundService::SoundResume(TSD_ID id, int32_t fadeMs)
     if (id.master())
     {
         soundsStopped_ = false;
-        for (auto &s : slots_) if (s.initialized && !s.terminalStopping)
+        for (auto &s : slots_) if (s.initialized && !s.terminalStopping && (s.masterPaused || s.paused))
             SoundResume(TSD_ID(static_cast<uint32_t>((static_cast<uint32_t>(s.stamp) << 16) | static_cast<uint32_t>(&s - slots_.data() + 1))), fadeMs);
         return;
     }
     if (auto *s = Find(id))
     {
-        if (!s->looped && ma_sound_at_end(&s->sound)) return;
+        if (s->terminalStopping) return;
+        if (!s->looped && !s->masterPaused && !s->paused && ma_sound_at_end(&s->sound)) return;
         if (s->underwaterAmbience) underwaterAmbienceStopped_ = false;
         s->paused = false;
-        s->terminalStopping = false;
+        s->masterPaused = false;
+        if (s->environmentArrival) return;
         ma_sound_reset_stop_time_and_fade(&s->sound);
         FadeVoiceIn(s->sound, fadeMs);
         ApplyVolumeLifecycle(*s, true);
@@ -1411,7 +1639,11 @@ bool SoundService::AddScheme(const char *name)
 
 void SoundService::ProcessSchemes()
 {
-    const int elapsed = static_cast<int>(core.GetDeltaTime());
+    if (!active_ || !enabled_ || soundsStopped_ || timeScalePaused_) return;
+    const float rawScale = core.GetTimeScale();
+    if (!(rawScale > 0.f) || !std::isfinite(rawScale)) return;
+    const int elapsed = std::max(0, static_cast<int>(std::lround(
+        static_cast<double>(core.GetDeltaTime()) * std::clamp(static_cast<double>(rawScale), 0.0, 16.0))));
     for (auto &channel : schemes_) { if (channel.looped && (Find(channel.id) || SoundIsPlaying(channel.id))) continue; channel.remaining -= elapsed; if (channel.remaining > 0) continue; channel.id = SoundPlay(channel.name.c_str(), PCM_STEREO, VOLUME_FX, false, channel.looped, false, 0, nullptr, -1, -1, 0, channel.volume, 128); if (!channel.looped) { const int64_t span = std::max<int64_t>(0, static_cast<int64_t>(channel.maxDelay) - channel.minDelay); const int64_t offset = span ? static_cast<int64_t>((static_cast<double>(std::rand()) / RAND_MAX) * span) : 0; channel.remaining = static_cast<int32_t>(static_cast<int64_t>(channel.minDelay) + offset); } else channel.remaining = static_cast<int32_t>(channel.id) == SOUND_INVALID_ID ? 1000 : 0; }
 }
 

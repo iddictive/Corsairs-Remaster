@@ -351,7 +351,8 @@ class SHIP : public SHIP_BASE
     void ExecutePhonkMissilesLate(uint32_t deltaTime, bool planning = false, std::size_t only = static_cast<std::size_t>(-1));
     static void ExecutePhonkMissilesForOwner(SHIP *ship, entid_t fortModel, uint64_t generation,
                                             uint32_t deltaTime, bool planning = false,
-                                            std::size_t only = static_cast<std::size_t>(-1));
+                                            std::size_t only = static_cast<std::size_t>(-1),
+                                            const std::vector<entid_t> *cachedShips = nullptr);
     static void DrawPhonkOrdnanceForOwner(SHIP *ship, entid_t fortModel, uint64_t generation);
     void FinishPhonkMissilesLate();
     static bool PreparePhonkAirFrame(const std::vector<entid_t> &ships);
@@ -361,6 +362,10 @@ class SHIP : public SHIP_BASE
     bool FinishPhonkInterceptorLate(bool test, std::size_t index);
     static bool FinishPhonkInterceptorForOwner(SHIP *ship, entid_t fortModel, uint64_t generation,
                                                 bool test, std::size_t index);
+    static bool ApplyPhonkBlastSplash(const storm::ship::phonk::BlastSplashParams &params,
+                                      SHIP *sourceShip, entid_t sourceId, ISLAND_BASE *pIsland,
+                                      const std::vector<entid_t> &receivers,
+                                      const std::function<bool()> &sourceLive);
     layer_index_t GetMastContactLayer() const override { return ExecuteLayer; }
     bool GetMastContactFrame(SHIP_MAST_CONTACT_FRAME &frame) override;
     void ApplyMastContact(const SHIP_MAST_CONTACT_FRAME &frame,const SHIP_MAST_CONTACT &mast,

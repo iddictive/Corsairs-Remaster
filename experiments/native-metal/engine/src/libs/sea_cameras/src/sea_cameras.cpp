@@ -335,6 +335,10 @@ void SEA_CAMERAS::RealizeDartView()
 
 void SEA_CAMERAS::ClearMissileControl()
 {
+    if (missileControlView) {
+        spectatorDolly.chosen = spectatorDolly.displayed = std::clamp(std::log(missileZoom), -1.25f, 1.25f);
+        missileControlView = false;
+    }
     missileManual = false;
     missileFireReleased = false;
     missileFireWasHeld = false;
@@ -356,51 +360,96 @@ void SEA_CAMERAS::ClearMissileControl()
     }
 }
 
+struct SEA_CAMERAS::MissileViewContext
+{
+    Entity *sea = nullptr;
+    ATTRIBUTES *phonk = nullptr;
+    ATTRIBUTES *view = nullptr;
+    COMMON_CAMERA *current = nullptr;
+    uint32_t viewMode = 0;
+    uint32_t sequence = 0;
+    CVECTOR projectile{0.f};
+    CVECTOR target{0.f};
+    bool flight = false;
+    bool cluster = false;
+    bool timedOut = false;
+    std::chrono::steady_clock::time_point now{};
+};
+
+bool SEA_CAMERAS::QueryMissileView(MissileViewContext &ctx) const
+{
+    if (!render || !AttributesPointer || !core.Controls || core.GetTimeScale() <= 0.f ||
+        core.IsLayerFrozen(SEA_EXECUTE) || core.Controls->IsControlLocked("DartImpactCamera"))
+        return false;
+    ctx.sea = core.GetEntityPointer(core.GetEntityId("sea"));
+    ctx.phonk = ctx.sea && ctx.sea->AttributesPointer ? ctx.sea->AttributesPointer->GetAttributeClass("Phonk") : nullptr;
+    ctx.viewMode = ctx.phonk ? ctx.phonk->GetAttributeAsDword("MissileViewEnabled", 0) : 0u;
+    ctx.view = ctx.phonk ? ctx.phonk->GetAttributeClass("MissileView") : nullptr;
+    auto *player = mainVisualShip();
+    ctx.current = nullptr;
+    for (auto *camera : CamerasArray)
+        if (camera && camera->isOn()) ctx.current = camera;
+    if (!ctx.phonk || !ctx.phonk->GetAttributeAsDword("Active", 0) || !ctx.viewMode ||
+        !ctx.view || !ctx.view->GetAttributeAsDword("active", 0) || !player || !ctx.current || !ctx.current->isActive())
+        return false;
+    auto *character = player->GetACharacter();
+    auto *hp = character ? character->FindAClass(character, "Ship.HP") : nullptr;
+    if (!hp || hp->GetAttributeAsFloat() <= 0.f) return false;
+    ctx.projectile = CVECTOR(ctx.view->GetAttributeAsFloat("x"), ctx.view->GetAttributeAsFloat("y"), ctx.view->GetAttributeAsFloat("z"));
+    ctx.target = CVECTOR(ctx.view->GetAttributeAsFloat("targetX"), ctx.view->GetAttributeAsFloat("targetY"), ctx.view->GetAttributeAsFloat("targetZ"));
+    ctx.sequence = ctx.view->GetAttributeAsDword("sequence", 0);
+    if (!std::isfinite(~ctx.projectile) || !std::isfinite(~ctx.target) || !ctx.sequence) return false;
+    ctx.flight = ctx.view->GetAttributeAsDword("flight", 0) != 0;
+    ctx.cluster = ctx.view->GetAttributeAsDword("cluster", 0) != 0;
+    ctx.now = std::chrono::steady_clock::now();
+    if (!ctx.flight && (missileExpiredSequence == ctx.sequence ||
+                        (missileLastFlight != std::chrono::steady_clock::time_point{} &&
+                         std::chrono::duration<float>(ctx.now - missileLastFlight).count() >= 1.5f))) {
+        ctx.timedOut = true;
+        return false;
+    }
+    return true;
+}
+
+bool SEA_CAMERAS::IsMissileViewActive() const
+{
+    MissileViewContext ctx{};
+    return QueryMissileView(ctx);
+}
+
 bool SEA_CAMERAS::RealizeMissileView()
 {
     RestoreDartView();
-    if (!render || !AttributesPointer || !core.Controls || core.GetTimeScale() <= 0.f ||
-        core.IsLayerFrozen(SEA_EXECUTE) || core.Controls->IsControlLocked("DartImpactCamera")) {
+    MissileViewContext ctx{};
+    if (!QueryMissileView(ctx)) {
+        if (ctx.timedOut) missileExpiredSequence = ctx.sequence;
         ClearMissileControl();
         return false;
     }
-    auto *sea = core.GetEntityPointer(core.GetEntityId("sea"));
-    auto *phonk = sea && sea->AttributesPointer ? sea->AttributesPointer->GetAttributeClass("Phonk") : nullptr;
-    const uint32_t viewMode = phonk ? phonk->GetAttributeAsDword("MissileViewEnabled", 0) : 0u;
-    auto *view = phonk ? phonk->GetAttributeClass("MissileView") : nullptr;
-    auto *player = mainVisualShip();
-    COMMON_CAMERA *current = nullptr;
-    for (auto *camera : CamerasArray) if (camera->isOn()) current = camera;
-    if (!phonk || !phonk->GetAttributeAsDword("Active", 0) || !viewMode ||
-        !view || !view->GetAttributeAsDword("active", 0) || !player || !current || !current->isActive()) {
-        ClearMissileControl();
-        return false;
+    if (ctx.flight) {
+        missileLastFlight = ctx.now;
+        if (missileExpiredSequence != ctx.sequence) missileExpiredSequence = 0;
     }
-    auto *character = player->GetACharacter();
-    auto *hp = character ? character->FindAClass(character, "Ship.HP") : nullptr;
-    if (!hp || hp->GetAttributeAsFloat() <= 0.f) { ClearMissileControl(); return false; }
-    const CVECTOR projectile(view->GetAttributeAsFloat("x"), view->GetAttributeAsFloat("y"), view->GetAttributeAsFloat("z"));
-    const CVECTOR target(view->GetAttributeAsFloat("targetX"), view->GetAttributeAsFloat("targetY"), view->GetAttributeAsFloat("targetZ"));
-    const auto sequence = view->GetAttributeAsDword("sequence", 0);
-    if (!std::isfinite(~projectile) || !std::isfinite(~target) || !sequence) { ClearMissileControl(); return false; }
-    const bool flight = view->GetAttributeAsDword("flight", 0) != 0;
-    const bool cluster = view->GetAttributeAsDword("cluster", 0) != 0;
-    const auto now = std::chrono::steady_clock::now();
-    if (flight) {
-        missileLastFlight = now;
-        if (missileExpiredSequence != sequence) missileExpiredSequence = 0;
-    } else if (missileExpiredSequence == sequence ||
-               (missileLastFlight != std::chrono::steady_clock::time_point{} &&
-                std::chrono::duration<float>(now - missileLastFlight).count() >= 1.5f)) {
-        missileExpiredSequence = sequence;
-        ClearMissileControl();
-        return false;
-    }
+    auto *const sea = ctx.sea;
+    auto *const phonk = ctx.phonk;
+    const uint32_t viewMode = ctx.viewMode;
+    auto *const view = ctx.view;
+    auto *const current = ctx.current;
+    const CVECTOR projectile = ctx.projectile;
+    const CVECTOR target = ctx.target;
+    const auto sequence = ctx.sequence;
+    const bool flight = ctx.flight;
+    const bool cluster = ctx.cluster;
+    const auto now = ctx.now;
     const bool fireHeld = core.Controls->GetAsyncKeyState(VK_LBUTTON) < 0;
     const bool releaseHeld = core.Controls->GetAsyncKeyState(VK_RBUTTON) < 0;
     CONTROL_STATE zoomIn{}, zoomOut{};
     core.Controls->GetControlState("ShipCamera_Forward", zoomIn);
     core.Controls->GetControlState("ShipCamera_Backward", zoomOut);
+    if (dynamic_cast<const DECK_CAMERA *>(current)) {
+        core.Controls->GetControlState("Phonk_FollowZoomIn", zoomIn);
+        core.Controls->GetControlState("Phonk_FollowZoomOut", zoomOut);
+    }
     if (sequence != missileViewSequence) {
         if (auto *control = view->GetAttributeClass("Control")) control->SetAttributeUseDword("release", 0);
         missileManual = false;
@@ -411,8 +460,9 @@ bool SEA_CAMERAS::RealizeMissileView()
         missileViewSequence = sequence;
         const auto direction = target - projectile;
         missileOrbitOffset = CVECTOR(.48f, std::atan2(direction.x, direction.z), 0.f);
-        missileZoom = 1.f;
         spectatorDolly.beginView();
+        missileZoom = std::clamp(std::exp(spectatorDolly.displayed), .25f, 8.f);
+        missileControlView = false;
         spectatorKeyDirection = 0;
         missileSmoothFocus = projectile;
         missileSmoothRadius = 220.f;
@@ -424,10 +474,6 @@ bool SEA_CAMERAS::RealizeMissileView()
         missileOrbitOffset.y = std::remainder(missileOrbitOffset.y + .0015f * input.fValue, 6.2831853f);
         core.Controls->GetControlState("FreeCamera_Turn_V", input);
         missileOrbitOffset.x = std::clamp(missileOrbitOffset.x + .0015f * input.fValue, -1.50f, 1.50f);
-        // Keep the preexisting manual-view input and aim ray unchanged.
-        if (zoomIn.state == CST_ACTIVATED) missileZoom *= .83f;
-        if (zoomOut.state == CST_ACTIVATED) missileZoom *= 1.20f;
-        missileZoom = std::clamp(missileZoom, .25f, 8.f);
     }
     auto *control = view->VerifyAttributeClass("Control");
     // The flight integrator rebases age while manually steered. Once acquired,
@@ -468,6 +514,22 @@ bool SEA_CAMERAS::RealizeMissileView()
         control->SetAttributeUseDword("release", 1);
     missileClusterSeen = missileClusterSeen || cluster;
     const bool controlView = aimHeld || mouseCapture;
+    if (!missileControlView && controlView) {
+        missileZoom = std::clamp(std::exp(spectatorDolly.displayed), .25f, 8.f);
+        missileControlView = true;
+    } else if (missileControlView && !controlView) {
+        spectatorDolly.chosen = spectatorDolly.displayed = std::clamp(std::log(missileZoom), -1.25f, 1.25f);
+        missileControlView = false;
+    }
+    const auto zoomControlSteps = [](const CONTROL_STATE &state) {
+        return storm::spectator_camera::zoomSteps(state.state == CST_ACTIVATED, state.state == CST_ACTIVE, state.fValue);
+    };
+    if (controlView) {
+        const float wheel = zoomControlSteps(zoomOut) - zoomControlSteps(zoomIn);
+        if (wheel != 0.f) {
+            missileZoom = std::clamp(missileZoom * std::exp(storm::spectator_camera::logWheelStep * wheel), .25f, 8.f);
+        }
+    }
     spectatorOwnsZoomKeys = !controlView;
     if (controlView) spectatorKeyDirection = 0;
     // While the group is visible, the producer publishes its rendered centre.
@@ -504,14 +566,7 @@ bool SEA_CAMERAS::RealizeMissileView()
     float pitch = elevation;
     if (!controlView) {
         // Spectator framing is display-only. Never feed a dolly or overview pose back to the control ray.
-        if (dynamic_cast<const DECK_CAMERA *>(current)) {
-            core.Controls->GetControlState("Phonk_FollowZoomIn", zoomIn);
-            core.Controls->GetControlState("Phonk_FollowZoomOut", zoomOut);
-        }
-        const auto steps = [](const CONTROL_STATE &state) {
-            return storm::spectator_camera::zoomSteps(state.state == CST_ACTIVATED, state.state == CST_ACTIVE, state.fValue);
-        };
-        const float spectatorWheel = steps(zoomOut) - steps(zoomIn);
+        const float spectatorWheel = zoomControlSteps(zoomOut) - zoomControlSteps(zoomIn);
         const float keyDelta = storm::spectator_camera::keyboardLogDelta(
             core.Controls->GetAsyncKeyState('Z') < 0, core.Controls->GetAsyncKeyState('X') < 0,
             spectatorDt, spectatorKeyDirection);
@@ -545,10 +600,15 @@ bool SEA_CAMERAS::RealizeMissileView()
     return true;
 }
 
-bool storm_sea_cameras::FollowOwnsZoomKeys()
+bool storm_sea_cameras::FollowActive()
 {
     const auto *owner = static_cast<SEA_CAMERAS *>(core.GetEntityPointer(core.GetEntityId("SEA_CAMERAS")));
-    return owner && owner->spectatorOwnsZoomKeys && core.GetTimeScale() > 0.f && !core.IsLayerFrozen(SEA_EXECUTE);
+    return owner && owner->IsMissileViewActive();
+}
+
+bool storm_sea_cameras::FollowOwnsZoomKeys()
+{
+    return FollowActive();
 }
 
 bool storm_sea_cameras::ReferencesCharacter(int index)

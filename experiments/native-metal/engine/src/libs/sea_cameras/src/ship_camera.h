@@ -30,6 +30,10 @@ class SHIP_CAMERA : public COMMON_CAMERA
     float a = 1e-10f;
     float b = 1e-10f;
     float c = 1e-10f;
+    float smoothedWaveRef = 0.f;
+    bool hasSmoothedWaveRef = false;
+    float smoothedPosY = 0.f;
+    bool hasSmoothedPosY = false;
 
   private:
     SEA_BASE *pSea;

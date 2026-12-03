@@ -357,6 +357,7 @@ void SetSchemeForLocation(ref loc)
 	if(CheckAttribute(loc,"type"))
 	{
 		ResetSoundScheme();
+		ResumeAllSounds();
 		SetMusicAlarm(""); // иузыка не играла, если переходили меж локациями одной схемы - багфиx boal 28.06.06
 		switch (loc.type)
 		{
@@ -1027,6 +1028,8 @@ void ResetSound()
 	// fix <--
 	StopSound(0,0);
 	//ReleaseSound(0);
+	SoundSailingSuspended = false;
+	Sound_ForgetSailingMix();
 	musicName = "";
 	oldMusicName = "";
 	musicID = -1;    //fix boal не было нуления ИД

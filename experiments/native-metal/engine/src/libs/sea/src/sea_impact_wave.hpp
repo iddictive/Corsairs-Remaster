@@ -10,7 +10,7 @@
 class SeaImpactWaves
 {
     static constexpr std::size_t capacity = 8;
-    static constexpr float lifetime = 4.f, speed = 10.f, width = 8.f, height = 1.5f;
+    static constexpr float lifetime = 9.f, speed = 13.f, width = 18.f, height = 1.85f;
     struct Wave { float x = 0.f, z = 0.f, age = 0.f, scale = 1.f, spatialScale = 1.f; };
     std::array<Wave, capacity> waves{};
     std::size_t count = 0;
@@ -19,11 +19,11 @@ class SeaImpactWaves
     void Bounds()
     {
         if (!count) return;
-        const float firstRadius = (speed * lifetime + width) * waves[0].spatialScale;
+        const float firstRadius = (speed * lifetime + width * 1.35f) * waves[0].spatialScale;
         minX = waves[0].x - firstRadius; maxX = waves[0].x + firstRadius;
         minZ = waves[0].z - firstRadius; maxZ = waves[0].z + firstRadius;
         for (std::size_t i = 1; i < count; ++i) {
-            const float r = (speed * lifetime + width) * waves[i].spatialScale;
+            const float r = (speed * lifetime + width * 1.35f) * waves[i].spatialScale;
             minX = std::min(minX, waves[i].x - r); maxX = std::max(maxX, waves[i].x + r);
             minZ = std::min(minZ, waves[i].z - r); maxZ = std::max(maxZ, waves[i].z + r);
         }
@@ -88,7 +88,7 @@ class SeaImpactWaves
             const float dx = x - wave.x, dz = z - wave.z;
             const float distance2 = dx * dx + dz * dz;
             const float spatialScale = wave.spatialScale;
-            const float waveWidth = width * spatialScale;
+            const float waveWidth = width * spatialScale * (1.f + 0.35f * (wave.age / lifetime));
             const float front = speed * spatialScale * wave.age;
             const float outer = front + waveWidth;
             const float inner = std::max(0.f, front - waveWidth);
@@ -96,7 +96,7 @@ class SeaImpactWaves
             const float distance = std::sqrt(distance2);
             const float q = (distance - front) / waveWidth;
             const float p = 1.f - q * q;
-            const float amplitude = height * wave.scale * Smooth(wave.age / .3f) * Smooth((lifetime - wave.age) / 1.2f);
+            const float amplitude = height * wave.scale * Smooth(wave.age / .35f) * Smooth((lifetime - wave.age) / 3.0f);
             const float t = std::min(distance / waveWidth, 1.f);
             const float ramp = Smooth(t);
             const float rampSlope = 6.f * t * (1.f - t) / waveWidth;

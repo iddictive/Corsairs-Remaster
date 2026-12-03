@@ -14,7 +14,11 @@ AIFort::AI_FORT::AI_FORT(ATTRIBUTES *label) : pFortLabelAP(label)
     vPos.z = label->GetAttributeAsFloat("z");
 }
 
-AIFort::AI_FORT::~AI_FORT() = default;
+AIFort::AI_FORT::~AI_FORT()
+{
+    if (phonkOrdnance)
+        storm::ship::phonk::StopPhonkOrdnanceAudio(*phonkOrdnance);
+}
 
 storm::ship::phonk::OrdnanceState &AIFort::AI_FORT::EnsurePhonkOrdnance()
 {
@@ -25,11 +29,13 @@ storm::ship::phonk::OrdnanceState &AIFort::AI_FORT::EnsurePhonkOrdnance()
 
 void AIFort::AI_FORT::ResetPhonkOrdnance()
 {
+    if (phonkOrdnance)
+        storm::ship::phonk::StopPhonkOrdnanceAudio(*phonkOrdnance);
     phonkOrdnance.reset();
     ++phonkOrdnanceGeneration;
 }
 
-static AIShip *FindFortTarget(AIFort::AI_FORT &fort, AICannon &cannon, float speed)
+static AIShip *FindFortTarget(AIFort::AI_FORT &fort, AICannon &cannon, float speed, const std::vector<AIShip *> *candidates = nullptr)
 {
     auto *character = fort.GetACharacter();
     const CVECTOR muzzle = cannon.GetPos();
@@ -46,12 +52,13 @@ static AIShip *FindFortTarget(AIFort::AI_FORT &fort, AICannon &cannon, float spe
     const float range = AICannon::CalcMaxFireDistance(muzzle.y / heightScale, speed, angle);
     AIShip *target = nullptr;
     float nearest = 1e10f;
-    for (auto *ship : AIShip::AIShips)
+    const auto &pool = candidates ? *candidates : AIShip::AIShips;
+    for (auto *ship : pool)
     {
         if (ship->isDead()) continue;
         const float distance = ship->GetDistance(muzzle);
         if (distance > range || !(distance < nearest)) continue;
-        if (!Helper.isEnemy(character, ship->GetACharacter())) continue;
+        if (!candidates && !Helper.isEnemy(character, ship->GetACharacter())) continue;
         if (fixedFrame)
         {
             CVECTOR destination = ship->GetPos();
@@ -400,6 +407,8 @@ void AIFort::Execute(uint32_t Delta_Time)
         bool hasWorkingEmplacement = false;
         bool hasDestroyedEmplacement = false;
         std::optional<FortCannonContext> context;
+        std::vector<AIShip *> nearbyEnemies;
+        bool enemiesFiltered = false;
         const auto iMax = pF->GetAllCannonsNum(); // boal fix
         for (uint32_t i = 0; i < iMax; i++)
         {
@@ -410,21 +419,36 @@ void AIFort::Execute(uint32_t Delta_Time)
             if (!isDamaged && (pC->IsFireDue(fDeltaTime) ||
                 (bFiredTimer && (pC->isReady2Fire() || pC->isEmpty()))))
             {
-                if (!context) context.emplace(*pF);
-                context->Bind(i);
                 if (!pC->isFired() && bFiredTimer)
                 {
-                    auto *target = pC->isReady2Fire() ? FindFortTarget(*pF, *pC, context->Speed()) : nullptr;
-                    if (target)
+                    if (!enemiesFiltered)
                     {
-                        if (pC->Fire(context->Speed(), target->GetPos())) context->PrepareNextCharge();
+                        enemiesFiltered = true;
+                        auto *fortChar = pF->GetACharacter();
+                        const CVECTOR fortPos = pF->GetPos();
+                        for (auto *ship : AIShip::AIShips)
+                            if (ship && !ship->isDead() && ship->GetDistance(fortPos) <= 2800.f &&
+                                Helper.isEnemy(fortChar, ship->GetACharacter()))
+                                nearbyEnemies.push_back(ship);
                     }
-                    else if (context->HasAnyTarget() && context->PrepareNextCharge(true))
+                    if (!nearbyEnemies.empty())
                     {
-                        // An unreachable loaded shell is returned, not fired
-                        // with another shell's range. Reroll once per reload,
-                        // never every firing timer while the gun is charging.
-                        pC->Recharge();
+                        if (!context) context.emplace(*pF);
+                        context->Bind(i);
+                        auto *target = pC->isReady2Fire()
+                            ? FindFortTarget(*pF, *pC, context->Speed(), &nearbyEnemies)
+                            : nullptr;
+                        if (target)
+                        {
+                            if (pC->Fire(context->Speed(), target->GetPos())) context->PrepareNextCharge();
+                        }
+                        else if (context->HasAnyTarget() && context->PrepareNextCharge(true))
+                        {
+                            // An unreachable loaded shell is returned, not fired
+                            // with another shell's range. Reroll once per reload,
+                            // never every firing timer while the gun is charging.
+                            pC->Recharge();
+                        }
                     }
                 }
             }

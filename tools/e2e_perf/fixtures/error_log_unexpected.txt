@@ -1,0 +1,2 @@
+COMPILE ERROR in seadogs.c(167477): Load warning - variable: 'fLightningScaleX' not found
+RUNTIME ERROR in AIShip.c(1477): null entity reference during Ship_DoFire

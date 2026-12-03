@@ -851,7 +851,7 @@ void CoastFoam::RefreshCoastDepth(uint32_t delta)
     // Cache terrain across the authored strip, not at the animated vertices.
     // Budget across the entire entity and refresh slowly to pick up streamed
     // island regions even when the aggregate island entity ID preserves itself.
-    constexpr unsigned ColumnsPerFrame = 4;
+    constexpr unsigned ColumnsPerFrame = 1;
     unsigned columns = 0;
     while (coastDepthStrip < aFoams.size() && columns < ColumnsPerFrame)
     {
@@ -886,7 +886,7 @@ void CoastFoam::RefreshCoastDepth(uint32_t delta)
     if (coastDepthStrip >= aFoams.size())
     {
         coastDepthStrip = coastDepthColumn = 0;
-        coastDepthRetryMs = 1200;
+        coastDepthRetryMs = 15000;
     }
 }
 

@@ -709,7 +709,7 @@ bool LoadLocation(ref loc)
 
 	ReloadProgressUpdate();
 
-	//ResumeAllSounds();
+	ResumeAllSounds();
 	//SetSchemeForLocation(loc);
 
 	if (isNoBoarding) { Island_Start(); }

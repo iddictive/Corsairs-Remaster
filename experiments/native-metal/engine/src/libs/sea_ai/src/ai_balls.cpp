@@ -974,9 +974,76 @@ void AIBalls::Execute(uint32_t Delta_Time)
     auto fDeltaTime = 0.001f * static_cast<float>(Delta_Time);
     AdvanceBlastWaves(fDeltaTime);
 
+    bool anyBalls = false;
+    for (const auto &type : aBallTypes)
+    {
+        if (!type.Balls.empty())
+        {
+            anyBalls = true;
+            break;
+        }
+    }
+
+    struct ShipTraceCache
+    {
+        entid_t id{};
+        CANNON_TRACE_BASE *trace{};
+        SHIP_BASE *ship{};
+        int32_t ownerIndex = -1;
+        bool dead = false;
+        bool hasModel = false;
+        CVECTOR center{};
+        float radius = 0.0f;
+    };
+    static thread_local std::vector<ShipTraceCache> shipCache;
+    shipCache.clear();
+    if (anyBalls)
+    {
+        const auto &entities = core.GetEntityIds(SHIP_CANNON_TRACE);
+        shipCache.reserve(entities.size());
+        for (const auto id : entities)
+        {
+            auto *trace = static_cast<CANNON_TRACE_BASE *>(core.GetEntityPointer(id));
+            if (!trace) continue;
+            auto *ship = static_cast<SHIP_BASE *>(trace);
+            ShipTraceCache entry;
+            entry.id = id;
+            entry.trace = trace;
+            entry.ship = ship;
+            entry.dead = ship->isDead();
+            entry.hasModel = ship->GetModel() != nullptr;
+            if (auto *aChar = ship->GetACharacter())
+                entry.ownerIndex = static_cast<int32_t>(aChar->GetAttributeAsDword("index"));
+            entry.center = ship->GetPos();
+            const CVECTOR box = ship->GetBoxsize();
+            entry.radius = sqrtf(box.x * box.x + box.y * box.y + box.z * box.z) + 18.0f;
+            shipCache.push_back(entry);
+        }
+    }
+
+    auto segmentHitsSphere = [](const CVECTOR &a, const CVECTOR &b, const CVECTOR &c, float r) -> bool {
+        const CVECTOR ab = b - a;
+        const CVECTOR ac = c - a;
+        const float abLenSq = ~ab;
+        float t = 0.0f;
+        if (abLenSq > 1e-8f)
+        {
+            t = (ac | ab) / abLenSq;
+            if (t < 0.0f) t = 0.0f;
+            else if (t > 1.0f) t = 1.0f;
+        }
+        const CVECTOR closest = a + ab * t;
+        return ~(closest - c) <= r * r;
+    };
+
     for (i = 0; i < aBallTypes.size(); i++)
     {
         auto *pBallsType = &aBallTypes[i];
+        if (pBallsType->Balls.empty()) continue;
+
+        const bool isBombsType = storm::iEquals(pBallsType->sName, "Bombs");
+        const bool isKnippelsType = storm::iEquals(pBallsType->sName, "Knippels");
+        const bool isGrapesType = storm::iEquals(pBallsType->sName, "Grapes");
 
         AttributesPointer->SetAttributeUseDword("CurrentBallType", pBallsType->dwGoodIndex);
 
@@ -991,26 +1058,38 @@ void AIBalls::Execute(uint32_t Delta_Time)
             // The saved event string carries shot identity without changing the binary codec.
             const bool heated = pBall->sBallEvent == "@heated-shot";
             const bool dart = pBall->dartGood >= 0;
-            // An unarmed/direct shell uses the ordinary native Bombs contract,
-            // including forts and rigging. Only the radial burst changes goods.
-            if (!fragment)
-            {
-                if (!ballAttributeCodes) ballAttributeCodes.emplace(*AttributesPointer);
-                const auto &codes = *ballAttributeCodes;
-                auto &attributes = *AttributesPointer;
-                codes.Set(attributes, BallAttributeCodes::Type, static_cast<uint32_t>(dart ? pBall->dartGood : pBallsType->dwGoodIndex));
-                codes.Set(attributes, BallAttributeCodes::AirburstDistance, 0.0f);
-                codes.Set(attributes, BallAttributeCodes::BombDistance, -1.0f);
-                ResetAirburstHull(AttributesPointer, &codes);
-                codes.Set(attributes, BallAttributeCodes::Detonated, uint32_t{0});
-                codes.Set(attributes, BallAttributeCodes::Fragment, uint32_t{0});
-                codes.Set(attributes, BallAttributeCodes::Heated, uint32_t(heated ? 1 : 0));
-                codes.Set(attributes, BallAttributeCodes::Energy, 0.f);
-                codes.Set(attributes, BallAttributeCodes::CannonType, pBall->dwCannonType);
-                codes.Set(attributes, BallAttributeCodes::Distance, sqrtf(~(pBall->vPos - pBall->vFirstPos)));
-                codes.Set(attributes, BallAttributeCodes::MaxDistance, pBall->fMaxFireDistance);
-                codes.Set(attributes, BallAttributeCodes::SurrenderEpoch, pBall->surrenderEpoch);
-            }
+            bool ballAttrsReady = false;
+            auto ensureBallAttrs = [&](bool includeEnergy) {
+                if (fragment) return;
+                if (!ballAttrsReady)
+                {
+                    if (!ballAttributeCodes) ballAttributeCodes.emplace(*AttributesPointer);
+                    const auto &codes = *ballAttributeCodes;
+                    auto &attributes = *AttributesPointer;
+                    codes.Set(attributes, BallAttributeCodes::Type,
+                              static_cast<uint32_t>(dart ? pBall->dartGood : pBallsType->dwGoodIndex));
+                    codes.Set(attributes, BallAttributeCodes::AirburstDistance, 0.0f);
+                    codes.Set(attributes, BallAttributeCodes::BombDistance, -1.0f);
+                    ResetAirburstHull(AttributesPointer, &codes);
+                    codes.Set(attributes, BallAttributeCodes::Detonated, uint32_t{0});
+                    codes.Set(attributes, BallAttributeCodes::Fragment, uint32_t{0});
+                    codes.Set(attributes, BallAttributeCodes::Heated, uint32_t(heated ? 1 : 0));
+                    codes.Set(attributes, BallAttributeCodes::Energy, 0.f);
+                    codes.Set(attributes, BallAttributeCodes::CannonType, pBall->dwCannonType);
+                    codes.Set(attributes, BallAttributeCodes::Distance, sqrtf(~(vSrc - pBall->vFirstPos)));
+                    codes.Set(attributes, BallAttributeCodes::MaxDistance, pBall->fMaxFireDistance);
+                    codes.Set(attributes, BallAttributeCodes::SurrenderEpoch, pBall->surrenderEpoch);
+                    ballAttrsReady = true;
+                }
+                if (includeEnergy)
+                {
+                    const auto velocity =
+                        BallWorldVelocity(*pBall, pBall->fTime, fDeltaTimeMultiplier * pBall->fTimeSpeedMultiply);
+                    const float energy = .5f * BallShotMass(*pBall) * (~velocity);
+                    ballAttributeCodes->Set(*AttributesPointer, BallAttributeCodes::Energy,
+                                            std::isfinite(energy) && energy > 0.f ? energy : 0.f);
+                }
+            };
 
             // update ball time
             pBall->fTime += fDeltaTime * fDeltaTimeMultiplier * pBall->fTimeSpeedMultiply;
@@ -1036,9 +1115,12 @@ void AIBalls::Execute(uint32_t Delta_Time)
             vDst = pBall->vPos;
 
             if (!pBall->sBallEvent.empty() && airburstGood < 0 && !fragment && !heated && !dart)
+            {
+                ensureBallAttrs(false);
                 core.Event(pBall->sBallEvent.c_str(), "lllffffffs", pBall->iBallOwner, static_cast<uint32_t>(1),
                            pBallsType->dwGoodIndex, pBall->vPos.x, pBall->vPos.y, pBall->vPos.z, vSrc.x, vSrc.y,
                            vSrc.z);
+            }
 
             if (pBall->pParticle)
             {
@@ -1048,6 +1130,7 @@ void AIBalls::Execute(uint32_t Delta_Time)
 
             float fRes = 2.0f;
 
+            if (airburstGood >= 0) ensureBallAttrs(false);
             const bool burst = airburstGood >= 0 && TryAirburst(*pBall, vSrc, vDst, fragments, visualBursts);
             if (burst) fRes = 0.0f;
             // Bound every damage-producing ordinary trace before a detached
@@ -1055,8 +1138,7 @@ void AIBalls::Execute(uint32_t Delta_Time)
             const auto debrisHit = !burst && !fragment && airburstGood < 0 ? storm::ship::debris::Trace(vSrc, vDst)
                                                        : storm::ship::debris::Hit{};
             const CVECTOR traceDst = debrisHit ? vSrc + (vDst - vSrc) * debrisHit.fraction : vDst;
-            const bool ordinaryBomb = !fragment && !heated && !dart && airburstGood < 0 &&
-                                      storm::iEquals(pBallsType->sName, "Bombs");
+            const bool ordinaryBomb = !fragment && !heated && !dart && airburstGood < 0 && isBombsType;
             // Resolve the nearest solid before any damage-producing trace.
             // Other ammo keeps its existing admission and trace behavior.
             AIFort::CannonContact fortContact;
@@ -1065,17 +1147,17 @@ void AIBalls::Execute(uint32_t Delta_Time)
             enum { NoSurface, FortSurface, IslandSurface, WaterSurface } bombSurface = NoSurface;
             if (ordinaryBomb)
             {
-                for (const auto id : core.GetEntityIds(SHIP_CANNON_TRACE))
+                for (const auto &entry : shipCache)
                 {
-                    auto *ship = static_cast<SHIP_BASE *>(core.GetEntityPointer(id));
-                    if (!ship || !ship->GetModel() || !ship->GetACharacter() ||
-                        static_cast<int32_t>(ship->GetACharacter()->GetAttributeAsDword("index")) == pBall->iBallOwner)
+                    if (!entry.hasModel || entry.ownerIndex < 0 || entry.ownerIndex == pBall->iBallOwner)
                         continue;
-                    const float hit = ship->Trace(vSrc, traceDst);
+                    if (!segmentHitsSphere(vSrc, traceDst, entry.center, entry.radius))
+                        continue;
+                    const float hit = entry.ship->Trace(vSrc, traceDst);
                     if (hit < bombContact)
                     {
                         bombContact = hit;
-                        bombLiveHit = !ship->isDead();
+                        bombLiveHit = !entry.dead;
                     }
                 }
                 const auto surface = [&](float hit, decltype(bombSurface) kind)
@@ -1123,11 +1205,10 @@ void AIBalls::Execute(uint32_t Delta_Time)
                 // Trace-only solid contacts cannot duplicate hull/crew/fort damage.
                 if (pIsland) fRes = std::min(fRes, pIsland->Trace(vSrc, vDst));
                 if (AIFort::pAIFort) fRes = std::min(fRes, AIFort::pAIFort->Trace(vSrc, vDst));
-                for (const auto id : core.GetEntityIds(SHIP_CANNON_TRACE))
+                for (const auto &entry : shipCache)
                 {
-                    auto *ship = static_cast<SHIP_BASE *>(core.GetEntityPointer(id));
-                    if (ship && !ship->isDead() && ship->GetModel())
-                        fRes = std::min(fRes, ship->Trace(vSrc, vDst));
+                    if (!entry.dead && entry.hasModel && segmentHitsSphere(vSrc, vDst, entry.center, entry.radius))
+                        fRes = std::min(fRes, entry.ship->Trace(vSrc, vDst));
                 }
                 // Water owns the collision position, wave height and splash event.
                 if (pSea)
@@ -1149,45 +1230,50 @@ void AIBalls::Execute(uint32_t Delta_Time)
             // and bombs keep their visual size. Hull, fort, island and sea traces
             // stay exact rays on purpose: only rigging grows.
             float fRigRadius = pBallsType->fSize * 0.5f * pBall->fSizeMultiply;
-            if (storm::iEquals(pBallsType->sName, "Knippels"))
+            if (isKnippelsType)
                 fRigRadius = 1.0f * pBall->fSizeMultiply;
-            else if (storm::iEquals(pBallsType->sName, "Grapes"))
+            else if (isGrapesType)
                 fRigRadius = 0.35f * pBall->fSizeMultiply;
 
-            if (!burst && !fragment && pSail && (bombTraceFraction > 0.0f || (ordinaryBomb && bombSurface == NoSurface)))
+            const bool canCheckShips = !burst && !fragment &&
+                (bombTraceFraction > 0.0f || (ordinaryBomb && bombSurface == NoSurface));
+            bool nearAnyShip = false;
+            if (canCheckShips)
             {
+                for (const auto &entry : shipCache)
+                {
+                    if (segmentHitsSphere(vSrc, damageDst, entry.center, entry.radius + fRigRadius))
+                    {
+                        nearAnyShip = true;
+                        break;
+                    }
+                }
+            }
+
+            if (nearAnyShip && pSail)
+            {
+                ensureBallAttrs(true);
                 pSail->SetCannonTraceRadius(fRigRadius);
                 pSail->Cannon_Trace(pBall->iBallOwner, vSrc, damageDst);
                 pSail->SetCannonTraceRadius(0.0f);
             }
 
-            // Same trajectory derivative and shot mass as detached-body
-            // impulses. An already dead hull has no script HP debit to invert.
-            if(!burst&&!fragment) {
-                const auto velocity=BallWorldVelocity(*pBall,pBall->fTime,fDeltaTimeMultiplier*pBall->fTimeSpeedMultiply);
-                const float energy=.5f*BallShotMass(*pBall)*(~velocity);
-                ballAttributeCodes->Set(*AttributesPointer, BallAttributeCodes::Energy,
-                    std::isfinite(energy)&&energy>0.f?energy:0.f);
-            }
-            auto &&entities = core.GetEntityIds(SHIP_CANNON_TRACE);
             entid_t directShip{};
-            for (auto ent_id : entities)
+            if (nearAnyShip)
             {
-                if (burst || fragment || (bombTraceFraction <= 0.0f && (!ordinaryBomb || bombSurface != NoSurface))) break;
-                if (airburstGood >= 0)
+                ensureBallAttrs(true);
+                for (const auto &entry : shipCache)
                 {
-                    auto *ship = static_cast<SHIP_BASE *>(core.GetEntityPointer(ent_id));
-                    if (ship && ship->isDead()) continue;
-                }
-                if (auto *pShip = static_cast<CANNON_TRACE_BASE *>(core.GetEntityPointer(ent_id)))
-                {
-                    pShip->SetCannonTraceRadius(fRigRadius);
-                    fRes = pShip->Cannon_Trace(pBall->iBallOwner, vSrc, damageDst);
-                    pShip->SetCannonTraceRadius(0.0f);
+                    if (airburstGood >= 0 && entry.dead) continue;
+                    if (!segmentHitsSphere(vSrc, damageDst, entry.center, entry.radius + fRigRadius))
+                        continue;
+                    entry.trace->SetCannonTraceRadius(fRigRadius);
+                    fRes = entry.trace->Cannon_Trace(pBall->iBallOwner, vSrc, damageDst);
+                    entry.trace->SetCannonTraceRadius(0.0f);
                     if (fRes <= 1.0f)
                     {
                         fRes *= bombTraceFraction;
-                        directShip = ent_id;
+                        directShip = entry.id;
                         break;
                     }
                 }
@@ -1195,6 +1281,7 @@ void AIBalls::Execute(uint32_t Delta_Time)
 
             if (!ordinaryBomb && !fragment && fRes > 1.0f && environmentContact <= 1.0f)
             {
+                ensureBallAttrs(true);
                 if (environment == FortEnvironment)
                 {
                     AIFort::pAIFort->DispatchCannonContact(pBall->iBallOwner, vSrc, traceDst, fortContact);
@@ -1211,6 +1298,7 @@ void AIBalls::Execute(uint32_t Delta_Time)
             if (ordinaryBomb && !fragment && fRes > 1.0f && pSea &&
                 bombSurface == WaterSurface && bombContact <= 1.0f)
             {
+                ensureBallAttrs(true);
                 fRes = bombContact;
                 bombTouchedWater = true;
             }
@@ -1219,13 +1307,17 @@ void AIBalls::Execute(uint32_t Delta_Time)
             if (ordinaryBomb && !fragment && fRes > 1.0f && AIFort::pAIFort &&
                 bombSurface == FortSurface)
             {
+                ensureBallAttrs(true);
                 AIFort::pAIFort->DispatchCannonContact(pBall->iBallOwner, vSrc, traceDst, fortContact);
                 fRes = fortContact.fraction;
             }
 
             // island trace
             if (ordinaryBomb && !fragment && fRes > 1.0f && pIsland && bombSurface == IslandSurface)
+            {
+                ensureBallAttrs(true);
                 fRes = pIsland->Cannon_Trace(pBall->iBallOwner, vSrc, traceDst);
+            }
 
             if (debrisHit)
             {
@@ -1262,6 +1354,7 @@ void AIBalls::Execute(uint32_t Delta_Time)
             // delete ball
             if (fRes <= 1.0f)
             {
+                if (!fragment) ensureBallAttrs(true);
                 if (!fragment && pBall->iBallOwner == playerIndex && pBall->dartViewLaunch) ++dartHits;
                 const bool bombDetonated = ordinaryBomb && BombContactDetonates(bombLiveHit);
                 const CVECTOR contactPoint = vSrc + (vDst-vSrc)*fRes;

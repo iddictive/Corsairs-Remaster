@@ -151,10 +151,27 @@ void BillboardFields::Refresh(FieldList &f)
     initialized = true;
 }
 
+namespace
+{
+Vector g_lastParticleCamPos(0.0f);
+bool g_hasLastParticleCamPos = false;
+}
+
 void BillBoardProcessor::AddParticle(ParticleSystem *pSystem, const Vector &velocity_dir, const Vector &pos,
                                      const Matrix &matWorld, float EmitterTime, float EmitterLifeTime,
                                      FieldList *pFields, uint32_t *pActiveCount, uint32_t dwGUID, BillboardFields &fields)
 {
+    if (Particles.size() >= 1800 && g_hasLastParticleCamPos)
+    {
+        const Vector worldPos = pos * matWorld;
+        const Vector delta = worldPos - g_lastParticleCamPos;
+        if (delta.x * delta.x + delta.y * delta.y + delta.z * delta.z > 400.0f * 400.0f)
+        {
+            *(pActiveCount) = (*(pActiveCount)-1);
+            return;
+        }
+    }
+
     auto *pData = AllocParticle();
 
     // It will work if there are particles > MAX_BILLBOARDS, there should not be so many of them
@@ -342,16 +359,29 @@ void BillBoardProcessor::Process(float DeltaTime)
 // Calculate distance to billboards
 uint32_t BillBoardProcessor::CalcDistanceToCamera()
 {
+    if (Particles.empty())
+        return 0;
     uint32_t VisParticles = 0;
     const Matrix mView;
+    const Matrix mProj;
     pRS->GetTransform(storm_render::TransformView, mView);
+    pRS->GetTransform(storm_render::TransformProjection, mProj);
+    g_lastParticleCamPos = mView.GetCamPos();
+    g_hasLastParticleCamPos = true;
+    const float tanX = (mProj.m[0][0] > 1e-4f) ? (1.0f / mProj.m[0][0]) : 2.0f;
+    const float tanY = (mProj.m[1][1] > 1e-4f) ? (1.0f / mProj.m[1][1]) : 2.0f;
+    constexpr float kMaxParticleDist = 1800.0f;
+    constexpr float kFrustumPad = 36.0f;
     for (uint32_t j = 0; j < Particles.size(); j++)
     {
-        Particles[j]->CamDistance = Vector(Particles[j]->RenderPos * mView).z;
+        const Vector viewPos = Particles[j]->RenderPos * mView;
+        Particles[j]->CamDistance = viewPos.z;
 
         //        _mm_prefetch ((const char *)Particles[j+1], _MM_HINT_T0);
 
-        if (Particles[j]->CamDistance > 0)
+        if (viewPos.z > 0.0f && viewPos.z < kMaxParticleDist &&
+            fabsf(viewPos.x) <= viewPos.z * tanX + kFrustumPad &&
+            fabsf(viewPos.y) <= viewPos.z * tanY + kFrustumPad)
         {
             Particles[j]->Visible = true;
             VisParticles++;
@@ -378,7 +408,10 @@ void BillBoardProcessor::Draw()
     const uint32_t VisibleParticles = CalcDistanceToCamera();
     if (VisibleParticles == 0)
         return;
-    ParticleSorter.QSort(CompareFunction, &Particles[0], Particles.size());
+    auto visibleEnd = std::partition(Particles.begin(), Particles.end(), [](const BB_ParticleData *p) { return p->Visible; });
+    std::sort(Particles.begin(), visibleEnd, [](const BB_ParticleData *a, const BB_ParticleData *b) {
+        return a->CamDistance > b->CamDistance;
+    });
 
 #ifdef STORM_METAL_PARTICLE_BRIDGE
     nativeParticles.clear();
@@ -394,7 +427,10 @@ void BillBoardProcessor::Draw()
 
     int32_t Index = 0;
     uint32_t ParticlesCount = 0;
-    for (uint32_t j = 0; j < Particles.size(); j++)
+    Matrix cachedMatView;
+    bool hasCachedMatView = false;
+    const uint32_t renderCount = static_cast<uint32_t>(std::distance(Particles.begin(), visibleEnd));
+    for (uint32_t j = 0; j < renderCount; j++)
     {
         auto pR = Particles[j];
 
@@ -403,14 +439,8 @@ void BillBoardProcessor::Draw()
 
         auto SpeedOriented = pR->SpeedOriented;
         auto fSize = pR->Graph_Size->GetValue(pR->ElapsedTime, pR->LifeTime, pR->SizeK);
-        if (fSize <= 0.000001f)
+        if (fSize <= 0.000001f || fSize < pR->CamDistance * 0.0012f)
             continue;
-
-        //        _mm_prefetch ((const char *)Particles[j+1], _MM_HINT_T0);
-
-        auto fAngle = pR->RenderAngle;
-        auto vPos = pR->RenderPos;
-        uint32_t dwColor = pR->Graph_Color->GetValue(pR->ElapsedTime, pR->LifeTime, pR->ColorK);
 
         auto Alpha = pR->Graph_Transparency->GetValue(pR->ElapsedTime, pR->LifeTime, pR->AlphaK);
         Alpha = Alpha * 0.01f;
@@ -421,6 +451,17 @@ void BillBoardProcessor::Draw()
             Alpha = 1.0f;
         if (pR->NavalOpacity && *pR->NavalOpacity < 1.f) Alpha *= *pR->NavalOpacity;
         Alpha = Alpha * 255.0f;
+
+#ifdef STORM_METAL_PARTICLE_BRIDGE
+        if (static_cast<uint8_t>(Alpha) == 0 && !separateAlphaBlend)
+            continue;
+#endif
+
+        //        _mm_prefetch ((const char *)Particles[j+1], _MM_HINT_T0);
+
+        auto fAngle = pR->RenderAngle;
+        auto vPos = pR->RenderPos;
+        uint32_t dwColor = pR->Graph_Color->GetValue(pR->ElapsedTime, pR->LifeTime, pR->ColorK);
 
         auto AddPower = pR->graph_AddPower->GetValue(pR->ElapsedTime, pR->LifeTime, pR->AddPowerK);
         AddPower = AddPower * 0.01f;
@@ -455,11 +496,14 @@ void BillBoardProcessor::Draw()
 
         if (SpeedOriented)
         {
-            Matrix matView;
-            pRS->GetTransform(storm_render::TransformView, matView);
+            if (!hasCachedMatView)
+            {
+                pRS->GetTransform(storm_render::TransformView, cachedMatView);
+                hasCachedMatView = true;
+            }
             auto SpeedVector = pR->Velocity;
             // pR->RenderPos - pR->OldRenderPos;
-            SpeedVector = matView.MulNormal(SpeedVector);
+            SpeedVector = cachedMatView.MulNormal(SpeedVector);
             SpeedVector.Normalize();
             ScaleF = 1.0f - fabsf(SpeedVector.z);
 

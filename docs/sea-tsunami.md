@@ -101,26 +101,44 @@ Event torque follows the signed slope used by rendering and `WaveXZ`. Opposing
 flanks reverse the forcing; a flat crest adds no torque. The storm perk reduces
 motion. Ordinary, supported sailing retains its waterplane spring.
 
-**24 Nov source candidate, not yet played:** a wave-launched hull keeps its
-current pitch, roll and angular rates. In free flight only angular velocity
-decays. The natural tsunami's additional attitude follows the same handoff;
-if the event ends aloft, water support recovers that remaining tilt on landing.
-Switching to powered jet flight transfers the wave tilt and rates once into the
-rigid pose. Ground contact keeps its own motion.
+**24 Nov player check of `0d2f4d2`:** a wave-launched hull now keeps its
+angular motion. In free flight only its angular velocity decays. The tide's
+additional attitude follows the same handoff; if the event ends aloft, water
+support recovers that remaining tilt on landing. The powered jet receives
+the inbound tilt and rates once. Ground contact remains separate.
+
+**Follow-up source, not yet played:** debug, map and natural starts use the
+same graduated water response. The wave must actually reach the hull; a
+wave off-screen no longer selects the special sailing path. Torque eases
+in on the local flank, from its bow and side slopes, and scales continuously
+with the square of strength. The previous leap in torque between 49 and 50
+is gone; 82 can reach the capsize range without an automatic flip at entry.
+On landing, a passive body takes a bounded angular kick toward the local
+waterplane, weighted toward the end or side that reaches the water first.
+The rigid body keeps its submerged-volume response through first contact and
+returns to sailing only once it is close to the water, aligned and settled.
 
 On the played `53ff303`, a broadside natural tsunami at severity ≥0.8 could
 signal a fatal capsize on one script query regardless of actual heel. The
 candidate instead watches the model's **roll about its keel**, not bow pitch,
-while the simulation is applying water support. A local broadside natural
-tsunami (severity ≥0.5) or radial game-wave flank and about 70° heel start a
+while the sailing or rigid solver is actually applying water support. A local
+broadside tsunami (severity ≥0.5) or radial game-wave flank and about 70° heel start a
 two-second grace period. Leaving the water, turning out of the broadside, or
 righting below 65° drops an unfinished interval. One delayed frame cannot count
 for two seconds. A completed interval is reported once at the next normal
 ship-parameter query, even if the wave ends just before it; a replaced, reloaded
 or teleported hull does not inherit it. `ShipDead` still owns immunity and the
-sink; the existing marker now uses the side the model actually heeled toward.
-No ship save fields added. Both sides, brief spikes, free flight, landing and
-sustained heel still require an installed player check.
+sink. The synchronous marker uses the side of the actual heel and transfers
+that roll into the wreck's sinking pose, rather than letting normal bobbing
+right the wreck. No ship save fields added. Both sides, brief spikes, landing
+and sustained heel in Phonk (without separate immortality) still require an
+installed player check.
+
+If Ctrl cannot start rigid motion while its retained collider is prepared,
+the hull keeps its ordinary sailing owner. Invalid steps while already in
+rigid flight retain pose and contact ownership for retry. Both cases can
+write a first-rejection reason to the profile's `Logs/phonk-flight.log`;
+this does not establish what failed in the reported save.
 
 ## Horizontal transport and shore collision
 

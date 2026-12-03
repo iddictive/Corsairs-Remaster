@@ -34,6 +34,11 @@ python3 tools/sync_metal_gameplay.py apply           # script-only delivery
 python3 tools/sync_metal_gameplay.py apply --path PROGRAM/store/initGoods.c  # single file
 ```
 
+## Ballistic missiles submodule
+
+Pure missile flight profiles, procedural 3D geometry, warheads, evasion, air-intercept, reentry heating, guidance, and trail-timing headers are owned by the `third_party/ballistic-missiles` submodule (`iddictive/ballistic-missiles`).
+Forwarding headers in `experiments/native-metal/engine/src/libs/ship/src/` (`phonk_missile_profiles.hpp`, `phonk_evasion_threats.hpp`, `phonk_air_intercept.hpp`, `phonk_air_intercept_batch.hpp`) and `experiments/native-metal/missile_trail_timing.hpp` must stay thin `#include <ballistic_missiles/...>` shims; make changes in `ballistic-missiles` and pull the submodule instead of duplicating code here.
+
 ## Evidence and cache
 
 `experiments/native-metal/.cache/` is disposable generated output — never commit it.

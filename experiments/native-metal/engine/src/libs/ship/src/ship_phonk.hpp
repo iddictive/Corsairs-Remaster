@@ -22,6 +22,7 @@ struct Drift
     bool driving = false, boosting = false;
     float worldX = 0.f, worldZ = 0.f, lastForward = 0.f;
     float waterX = 0.f, waterZ = 0.f; // prior field transport, not per-frame thrust
+    float brakeHoldTime = 0.f;
     void reset() { *this = {}; }
     float magnitude() const { return std::hypot(worldX, worldZ); }
     float speedLimit() const { return boosting ? boostCeiling : std::max(speedCeiling, lastForward); }
@@ -50,6 +51,9 @@ struct Drift
         boosting = boost && !brake;
         driving = (gas || boosting) && !brake;
         const float dt = std::isfinite(seconds) ? std::clamp(seconds, 0.f, .1f) : 0.f;
+        if (brake) brakeHoldTime += dt;
+        else brakeHoldTime = 0.f;
+        const float brakeMultiplier = std::min(16.f, 1.f + brakeHoldTime * 1.8f + brakeHoldTime * brakeHoldTime * 1.4f);
         // Releasing boost retains its existing momentum, not a new entitlement
         // for currents/collisions to exceed the ordinary ceiling.
         float speed = std::min(magnitude(), speedLimit());
@@ -57,14 +61,14 @@ struct Drift
         if (airborne)
         {
             // In flight: rocket thrust actively propels and aligns velocity along ship heading
-            if (brake) speed = std::max(0.f, speed - brakeDeceleration * dt);
+            if (brake) speed = std::max(0.f, speed - brakeDeceleration * brakeMultiplier * dt);
             else if (driving) speed = std::min(speedLimit(), speed + acceleration * 1.5f * dt);
             else speed *= std::exp(-.025f * dt);
             // Without water contact, rotation cannot redirect existing momentum.
         }
         else
         {
-            if (brake) speed = std::max(0.f, speed - brakeDeceleration * dt);
+            if (brake) speed = std::max(0.f, speed - brakeDeceleration * brakeMultiplier * dt);
             else if (!boosting && speed > speedCeiling)
                 speed = std::max(speedCeiling, speed - motorAcceleration * dt);
             else if (driving)

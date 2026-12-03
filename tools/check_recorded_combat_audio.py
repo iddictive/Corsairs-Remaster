@@ -60,7 +60,10 @@ def main():
         assert takes, alias
         used.update(takes)
         if alias.startswith("phonk_"):
-            assert f'"{alias}"' in engine or alias == "phonk_laser_fire", f"Missing game route: {alias}"
+            if alias == "phonk_missile_impact":
+                assert all(f'"{alias}_{v}"' in engine for v in ("kalibr", "kinzhal", "shtorm", "oreshnik")), f"Missing game route: {alias}"
+            else:
+                assert f'"{alias}"' in engine or alias == "phonk_laser_fire", f"Missing game route: {alias}"
     for runtime_path in used:
         row = manifest["RESOURCE/Sounds/" + runtime_path.replace("\\", "/")]
         assert re.search(r"\brecord(ed|ing)\b|\bexcerpt\b|In-game launch edit", row["provenance"], flags=re.I), runtime_path

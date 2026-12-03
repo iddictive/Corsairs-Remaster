@@ -6,11 +6,11 @@
 #include <mutex>
 
 namespace storm_metal {
-struct UnderwaterUniforms { simd_float4x4 inverseProjection, inverseView; simd_float4 parameters, viewport; simd_float4 depthConvention{}; };
+struct UnderwaterUniforms { simd_float4x4 inverseProjection, inverseView; simd_float4 parameters, viewport; simd_float4 depthConvention{}; simd_float4 lightDirection{}, ambientColor{}; };
 inline const char *underwaterMediumMSL = R"MSL(
 #include <metal_stdlib>
 using namespace metal;
-struct U { float4x4 inverseProjection, inverseView; float4 parameters, viewport, depthConvention; };
+struct U { float4x4 inverseProjection, inverseView; float4 parameters, viewport, depthConvention, lightDirection, ambientColor; };
 struct V { float4 position [[position]]; };
 vertex V underwater_vs(uint i [[vertex_id]]) {
     float2 p = float2((i << 1) & 2, i & 2);
@@ -31,25 +31,24 @@ fragment float4 underwater_fs(V in [[stage_in]], texture2d<float, access::read> 
     float3 view = p.xyz / signedW;
     float distance = empty ? 180.f : min(length(view),180.f);
     float3 direction = normalize((u.inverseView * float4(normalize(view),0.f)).xyz);
-    float waterDistance = direction.y > .001f ? min(distance, u.parameters.x / direction.y) : distance;
-    float fade = smoothstep(0.f, .8f, u.parameters.x);
-    // Downward geometry has a clearer medium. Upward surface and empty sky
-    // keep their established response; the horizon transition is continuous.
-    bool geometry = !empty;
-    float bottomView = geometry ? smoothstep(0.f,.12f,-direction.y) : 0.f;
-    float3 extinction = mix(float3(.008f,.005f,.003f),float3(.004f,.0025f,.0015f),bottomView);
-    float3 transmission = exp(-max(waterDistance,0.f) * extinction);
-    float3 scatter = float3(.035f,.19f,.23f);
-    float3 lit = original.rgb;
-    lit += .45f * bottomView * lit * (1.f - lit) * smoothstep(0.f,40.f,waterDistance);
-    float3 color = mix(original.rgb, lit * transmission + scatter * (1.f - transmission), fade);
-    // An empty ray aimed below the surface never exits the water. The lower
-    // authored sky is a mirrored background, not a distant underwater object.
-    // Fade only at the crossing and horizon; upward rays keep their sky view.
-    if (empty) {
-        float lowerSky = smoothstep(.01f,.18f,-direction.y) * smoothstep(0.f,.12f,u.parameters.x);
-        color = mix(color,scatter,lowerSky);
+    float waterDepth = max(u.parameters.x, 0.f);
+    float waterDistance = direction.y > .001f ? min(distance, waterDepth / direction.y) : distance;
+    float fade = smoothstep(0.f, .06f, waterDepth);
+    float3 extinction = float3(.13f, .052f, .022f);
+    float3 transmission = exp(-max(waterDistance, 0.f) * extinction);
+    float3 depthAtten = exp(-extinction * (waterDepth * 1.10f + max(-direction.y, 0.f) * waterDistance * .18f));
+    float3 envLight = max(u.ambientColor.rgb, float3(.18f));
+    float3 sunDir = length(u.lightDirection.xyz) > 1.e-4f ? normalize(u.lightDirection.xyz) : float3(0.f, 1.f, 0.f);
+    float cosSun = saturate(dot(direction, sunDir));
+    float sunCone = pow(cosSun, 5.f) * u.lightDirection.w * smoothstep(-.15f, .45f, direction.y);
+    float3 scatter = (float3(.004f, .036f, .060f) * envLight + float3(.018f, .080f, .115f) * sunCone) * depthAtten;
+    float3 linearOrig = pow(max(original.rgb, float3(0.f)), float3(2.2f));
+    float3 linearColor = mix(linearOrig, linearOrig * transmission + scatter * (1.f - transmission), fade);
+    if (empty && direction.y <= .02f) {
+        float horizonFill = 1.f - smoothstep(-.01f, .02f, direction.y);
+        linearColor = mix(linearColor, scatter, horizonFill * fade);
     }
+    float3 color = saturate(pow(max(linearColor, float3(0.f)), float3(1.f / 2.2f)));
     return float4(color, original.a);
 }
 )MSL";

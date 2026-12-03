@@ -1,0 +1,1614 @@
+{
+  "generated_at": "2026-12-01T13:29:43Z",
+  "resolution": [
+    2056,
+    1329
+  ],
+  "all_player_hashes_unchanged": true,
+  "scenarios": {
+    "calm": {
+      "scenario": "calm",
+      "run_dir": "/Users/md/05_Repo/Corsairs/experiments/native-metal/.cache/diagnostics/sea-frame-pacing/20261201-082904-calm",
+      "binary": "/Users/md/05_Repo/Corsairs/experiments/native-metal/.cache/CorsairsMetal.app/Contents/MacOS/metal-engine",
+      "binary_sha256": "55092c5c4b4c59a01507fe5364fb56724266d61016bd6e5a26c20aee4cc70767",
+      "resolution": [
+        2056,
+        1329
+      ],
+      "graphics_config": {
+        "dynamic_lighting": true,
+        "modern_water": true,
+        "modern_lighting": true,
+        "cinematic": true,
+        "light_shafts": true,
+        "dynamic_sky": false,
+        "antialiasing": true,
+        "shadow_quality": 2,
+        "upscaling": 0,
+        "antialiasing_mode": 2,
+        "full_screen": true,
+        "vsync": true,
+        "resolution": 4,
+        "resolution_width": 2056,
+        "resolution_height": 1329,
+        "display_width": 2056,
+        "display_height": 1329,
+        "render_width": 2056,
+        "render_height": 1329
+      },
+      "duration_requested_s": 12,
+      "sample_exit_code": 0,
+      "player_hashes_unchanged": true,
+      "player_hashes_sha256": {
+        "save": "f1973387cd49b90f4f981c9bd6f14754951518bcbf55faff047a59b865ef3033",
+        "profile_options": "57cef5441615d363dfc6611a84a7bc5564949e760948a1251017ab16ee35b676",
+        "root_options": "dfa447315ff187dcf05fe0dd3f350f3ab8562b97a0a27fa0a60ebc09550fc15a",
+        "metal_graphics": "473aec6b3d96755a2ff9c30a16a07f009c51b73d782ea5d936b4af3641291f64",
+        "engine_ini": "9ac793a6ab169da9a0f40a789d35602944d62ed67fe410fe162daf06823a624c"
+      },
+      "cpu_frames": {
+        "frame_ms": {
+          "count": 666,
+          "mean": 17.96078003003003,
+          "p50": 16.7769,
+          "median": 16.7835,
+          "p95": 28.9702,
+          "p99": 36.0263,
+          "max": 49.6624
+        },
+        "script_ms": {
+          "count": 666,
+          "mean": 0.1791039039039039,
+          "p50": 0.0857,
+          "median": 0.0857,
+          "p95": 0.1708,
+          "p99": 2.7161,
+          "max": 4.3835
+        },
+        "execute_ms": {
+          "count": 666,
+          "mean": 6.6313996996997,
+          "p50": 5.523,
+          "median": 5.52575,
+          "p95": 16.474,
+          "p99": 24.8421,
+          "max": 35.1302
+        },
+        "realize_ms": {
+          "count": 666,
+          "mean": 11.141755555555555,
+          "p50": 11.0395,
+          "median": 11.04645,
+          "p95": 13.3757,
+          "p99": 14.3438,
+          "max": 25.5352
+        },
+        "controls_ms": {
+          "count": 666,
+          "mean": 0.0072357357357357354,
+          "p50": 0.0073,
+          "median": 0.0073,
+          "p95": 0.0081,
+          "p99": 0.0088,
+          "max": 0.0238
+        },
+        "lifecycle_ms": {
+          "count": 666,
+          "mean": 3.3483483483483485e-05,
+          "p50": 0.0,
+          "median": 0.0,
+          "p95": 0.0002,
+          "p99": 0.0003,
+          "max": 0.0003
+        },
+        "avg_fps": 55.676869174279844
+      },
+      "perf_capture": {
+        "raw_path": "/Users/md/05_Repo/Corsairs/experiments/native-metal/.cache/diagnostics/sea-frame-pacing/20261201-082904-calm/perf-capture.md",
+        "phases": {
+          "Script (Compiler+frame)": {
+            "avg_ms": 0.18,
+            "p50_ms": 0.09,
+            "p95_ms": 0.17,
+            "p99_ms": 2.72,
+            "max_ms": 4.38,
+            "pct_frame": "1.0%"
+          },
+          "Execute (total)": {
+            "avg_ms": 6.63,
+            "p50_ms": 5.52,
+            "p95_ms": 16.47,
+            "p99_ms": 24.84,
+            "max_ms": 35.13,
+            "pct_frame": "36.9%"
+          },
+          "Realize (total + Metal encode)": {
+            "avg_ms": 11.14,
+            "p50_ms": 11.04,
+            "p95_ms": 13.38,
+            "p99_ms": 14.34,
+            "max_ms": 25.54,
+            "pct_frame": "62.0%"
+          },
+          "Controls": {
+            "avg_ms": 0.01,
+            "p50_ms": 0.01,
+            "p95_ms": 0.01,
+            "p99_ms": 0.01,
+            "max_ms": 0.02,
+            "pct_frame": "0.0%"
+          },
+          "EntityLifecycle": {
+            "avg_ms": 0.0,
+            "p50_ms": 0.0,
+            "p95_ms": 0.0,
+            "p99_ms": 0.0,
+            "max_ms": 0.0,
+            "pct_frame": "0.0%"
+          }
+        },
+        "execute_top": [
+          {
+            "class": "SEA_AI",
+            "calls_per_frame": 1.0,
+            "avg_ms": 2.464,
+            "max_call_ms": 31.99,
+            "pct_frame": "13.7%"
+          },
+          {
+            "class": "TOUCH",
+            "calls_per_frame": 1.0,
+            "avg_ms": 1.72,
+            "max_call_ms": 4.29,
+            "pct_frame": "9.6%"
+          },
+          {
+            "class": "SHIP",
+            "calls_per_frame": 24.0,
+            "avg_ms": 0.945,
+            "max_call_ms": 8.118,
+            "pct_frame": "5.3%"
+          },
+          {
+            "class": "SAIL",
+            "calls_per_frame": 1.0,
+            "avg_ms": 0.34,
+            "max_call_ms": 2.474,
+            "pct_frame": "1.9%"
+          },
+          {
+            "class": "AIFort",
+            "calls_per_frame": 1.0,
+            "avg_ms": 0.177,
+            "max_call_ms": 2.617,
+            "pct_frame": "1.0%"
+          },
+          {
+            "class": "SeaTown",
+            "calls_per_frame": 1.0,
+            "avg_ms": 0.12,
+            "max_call_ms": 2.169,
+            "pct_frame": "0.7%"
+          },
+          {
+            "class": "Sharks",
+            "calls_per_frame": 1.0,
+            "avg_ms": 0.117,
+            "max_call_ms": 2.934,
+            "pct_frame": "0.7%"
+          },
+          {
+            "class": "ROPE",
+            "calls_per_frame": 1.0,
+            "avg_ms": 0.093,
+            "max_call_ms": 2.305,
+            "pct_frame": "0.5%"
+          },
+          {
+            "class": "SEA",
+            "calls_per_frame": 1.0,
+            "avg_ms": 0.091,
+            "max_call_ms": 2.374,
+            "pct_frame": "0.5%"
+          },
+          {
+            "class": "Grass",
+            "calls_per_frame": 27.0,
+            "avg_ms": 0.079,
+            "max_call_ms": 2.528,
+            "pct_frame": "0.4%"
+          },
+          {
+            "class": "TOUCH_MASTS",
+            "calls_per_frame": 1.0,
+            "avg_ms": 0.071,
+            "max_call_ms": 7.274,
+            "pct_frame": "0.4%"
+          },
+          {
+            "class": "WdmStaticResources",
+            "calls_per_frame": 1.0,
+            "avg_ms": 0.062,
+            "max_call_ms": 2.385,
+            "pct_frame": "0.3%"
+          },
+          {
+            "class": "BATTLE_INTERFACE",
+            "calls_per_frame": 1.0,
+            "avg_ms": 0.062,
+            "max_call_ms": 2.008,
+            "pct_frame": "0.3%"
+          },
+          {
+            "class": "FLAG",
+            "calls_per_frame": 1.0,
+            "avg_ms": 0.047,
+            "max_call_ms": 2.236,
+            "pct_frame": "0.3%"
+          },
+          {
+            "class": "WorldMapSeaTraffic",
+            "calls_per_frame": 1.0,
+            "avg_ms": 0.045,
+            "max_call_ms": 3.985,
+            "pct_frame": "0.2%"
+          },
+          {
+            "class": "SHIP_CAMERA",
+            "calls_per_frame": 1.0,
+            "avg_ms": 0.044,
+            "max_call_ms": 1.859,
+            "pct_frame": "0.2%"
+          },
+          {
+            "class": "SHIP_CUT_FRAGMENTS",
+            "calls_per_frame": 1.0,
+            "avg_ms": 0.038,
+            "max_call_ms": 1.893,
+            "pct_frame": "0.2%"
+          },
+          {
+            "class": "Blots",
+            "calls_per_frame": 24.0,
+            "avg_ms": 0.021,
+            "max_call_ms": 1.956,
+            "pct_frame": "0.1%"
+          }
+        ],
+        "realize_top": [
+          {
+            "class": "SEA",
+            "calls_per_frame": 1.0,
+            "avg_ms": 2.997,
+            "max_call_ms": 6.265,
+            "pct_frame": "16.7%"
+          },
+          {
+            "class": "Sailors",
+            "calls_per_frame": 1.0,
+            "avg_ms": 1.084,
+            "max_call_ms": 7.206,
+            "pct_frame": "6.0%"
+          },
+          {
+            "class": "CoastFoam",
+            "calls_per_frame": 27.0,
+            "avg_ms": 1.073,
+            "max_call_ms": 3.317,
+            "pct_frame": "6.0%"
+          },
+          {
+            "class": "SAIL",
+            "calls_per_frame": 1.0,
+            "avg_ms": 0.976,
+            "max_call_ms": 3.918,
+            "pct_frame": "5.4%"
+          },
+          {
+            "class": "SHIP",
+            "calls_per_frame": 24.0,
+            "avg_ms": 0.784,
+            "max_call_ms": 10.168,
+            "pct_frame": "4.4%"
+          },
+          {
+            "class": "Grass",
+            "calls_per_frame": 27.0,
+            "avg_ms": 0.702,
+            "max_call_ms": 3.438,
+            "pct_frame": "3.9%"
+          },
+          {
+            "class": "ISLAND",
+            "calls_per_frame": 1.0,
+            "avg_ms": 0.67,
+            "max_call_ms": 3.251,
+            "pct_frame": "3.7%"
+          },
+          {
+            "class": "SeaTown",
+            "calls_per_frame": 1.0,
+            "avg_ms": 0.618,
+            "max_call_ms": 3.426,
+            "pct_frame": "3.4%"
+          },
+          {
+            "class": "SEAFOAM",
+            "calls_per_frame": 1.0,
+            "avg_ms": 0.389,
+            "max_call_ms": 3.076,
+            "pct_frame": "2.2%"
+          },
+          {
+            "class": "ROPE",
+            "calls_per_frame": 1.0,
+            "avg_ms": 0.361,
+            "max_call_ms": 2.827,
+            "pct_frame": "2.0%"
+          },
+          {
+            "class": "BATTLE_INTERFACE",
+            "calls_per_frame": 1.0,
+            "avg_ms": 0.212,
+            "max_call_ms": 2.966,
+            "pct_frame": "1.2%"
+          },
+          {
+            "class": "SKY",
+            "calls_per_frame": 1.0,
+            "avg_ms": 0.113,
+            "max_call_ms": 3.743,
+            "pct_frame": "0.6%"
+          },
+          {
+            "class": "ILogAndActions",
+            "calls_per_frame": 1.0,
+            "avg_ms": 0.095,
+            "max_call_ms": 4.491,
+            "pct_frame": "0.5%"
+          },
+          {
+            "class": "ShipTracks",
+            "calls_per_frame": 1.0,
+            "avg_ms": 0.074,
+            "max_call_ms": 2.383,
+            "pct_frame": "0.4%"
+          },
+          {
+            "class": "VANT",
+            "calls_per_frame": 1.0,
+            "avg_ms": 0.065,
+            "max_call_ms": 2.598,
+            "pct_frame": "0.4%"
+          },
+          {
+            "class": "FLAG",
+            "calls_per_frame": 1.0,
+            "avg_ms": 0.055,
+            "max_call_ms": 2.215,
+            "pct_frame": "0.3%"
+          },
+          {
+            "class": "SUNGLOW",
+            "calls_per_frame": 1.0,
+            "avg_ms": 0.049,
+            "max_call_ms": 1.745,
+            "pct_frame": "0.3%"
+          },
+          {
+            "class": "SHIP_CUT_FRAGMENTS",
+            "calls_per_frame": 1.0,
+            "avg_ms": 0.048,
+            "max_call_ms": 16.694,
+            "pct_frame": "0.3%"
+          }
+        ],
+        "gpu": {
+          "cmd_time_ms": {
+            "mean": 7.0,
+            "p50": 6.66,
+            "p95": 10.48,
+            "p99": 12.58,
+            "max": 15.99,
+            "samples": 666
+          }
+        },
+        "frames": 666,
+        "duration_s": 12.0,
+        "summary": {
+          "avg_fps": 55.7,
+          "avg_ms": 17.96,
+          "p50_ms": 16.78,
+          "p95_ms": 28.97,
+          "p99_ms": 36.03,
+          "max_ms": 49.66
+        }
+      },
+      "renderer_trace": {
+        "present": true,
+        "flushed": false,
+        "byte_size": 0,
+        "reason": "STORM_METAL_FRAME_TRACE file was opened (0 bytes) but metal-engine exited without ~Device() (childRefs > 0) or StormMetalFlushFrameTrace()"
+      },
+      "metal_log": {
+        "diag_windows": 6,
+        "avg_draws_per_frame": 1857.2666666666667,
+        "avg_verts_per_frame": 8758079.438333333,
+        "avg_upload_mb_per_frame": 21.421833333333332,
+        "last_backend_opt": {
+          "frames": 120,
+          "bounds_hit": 91198,
+          "bounds_miss": 31442,
+          "bounds_bypass": 25560,
+          "bounds_cpu_ms": 153.011
+        },
+        "last_ffp": {
+          "frames": 120,
+          "used": 130755,
+          "fallback": 0,
+          "ready": 37,
+          "variants": 37
+        }
+      },
+      "cpu_sample": {
+        "present": true,
+        "main_thread": {
+          "found": true,
+          "thread": "Thread_68683886: Main Thread   DispatchQueue_<multiple>",
+          "total_samples": 1349,
+          "hotspots": {
+            "CoreImpl::Run": {
+              "samples": 1347,
+              "pct_of_main": 99.85
+            },
+            "CoreImpl::ProcessExecute": {
+              "samples": 497,
+              "pct_of_main": 36.84
+            },
+            "CoreImpl::ProcessRealize": {
+              "samples": 836,
+              "pct_of_main": 61.97
+            },
+            "SEA::EnvMap_Render": {
+              "samples": 126,
+              "pct_of_main": 9.34
+            },
+            "SEA::Realize": {
+              "samples": 233,
+              "pct_of_main": 17.27
+            },
+            "TOUCH::TouchIsland": {
+              "samples": 127,
+              "pct_of_main": 9.41
+            },
+            "ISLAND::IsIntersectIsland": {
+              "samples": 126,
+              "pct_of_main": 9.34
+            },
+            "Sailors::Realize": {
+              "samples": 71,
+              "pct_of_main": 5.26
+            },
+            "Sailors::Execute": {
+              "samples": 0,
+              "pct_of_main": 0.0
+            },
+            "SHIP::Realize": {
+              "samples": 127,
+              "pct_of_main": 9.41
+            },
+            "SHIP::Execute": {
+              "samples": 71,
+              "pct_of_main": 5.26
+            },
+            "SAIL::Realize": {
+              "samples": 71,
+              "pct_of_main": 5.26
+            },
+            "SAIL::Execute": {
+              "samples": 26,
+              "pct_of_main": 1.93
+            },
+            "ISLAND::Realize": {
+              "samples": 47,
+              "pct_of_main": 3.48
+            },
+            "ROPE::Realize": {
+              "samples": 29,
+              "pct_of_main": 2.15
+            },
+            "ShipTrack::Execute": {
+              "samples": 0,
+              "pct_of_main": 0.0
+            },
+            "ShipTracks::Realize": {
+              "samples": 0,
+              "pct_of_main": 0.0
+            },
+            "storm_metal::Draw": {
+              "samples": 424,
+              "pct_of_main": 31.43
+            },
+            "storm_metal::residentBuffer": {
+              "samples": 73,
+              "pct_of_main": 5.41
+            },
+            "storm_metal::Present": {
+              "samples": 3,
+              "pct_of_main": 0.22
+            },
+            "AIBalls::Execute": {
+              "samples": 0,
+              "pct_of_main": 0.0
+            },
+            "SHIP::ApplyHullProjectileImpact": {
+              "samples": 0,
+              "pct_of_main": 0.0
+            },
+            "GEOM::Draw": {
+              "samples": 274,
+              "pct_of_main": 20.31
+            }
+          }
+        },
+        "worker_threads_matched": 21,
+        "worker_thread_samples_total": 3960,
+        "worker_hotspots": {
+          "GEOM::PollHullRebuild": 2610,
+          "SHIP::StartPhonkLaserWork": 0,
+          "storm_geom_hull::prepare": 2610,
+          "convex::prepare": 2218,
+          "convex::reconnect": 2085,
+          "convex::touching": 1998,
+          "convex::clip": 1406,
+          "linearSplit": 906,
+          "mi_new": 296,
+          "_platform_memmove": 192
+        },
+        "worker_threads": [
+          {
+            "thread": "Thread_68684063: com.apple.audio.IOThread.client",
+            "total_samples": 1349,
+            "hotspots": {
+              "GEOM::PollHullRebuild": 0,
+              "SHIP::StartPhonkLaserWork": 0,
+              "storm_geom_hull::prepare": 0,
+              "convex::prepare": 0,
+              "convex::reconnect": 0,
+              "convex::touching": 0,
+              "convex::clip": 0,
+              "linearSplit": 0,
+              "mi_new": 0,
+              "_platform_memmove": 1
+            }
+          },
+          {
+            "thread": "Thread_68685317",
+            "total_samples": 814,
+            "hotspots": {
+              "GEOM::PollHullRebuild": 814,
+              "SHIP::StartPhonkLaserWork": 0,
+              "storm_geom_hull::prepare": 814,
+              "convex::prepare": 700,
+              "convex::reconnect": 669,
+              "convex::touching": 645,
+              "convex::clip": 473,
+              "linearSplit": 286,
+              "mi_new": 94,
+              "_platform_memmove": 53
+            }
+          },
+          {
+            "thread": "Thread_68684788",
+            "total_samples": 595,
+            "hotspots": {
+              "GEOM::PollHullRebuild": 595,
+              "SHIP::StartPhonkLaserWork": 0,
+              "storm_geom_hull::prepare": 595,
+              "convex::prepare": 532,
+              "convex::reconnect": 515,
+              "convex::touching": 497,
+              "convex::clip": 346,
+              "linearSplit": 229,
+              "mi_new": 75,
+              "_platform_memmove": 53
+            }
+          },
+          {
+            "thread": "Thread_68685438",
+            "total_samples": 387,
+            "hotspots": {
+              "GEOM::PollHullRebuild": 387,
+              "SHIP::StartPhonkLaserWork": 0,
+              "storm_geom_hull::prepare": 387,
+              "convex::prepare": 318,
+              "convex::reconnect": 289,
+              "convex::touching": 271,
+              "convex::clip": 169,
+              "linearSplit": 109,
+              "mi_new": 48,
+              "_platform_memmove": 22
+            }
+          },
+          {
+            "thread": "Thread_68684698",
+            "total_samples": 312,
+            "hotspots": {
+              "GEOM::PollHullRebuild": 311,
+              "SHIP::StartPhonkLaserWork": 0,
+              "storm_geom_hull::prepare": 311,
+              "convex::prepare": 299,
+              "convex::reconnect": 297,
+              "convex::touching": 290,
+              "convex::clip": 227,
+              "linearSplit": 128,
+              "mi_new": 31,
+              "_platform_memmove": 26
+            }
+          },
+          {
+            "thread": "Thread_68685142",
+            "total_samples": 188,
+            "hotspots": {
+              "GEOM::PollHullRebuild": 188,
+              "SHIP::StartPhonkLaserWork": 0,
+              "storm_geom_hull::prepare": 188,
+              "convex::prepare": 147,
+              "convex::reconnect": 135,
+              "convex::touching": 129,
+              "convex::clip": 88,
+              "linearSplit": 64,
+              "mi_new": 17,
+              "_platform_memmove": 16
+            }
+          },
+          {
+            "thread": "Thread_68685783",
+            "total_samples": 142,
+            "hotspots": {
+              "GEOM::PollHullRebuild": 142,
+              "SHIP::StartPhonkLaserWork": 0,
+              "storm_geom_hull::prepare": 142,
+              "convex::prepare": 88,
+              "convex::reconnect": 72,
+              "convex::touching": 68,
+              "convex::clip": 50,
+              "linearSplit": 37,
+              "mi_new": 10,
+              "_platform_memmove": 9
+            }
+          },
+          {
+            "thread": "Thread_68685421",
+            "total_samples": 138,
+            "hotspots": {
+              "GEOM::PollHullRebuild": 138,
+              "SHIP::StartPhonkLaserWork": 0,
+              "storm_geom_hull::prepare": 138,
+              "convex::prepare": 115,
+              "convex::reconnect": 108,
+              "convex::touching": 98,
+              "convex::clip": 53,
+              "linearSplit": 53,
+              "mi_new": 19,
+              "_platform_memmove": 11
+            }
+          },
+          {
+            "thread": "Thread_68685419",
+            "total_samples": 14,
+            "hotspots": {
+              "GEOM::PollHullRebuild": 14,
+              "SHIP::StartPhonkLaserWork": 0,
+              "storm_geom_hull::prepare": 14,
+              "convex::prepare": 6,
+              "convex::reconnect": 0,
+              "convex::touching": 0,
+              "convex::clip": 0,
+              "linearSplit": 0,
+              "mi_new": 0,
+              "_platform_memmove": 1
+            }
+          },
+          {
+            "thread": "Thread_68685373",
+            "total_samples": 5,
+            "hotspots": {
+              "GEOM::PollHullRebuild": 5,
+              "SHIP::StartPhonkLaserWork": 0,
+              "storm_geom_hull::prepare": 5,
+              "convex::prepare": 3,
+              "convex::reconnect": 0,
+              "convex::touching": 0,
+              "convex::clip": 0,
+              "linearSplit": 0,
+              "mi_new": 0,
+              "_platform_memmove": 0
+            }
+          },
+          {
+            "thread": "Thread_68685369",
+            "total_samples": 4,
+            "hotspots": {
+              "GEOM::PollHullRebuild": 4,
+              "SHIP::StartPhonkLaserWork": 0,
+              "storm_geom_hull::prepare": 4,
+              "convex::prepare": 3,
+              "convex::reconnect": 0,
+              "convex::touching": 0,
+              "convex::clip": 0,
+              "linearSplit": 0,
+              "mi_new": 0,
+              "_platform_memmove": 0
+            }
+          },
+          {
+            "thread": "Thread_68685405",
+            "total_samples": 3,
+            "hotspots": {
+              "GEOM::PollHullRebuild": 3,
+              "SHIP::StartPhonkLaserWork": 0,
+              "storm_geom_hull::prepare": 3,
+              "convex::prepare": 2,
+              "convex::reconnect": 0,
+              "convex::touching": 0,
+              "convex::clip": 0,
+              "linearSplit": 0,
+              "mi_new": 1,
+              "_platform_memmove": 0
+            }
+          },
+          {
+            "thread": "Thread_68685131",
+            "total_samples": 1,
+            "hotspots": {
+              "GEOM::PollHullRebuild": 1,
+              "SHIP::StartPhonkLaserWork": 0,
+              "storm_geom_hull::prepare": 1,
+              "convex::prepare": 0,
+              "convex::reconnect": 0,
+              "convex::touching": 0,
+              "convex::clip": 0,
+              "linearSplit": 0,
+              "mi_new": 0,
+              "_platform_memmove": 0
+            }
+          },
+          {
+            "thread": "Thread_68685137",
+            "total_samples": 1,
+            "hotspots": {
+              "GEOM::PollHullRebuild": 1,
+              "SHIP::StartPhonkLaserWork": 0,
+              "storm_geom_hull::prepare": 1,
+              "convex::prepare": 0,
+              "convex::reconnect": 0,
+              "convex::touching": 0,
+              "convex::clip": 0,
+              "linearSplit": 0,
+              "mi_new": 1,
+              "_platform_memmove": 0
+            }
+          },
+          {
+            "thread": "Thread_68685301",
+            "total_samples": 1,
+            "hotspots": {
+              "GEOM::PollHullRebuild": 1,
+              "SHIP::StartPhonkLaserWork": 0,
+              "storm_geom_hull::prepare": 1,
+              "convex::prepare": 1,
+              "convex::reconnect": 0,
+              "convex::touching": 0,
+              "convex::clip": 0,
+              "linearSplit": 0,
+              "mi_new": 0,
+              "_platform_memmove": 0
+            }
+          },
+          {
+            "thread": "Thread_68685306",
+            "total_samples": 1,
+            "hotspots": {
+              "GEOM::PollHullRebuild": 1,
+              "SHIP::StartPhonkLaserWork": 0,
+              "storm_geom_hull::prepare": 1,
+              "convex::prepare": 1,
+              "convex::reconnect": 0,
+              "convex::touching": 0,
+              "convex::clip": 0,
+              "linearSplit": 0,
+              "mi_new": 0,
+              "_platform_memmove": 0
+            }
+          },
+          {
+            "thread": "Thread_68685415",
+            "total_samples": 1,
+            "hotspots": {
+              "GEOM::PollHullRebuild": 1,
+              "SHIP::StartPhonkLaserWork": 0,
+              "storm_geom_hull::prepare": 1,
+              "convex::prepare": 1,
+              "convex::reconnect": 0,
+              "convex::touching": 0,
+              "convex::clip": 0,
+              "linearSplit": 0,
+              "mi_new": 0,
+              "_platform_memmove": 0
+            }
+          },
+          {
+            "thread": "Thread_68685431",
+            "total_samples": 1,
+            "hotspots": {
+              "GEOM::PollHullRebuild": 1,
+              "SHIP::StartPhonkLaserWork": 0,
+              "storm_geom_hull::prepare": 1,
+              "convex::prepare": 1,
+              "convex::reconnect": 0,
+              "convex::touching": 0,
+              "convex::clip": 0,
+              "linearSplit": 0,
+              "mi_new": 0,
+              "_platform_memmove": 0
+            }
+          },
+          {
+            "thread": "Thread_68685772",
+            "total_samples": 1,
+            "hotspots": {
+              "GEOM::PollHullRebuild": 1,
+              "SHIP::StartPhonkLaserWork": 0,
+              "storm_geom_hull::prepare": 1,
+              "convex::prepare": 0,
+              "convex::reconnect": 0,
+              "convex::touching": 0,
+              "convex::clip": 0,
+              "linearSplit": 0,
+              "mi_new": 0,
+              "_platform_memmove": 0
+            }
+          },
+          {
+            "thread": "Thread_68685774",
+            "total_samples": 1,
+            "hotspots": {
+              "GEOM::PollHullRebuild": 1,
+              "SHIP::StartPhonkLaserWork": 0,
+              "storm_geom_hull::prepare": 1,
+              "convex::prepare": 0,
+              "convex::reconnect": 0,
+              "convex::touching": 0,
+              "convex::clip": 0,
+              "linearSplit": 0,
+              "mi_new": 0,
+              "_platform_memmove": 0
+            }
+          },
+          {
+            "thread": "Thread_68685782",
+            "total_samples": 1,
+            "hotspots": {
+              "GEOM::PollHullRebuild": 1,
+              "SHIP::StartPhonkLaserWork": 0,
+              "storm_geom_hull::prepare": 1,
+              "convex::prepare": 1,
+              "convex::reconnect": 0,
+              "convex::touching": 0,
+              "convex::clip": 0,
+              "linearSplit": 0,
+              "mi_new": 0,
+              "_platform_memmove": 0
+            }
+          }
+        ]
+      },
+      "artifacts": {
+        "perf_capture_md": "/Users/md/05_Repo/Corsairs/experiments/native-metal/.cache/diagnostics/sea-frame-pacing/20261201-082904-calm/perf-capture.md",
+        "perf_frames_csv": "/Users/md/05_Repo/Corsairs/experiments/native-metal/.cache/diagnostics/sea-frame-pacing/20261201-082904-calm/perf-frames.csv",
+        "renderer_frames_csv": "/Users/md/05_Repo/Corsairs/experiments/native-metal/.cache/diagnostics/sea-frame-pacing/20261201-082904-calm/renderer-frames.csv",
+        "cpu_sample_txt": "/Users/md/05_Repo/Corsairs/experiments/native-metal/.cache/diagnostics/sea-frame-pacing/20261201-082904-calm/cpu.sample.txt",
+        "run_log": "/Users/md/05_Repo/Corsairs/experiments/native-metal/.cache/diagnostics/sea-frame-pacing/20261201-082904-calm/run.log"
+      }
+    },
+    "salvo": {
+      "scenario": "salvo",
+      "run_dir": "/Users/md/05_Repo/Corsairs/experiments/native-metal/.cache/diagnostics/sea-frame-pacing/20261201-082924-salvo",
+      "binary": "/Users/md/05_Repo/Corsairs/experiments/native-metal/.cache/CorsairsMetal.app/Contents/MacOS/metal-engine",
+      "binary_sha256": "55092c5c4b4c59a01507fe5364fb56724266d61016bd6e5a26c20aee4cc70767",
+      "resolution": [
+        2056,
+        1329
+      ],
+      "graphics_config": {
+        "dynamic_lighting": true,
+        "modern_water": true,
+        "modern_lighting": true,
+        "cinematic": true,
+        "light_shafts": true,
+        "dynamic_sky": false,
+        "antialiasing": true,
+        "shadow_quality": 2,
+        "upscaling": 0,
+        "antialiasing_mode": 2,
+        "full_screen": true,
+        "vsync": true,
+        "resolution": 4,
+        "resolution_width": 2056,
+        "resolution_height": 1329,
+        "display_width": 2056,
+        "display_height": 1329,
+        "render_width": 2056,
+        "render_height": 1329
+      },
+      "duration_requested_s": 12,
+      "sample_exit_code": 0,
+      "player_hashes_unchanged": true,
+      "player_hashes_sha256": {
+        "save": "f1973387cd49b90f4f981c9bd6f14754951518bcbf55faff047a59b865ef3033",
+        "profile_options": "57cef5441615d363dfc6611a84a7bc5564949e760948a1251017ab16ee35b676",
+        "root_options": "dfa447315ff187dcf05fe0dd3f350f3ab8562b97a0a27fa0a60ebc09550fc15a",
+        "metal_graphics": "473aec6b3d96755a2ff9c30a16a07f009c51b73d782ea5d936b4af3641291f64",
+        "engine_ini": "9ac793a6ab169da9a0f40a789d35602944d62ed67fe410fe162daf06823a624c"
+      },
+      "cpu_frames": {
+        "frame_ms": {
+          "count": 272,
+          "mean": 44.09196838235294,
+          "p50": 35.5076,
+          "median": 35.6504,
+          "p95": 82.279,
+          "p99": 93.1625,
+          "max": 111.3911
+        },
+        "script_ms": {
+          "count": 272,
+          "mean": 10.734122426470588,
+          "p50": 0.3816,
+          "median": 0.38185,
+          "p95": 43.6903,
+          "p99": 45.9562,
+          "max": 85.4732
+        },
+        "execute_ms": {
+          "count": 272,
+          "mean": 15.694961029411765,
+          "p50": 13.1905,
+          "median": 13.19505,
+          "p95": 31.8573,
+          "p99": 40.0633,
+          "max": 49.4162
+        },
+        "realize_ms": {
+          "count": 272,
+          "mean": 17.645917279411766,
+          "p50": 17.8642,
+          "median": 17.8891,
+          "p95": 20.9438,
+          "p99": 23.2255,
+          "max": 27.9289
+        },
+        "controls_ms": {
+          "count": 272,
+          "mean": 0.012983823529411765,
+          "p50": 0.0074,
+          "median": 0.0074,
+          "p95": 0.0083,
+          "p99": 0.009,
+          "max": 1.5314
+        },
+        "lifecycle_ms": {
+          "count": 272,
+          "mean": 0.0015727941176470587,
+          "p50": 0.0,
+          "median": 0.0,
+          "p95": 0.0002,
+          "p99": 0.08,
+          "max": 0.0972
+        },
+        "avg_fps": 22.67986748353546
+      },
+      "perf_capture": {
+        "raw_path": "/Users/md/05_Repo/Corsairs/experiments/native-metal/.cache/diagnostics/sea-frame-pacing/20261201-082924-salvo/perf-capture.md",
+        "phases": {
+          "Script (Compiler+frame)": {
+            "avg_ms": 10.73,
+            "p50_ms": 0.38,
+            "p95_ms": 43.69,
+            "p99_ms": 45.96,
+            "max_ms": 85.47,
+            "pct_frame": "24.3%"
+          },
+          "Execute (total)": {
+            "avg_ms": 15.69,
+            "p50_ms": 13.19,
+            "p95_ms": 31.86,
+            "p99_ms": 40.06,
+            "max_ms": 49.42,
+            "pct_frame": "35.6%"
+          },
+          "Realize (total + Metal encode)": {
+            "avg_ms": 17.65,
+            "p50_ms": 17.86,
+            "p95_ms": 20.94,
+            "p99_ms": 23.23,
+            "max_ms": 27.93,
+            "pct_frame": "40.0%"
+          },
+          "Controls": {
+            "avg_ms": 0.01,
+            "p50_ms": 0.01,
+            "p95_ms": 0.01,
+            "p99_ms": 0.01,
+            "max_ms": 1.53,
+            "pct_frame": "0.0%"
+          },
+          "EntityLifecycle": {
+            "avg_ms": 0.0,
+            "p50_ms": 0.0,
+            "p95_ms": 0.0,
+            "p99_ms": 0.08,
+            "max_ms": 0.1,
+            "pct_frame": "0.0%"
+          }
+        },
+        "execute_top": [
+          {
+            "class": "SEA_AI",
+            "calls_per_frame": 1.0,
+            "avg_ms": 6.161,
+            "max_call_ms": 37.731,
+            "pct_frame": "14.0%"
+          },
+          {
+            "class": "AIBalls",
+            "calls_per_frame": 1.0,
+            "avg_ms": 4.111,
+            "max_call_ms": 11.384,
+            "pct_frame": "9.3%"
+          },
+          {
+            "class": "TOUCH",
+            "calls_per_frame": 1.0,
+            "avg_ms": 2.211,
+            "max_call_ms": 4.556,
+            "pct_frame": "5.0%"
+          },
+          {
+            "class": "SHIP",
+            "calls_per_frame": 24.0,
+            "avg_ms": 0.934,
+            "max_call_ms": 2.422,
+            "pct_frame": "2.1%"
+          },
+          {
+            "class": "SAIL",
+            "calls_per_frame": 1.0,
+            "avg_ms": 0.367,
+            "max_call_ms": 2.196,
+            "pct_frame": "0.8%"
+          },
+          {
+            "class": "AIFort",
+            "calls_per_frame": 1.0,
+            "avg_ms": 0.222,
+            "max_call_ms": 2.178,
+            "pct_frame": "0.5%"
+          },
+          {
+            "class": "Sharks",
+            "calls_per_frame": 1.0,
+            "avg_ms": 0.203,
+            "max_call_ms": 2.617,
+            "pct_frame": "0.5%"
+          },
+          {
+            "class": "WdmStaticResources",
+            "calls_per_frame": 1.0,
+            "avg_ms": 0.172,
+            "max_call_ms": 3.503,
+            "pct_frame": "0.4%"
+          },
+          {
+            "class": "SEA",
+            "calls_per_frame": 1.0,
+            "avg_ms": 0.158,
+            "max_call_ms": 2.643,
+            "pct_frame": "0.4%"
+          },
+          {
+            "class": "MAST",
+            "calls_per_frame": 5.5,
+            "avg_ms": 0.142,
+            "max_call_ms": 1.777,
+            "pct_frame": "0.3%"
+          },
+          {
+            "class": "SeaTown",
+            "calls_per_frame": 1.0,
+            "avg_ms": 0.136,
+            "max_call_ms": 2.25,
+            "pct_frame": "0.3%"
+          },
+          {
+            "class": "WorldMapSeaTraffic",
+            "calls_per_frame": 1.0,
+            "avg_ms": 0.132,
+            "max_call_ms": 11.971,
+            "pct_frame": "0.3%"
+          },
+          {
+            "class": "ROPE",
+            "calls_per_frame": 1.0,
+            "avg_ms": 0.1,
+            "max_call_ms": 2.196,
+            "pct_frame": "0.2%"
+          },
+          {
+            "class": "BATTLE_INTERFACE",
+            "calls_per_frame": 1.0,
+            "avg_ms": 0.09,
+            "max_call_ms": 2.453,
+            "pct_frame": "0.2%"
+          },
+          {
+            "class": "Grass",
+            "calls_per_frame": 27.0,
+            "avg_ms": 0.072,
+            "max_call_ms": 1.92,
+            "pct_frame": "0.2%"
+          },
+          {
+            "class": "SHIP_CAMERA",
+            "calls_per_frame": 1.0,
+            "avg_ms": 0.048,
+            "max_call_ms": 2.01,
+            "pct_frame": "0.1%"
+          },
+          {
+            "class": "TOUCH_MASTS",
+            "calls_per_frame": 1.0,
+            "avg_ms": 0.042,
+            "max_call_ms": 0.059,
+            "pct_frame": "0.1%"
+          },
+          {
+            "class": "SHIP_CUT_FRAGMENTS",
+            "calls_per_frame": 1.0,
+            "avg_ms": 0.032,
+            "max_call_ms": 0.043,
+            "pct_frame": "0.1%"
+          }
+        ],
+        "realize_top": [
+          {
+            "class": "PARTICLES",
+            "calls_per_frame": 1.0,
+            "avg_ms": 4.167,
+            "max_call_ms": 13.015,
+            "pct_frame": "9.5%"
+          },
+          {
+            "class": "SEA",
+            "calls_per_frame": 1.0,
+            "avg_ms": 3.334,
+            "max_call_ms": 12.974,
+            "pct_frame": "7.6%"
+          },
+          {
+            "class": "Sailors",
+            "calls_per_frame": 1.0,
+            "avg_ms": 1.664,
+            "max_call_ms": 4.278,
+            "pct_frame": "3.8%"
+          },
+          {
+            "class": "SHIP",
+            "calls_per_frame": 24.0,
+            "avg_ms": 1.344,
+            "max_call_ms": 4.141,
+            "pct_frame": "3.0%"
+          },
+          {
+            "class": "SAIL",
+            "calls_per_frame": 1.0,
+            "avg_ms": 1.173,
+            "max_call_ms": 3.462,
+            "pct_frame": "2.7%"
+          },
+          {
+            "class": "CoastFoam",
+            "calls_per_frame": 27.0,
+            "avg_ms": 1.154,
+            "max_call_ms": 2.88,
+            "pct_frame": "2.6%"
+          },
+          {
+            "class": "ISLAND",
+            "calls_per_frame": 1.0,
+            "avg_ms": 0.774,
+            "max_call_ms": 3.595,
+            "pct_frame": "1.8%"
+          },
+          {
+            "class": "Grass",
+            "calls_per_frame": 27.0,
+            "avg_ms": 0.744,
+            "max_call_ms": 2.839,
+            "pct_frame": "1.7%"
+          },
+          {
+            "class": "SeaTown",
+            "calls_per_frame": 1.0,
+            "avg_ms": 0.648,
+            "max_call_ms": 2.956,
+            "pct_frame": "1.5%"
+          },
+          {
+            "class": "SEAFOAM",
+            "calls_per_frame": 1.0,
+            "avg_ms": 0.43,
+            "max_call_ms": 3.323,
+            "pct_frame": "1.0%"
+          },
+          {
+            "class": "ROPE",
+            "calls_per_frame": 1.0,
+            "avg_ms": 0.387,
+            "max_call_ms": 2.443,
+            "pct_frame": "0.9%"
+          },
+          {
+            "class": "BATTLE_INTERFACE",
+            "calls_per_frame": 1.0,
+            "avg_ms": 0.192,
+            "max_call_ms": 2.354,
+            "pct_frame": "0.4%"
+          },
+          {
+            "class": "ShipTracks",
+            "calls_per_frame": 1.0,
+            "avg_ms": 0.135,
+            "max_call_ms": 3.028,
+            "pct_frame": "0.3%"
+          },
+          {
+            "class": "SUNGLOW",
+            "calls_per_frame": 1.0,
+            "avg_ms": 0.106,
+            "max_call_ms": 2.155,
+            "pct_frame": "0.2%"
+          },
+          {
+            "class": "ILogAndActions",
+            "calls_per_frame": 1.0,
+            "avg_ms": 0.102,
+            "max_call_ms": 1.786,
+            "pct_frame": "0.2%"
+          },
+          {
+            "class": "SKY",
+            "calls_per_frame": 1.0,
+            "avg_ms": 0.088,
+            "max_call_ms": 2.341,
+            "pct_frame": "0.2%"
+          },
+          {
+            "class": "MAST",
+            "calls_per_frame": 5.5,
+            "avg_ms": 0.048,
+            "max_call_ms": 2.284,
+            "pct_frame": "0.1%"
+          },
+          {
+            "class": "VANT",
+            "calls_per_frame": 1.0,
+            "avg_ms": 0.048,
+            "max_call_ms": 0.096,
+            "pct_frame": "0.1%"
+          }
+        ],
+        "gpu": {
+          "cmd_time_ms": {
+            "mean": 7.6,
+            "p50": 6.73,
+            "p95": 11.79,
+            "p99": 14.21,
+            "max": 15.28,
+            "samples": 272
+          }
+        },
+        "frames": 272,
+        "duration_s": 12.02,
+        "summary": {
+          "avg_fps": 22.7,
+          "avg_ms": 44.09,
+          "p50_ms": 35.51,
+          "p95_ms": 82.28,
+          "p99_ms": 93.16,
+          "max_ms": 111.39
+        }
+      },
+      "renderer_trace": {
+        "present": true,
+        "flushed": false,
+        "byte_size": 0,
+        "reason": "STORM_METAL_FRAME_TRACE file was opened (0 bytes) but metal-engine exited without ~Device() (childRefs > 0) or StormMetalFlushFrameTrace()"
+      },
+      "metal_log": {
+        "diag_windows": 2,
+        "avg_draws_per_frame": 2224.7,
+        "avg_verts_per_frame": 9583995.991666667,
+        "avg_upload_mb_per_frame": 24.224166666666672,
+        "last_backend_opt": {
+          "frames": 120,
+          "bounds_hit": 121688,
+          "bounds_miss": 41214,
+          "bounds_bypass": 25665,
+          "bounds_cpu_ms": 191.047
+        },
+        "last_ffp": {
+          "frames": 120,
+          "used": 165349,
+          "fallback": 2,
+          "ready": 43,
+          "variants": 43
+        }
+      },
+      "cpu_sample": {
+        "present": true,
+        "main_thread": {
+          "found": true,
+          "thread": "Thread_68686153: Main Thread   DispatchQueue_<multiple>",
+          "total_samples": 1396,
+          "hotspots": {
+            "CoreImpl::Run": {
+              "samples": 1394,
+              "pct_of_main": 99.86
+            },
+            "CoreImpl::ProcessExecute": {
+              "samples": 491,
+              "pct_of_main": 35.17
+            },
+            "CoreImpl::ProcessRealize": {
+              "samples": 539,
+              "pct_of_main": 38.61
+            },
+            "SEA::EnvMap_Render": {
+              "samples": 58,
+              "pct_of_main": 4.15
+            },
+            "SEA::Realize": {
+              "samples": 106,
+              "pct_of_main": 7.59
+            },
+            "TOUCH::TouchIsland": {
+              "samples": 73,
+              "pct_of_main": 5.23
+            },
+            "ISLAND::IsIntersectIsland": {
+              "samples": 73,
+              "pct_of_main": 5.23
+            },
+            "Sailors::Realize": {
+              "samples": 52,
+              "pct_of_main": 3.72
+            },
+            "Sailors::Execute": {
+              "samples": 0,
+              "pct_of_main": 0.0
+            },
+            "SHIP::Realize": {
+              "samples": 74,
+              "pct_of_main": 5.3
+            },
+            "SHIP::Execute": {
+              "samples": 34,
+              "pct_of_main": 2.44
+            },
+            "SAIL::Realize": {
+              "samples": 33,
+              "pct_of_main": 2.36
+            },
+            "SAIL::Execute": {
+              "samples": 11,
+              "pct_of_main": 0.79
+            },
+            "ISLAND::Realize": {
+              "samples": 26,
+              "pct_of_main": 1.86
+            },
+            "ROPE::Realize": {
+              "samples": 14,
+              "pct_of_main": 1.0
+            },
+            "ShipTrack::Execute": {
+              "samples": 2,
+              "pct_of_main": 0.14
+            },
+            "ShipTracks::Realize": {
+              "samples": 0,
+              "pct_of_main": 0.0
+            },
+            "storm_metal::Draw": {
+              "samples": 214,
+              "pct_of_main": 15.33
+            },
+            "storm_metal::residentBuffer": {
+              "samples": 29,
+              "pct_of_main": 2.08
+            },
+            "storm_metal::Present": {
+              "samples": 2,
+              "pct_of_main": 0.14
+            },
+            "AIBalls::Execute": {
+              "samples": 111,
+              "pct_of_main": 7.95
+            },
+            "SHIP::ApplyHullProjectileImpact": {
+              "samples": 0,
+              "pct_of_main": 0.0
+            },
+            "GEOM::Draw": {
+              "samples": 167,
+              "pct_of_main": 11.96
+            }
+          }
+        },
+        "worker_threads_matched": 8,
+        "worker_thread_samples_total": 4113,
+        "worker_hotspots": {
+          "GEOM::PollHullRebuild": 2714,
+          "SHIP::StartPhonkLaserWork": 0,
+          "storm_geom_hull::prepare": 2714,
+          "convex::prepare": 2361,
+          "convex::reconnect": 2251,
+          "convex::touching": 2152,
+          "convex::clip": 1607,
+          "linearSplit": 1019,
+          "mi_new": 269,
+          "_platform_memmove": 221
+        },
+        "worker_threads": [
+          {
+            "thread": "Thread_68686451: com.apple.audio.IOThread.client",
+            "total_samples": 1396,
+            "hotspots": {
+              "GEOM::PollHullRebuild": 0,
+              "SHIP::StartPhonkLaserWork": 0,
+              "storm_geom_hull::prepare": 0,
+              "convex::prepare": 0,
+              "convex::reconnect": 0,
+              "convex::touching": 0,
+              "convex::clip": 0,
+              "linearSplit": 0,
+              "mi_new": 0,
+              "_platform_memmove": 4
+            }
+          },
+          {
+            "thread": "Thread_68692524",
+            "total_samples": 878,
+            "hotspots": {
+              "GEOM::PollHullRebuild": 878,
+              "SHIP::StartPhonkLaserWork": 0,
+              "storm_geom_hull::prepare": 878,
+              "convex::prepare": 802,
+              "convex::reconnect": 764,
+              "convex::touching": 727,
+              "convex::clip": 524,
+              "linearSplit": 357,
+              "mi_new": 80,
+              "_platform_memmove": 68
+            }
+          },
+          {
+            "thread": "Thread_68688023",
+            "total_samples": 835,
+            "hotspots": {
+              "GEOM::PollHullRebuild": 835,
+              "SHIP::StartPhonkLaserWork": 0,
+              "storm_geom_hull::prepare": 835,
+              "convex::prepare": 818,
+              "convex::reconnect": 811,
+              "convex::touching": 781,
+              "convex::clip": 607,
+              "linearSplit": 394,
+              "mi_new": 84,
+              "_platform_memmove": 76
+            }
+          },
+          {
+            "thread": "Thread_68693891",
+            "total_samples": 526,
+            "hotspots": {
+              "GEOM::PollHullRebuild": 526,
+              "SHIP::StartPhonkLaserWork": 0,
+              "storm_geom_hull::prepare": 526,
+              "convex::prepare": 309,
+              "convex::reconnect": 246,
+              "convex::touching": 235,
+              "convex::clip": 172,
+              "linearSplit": 99,
+              "mi_new": 68,
+              "_platform_memmove": 39
+            }
+          },
+          {
+            "thread": "Thread_68687401",
+            "total_samples": 473,
+            "hotspots": {
+              "GEOM::PollHullRebuild": 473,
+              "SHIP::StartPhonkLaserWork": 0,
+              "storm_geom_hull::prepare": 473,
+              "convex::prepare": 432,
+              "convex::reconnect": 430,
+              "convex::touching": 409,
+              "convex::clip": 304,
+              "linearSplit": 169,
+              "mi_new": 36,
+              "_platform_memmove": 33
+            }
+          },
+          {
+            "thread": "Thread_<multiple>   DispatchQueue_535: com.Metal.CompletionQueueDispatch  (serial)",
+            "total_samples": 3,
+            "hotspots": {
+              "GEOM::PollHullRebuild": 0,
+              "SHIP::StartPhonkLaserWork": 0,
+              "storm_geom_hull::prepare": 0,
+              "convex::prepare": 0,
+              "convex::reconnect": 0,
+              "convex::touching": 0,
+              "convex::clip": 0,
+              "linearSplit": 0,
+              "mi_new": 0,
+              "_platform_memmove": 1
+            }
+          },
+          {
+            "thread": "Thread_68692470",
+            "total_samples": 1,
+            "hotspots": {
+              "GEOM::PollHullRebuild": 1,
+              "SHIP::StartPhonkLaserWork": 0,
+              "storm_geom_hull::prepare": 1,
+              "convex::prepare": 0,
+              "convex::reconnect": 0,
+              "convex::touching": 0,
+              "convex::clip": 0,
+              "linearSplit": 0,
+              "mi_new": 1,
+              "_platform_memmove": 0
+            }
+          },
+          {
+            "thread": "Thread_68692500",
+            "total_samples": 1,
+            "hotspots": {
+              "GEOM::PollHullRebuild": 1,
+              "SHIP::StartPhonkLaserWork": 0,
+              "storm_geom_hull::prepare": 1,
+              "convex::prepare": 0,
+              "convex::reconnect": 0,
+              "convex::touching": 0,
+              "convex::clip": 0,
+              "linearSplit": 0,
+              "mi_new": 0,
+              "_platform_memmove": 0
+            }
+          }
+        ]
+      },
+      "artifacts": {
+        "perf_capture_md": "/Users/md/05_Repo/Corsairs/experiments/native-metal/.cache/diagnostics/sea-frame-pacing/20261201-082924-salvo/perf-capture.md",
+        "perf_frames_csv": "/Users/md/05_Repo/Corsairs/experiments/native-metal/.cache/diagnostics/sea-frame-pacing/20261201-082924-salvo/perf-frames.csv",
+        "renderer_frames_csv": "/Users/md/05_Repo/Corsairs/experiments/native-metal/.cache/diagnostics/sea-frame-pacing/20261201-082924-salvo/renderer-frames.csv",
+        "cpu_sample_txt": "/Users/md/05_Repo/Corsairs/experiments/native-metal/.cache/diagnostics/sea-frame-pacing/20261201-082924-salvo/cpu.sample.txt",
+        "run_log": "/Users/md/05_Repo/Corsairs/experiments/native-metal/.cache/diagnostics/sea-frame-pacing/20261201-082924-salvo/run.log"
+      }
+    }
+  }
+}

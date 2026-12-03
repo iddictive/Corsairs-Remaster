@@ -16,12 +16,14 @@ struct FrameArena {
   if(!length||length>NSUIntegerMax-255)return {};
   auto&frame=slots[active];auto&blocks=frame.blocks;auto&cursor=frame.cursor;
   NSUInteger aligned=(length+255)&~NSUInteger(255);
-  while(cursor<blocks.size()&&aligned>blocks[cursor].buffer.length-blocks[cursor].used)++cursor;
-  if(cursor==blocks.size()){
+  size_t index=0;
+  while(index<blocks.size()&&aligned>blocks[index].buffer.length-blocks[index].used)++index;
+  if(index==blocks.size()){
    auto buffer=[device newBufferWithLength:std::max(NSUInteger(4*1024*1024),aligned) options:MTLResourceStorageModeShared];
    if(!buffer)return {};blocks.push_back({buffer,0});++allocations;
   }
-  auto&block=blocks[cursor];NSUInteger offset=block.used;block.used+=aligned;
+  cursor=index;
+  auto&block=blocks[index];NSUInteger offset=block.used;block.used+=aligned;
   return {block.buffer,offset,length,static_cast<uint8_t*>(block.buffer.contents)+offset};
  }
  bool rewindAfterCompletion(size_t slot,id<MTLCommandBuffer> command){

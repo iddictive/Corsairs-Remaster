@@ -1,0 +1,978 @@
+#!/usr/bin/env python3
+"""Reproducible native-Metal sea frame-pacing benchmark on a copied player save."""
+from __future__ import annotations
+
+import argparse
+import csv
+import hashlib
+import json
+import math
+import os
+import re
+import shutil
+import statistics
+import subprocess
+import sys
+import time
+from pathlib import Path
+
+from delivery_state import engine_process_running
+from metal_storage import diagnostic_run, ensure_space, maintain
+import metal_graphics_settings as settings
+
+ROOT = Path(__file__).resolve().parents[1]
+NATIVE = ROOT / "experiments/native-metal"
+APP = Path("/Applications/Corsairs Iddictive Remaster.app")
+STAGED_APP = NATIVE / ".cache/CorsairsMetal.app"
+STAGED_RUNTIME = NATIVE / ".cache/runtime"
+DEFAULT_PLAYER_DIR = Path.home() / "Library/Application Support/Iddictive Corsairs"
+DEFAULT_SAVE_REL = Path("SAVE/Кампот/Пуэрто-Рико - море")
+DEFAULT_PROFILE_OPTIONS_REL = Path("SAVE/Кампот/options/options")
+
+TARGET_WIDTH = 2056
+TARGET_HEIGHT = 1329
+
+HOTSPOT_PATTERNS = {
+    "CoreImpl::Run": re.compile(r"\bCoreImpl::Run\("),
+    "CoreImpl::ProcessExecute": re.compile(r"\bCoreImpl::ProcessExecute\("),
+    "CoreImpl::ProcessRealize": re.compile(r"\bCoreImpl::ProcessRealize\("),
+    "SEA::EnvMap_Render": re.compile(r"\bSEA::EnvMap_Render\("),
+    "SEA::Realize": re.compile(r"\bSEA::Realize\("),
+    "TOUCH::TouchIsland": re.compile(r"\bTOUCH::TouchIsland\("),
+    "ISLAND::IsIntersectIsland": re.compile(r"\b(?:ISLAND|TOUCH)::[A-Za-z0-9_]*IsIntersectIsland"),
+    "Sailors::Realize": re.compile(r"\bSailors::Realize\("),
+    "Sailors::Execute": re.compile(r"\bSailors::Execute\("),
+    "SHIP::Realize": re.compile(r"\bSHIP::Realize\("),
+    "SHIP::Execute": re.compile(r"\bSHIP::Execute\("),
+    "SAIL::Realize": re.compile(r"\bSAIL::Realize\("),
+    "SAIL::Execute": re.compile(r"\bSAIL::Execute\("),
+    "ISLAND::Realize": re.compile(r"\bISLAND::Realize\("),
+    "ROPE::Realize": re.compile(r"\bROPE::Realize\("),
+    "ShipTrack::Execute": re.compile(r"\bShipTracks::ShipTrack::Execute\("),
+    "ShipTracks::Realize": re.compile(r"\bShipTracks::Realize\("),
+    "storm_metal::Draw": re.compile(r"\(anonymous namespace\)::Device::Draw"),
+    "storm_metal::residentBuffer": re.compile(r"\(anonymous namespace\)::Device::residentBuffer\("),
+    "storm_metal::Present": re.compile(r"\(anonymous namespace\)::Device::Present\("),
+    "AIBalls::Execute": re.compile(r"\bAIBalls::Execute\("),
+    "SHIP::ApplyHullProjectileImpact": re.compile(r"\bSHIP::ApplyHullProjectileImpact\("),
+    "GEOM::Draw": re.compile(r"\bGEOM::Draw\("),
+}
+
+WORKER_PATTERNS = {
+    "GEOM::PollHullRebuild": re.compile(r"GEOM::PollHullRebuild"),
+    "SHIP::StartPhonkLaserWork": re.compile(r"SHIP::StartPhonkLaserWork"),
+    "storm_geom_hull::prepare": re.compile(r"storm_geom_hull::prepare"),
+    "convex::prepare": re.compile(r"storm::ship::material::convex::prepare"),
+    "convex::reconnect": re.compile(r"storm::ship::material::convex::reconnect"),
+    "convex::touching": re.compile(r"storm::ship::material::convex::touching"),
+    "convex::clip": re.compile(r"storm::ship::material::convex::clip"),
+    "linearSplit": re.compile(r"storm_ship_laser::linearSplit"),
+    "mi_new": re.compile(r"\bmi_new\b"),
+    "_platform_memmove": re.compile(r"\b_platform_memmove\b"),
+}
+
+
+def sha256_file(path: Path) -> str | None:
+    if not path.is_file():
+        return None
+    digest = hashlib.sha256()
+    with path.open("rb") as handle:
+        for chunk in iter(lambda: handle.read(1024 * 1024), b""):
+            digest.update(chunk)
+    return digest.hexdigest()
+
+
+def snapshot_player_hashes(player_dir: Path, save_path: Path) -> dict[str, str | None]:
+    targets = {
+        "save": save_path,
+        "profile_options": player_dir / DEFAULT_PROFILE_OPTIONS_REL,
+        "root_options": player_dir / "options",
+        "metal_graphics": player_dir / "metal_graphics",
+        "engine_ini": player_dir / "engine.ini",
+    }
+    return {name: sha256_file(path) for name, path in targets.items()}
+
+
+def nearest_rank(sorted_vals: list[float], q: float) -> float:
+    if not sorted_vals:
+        return 0.0
+    rank = math.ceil(q * len(sorted_vals))
+    idx = max(0, min(len(sorted_vals) - 1, rank - 1))
+    return sorted_vals[idx]
+
+
+def summarize_distribution(values: list[float]) -> dict[str, float]:
+    if not values or not all(math.isfinite(x) for x in values):
+        raise ValueError("missing or invalid timing population")
+    ordered = sorted(values)
+    mean_val = statistics.mean(ordered)
+    return {
+        "count": len(ordered),
+        "mean": mean_val,
+        "p50": nearest_rank(ordered, 0.50),
+        "median": statistics.median(ordered),
+        "p95": nearest_rank(ordered, 0.95),
+        "p99": nearest_rank(ordered, 0.99),
+        "max": ordered[-1],
+    }
+
+
+def resolve_binary(installed: bool) -> tuple[Path, Path | None]:
+    if installed:
+        binary = APP / "Contents/MacOS/metal-engine"
+        if not binary.is_file():
+            raise RuntimeError(f"installed engine missing: {binary}")
+        return binary, None
+    binary = STAGED_APP / "Contents/MacOS/metal-engine"
+    if not binary.is_file():
+        raise RuntimeError(f"staged engine missing (run experiments/native-metal/run.sh --stage-only): {binary}")
+    inputs_manifest = NATIVE / "inputs/manifest.json"
+    if inputs_manifest.is_file():
+        sdl_lib = NATIVE / "inputs/native/d3d9/sdl2-fixed/lib"
+    else:
+        sdl_lib = ROOT / "experiments/native-storm/.cache/d3d9/sdl2-fixed/lib"
+    return binary, sdl_lib if sdl_lib.is_dir() else None
+
+
+def write_metal_graphics_config(run_dir: Path, args: argparse.Namespace) -> None:
+    lines = [
+        f"dynamic_lighting={int(args.dynamic_lighting)}",
+        f"shadow_quality={args.shadow_quality}",
+        f"modern_water={int(args.modern_water)}",
+        f"modern_lighting={int(args.modern_lighting)}",
+        f"cinematic={int(args.cinematic)}",
+        f"light_shafts={int(args.light_shafts)}",
+        f"dynamic_sky={int(args.dynamic_sky)}",
+        f"antialiasing={1 if args.aa_mode else 0}",
+        f"upscaling={args.upscaling}",
+        f"vsync={args.vsync}",
+        f"full_screen={args.fullscreen}",
+        f"resolution={settings.CURRENT_RESOLUTION}",
+        f"resolution_width={TARGET_WIDTH}",
+        f"resolution_height={TARGET_HEIGHT}",
+        f"display_width={TARGET_WIDTH}",
+        f"display_height={TARGET_HEIGHT}",
+        f"antialiasing_mode={args.aa_mode}",
+    ]
+    (run_dir / "metal_graphics").write_text("\n".join(lines) + "\n", encoding="utf-8")
+
+
+def patch_engine_ini(run_dir: Path, runtime_root: Path, args: argparse.Namespace) -> None:
+    source_ini = runtime_root / "engine.ini"
+    if not source_ini.is_file():
+        raise RuntimeError(f"runtime engine.ini missing: {source_ini}")
+    raw = source_ini.read_text(encoding="utf-8-sig").replace("\r\n", "\n")
+    section_match = re.search(r"(?m)^\s*\[", raw)
+    global_part = raw[:section_match.start()] if section_match else raw
+    rest_part = raw[section_match.start():] if section_match else ""
+
+    updates = {
+        "program_directory": ".",
+        "run": "bench_boot.c",
+        "max_fps": str(args.max_fps),
+        "run_in_background": "1",
+        "sound_in_background": "0",
+        "logs": "0",
+        "full_screen": str(args.fullscreen),
+        "screen_x": str(TARGET_WIDTH),
+        "screen_y": str(TARGET_HEIGHT),
+        "vsync": str(args.vsync),
+        "msaa": "0",
+    }
+    for key, val in updates.items():
+        global_part, count = re.subn(
+            rf"(?m)^{re.escape(key)}\s*=.*$", f"{key} = {val}", global_part
+        )
+        if count == 0:
+            if global_part and not global_part.endswith("\n"):
+                global_part += "\n"
+            global_part += f"{key} = {val}\n"
+    (run_dir / "engine.ini").write_text(global_part + rest_part, encoding="utf-8")
+    settings.initialize_record(run_dir)
+    settings.apply_engine(run_dir)
+
+
+def create_salvo_program_overlay(run_dir: Path, runtime_program: Path) -> None:
+    overlay_prog = run_dir / "PROGRAM"
+    overlay_prog.mkdir(parents=True, exist_ok=True)
+    for entry in runtime_program.iterdir():
+        if entry.name == "seadogs.c":
+            continue
+        (overlay_prog / entry.name).symlink_to(entry, target_is_directory=entry.is_dir())
+
+    seadogs_bytes = (runtime_program / "seadogs.c").read_bytes()
+    marker = b"SaveStartGameParam();"
+    if seadogs_bytes.count(marker) != 1:
+        raise RuntimeError("expected unique SaveStartGameParam(); marker in runtime PROGRAM/seadogs.c")
+
+    injected_call = b"SaveStartGameParam();\r\n\tSalvoBench_OnLoad();"
+    patched = seadogs_bytes.replace(marker, injected_call, 1)
+
+    salvo_code = """
+int iSalvoBenchInit = 0;
+int iSalvoBenchFrame = 0;
+int iSalvoBenchSalvos = 0;
+
+void SalvoBench_OnLoad()
+{
+\tiSalvoBenchInit = 0;
+\tiSalvoBenchFrame = 0;
+\tiSalvoBenchSalvos = 0;
+\tSetEventHandler("frame", "SalvoBench_Frame", 0);
+}
+
+void SalvoBench_RelocateEnemyGroup(string groupName, float px, float pz, float pay, int slot)
+{
+\tfloat cosA = cos(pay);
+\tfloat sinA = sin(pay);
+\tfloat tx = px;
+\tfloat tz = pz;
+\tfloat dx[8];
+\tfloat dz[8];
+\tdx[0] = -220.0 * cosA; dz[0] = 220.0 * sinA;
+\tdx[1] = 220.0 * cosA; dz[1] = -220.0 * sinA;
+\tdx[2] = -240.0 * cosA - 160.0 * sinA; dz[2] = 240.0 * sinA - 160.0 * cosA;
+\tdx[3] = 240.0 * cosA - 160.0 * sinA; dz[3] = -240.0 * sinA - 160.0 * cosA;
+\tdx[4] = -250.0 * sinA; dz[4] = -250.0 * cosA;
+\tdx[5] = 250.0 * sinA; dz[5] = 250.0 * cosA;
+\tdx[6] = -300.0 * cosA; dz[6] = 300.0 * sinA;
+\tdx[7] = 300.0 * cosA; dz[7] = -300.0 * sinA;
+
+\tbool placed = false;
+\tint startIdx = (slot * 2) % 8;
+\tfor (int k = 0; k < 8; k++)
+\t{
+\t\tint idx = (startIdx + k) % 8;
+\t\tfloat candX = px + dx[idx];
+\t\tfloat candZ = pz + dz[idx];
+\t\tif (SendMessage(&AISea, "lff", AI_MESSAGE_TEST_SPAWN_POSITION, candX, candZ))
+\t\t{
+\t\t\ttx = candX;
+\t\t\ttz = candZ;
+\t\t\tplaced = true;
+\t\t\tbreak;
+\t\t}
+\t}
+\tif (!placed)
+\t{
+\t\ttx = px + dx[startIdx];
+\t\ttz = pz + dz[startIdx];
+\t}
+\tSendMessage(&AISea, "lsfff", AI_MESSAGE_RELOCATE_GROUP, groupName, tx, tz, pay);
+}
+
+void SalvoBench_Frame()
+{
+\tif (!bSeaActive || !bSeaLoaded || bSeaReloadStarted || !IsEntity(&Sea) || !IsEntity(&AISea)) return;
+\tint pIdx = GetMainCharacterIndex();
+\tint i, cIdx;
+\tref ch;
+\tfloat maxHp;
+
+\tif (iSalvoBenchInit == 0)
+\t{
+\t\tiSalvoBenchInit = 1;
+\t\tif (SeaPhonk_IsActive())
+\t\t{
+\t\t\tSeaPhonk_Toggle();
+\t\t}
+\t\tif (CheckAttribute(&Sea, "Phonk.Active") && sti(Sea.Phonk.Active) != 0)
+\t\t{
+\t\t\tSeaPhonk_SetActive(false);
+\t\t}
+\t\tif (IsEntity(pchar))
+\t\t{
+\t\t\tpchar.SeaPhonk.Active = false;
+\t\t}
+\t\tpchar.DebugCheats.InstantCannonReload = 1;
+\t\tpchar.DebugCheats.UnlimitedAmmo = 1;
+\t\tLAi_SetImmortal(pchar, false);
+
+\t\tfloat px = stf(pchar.Ship.Pos.x);
+\t\tfloat pz = stf(pchar.Ship.Pos.z);
+\t\tfloat pay = stf(pchar.Ship.Ang.y);
+\t\tSalvoBench_RelocateEnemyGroup("egroup__wdm_enc_36", px, pz, pay, 0);
+\t\tSalvoBench_RelocateEnemyGroup("egroup__wdm_enc_1", px, pz, pay, 1);
+
+\t\tfor (i = 0; i < iNumShips; i++)
+\t\t{
+\t\t\tcIdx = Ships[i];
+\t\t\tif (cIdx < 0 || cIdx == pIdx) continue;
+\t\t\tch = GetCharacter(cIdx);
+\t\t\tif (IsCompanion(ch) || LAi_IsDead(ch)) continue;
+\t\t\tDeleteAttribute(ch, "AlwaysFriend");
+\t\t\tDeleteAttribute(ch, "Coastal_Captain");
+\t\t\tDeleteAttribute(ch, "ShipEnemyDisable");
+\t\t\tch.NoSurrender = true;
+\t\t\tch.DebugCheats.InstantCannonReload = 1;
+\t\t\tch.DebugCheats.UnlimitedAmmo = 1;
+\t\t\tLAi_SetImmortal(ch, false);
+\t\t\tmaxHp = GetCharacterShipHP(ch);
+\t\t\tif (maxHp > 0.0) ch.Ship.HP = maxHp;
+\t\t\tSetCharacterRelationBoth(cIdx, pIdx, RELATION_ENEMY);
+\t\t\tif (CheckAttribute(ch, "SeaAI.Group.Name"))
+\t\t\t{
+\t\t\t\tGroup_SetEnemyToCharacter(ch.SeaAI.Group.Name, pIdx);
+\t\t\t}
+\t\t\tShip_SetTaskAttack(PRIMARY_TASK, cIdx, pIdx);
+\t\t\tShip_SetTaskAttack(SECONDARY_TASK, cIdx, pIdx);
+\t\t\tShip_SetSailState(cIdx, 0.5);
+\t\t}
+\t\tif (iFortCommander >= 0)
+\t\t{
+\t\t\tSetCharacterRelationBoth(iFortCommander, pIdx, RELATION_ENEMY);
+\t\t}
+\t\tUpdateRelations();
+\t}
+
+\tmaxHp = GetCharacterShipHP(pchar);
+\tif (maxHp > 0.0 && stf(pchar.Ship.HP) < maxHp * 0.7) pchar.Ship.HP = maxHp;
+\tfor (i = 0; i < iNumShips; i++)
+\t{
+\t\tcIdx = Ships[i];
+\t\tif (cIdx < 0 || cIdx == pIdx) continue;
+\t\tch = GetCharacter(cIdx);
+\t\tif (IsCompanion(ch) || LAi_IsDead(ch)) continue;
+\t\tmaxHp = GetCharacterShipHP(ch);
+\t\tif (maxHp > 0.0 && stf(ch.Ship.HP) < maxHp * 0.6) ch.Ship.HP = maxHp;
+\t}
+
+\tiSalvoBenchFrame++;
+\tif (iSalvoBenchFrame % 12 == 0)
+\t{
+\t\tpchar.DebugCheats.InstantCannonReload = 1;
+\t\tpchar.DebugCheats.UnlimitedAmmo = 1;
+\t\tSendMessage(&AISea, "lal", AI_MESSAGE_CANNON_FIRE, pchar, 1);
+\t\tint enemySalvos = 0;
+\t\tfor (i = 0; i < iNumShips; i++)
+\t\t{
+\t\t\tcIdx = Ships[i];
+\t\t\tif (cIdx < 0 || cIdx == pIdx) continue;
+\t\t\tch = GetCharacter(cIdx);
+\t\t\tif (IsCompanion(ch) || LAi_IsDead(ch)) continue;
+\t\t\tfloat dxShip = stf(ch.Ship.Pos.x) - stf(pchar.Ship.Pos.x);
+\t\t\tfloat dzShip = stf(ch.Ship.Pos.z) - stf(pchar.Ship.Pos.z);
+\t\t\tif ((dxShip * dxShip + dzShip * dzShip) <= 422500.0)
+\t\t\t{
+\t\t\t\tch.DebugCheats.InstantCannonReload = 1;
+\t\t\t\tch.DebugCheats.UnlimitedAmmo = 1;
+\t\t\t\tSendMessage(&AISea, "lal", AI_MESSAGE_CANNON_FIRE, ch, 1);
+\t\t\t\tenemySalvos++;
+\t\t\t\tif (enemySalvos >= 4) break;
+\t\t\t}
+\t\t}
+\t\tiSalvoBenchSalvos++;
+\t}
+}
+"""
+    salvo_bytes = salvo_code.replace("\n", "\r\n").encode("ascii")
+    (overlay_prog / "seadogs.c").write_bytes(patched + salvo_bytes)
+
+
+def parse_perf_frames_csv(path: Path) -> dict:
+    rows = list(csv.DictReader(path.open()))
+    if not rows:
+        raise RuntimeError(f"empty perf-frames.csv: {path}")
+    cols = ("frame_ms", "script_ms", "execute_ms", "realize_ms", "controls_ms", "lifecycle_ms")
+    metrics = {}
+    for col in cols:
+        vals = [float(r[col]) for r in rows]
+        metrics[col] = summarize_distribution(vals)
+    metrics["avg_fps"] = 1000.0 / metrics["frame_ms"]["mean"] if metrics["frame_ms"]["mean"] > 0 else 0.0
+    return metrics
+
+
+def parse_perf_capture_md(path: Path) -> dict:
+    text = path.read_text(encoding="utf-8", errors="replace")
+    parsed: dict = {"raw_path": str(path), "phases": {}, "execute_top": [], "realize_top": [], "gpu": {}}
+    m = re.search(r"Frames:\s*\*\*(\d+)\*\*\s*over\s*\*\*([0-9.]+)\s*s\*\*", text)
+    if m:
+        parsed["frames"] = int(m.group(1))
+        parsed["duration_s"] = float(m.group(2))
+    m = re.search(
+        r"Avg FPS:\s*\*\*([0-9.]+)\*\*\s*\|\s*Avg frame:\s*\*\*([0-9.]+)\s*ms\*\*\s*\|\s*"
+        r"P50:\s*\*\*([0-9.]+)\s*ms\*\*\s*\|\s*P95:\s*\*\*([0-9.]+)\s*ms\*\*\s*\|\s*"
+        r"P99:\s*\*\*([0-9.]+)\s*ms\*\*\s*\|\s*Max:\s*\*\*([0-9.]+)\s*ms\*\*",
+        text,
+    )
+    if m:
+        parsed["summary"] = {
+            "avg_fps": float(m.group(1)),
+            "avg_ms": float(m.group(2)),
+            "p50_ms": float(m.group(3)),
+            "p95_ms": float(m.group(4)),
+            "p99_ms": float(m.group(5)),
+            "max_ms": float(m.group(6)),
+        }
+    section = None
+    for line in text.splitlines():
+        if line.startswith("## Frame Phases"):
+            section = "phases"
+            continue
+        if line.startswith("## Execute Entities"):
+            section = "execute"
+            continue
+        if line.startswith("## Realize Entities"):
+            section = "realize"
+            continue
+        if line.startswith("## GPU / Metal"):
+            section = "gpu"
+            continue
+        if line.startswith("| ") and not line.startswith("| Phase") and not line.startswith("| Class") and not line.startswith("| ---"):
+            parts = [p.strip() for p in line.strip("|").split("|")]
+            if section == "phases" and len(parts) == 7:
+                parsed["phases"][parts[0]] = {
+                    "avg_ms": float(parts[1]),
+                    "p50_ms": float(parts[2]),
+                    "p95_ms": float(parts[3]),
+                    "p99_ms": float(parts[4]),
+                    "max_ms": float(parts[5]),
+                    "pct_frame": parts[6],
+                }
+            elif section in ("execute", "realize") and len(parts) == 5:
+                parsed[f"{section}_top"].append({
+                    "class": parts[0],
+                    "calls_per_frame": float(parts[1]),
+                    "avg_ms": float(parts[2]),
+                    "max_call_ms": float(parts[3]),
+                    "pct_frame": parts[4],
+                })
+        elif section == "gpu":
+            g = re.search(
+                r"Avg GPU cmd time:\s*\*\*([0-9.]+)\s*ms\*\*\s*\(p50\s*([0-9.]+)\s*ms,\s*p95\s*([0-9.]+)\s*ms,\s*p99\s*([0-9.]+)\s*ms,\s*max\s*([0-9.]+)\s*ms,\s*samples=(\d+)\)",
+                line,
+            )
+            if g:
+                parsed["gpu"]["cmd_time_ms"] = {
+                    "mean": float(g.group(1)),
+                    "p50": float(g.group(2)),
+                    "p95": float(g.group(3)),
+                    "p99": float(g.group(4)),
+                    "max": float(g.group(5)),
+                    "samples": int(g.group(6)),
+                }
+    return parsed
+
+
+def parse_renderer_frames_csv(path: Path, post_warmup_count: int | None = None) -> dict:
+    if not path.is_file():
+        return {"present": False, "flushed": False, "byte_size": 0}
+    byte_size = path.stat().st_size
+    if byte_size == 0:
+        return {
+            "present": True,
+            "flushed": False,
+            "byte_size": 0,
+            "reason": "STORM_METAL_FRAME_TRACE file was opened (0 bytes) but metal-engine exited without ~Device() (childRefs > 0) or StormMetalFlushFrameTrace()",
+        }
+    rows = list(csv.DictReader(path.open()))
+    all_frames = {int(r["frame"]): r for r in rows if r["record"] == "frame"}
+    sea_frames = sorted(fid for fid, r in all_frames.items() if int(r["sea_draws"]) > 0)
+    if not sea_frames:
+        return {
+            "present": True,
+            "flushed": True,
+            "byte_size": byte_size,
+            "total_trace_frames": len(all_frames),
+            "active_sea_frames_all": None,
+            "active_sea_frames_capture_window": None,
+            "reason": "no active sea frames (sea_draws > 0)",
+        }
+    if post_warmup_count and len(sea_frames) > post_warmup_count:
+        window_frames = sea_frames[-post_warmup_count:]
+    else:
+        window_frames = sea_frames
+
+    commands: dict[int, list[tuple[float, float]]] = {}
+    for r in rows:
+        if r["record"] != "command":
+            continue
+        if r["status"] != "4":
+            continue
+        start, end = float(r["gpu_start_s"]), float(r["gpu_end_s"])
+        if start <= 0.0 or end < start:
+            continue
+        commands.setdefault(int(r["frame"]), []).append((start, end))
+
+    def summarize_frames(frame_ids: list[int]) -> dict:
+        gpu_union = []
+        for fid in frame_ids:
+            segs = sorted(commands.get(fid, ()))
+            if not segs:
+                continue
+            merged: list[tuple[float, float]] = []
+            for s, e in segs:
+                if merged and s <= merged[-1][1]:
+                    merged[-1] = (merged[-1][0], max(merged[-1][1], e))
+                else:
+                    merged.append((s, e))
+            gpu_union.append(sum(e - s for s, e in merged) * 1000.0)
+        return {
+            "frame_count": len(frame_ids),
+            "gpu_command_frame_count": len(gpu_union),
+            "gpu_execution_union_ms": summarize_distribution(gpu_union) if gpu_union else None,
+            "draws": summarize_distribution([float(all_frames[f]["draws"]) for f in frame_ids]),
+            "vertices": summarize_distribution([float(all_frames[f]["vertices"]) for f in frame_ids]),
+            "buffers": summarize_distribution([float(all_frames[f]["buffers"]) for f in frame_ids]),
+            "upload_bytes": summarize_distribution([float(all_frames[f]["upload_bytes"]) for f in frame_ids]),
+            "sails": summarize_distribution([float(all_frames[f]["sails"]) for f in frame_ids]),
+            "animated": summarize_distribution([float(all_frames[f]["animated"]) for f in frame_ids]),
+            "sea_draws": summarize_distribution([float(all_frames[f]["sea_draws"]) for f in frame_ids]),
+            "drawable_wait_ms": summarize_distribution([float(all_frames[f]["drawable_wait_ms"]) for f in frame_ids]),
+            "gpu_wait_ms": summarize_distribution([float(all_frames[f]["gpu_wait_ms"]) for f in frame_ids]),
+            "max_gpu_memory_bytes": max(int(all_frames[f]["gpu_memory"]) for f in frame_ids),
+        }
+
+    return {
+        "present": True,
+        "flushed": True,
+        "byte_size": byte_size,
+        "total_trace_frames": len(all_frames),
+        "active_sea_frames_all": summarize_frames(sea_frames),
+        "active_sea_frames_capture_window": summarize_frames(window_frames),
+    }
+
+
+def parse_run_log_metal(path: Path) -> dict:
+    if not path.is_file():
+        return {}
+    text = path.read_text(encoding="utf-8", errors="replace")
+    diags = []
+    for m in re.finditer(
+        r"\[StormMetal\] diag:.*?draws=(\d+)\s+verts=(\d+)\s+uploadMB=([0-9.]+)",
+        text,
+    ):
+        diags.append({
+            "cum_draws": int(m.group(1)),
+            "cum_verts": int(m.group(2)),
+            "cum_upload_mb": float(m.group(3)),
+        })
+    backend_opts = []
+    for m in re.finditer(
+        r"\[StormMetal\] backend-opt-20260918 enabled=(\d+) frames=(\d+) bounds_hit=(\d+) bounds_miss=(\d+) bounds_bypass=(\d+) bounds_skip=(\d+).*?bounds_cpu_ms=([0-9.]+)",
+        text,
+    ):
+        backend_opts.append({
+            "frames": int(m.group(2)),
+            "bounds_hit": int(m.group(3)),
+            "bounds_miss": int(m.group(4)),
+            "bounds_bypass": int(m.group(5)),
+            "bounds_cpu_ms": float(m.group(7)),
+        })
+    ffp = []
+    for m in re.finditer(
+        r"\[StormMetal\] ffp-specialize enabled=(\d+) frames=(\d+) used=(\d+) fallback=(\d+) ready=(\d+) variants=(\d+)",
+        text,
+    ):
+        ffp.append({
+            "frames": int(m.group(2)),
+            "used": int(m.group(3)),
+            "fallback": int(m.group(4)),
+            "ready": int(m.group(5)),
+            "variants": int(m.group(6)),
+        })
+    result: dict = {"diag_windows": len(diags)}
+    if len(diags) >= 2:
+        delta_windows = len(diags) - 1
+        delta_frames = delta_windows * 120
+        result["avg_draws_per_frame"] = (diags[-1]["cum_draws"] - diags[0]["cum_draws"]) / delta_frames
+        result["avg_verts_per_frame"] = (diags[-1]["cum_verts"] - diags[0]["cum_verts"]) / delta_frames
+        result["avg_upload_mb_per_frame"] = (diags[-1]["cum_upload_mb"] - diags[0]["cum_upload_mb"]) / delta_frames
+    elif len(diags) == 1:
+        result["avg_draws_per_frame"] = diags[0]["cum_draws"] / 120.0
+        result["avg_verts_per_frame"] = diags[0]["cum_verts"] / 120.0
+        result["avg_upload_mb_per_frame"] = diags[0]["cum_upload_mb"] / 120.0
+    if backend_opts:
+        result["last_backend_opt"] = backend_opts[-1]
+    if ffp:
+        result["last_ffp"] = ffp[-1]
+    return result
+
+
+def parse_sample_txt(path: Path) -> dict:
+    if not path.is_file():
+        return {"present": False}
+    lines = path.read_text(encoding="utf-8", errors="replace").splitlines()
+    in_call_graph = False
+    threads: list[tuple[str, int, list[tuple[int, int, str]]]] = []
+    cur_name: str | None = None
+    cur_total = 0
+    cur_nodes: list[tuple[int, int, str]] = []
+
+    thread_re = re.compile(r"^    (\d+)\s+(Thread_\S+.*)$")
+    node_re = re.compile(r"^    ([+!:| ]+)(\d+)\s+(.*)$")
+
+    for line in lines:
+        if line == "Call graph:":
+            in_call_graph = True
+            continue
+        if in_call_graph:
+            if not line or line.startswith("Total number in stack"):
+                break
+            tm = thread_re.match(line)
+            if tm:
+                if cur_name is not None:
+                    threads.append((cur_name, cur_total, cur_nodes))
+                cur_total = int(tm.group(1))
+                cur_name = tm.group(2)
+                cur_nodes = []
+                continue
+            nm = node_re.match(line)
+            if nm and cur_name is not None:
+                depth = len(nm.group(1)) // 2
+                count = int(nm.group(2))
+                sym = nm.group(3)
+                cur_nodes.append((depth, count, sym))
+
+    if cur_name is not None:
+        threads.append((cur_name, cur_total, cur_nodes))
+
+    def count_patterns(nodes: list[tuple[int, int, str]], patterns: dict[str, re.Pattern]) -> dict[str, int]:
+        counts = {name: 0 for name in patterns}
+        active_depths: dict[str, int | None] = {name: None for name in patterns}
+        for depth, count, sym in nodes:
+            for name, pat in patterns.items():
+                d = active_depths[name]
+                if d is not None and depth <= d:
+                    active_depths[name] = None
+                if active_depths[name] is None and pat.search(sym):
+                    counts[name] += count
+                    active_depths[name] = depth
+        return counts
+
+    main_summary: dict = {"found": False}
+    worker_threads = []
+    worker_totals = {name: 0 for name in WORKER_PATTERNS}
+
+    for tname, ttotal, nodes in threads:
+        if "Main Thread" in tname:
+            hotspots = count_patterns(nodes, HOTSPOT_PATTERNS)
+            main_summary = {
+                "found": True,
+                "thread": tname,
+                "total_samples": ttotal,
+                "hotspots": {
+                    k: {"samples": v, "pct_of_main": round((v / ttotal) * 100.0, 2) if ttotal else 0.0}
+                    for k, v in hotspots.items()
+                },
+            }
+        else:
+            wcounts = count_patterns(nodes, WORKER_PATTERNS)
+            if any(v > 0 for v in wcounts.values()):
+                worker_threads.append({"thread": tname, "total_samples": ttotal, "hotspots": wcounts})
+                for k, v in wcounts.items():
+                    worker_totals[k] += v
+
+    return {
+        "present": True,
+        "main_thread": main_summary,
+        "worker_threads_matched": len(worker_threads),
+        "worker_thread_samples_total": sum(w["total_samples"] for w in worker_threads),
+        "worker_hotspots": worker_totals,
+        "worker_threads": worker_threads,
+    }
+
+
+def run_scenario(scenario: str, args: argparse.Namespace) -> dict:
+    if engine_process_running():
+        raise RuntimeError("metal-engine or engine-1 is already running; aborting benchmark")
+
+    player_dir = Path(args.player_dir).expanduser().resolve()
+    save_path = Path(args.save_path).expanduser().resolve() if args.save_path else (player_dir / DEFAULT_SAVE_REL)
+    if not save_path.is_file():
+        raise RuntimeError(f"target save missing: {save_path}")
+
+    pre_hashes = snapshot_player_hashes(player_dir, save_path)
+    binary, sdl_lib = resolve_binary(args.installed)
+
+    if args.installed:
+        runtime_root = APP / "Contents/Resources"
+    else:
+        runtime_root = STAGED_RUNTIME
+    if not (runtime_root / "PROGRAM").is_dir() or not (runtime_root / "RESOURCE").is_dir():
+        raise RuntimeError(f"staged PROGRAM/RESOURCE missing under {runtime_root}")
+
+    stamp = time.strftime("%Y%m%d-%H%M%S")
+    run_dir = NATIVE / ".cache/diagnostics/sea-frame-pacing" / f"{stamp}-{scenario}"
+    ensure_space(path=NATIVE / ".cache/diagnostics")
+    maintain()
+
+    with diagnostic_run(run_dir) as (tooltemp, budget):
+        (run_dir / "RESOURCE").symlink_to(runtime_root / "RESOURCE", target_is_directory=True)
+        if scenario == "calm":
+            (run_dir / "PROGRAM").symlink_to(runtime_root / "PROGRAM", target_is_directory=True)
+        elif scenario == "salvo":
+            create_salvo_program_overlay(run_dir, runtime_root / "PROGRAM")
+        else:
+            raise ValueError(f"unsupported scenario: {scenario}")
+
+        (run_dir / "SAVE/bench").mkdir(parents=True, exist_ok=True)
+        shutil.copy2(save_path, run_dir / "SAVE/bench/target_save")
+        prof_opts = player_dir / DEFAULT_PROFILE_OPTIONS_REL
+        if prof_opts.is_file():
+            (run_dir / "SAVE/Кампот/options").mkdir(parents=True, exist_ok=True)
+            shutil.copy2(prof_opts, run_dir / "SAVE/Кампот/options/options")
+        root_opts = player_dir / "options"
+        if root_opts.is_file():
+            shutil.copy2(root_opts, run_dir / "options")
+        elif (runtime_root / "options").is_file():
+            shutil.copy2(runtime_root / "options", run_dir / "options")
+
+        userdata = run_dir / "userdata"
+        userdata.mkdir(parents=True, exist_ok=True)
+
+        (run_dir / "bench_boot.c").write_text(
+            'void Main()\n{\n    LoadEngineState("SAVE\\\\bench\\\\target_save");\n}\n',
+            encoding="ascii",
+        )
+        write_metal_graphics_config(run_dir, args)
+        patch_engine_ini(run_dir, runtime_root, args)
+
+        env = settings.launch_environment(run_dir, dict(os.environ))
+        env["TMPDIR"] = str(tooltemp) + os.sep
+        env["STORM_USERDATA"] = str(userdata)
+        env["STORM_QUIET_CLIENT"] = "1"
+        env["STORM_METAL_PROFILE"] = "1"
+        env["STORM_METAL_MODERN_EFFECTS"] = "1"
+        env["STORM_METAL_ISLAND_GEOMETRY"] = "0"
+        env["STORM_METAL_ROCKK2"] = "0"
+        env["STORM_PERF_AUTOCAPTURE"] = str(args.duration)
+        env["STORM_PERF_EXIT"] = "1"
+        perf_md = run_dir / "perf-capture.md"
+        perf_csv = run_dir / "perf-frames.csv"
+        trace_csv = run_dir / "renderer-frames.csv"
+        sample_txt = run_dir / "cpu.sample.txt"
+        env["STORM_PERF_OUTPUT"] = str(perf_md)
+        env["STORM_PERF_CSV"] = str(perf_csv)
+        env["STORM_METAL_FRAME_TRACE"] = str(trace_csv)
+        if sdl_lib is not None:
+            prev_dyld = env.get("DYLD_LIBRARY_PATH", "")
+            env["DYLD_LIBRARY_PATH"] = f"{sdl_lib}:{prev_dyld}" if prev_dyld else str(sdl_lib)
+        env.pop("STORM_METAL_GPU_CAPTURE", None)
+
+        timeout_sec = max(60.0, float(args.duration) + 50.0)
+        run_log_path = run_dir / "run.log"
+        with run_log_path.open("w") as log_file:
+            process = budget.start(
+                [str(binary)],
+                cwd=str(run_dir),
+                env=env,
+                stdout=log_file,
+                stderr=subprocess.STDOUT,
+            )
+            sample_code = None
+            if args.sample_sec > 0:
+                sea_ready_deadline = time.monotonic() + 25.0
+                while time.monotonic() < sea_ready_deadline:
+                    if process.poll() is not None:
+                        break
+                    log_text = run_log_path.read_text(encoding="utf-8", errors="replace")
+                    if "GPU scene color/depth snapshot" in log_text or "GPU ambient occlusion active" in log_text:
+                        break
+                    time.sleep(0.2)
+                time.sleep(args.sample_delay)
+                if process.poll() is None:
+                    with (run_dir / "sample.log").open("w") as sample_log:
+                        sampler = budget.start(
+                            ["/usr/bin/sample", str(process.pid), str(args.sample_sec), "5", "-file", str(sample_txt)],
+                            env=env,
+                            stdout=sample_log,
+                            stderr=subprocess.STDOUT,
+                        )
+                        sample_code = budget.wait(sampler, float(args.sample_sec) + 25.0)
+            exit_code = budget.wait(process, timeout_sec)
+
+    post_hashes = snapshot_player_hashes(player_dir, save_path)
+    if pre_hashes != post_hashes:
+        raise RuntimeError(f"player state mutated during {scenario}: before={pre_hashes} after={post_hashes}")
+    if engine_process_running():
+        raise RuntimeError(f"engine process still running after {scenario}")
+    if exit_code != 0:
+        tail = "\n".join(run_log_path.read_text(errors="replace").splitlines()[-30:])
+        raise RuntimeError(f"{scenario} exited with code {exit_code}:\n{tail}")
+    if not perf_md.is_file() or not perf_csv.is_file() or not trace_csv.is_file():
+        raise RuntimeError(f"missing capture artifacts in {run_dir}")
+
+    cpu_frames = parse_perf_frames_csv(perf_csv)
+    perf_summary = parse_perf_capture_md(perf_md)
+    renderer_summary = parse_renderer_frames_csv(
+        trace_csv, post_warmup_count=cpu_frames["frame_ms"]["count"]
+    )
+    metal_log_summary = parse_run_log_metal(run_log_path)
+    sample_summary = parse_sample_txt(sample_txt)
+
+    if scenario == "salvo" and sample_summary.get("present"):
+        main_hs = sample_summary.get("main_thread", {}).get("hotspots", {})
+        worker_hs = sample_summary.get("worker_hotspots", {})
+        if (
+            main_hs.get("AIBalls::Execute", {}).get("samples", 0) == 0
+            and main_hs.get("SHIP::ApplyHullProjectileImpact", {}).get("samples", 0) == 0
+            and worker_hs.get("GEOM::PollHullRebuild", 0) == 0
+            and worker_hs.get("SHIP::StartPhonkLaserWork", 0) == 0
+            and worker_hs.get("convex::touching", 0) == 0
+            and worker_hs.get("convex::clip", 0) == 0
+        ):
+            print(
+                f"WARNING: {scenario} sample showed zero salvo/convex samples; inspect {sample_txt}",
+                file=sys.stderr,
+            )
+
+    result = {
+        "scenario": scenario,
+        "run_dir": str(run_dir),
+        "binary": str(binary),
+        "binary_sha256": sha256_file(binary),
+        "resolution": [TARGET_WIDTH, TARGET_HEIGHT],
+        "graphics_config": settings.graphics_values(run_dir),
+        "duration_requested_s": args.duration,
+        "sample_exit_code": sample_code,
+        "player_hashes_unchanged": True,
+        "player_hashes_sha256": post_hashes,
+        "cpu_frames": cpu_frames,
+        "perf_capture": perf_summary,
+        "renderer_trace": renderer_summary,
+        "metal_log": metal_log_summary,
+        "cpu_sample": sample_summary,
+        "artifacts": {
+            "perf_capture_md": str(perf_md),
+            "perf_frames_csv": str(perf_csv),
+            "renderer_frames_csv": str(trace_csv),
+            "cpu_sample_txt": str(sample_txt) if sample_txt.is_file() else None,
+            "run_log": str(run_log_path),
+        },
+    }
+
+    if args.output_dir:
+        out_dir = Path(args.output_dir)
+        out_dir.mkdir(parents=True, exist_ok=True)
+        shutil.copy2(perf_md, out_dir / f"{scenario}-perf-capture.md")
+        shutil.copy2(perf_csv, out_dir / f"{scenario}-perf-frames.csv")
+        shutil.copy2(run_log_path, out_dir / f"{scenario}-run.log")
+        if trace_csv.stat().st_size > 0:
+            shutil.copy2(trace_csv, out_dir / f"{scenario}-renderer-frames.csv")
+        if sample_txt.is_file():
+            shutil.copy2(sample_txt, out_dir / f"{scenario}.sample.txt")
+
+    return result
+
+
+def render_markdown_summary(report: dict) -> str:
+    lines = [
+        "# Sea Frame-Pacing Benchmark Baseline",
+        "",
+        f"- Generated: `{report['generated_at']}`",
+        f"- Resolution: `{TARGET_WIDTH}x{TARGET_HEIGHT}` (native `resolution=4`)",
+        f"- Player save/config SHA-256 unchanged: `{report['all_player_hashes_unchanged']}`",
+        "",
+        "## Scenario Summary",
+        "",
+        "| Scenario | Frames | Avg FPS | CPU Mean (ms) | CPU P50 (ms) | CPU P95 (ms) | CPU P99 (ms) | CPU Max (ms) | GPU Cmd Mean (ms) | GPU Cmd P95 (ms) | GPU Cmd P99 (ms) | Draws/f | Upload (MB/f) |",
+        "| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |",
+    ]
+    for name, data in report["scenarios"].items():
+        fm = data["cpu_frames"]["frame_ms"]
+        rt = data["renderer_trace"].get("active_sea_frames_capture_window")
+        gpu_cmd = data["perf_capture"].get("gpu", {}).get("cmd_time_ms") or {}
+        if rt and rt.get("gpu_execution_union_ms"):
+            gu = rt["gpu_execution_union_ms"]
+            draws_f = rt["draws"]["mean"]
+            upload_mb_f = rt["upload_bytes"]["mean"] / 1048576.0
+        else:
+            gu = gpu_cmd
+            ml = data.get("metal_log", {})
+            draws_f = ml.get("avg_draws_per_frame", 0.0)
+            upload_mb_f = ml.get("avg_upload_mb_per_frame", 0.0)
+        lines.append(
+            f"| {name} | {fm['count']} | {data['cpu_frames']['avg_fps']:.1f} | "
+            f"{fm['mean']:.2f} | {fm['p50']:.2f} | {fm['p95']:.2f} | {fm['p99']:.2f} | {fm['max']:.2f} | "
+            f"{gu.get('mean', 0.0):.2f} | {gu.get('p95', 0.0):.2f} | {gu.get('p99', 0.0):.2f} | "
+            f"{draws_f:.1f} | {upload_mb_f:.2f} |"
+        )
+
+    for name, data in report["scenarios"].items():
+        lines.extend(["", f"## {name} — Main Thread & Worker Hotspots", ""])
+        sample = data["cpu_sample"]
+        if sample.get("present") and sample["main_thread"].get("found"):
+            mt = sample["main_thread"]
+            lines.append(f"- Main Thread total samples: **{mt['total_samples']}** (`{mt['thread']}`)")
+            lines.append("")
+            lines.append("| Hotspot | Samples | % Main Thread |")
+            lines.append("| --- | ---: | ---: |")
+            for hname, hval in sorted(mt["hotspots"].items(), key=lambda kv: kv[1]["samples"], reverse=True):
+                if hval["samples"] > 0:
+                    lines.append(f"| `{hname}` | {hval['samples']} | {hval['pct_of_main']:.2f}% |")
+            lines.append("")
+            lines.append(
+                f"- Worker threads matched: **{sample['worker_threads_matched']}** "
+                f"(total samples: **{sample['worker_thread_samples_total']}**)"
+            )
+            nonzero_workers = {k: v for k, v in sample["worker_hotspots"].items() if v > 0}
+            if nonzero_workers:
+                lines.append("")
+                lines.append("| Worker Hotspot | Samples |")
+                lines.append("| --- | ---: |")
+                for wname, wcount in sorted(nonzero_workers.items(), key=lambda kv: kv[1], reverse=True):
+                    lines.append(f"| `{wname}` | {wcount} |")
+        else:
+            lines.append("- No `/usr/bin/sample` profile captured.")
+    return "\n".join(lines) + "\n"
+
+
+def main() -> int:
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--scenario", choices=("calm", "salvo", "both"), default="both")
+    parser.add_argument("--output-dir", type=Path, help="Optional directory to write baseline.json, README.md, and copies of artifacts")
+    parser.add_argument("--player-dir", type=Path, default=DEFAULT_PLAYER_DIR)
+    parser.add_argument("--save-path", type=Path)
+    parser.add_argument("--installed", action="store_true", help="Benchmark /Applications/Corsairs Iddictive Remaster.app instead of staged candidate")
+    parser.add_argument("--duration", type=int, default=12, help="STORM_PERF_AUTOCAPTURE seconds (default 12)")
+    parser.add_argument("--sample-sec", type=int, default=10, help="/usr/bin/sample duration in seconds (0 disables)")
+    parser.add_argument("--sample-delay", type=float, default=2.5, help="Seconds after first sea frame before attaching /usr/bin/sample")
+    parser.add_argument("--aa-mode", type=int, default=2, choices=(0, 1, 2, 3), help="0=Off,1=FXAA,2=MSAA4,3=MSAA4FXAA")
+    parser.add_argument("--upscaling", type=int, default=0, choices=(0, 1, 2, 3))
+    parser.add_argument("--vsync", type=int, default=1, choices=(0, 1))
+    parser.add_argument("--fullscreen", type=int, default=1, choices=(0, 1))
+    parser.add_argument("--shadow-quality", type=int, default=2, choices=(0, 1, 2))
+    parser.add_argument("--max-fps", type=int, default=120)
+    parser.add_argument("--dynamic-lighting", type=int, default=1, choices=(0, 1))
+    parser.add_argument("--modern-water", type=int, default=1, choices=(0, 1))
+    parser.add_argument("--modern-lighting", type=int, default=1, choices=(0, 1))
+    parser.add_argument("--cinematic", type=int, default=1, choices=(0, 1))
+    parser.add_argument("--light-shafts", type=int, default=1, choices=(0, 1))
+    parser.add_argument("--dynamic-sky", type=int, default=0, choices=(0, 1))
+    args = parser.parse_args()
+
+    scenarios = ["calm", "salvo"] if args.scenario == "both" else [args.scenario]
+    results = {}
+    for scenario in scenarios:
+        results[scenario] = run_scenario(scenario, args)
+
+    report = {
+        "generated_at": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
+        "resolution": [TARGET_WIDTH, TARGET_HEIGHT],
+        "all_player_hashes_unchanged": all(r["player_hashes_unchanged"] for r in results.values()),
+        "scenarios": results,
+    }
+    md_text = render_markdown_summary(report)
+
+    if args.output_dir:
+        out_dir = Path(args.output_dir)
+        out_dir.mkdir(parents=True, exist_ok=True)
+        (out_dir / "baseline.json").write_text(json.dumps(report, indent=2) + "\n", encoding="utf-8")
+        (out_dir / "README.md").write_text(md_text, encoding="utf-8")
+    print(json.dumps({
+        k: {
+            "avg_fps": round(v["cpu_frames"]["avg_fps"], 2),
+            "frame_ms": v["cpu_frames"]["frame_ms"],
+            "gpu_cmd_time_ms": v["perf_capture"].get("gpu", {}).get("cmd_time_ms"),
+            "renderer_trace_flushed": v["renderer_trace"].get("flushed"),
+            "metal_log": v.get("metal_log"),
+            "worker_hotspots": v["cpu_sample"].get("worker_hotspots"),
+        }
+        for k, v in results.items()
+    }, indent=2))
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

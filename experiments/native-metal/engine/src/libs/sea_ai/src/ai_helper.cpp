@@ -174,9 +174,14 @@ uint32_t AIHelper::GetEffectiveRelation(uint32_t x, uint32_t y) const
         const auto surrenderedTo = [](ATTRIBUTES *ship, ATTRIBUTES *commander) {
             if (!ship || !commander)
                 return false;
-            // Resolve the name through this root's codec, but read the live node
-            // each time: surrender can be removed without CalculateRelations.
-            auto *surrender = ship->GetAttributeClassByCode(ship->GetStringCodec().Convert("SeaSurrender"));
+            auto &codec = ship->GetStringCodec();
+            static const void *cachedCodec = nullptr;
+            static uint32_t surrenderCode = INVALID_ARRAY_INDEX;
+            if (cachedCodec != &codec) {
+                cachedCodec = &codec;
+                surrenderCode = codec.Convert("SeaSurrender");
+            }
+            auto *surrender = ship->GetAttributeClassByCode(surrenderCode);
             return surrender &&
                    (surrender->HasValue() ? surrender->GetAttributeAsDword() : INVALID_ARRAY_INDEX) ==
                        static_cast<uint32_t>(GetIndex(commander));

@@ -163,6 +163,10 @@ class SEA : public SEA_BASE
     // Sun-road cube target persists across frames with an independent bounded cadence.
     uint32_t sunRoadFace = 0, reflectionLowerColor = 0;
     bool sunRoadPrimed = false, reflectionUnderSea = false;
+    uint32_t envMapFaceCursor = 0, envMapLastHorizonColor = 0, envMapGeoAge = 0;
+    bool envMapPrimed = false, envMapLastUnderSea = false, envMapLastSimpleSea = false;
+    CVECTOR envMapLastOrigin = CVECTOR(0.0f, 0.0f, 0.0f);
+    CVECTOR envMapLastGeoOrigin = CVECTOR(0.0f, 0.0f, 0.0f);
 
     SeaVertex *pVSea;
     uint16_t *pTriangles;

@@ -359,7 +359,8 @@ void AIShipCannonController::Execute(float fDeltaTime)
         bReload = false;
     }
 
-    if (GetAIShip()->isMainCharacter())
+    const bool isMain = GetAIShip()->isMainCharacter();
+    if (isMain)
     {
         bNotEnoughBalls = false;
         for (auto &bort : aShipBorts)
@@ -369,7 +370,22 @@ void AIShipCannonController::Execute(float fDeltaTime)
             bNotEnoughBalls = true;
             break;
         }
-        core.Event(SHIP_NOT_ENOUGH_BALLS, "l", bNotEnoughBalls);
+        const int8_t state = bNotEnoughBalls ? 1 : 0;
+        if (lastNotEnoughBalls != state)
+        {
+            lastNotEnoughBalls = state;
+            core.Event(SHIP_NOT_ENOUGH_BALLS, "l", bNotEnoughBalls);
+        }
+    }
+    bool updateAiBortsAttr = isMain || bReload;
+    if (!isMain)
+    {
+        aiBortsAttrTimer -= fDeltaTime;
+        if (aiBortsAttrTimer <= 0.f)
+        {
+            aiBortsAttrTimer = .25f;
+            updateAiBortsAttr = true;
+        }
     }
 
     for (auto &bort : aShipBorts)
@@ -428,7 +444,7 @@ void AIShipCannonController::Execute(float fDeltaTime)
             }
 
             // update borts parameters for script
-            // if (GetAIShip()->isMainCharacter())
+            if (updateAiBortsAttr || (dwReadyCannonsBefore != dwReadyCannonsAfter))
             {
                 ATTRIBUTES *pAPlayer = GetAIShip()->GetACharacter();
                 ATTRIBUTES *pABorts = pAPlayer->FindAClass(pAPlayer, "Ship.Cannons.Borts");
@@ -1343,7 +1359,8 @@ bool AIShipCannonController::ManualGunCanReach(const AICannon &gun,const AISHIP_
     if(gun.isDamaged())return false;
     const CVECTOR muzzle=gun.GetPos();
     const float speed=GetSpeedV0();
-    const bool fixedFrame=AICannon::UsesFixedBallisticFrame(GetAIShip()->GetACharacter());
+    auto *character=GetAIShip()->GetACharacter();
+    const bool fixedFrame=AICannon::UsesFixedBallisticFrame(character);
     if (std::isfinite(rawFireAngle) && !fixedFrame)
     {
         CVECTOR flatTarget(target.x-muzzle.x,0.f,target.z-muzzle.z);
@@ -1351,14 +1368,15 @@ bool AIShipCannonController::ManualGunCanReach(const AICannon &gun,const AISHIP_
         if (~flatTarget<1e-8f) return false;
         return ~flatGun<1e-8f || ((!flatTarget)|(!flatGun))>=.3f;
     }
-    CVECTOR solverTarget=target;
-    if(fixedFrame)solverTarget.y=muzzle.y+(target.y-muzzle.y)/AICannon::GetBallisticHeightScale(GetAIShip()->GetACharacter());
-    if(!std::isfinite(rawFireAngle)&&!manual_aim::reachable(muzzle,solverTarget,speed,AIHelper::fGravity))return false;
     CVECTOR direction=target-muzzle,gunDirection=gun.GetDir();
     if(fixedFrame){direction.y=gunDirection.y=0.f;if(~direction<1e-8f||~gunDirection<1e-8f)return false;gunDirection=!gunDirection;}
     direction=!direction;
     if((direction|gunDirection)<.3f)return false; // identical traverse guard to AICannon::Fire
-    const float elevation=std::isfinite(rawFireAngle)?rawFireAngle:gun.CalcHeightFireAngle(speed,muzzle,target);
+    const float heightScale=fixedFrame?AICannon::GetBallisticHeightScale(character):1.f;
+    CVECTOR solverTarget=target;
+    if(fixedFrame)solverTarget.y=muzzle.y+(target.y-muzzle.y)/heightScale;
+    if(!std::isfinite(rawFireAngle)&&!manual_aim::reachable(muzzle,solverTarget,speed,AIHelper::fGravity))return false;
+    const float elevation=std::isfinite(rawFireAngle)?rawFireAngle:gun.CalcHeightFireAngle(speed,muzzle,target,fixedFrame,heightScale);
     const float relative=elevation-GetBortHeightAngle(bort);
     return std::isfinite(elevation) && relative>=bort.fFireAngMin-1e-4f && relative<=GetBortMaxFireAngle(bort)+1e-4f;
 }
