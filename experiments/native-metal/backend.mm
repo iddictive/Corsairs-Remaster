@@ -1293,8 +1293,124 @@ flushPendingClear();finish();if(!prepareLocalWeather())return;if(!command)comman
    clusterImpacts.erase(clusterImpacts.begin()+ptrdiff_t(*it));
   }
  }
+ void flushOrdnanceVfx(){
+  // Depth-interleave MissileTrailVfx, ClusterImpacts, and NuclearBlasts strictly
+  // back-to-front so distant impact smoke never draws over foreground ship/launch smoke.
+  const bool wantVfx=!missileVfxDrawn&&missileVfxTicked&&missileVfx.hasVisible();
+  const bool wantImpacts=!clusterImpactDrawn&&(!clusterImpacts.empty()||!nuclearBlasts.empty());
+  if(!wantVfx&&!wantImpacts)return;
+  if(wantVfx&&!wantImpacts){flushMissileVfx();return;}
+  if(!wantVfx&&wantImpacts){flushClusterImpacts();return;}
+  if(!missileVfxCameraValid&&target==back&&zbuffer==depth&&sceneDepthReady&&sceneColor()&&sceneDepth()){
+   simd_float4x4 view,projection=physicalProjection();memcpy(&view,&matrices[storm_render::TransformView],sizeof(view));
+   if(std::abs(projection.columns[2].w)>1.e-6f&&std::abs(projection.columns[3].w)<1.e-6f&&prepareMissileVfxAtlas()&&missileVfx.ready(metal,sceneColor().pixelFormat,sceneDepth().pixelFormat)){
+    missileVfxView=view;missileVfxProjection=projection;missileVfxOrigin=landShadow.worldOrigin;missileVfxViewport=rasterViewport(MTLViewport{double(vp.X),double(vp.Y),double(vp.Width),double(vp.Height),0,1});missileVfxCameraValid=true;
+   }
+  }
+  captureClusterImpactCamera();
+  if(!missileVfxCameraValid||!sceneDepthReady||!sceneColor()||!sceneDepth()){
+   flushMissileVfx();flushClusterImpacts();return;
+  }
+  const bool impactsReady=clusterImpacts.empty()||prepareClusterImpacts();
+  if(!impactsReady){
+   flushMissileVfx();flushClusterImpacts();return;
+  }
+  missileVfxDrawn=true;clusterImpactDrawn=true;flushPendingClear();finish();if(!command)command=[queue commandBuffer];
+  const auto inverse=simd_inverse(missileVfxView);
+  const simd_float3 rebasedEye=inverse.columns[3].xyz;
+  const simd_float3 worldEye=rebasedEye-missileVfxOrigin;
+  const auto v=missileVfxViewport;
+  const simd_float4 viewport={float(v.originX),float(v.originY),float(v.width),float(v.height)};
+  const simd_float4x4 vp=simd_mul(missileVfxProjection,missileVfxView);
+  storm_metal::MissileTrailVfx::PreparedBatch vfxBatch{};
+  if(missileVfxAtlas)
+   vfxBatch=missileVfx.prepareBatch(metal,sceneColor(),sceneDepth(),missileVfxAtlas,rebasedEye,inverse.columns[0].xyz,inverse.columns[1].xyz,viewport,missileVfxOrigin,&frameArena);
+  auto flushVfxRange=[&](size_t beginIdx,size_t endIdx,bool drawCones){
+   if(!vfxBatch.buffer)return;
+   if(beginIdx>=endIdx&&(!drawCones||!vfxBatch.coneCount))return;
+   if(missileVfx.encodePreparedRange(command,sceneColor(),sceneDepth(),missileVfxAtlas,vp,rebasedEye,inverse.columns[0].xyz,inverse.columns[1].xyz,viewport,sceneReverseZEnabled,vfxBatch,beginIdx,endIdx,drawCones))
+    sceneAA().invalidate(true,false);
+  };
+  std::vector<size_t> failedIndices;
+  auto encodeHalfRange=[&](size_t beginIdx,size_t endIdx){
+   if(beginIdx>=endIdx)return;
+   id<MTLTexture> impactTarget=nil;
+   auto impactEncoder=clusterImpactRenderer.beginHalfBatch(metal,command,sceneColor(),&impactTarget);
+   if(!impactEncoder||!impactTarget){
+    for(size_t idx=beginIdx;idx<endIdx;++idx)failedIndices.push_back(idx);
+    return;
+   }
+   const float sx=float(impactTarget.width)/std::max(1.f,float(sceneColor().width));
+   const float sy=float(impactTarget.height)/std::max(1.f,float(sceneColor().height));
+   const simd_float4 halfViewport={viewport.x*sx,viewport.y*sy,std::max(1.f,viewport.z*sx),std::max(1.f,viewport.w*sy)};
+   for(size_t idx=beginIdx;idx<endIdx;++idx){
+    const auto &impact=clusterImpacts[idx];
+    const auto surface=impact.surface==2u?storm_metal::ClusterImpactSurface::Sea:(impact.surface==1u||impact.surface==3u)?storm_metal::ClusterImpactSurface::Land:storm_metal::ClusterImpactSurface::Air;
+    if(clusterImpactRenderer.encode(metal,command,impactTarget,sceneDepth(),missileVfxView,missileVfxProjection,missileVfxOrigin,halfViewport,
+       impact.position,impact.radius,impact.age,surface,impact.seed,impact.direction,impact.warhead,impactEncoder)){
+     sceneAA().invalidate(true,false);if(profile.enabled){++profile.draws;profile.vertices+=3;}
+    }else{
+     fprintf(stderr,"[StormMetal] cluster impact draw unavailable\n");
+     failedIndices.push_back(idx);
+    }
+   }
+   clusterImpactRenderer.endHalfBatch(command,sceneColor(),impactEncoder,viewport);
+  };
+  if(!clusterImpacts.empty()){
+   std::stable_sort(clusterImpacts.begin(),clusterImpacts.end(),[&](const auto&a,const auto&b){
+    return simd_length_squared(a.position-worldEye)>simd_length_squared(b.position-worldEye);
+   });
+   if(!clusterImpactRenderer.captureBackground(metal,command,sceneColor(),false))
+    fprintf(stderr,"[StormMetal] cluster pressure snapshot unavailable\n");
+  }
+  if(!nuclearBlasts.empty()){
+   std::stable_sort(nuclearBlasts.begin(),nuclearBlasts.end(),[&](const auto&a,const auto&b){
+    return simd_length_squared(a.center-worldEye)>simd_length_squared(b.center-worldEye);
+   });
+  }
+  size_t vfxCursor=0, ciCursor=0, nbCursor=0;
+  unsigned halfBatchesUsed=0;
+  constexpr unsigned maxHalfBatches=6;
+  while(ciCursor<clusterImpacts.size()||nbCursor<nuclearBlasts.size()){
+   const float ciDistSq=ciCursor<clusterImpacts.size()?simd_length_squared(clusterImpacts[ciCursor].position-worldEye):-1.f;
+   const float nbDistSq=nbCursor<nuclearBlasts.size()?simd_length_squared(nuclearBlasts[nbCursor].center-worldEye):-1.f;
+   const bool drawNuclear=nbCursor<nuclearBlasts.size()&&(ciCursor>=clusterImpacts.size()||nbDistSq>=ciDistSq);
+   const float eventDistSq=drawNuclear?nbDistSq:ciDistSq;
+   size_t vfxEnd=vfxCursor;
+   while(vfxEnd<vfxBatch.spriteCount&&missileVfx.preparedSpriteDistSq(vfxEnd)>eventDistSq)++vfxEnd;
+   flushVfxRange(vfxCursor,vfxEnd,false);
+   vfxCursor=vfxEnd;
+   if(drawNuclear){
+    const auto &nb=nuclearBlasts[nbCursor++];
+    const float c[3]={nb.center.x,nb.center.y,nb.center.z};
+    if(phonkNuclear.encode(metal,command,sceneColor(),sceneDepth(),nb.view,nb.projection,nb.origin,
+        {float(nb.viewport.originX),float(nb.viewport.originY),float(nb.viewport.width),float(nb.viewport.height)},
+        c,nb.radius,nb.age,nb.seed,nb.pressureFront,nb.pressureLife,nb.light,nb.smokeSurface)){
+     sceneAA().invalidate(true,false);if(profile.enabled){++profile.draws;profile.vertices+=3;}
+    }
+   }else{
+    const float minBandDistSq=halfBatchesUsed+1u<maxHalfBatches?ciDistSq*0.64f:0.f;
+    size_t ciEnd=ciCursor+1u;
+    while(ciEnd<clusterImpacts.size()){
+     const float dSq=simd_length_squared(clusterImpacts[ciEnd].position-worldEye);
+     if(nbCursor<nuclearBlasts.size()&&dSq<=nbDistSq)break;
+     if(dSq<minBandDistSq&&vfxCursor<vfxBatch.spriteCount&&missileVfx.preparedSpriteDistSq(vfxCursor)>dSq)break;
+     ++ciEnd;
+    }
+    encodeHalfRange(ciCursor,ciEnd);
+    ciCursor=ciEnd;
+    ++halfBatchesUsed;
+   }
+  }
+  flushVfxRange(vfxCursor,vfxBatch.spriteCount,true);
+  nuclearBlasts.clear();
+  for(auto it=failedIndices.rbegin();it!=failedIndices.rend();++it){
+   clusterImpactFallbacks.push_back(clusterImpacts[*it]);
+   clusterImpacts.erase(clusterImpacts.begin()+ptrdiff_t(*it));
+  }
+ }
  void markSceneHudBoundary(bool presentFallback=false){
-  if(!back||target!=back||hudSceneSnapshotReady||metalFXSceneClosed)return;flushPendingClear();captureTelemetryCamera(!presentFallback);resolveTraversalShadow();flushShipFire();flushMissileVfx();flushClusterImpacts();shipFireSceneClosed=true;sceneHudBoundaryCrossed=true;finish();if(!command)command=[queue commandBuffer];
+  if(!back||target!=back||hudSceneSnapshotReady||metalFXSceneClosed)return;flushPendingClear();captureTelemetryCamera(!presentFallback);resolveTraversalShadow();flushShipFire();flushOrdnanceVfx();shipFireSceneClosed=true;sceneHudBoundaryCrossed=true;finish();if(!command)command=[queue commandBuffer];
   // Outdoor dynamic shadows already provide contact occlusion. Applying the
   // screen-space AO pass on top creates the second dark blob visible under
   // characters and props; keep AO for interiors and non-shadowed scenes.
@@ -1374,7 +1490,7 @@ flushPendingClear();finish();if(!prepareLocalWeather())return;if(!command)comman
  }storm_render::Result BeginScene()override{return prepareSceneFrame()?storm_render::result::ok:storm_render::result::failure;}storm_render::Result EndScene()override{finish(true);return storm_render::result::ok;}
  void reportDiagnostics(){if(!profile.enabled||(++diagnosticTick&127u)!=0u)return;const auto&o=landShadow.worldOrigin;const auto&p=landShadow.prepass;simd_float4x4 view;memcpy(&view,&matrices[storm_render::TransformView],64);simd_float4x4 inverse=simd_inverse(view);simd_float3 camera=inverse.columns[3].xyz;simd_float3 aim=simd_mul(inverse,simd_make_float4(0.f,0.f,1.f,0.f)).xyz;float aimLength=simd_length(aim);if(aimLength>1e-5f)aim/=aimLength;float pitch=asin(std::clamp(aim.y,-1.f,1.f))*57.2957795f;unsigned complete=0;for(unsigned i=0;i<p.pointCount;i++)complete+=p.points[i].faces==63;fprintf(stderr,"[StormMetal] diag: origin=(%.1f,%.1f,%.1f) camRel=(%.2f,%.2f,%.2f) focus=(%.1f,%.1f,%.1f) indoor=%d active=%d applied=%d sun=%u lamps=%u complete=%u caster=%u openings=%llu shaftFrames=%llu tier=%u aimY=%.2f pitch=%.1f draws=%llu verts=%llu uploadMB=%.1f legacy3D=%llu legacyShadow=%llu\n",o.x,o.y,o.z,camera.x,camera.y,camera.z,p.focus.x,p.focus.y,p.focus.z,landShadow.indoor?1:0,landShadow.locationActive?1:0,landShadow.applied?1:0,p.sunValid,p.pointCount,complete,p.casterDraws,(unsigned long long)lightShaftMeshes.size(),(unsigned long long)lightShafts.encodedFrames(),lightShafts.budget().tier(),aim.y,pitch,profile.draws,profile.vertices,profile.bytes/1048576.0,profile.legacy3DDraws,profile.legacyShadowDraws);}
  void publishTelemetry(){if(!StormMetalTelemetryEnabled())return;captureTelemetryCamera(false);StormMetalTelemetryBeginLights(lightingScene.authoredCount(),landShadow.prepass.pointId);for(unsigned i=0;i<lightingScene.authoredCount();i++){const auto&light=lightingScene.authoredLight(i);float positionRange[4],color[4];memcpy(positionRange,&light.positionRange,sizeof(positionRange));memcpy(color,&light.diffuse,sizeof(color));const auto id=lightingScene.authoredId(i);StormMetalTelemetryLight(i,id,positionRange,color,id==landShadow.prepass.pointId,landShadow.shadowSlot(id)!=0);}unsigned complete=0;for(unsigned i=0;i<landShadow.prepass.pointCount;i++)complete+=landShadow.prepass.points[i].faces==63;StormMetalTelemetryShadows(landShadow.prepass.casterDraws,landShadow.prepass.casterVertices,telemetryReceiverDraws,telemetryCasterRejects,telemetryReceiverRejects,landShadow.prepass.pointCount,complete,landShadow.prepass.failed,landShadow.applied);StormMetalTelemetryPublish(telemetryFrame++);}
-storm_render::Result Present()override {if(!hudSceneSnapshotReady&&!shipFireSceneClosed){resolveTraversalShadow();flushShipFire();flushMissileVfx();flushClusterImpacts();}nuclearBlasts.clear();pendingForestExpands.clear();flushPendingClear();finish(true);if(!hudSceneSnapshotReady&&((std::isfinite(storm::sea_camera_medium::depth())&&storm::sea_camera_medium::depth()>0.f)||sceneScaled||fxaaEnabled||(modernLighting&&landShadow.locationActive&&landShadow.indoor)||cinematicSceneEnabled(cinematic,landShadow.locationActive,landShadow.indoor)||storm_metal::lightShaftsEnabled(lightShaftsEnabled,landShadow.locationActive,landShadow.indoor,unsigned(lightShaftMeshes.size()),depth&&depth->gpu.pixelFormat==MTLPixelFormatDepth32Float)))markSceneHudBoundary(true);if(sceneScaled&&!completeSceneScale())return storm_render::result::failure;finish();
+storm_render::Result Present()override {if(!hudSceneSnapshotReady&&!shipFireSceneClosed){resolveTraversalShadow();flushShipFire();flushOrdnanceVfx();}nuclearBlasts.clear();pendingForestExpands.clear();flushPendingClear();finish(true);if(!hudSceneSnapshotReady&&((std::isfinite(storm::sea_camera_medium::depth())&&storm::sea_camera_medium::depth()>0.f)||sceneScaled||fxaaEnabled||(modernLighting&&landShadow.locationActive&&landShadow.indoor)||cinematicSceneEnabled(cinematic,landShadow.locationActive,landShadow.indoor)||storm_metal::lightShaftsEnabled(lightShaftsEnabled,landShadow.locationActive,landShadow.indoor,unsigned(lightShaftMeshes.size()),depth&&depth->gpu.pixelFormat==MTLPixelFormatDepth32Float)))markSceneHudBoundary(true);if(sceneScaled&&!completeSceneScale())return storm_render::result::failure;finish();
  {
   static uint64_t captureTick = 0;
   static bool capturedPng = false;

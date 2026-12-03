@@ -240,6 +240,9 @@ class MissileTrailVfx {
     bool canAddSecondary() const { return headCount<maxHeads && secondaryCount<maxSecondaryHeads; }
     std::array<Flash,512> flashes{}; size_t flashNext=0, flashCount=0;
     std::vector<MissileVfxSprite> sprites{};
+    std::vector<float> spriteDistSq{};
+    std::vector<size_t> sortOrder{};
+    std::vector<MissileVfxSprite> sortedSprites{};
     double lastEmission=-100.0;
     double clock=0, reentryClock=0; uint32_t serial=1;
     id<MTLDevice> owner=nil; id<MTLLibrary> library=nil; id<MTLRenderPipelineState> pipeline=nil;
@@ -556,13 +559,19 @@ public:
         heads[headCount++]={simd_make_float4(position,size),simd_make_float4(0,1,0,size),{age,.45f,2,0},{1.f,.31f,.045f,alpha}};
         ++secondaryCount;
     }
-    // Invoke once per frame outside another encoder, after opaque color/depth.
-    // Atlas is WispySmoke02_8x8, premultiplied RGBA, no mipmaps. Matrices and
-    // eye share absolute coordinates; no hidden origin conversion is performed.
-    // reverseZ describes both vp and the attached depth, not the render target globally.
-    bool encode(id<MTLDevice> device,id<MTLCommandBuffer> command,id<MTLTexture> target,id<MTLTexture> depth,id<MTLTexture> atlas,
-                simd_float4x4 vp,simd_float3 eye,simd_float3 right,simd_float3 up,simd_float4 viewport,simd_float3 worldOrigin={0,0,0},bool reverseZ=false,FrameArena *arena=nullptr) {
-        if(!device||!command||!target||!depth||!atlas||atlas.device!=device||target.sampleCount!=1||depth.sampleCount!=1||target.width!=depth.width||target.height!=depth.height||!finite(eye)||!finite(right)||!finite(up)||viewport.z<=0||viewport.w<=0) return false;
+    struct PreparedBatch {
+        id<MTLBuffer> buffer=nil;
+        NSUInteger bufferOffset=0;
+        size_t spriteCount=0;
+        size_t coneCount=0;
+    };
+    float preparedSpriteDistSq(size_t i) const { return i<spriteDistSq.size()?spriteDistSq[i]:0.f; }
+    // Build, depth-sort back-to-front, and upload once per frame so callers can
+    // interleave smoke slices with volumetric explosions/blasts at true depth.
+    PreparedBatch prepareBatch(id<MTLDevice> device,id<MTLTexture> target,id<MTLTexture> depth,id<MTLTexture> atlas,
+                               simd_float3 eye,simd_float3 right,simd_float3 up,simd_float4 viewport,simd_float3 worldOrigin={0,0,0},FrameArena *arena=nullptr) {
+        PreparedBatch batch{};
+        if(!device||!target||!depth||!atlas||atlas.device!=device||target.sampleCount!=1||depth.sampleCount!=1||target.width!=depth.width||target.height!=depth.height||!finite(eye)||!finite(right)||!finite(up)||viewport.z<=0||viewport.w<=0) return batch;
         sprites.clear();
         sprites.reserve(count+retireCount+headCount+flashCount);
         auto appendPuff=[&](const Puff &p,size_t slot,float retirementFade) { float age=clock-p.birth; if(age<0||age>=p.life||retirementFade<=0) return;
@@ -604,33 +613,77 @@ public:
         }
         for(size_t i=0;i<headCount;i++) if(heads[i].params.z<=3.5f) { auto sprite=heads[i]; sprite.positionSize.xyz+=worldOrigin; sprites.push_back(sprite); }
         const size_t coneStart=sprites.size();
-        for(size_t i=0;i<headCount;i++) if(heads[i].params.z>3.5f && heads[i].params.z<4.5f) { auto cone=heads[i]; cone.positionSize.xyz+=worldOrigin; sprites.push_back(cone); }
-        if(sprites.empty())return true;
-        if(!prepare(device,target.pixelFormat,depth.pixelFormat))return false;
-        const size_t bytes=sprites.size()*sizeof(MissileVfxSprite);
-        id<MTLBuffer> buffer=nil;
-        NSUInteger bufferOffset=0;
+        // Sort translucent puffs/flashes/plumes back-to-front by camera distance
+        // so distant smoke never draws over foreground smoke clouds.
+        spriteDistSq.resize(coneStart);
+        sortOrder.resize(coneStart);
+        for(size_t i=0;i<coneStart;++i) {
+            const simd_float3 d=sprites[i].positionSize.xyz-eye;
+            spriteDistSq[i]=simd_dot(d,d);
+            sortOrder[i]=i;
+        }
+        std::sort(sortOrder.begin(),sortOrder.end(),[&](size_t a,size_t b){
+            return spriteDistSq[a]>spriteDistSq[b];
+        });
+        sortedSprites.clear();
+        sortedSprites.reserve(coneStart+headCount);
+        for(size_t i=0;i<coneStart;++i) sortedSprites.push_back(sprites[sortOrder[i]]);
+        for(size_t i=0;i<coneStart;++i) {
+            const simd_float3 d=sortedSprites[i].positionSize.xyz-eye;
+            spriteDistSq[i]=simd_dot(d,d);
+        }
+        for(size_t i=0;i<headCount;i++) if(heads[i].params.z>3.5f && heads[i].params.z<4.5f) { auto cone=heads[i]; cone.positionSize.xyz+=worldOrigin; sortedSprites.push_back(cone); }
+        if(sortedSprites.empty())return batch;
+        if(!prepare(device,target.pixelFormat,depth.pixelFormat))return batch;
+        const size_t bytes=sortedSprites.size()*sizeof(MissileVfxSprite);
         if(arena) {
             auto slice=arena->allocate(device,bytes);
-            if(!slice.buffer)return false;
-            std::memcpy(slice.data,sprites.data(),bytes);
-            buffer=slice.buffer;
-            bufferOffset=slice.offset;
+            if(!slice.buffer)return batch;
+            std::memcpy(slice.data,sortedSprites.data(),bytes);
+            batch.buffer=slice.buffer;
+            batch.bufferOffset=slice.offset;
         } else {
-            buffer=[device newBufferWithBytes:sprites.data() length:bytes options:MTLResourceStorageModeShared];
-            if(!buffer)return false;
+            batch.buffer=[device newBufferWithBytes:sortedSprites.data() length:bytes options:MTLResourceStorageModeShared];
+            if(!batch.buffer)return batch;
+            batch.bufferOffset=0;
         }
+        batch.spriteCount=coneStart;
+        batch.coneCount=sortedSprites.size()-coneStart;
+        return batch;
+    }
+    bool encodePreparedRange(id<MTLCommandBuffer> command,id<MTLTexture> target,id<MTLTexture> depth,id<MTLTexture> atlas,
+                             simd_float4x4 vp,simd_float3 eye,simd_float3 right,simd_float3 up,simd_float4 viewport,bool reverseZ,
+                             const PreparedBatch &batch,size_t beginSprite,size_t endSprite,bool drawCones) {
+        if(!command||!target||!depth||!atlas||!batch.buffer) return false;
+        endSprite=std::min(endSprite,batch.spriteCount);
+        const bool wantSprites=beginSprite<endSprite;
+        const bool wantCones=drawCones && batch.coneCount>0;
+        if(!wantSprites && !wantCones) return true;
         MissileVfxView view{vp,simd_make_float4(eye,1),simd_make_float4(right,0),simd_make_float4(up,0),viewport};
         auto pass=[MTLRenderPassDescriptor renderPassDescriptor]; pass.colorAttachments[0].texture=target; pass.colorAttachments[0].loadAction=MTLLoadActionLoad; pass.colorAttachments[0].storeAction=MTLStoreActionStore;
         pass.depthAttachment.texture=depth; pass.depthAttachment.loadAction=MTLLoadActionLoad; pass.depthAttachment.storeAction=MTLStoreActionStore;
         auto e=[command renderCommandEncoderWithDescriptor:pass]; if(!e)return false; [e setRenderPipelineState:pipeline]; [e setDepthStencilState:depthStates[reverseZ?1:0]];
-        [e setViewport:MTLViewport{viewport.x,viewport.y,viewport.z,viewport.w,0,1}]; [e setVertexBytes:&view length:sizeof(view) atIndex:0]; [e setFragmentBytes:&view length:sizeof(view) atIndex:0]; [e setVertexBuffer:buffer offset:bufferOffset atIndex:1]; [e setFragmentTexture:atlas atIndex:0];
-        if(coneStart) [e drawPrimitives:MTLPrimitiveTypeTriangle vertexStart:0 vertexCount:6 instanceCount:coneStart];
-        if(coneStart<sprites.size()) {
-            [e setVertexBuffer:buffer offset:bufferOffset+coneStart*sizeof(MissileVfxSprite) atIndex:1];
-            [e drawPrimitives:MTLPrimitiveTypeTriangle vertexStart:0 vertexCount:48 instanceCount:sprites.size()-coneStart];
+        [e setViewport:MTLViewport{viewport.x,viewport.y,viewport.z,viewport.w,0,1}]; [e setVertexBytes:&view length:sizeof(view) atIndex:0]; [e setFragmentBytes:&view length:sizeof(view) atIndex:0]; [e setFragmentTexture:atlas atIndex:0];
+        if(wantSprites) {
+            [e setVertexBuffer:batch.buffer offset:batch.bufferOffset+beginSprite*sizeof(MissileVfxSprite) atIndex:1];
+            [e drawPrimitives:MTLPrimitiveTypeTriangle vertexStart:0 vertexCount:6 instanceCount:endSprite-beginSprite];
+        }
+        if(wantCones) {
+            [e setVertexBuffer:batch.buffer offset:batch.bufferOffset+batch.spriteCount*sizeof(MissileVfxSprite) atIndex:1];
+            [e drawPrimitives:MTLPrimitiveTypeTriangle vertexStart:0 vertexCount:48 instanceCount:batch.coneCount];
         }
         [e endEncoding]; return true;
+    }
+    // Invoke once per frame outside another encoder, after opaque color/depth.
+    // Atlas is WispySmoke02_8x8, premultiplied RGBA, no mipmaps. Matrices and
+    // eye share absolute coordinates; no hidden origin conversion is performed.
+    // reverseZ describes both vp and the attached depth, not the render target globally.
+    bool encode(id<MTLDevice> device,id<MTLCommandBuffer> command,id<MTLTexture> target,id<MTLTexture> depth,id<MTLTexture> atlas,
+                simd_float4x4 vp,simd_float3 eye,simd_float3 right,simd_float3 up,simd_float4 viewport,simd_float3 worldOrigin={0,0,0},bool reverseZ=false,FrameArena *arena=nullptr) {
+        if(!command) return false;
+        auto batch=prepareBatch(device,target,depth,atlas,eye,right,up,viewport,worldOrigin,arena);
+        if(!batch.buffer) return !hasVisible();
+        return encodePreparedRange(command,target,depth,atlas,vp,eye,right,up,viewport,reverseZ,batch,0,batch.spriteCount,true);
     }
 };
 }
