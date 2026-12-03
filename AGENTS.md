@@ -44,3 +44,9 @@ Forwarding headers in `experiments/native-metal/engine/src/libs/ship/src/` (`pho
 `experiments/native-metal/.cache/` is disposable generated output — never commit it.
 `experiments/native-metal/inputs/` is frozen build input — never modify it.
 `docs/evidence/` is retained investigation evidence — read-only unless extending.
+
+## Visual verification & Metal coordinate invariants
+
+- **Real-frame capture before shipping shader/water/wake edits:** when modifying Metal shaders, reflections, underwater optics, or ship wakes, capture a live GPU frame directly from `back->gpu` via `STORM_METAL_CAPTURE_PNG=/abs/path.png` (for example with `tools/benchmark_sea_frame_pacing.py --scenario calm --duration 4 --sample-sec 0`) and visually inspect before/after instead of guessing from code or relying on background `screencapture`.
+- **Rebased `TransformView` invariant:** `DX9RENDER::SetCamera` and `SetTransform(TransformView)` always zero out `TransformView` translation and store `-worldCameraPos` in `landShadow.worldOrigin` via `StormMetalSetWorldOrigin`. Any world-space camera math in `backend.mm` must compute `inverseViewForDraw(viewMatrix).columns[3].xyz - landShadow.worldOrigin`.
+

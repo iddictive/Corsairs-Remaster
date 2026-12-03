@@ -245,7 +245,7 @@ void advancePatriot(OrdnanceState::Interceptor &i, const NuclearMissile *shot, f
             const float horizon = std::min(.6f, lead + i.seekerElapsed);
             aim += i.seekerAcceleration * (confidence * .5f * horizon * horizon);
         }
-        if (shot) aim.y = std::max(i.launch.y, aim.y);
+        if (shot) aim.y = std::max(2.0f, aim.y);
         const auto oldVelocity = i.velocity;
         if (shot || !i.missileShip)
             // Limit lateral acceleration as speed changes, while retaining the
@@ -4287,7 +4287,7 @@ void SHIP::ExecutePhonkOrdnance(uint32_t deltaTime)
                 bool fortShotReady = false;
                 for (size_t attempt = 0; attempt < std::min<size_t>(targets.size(), 4u) && !fortShotReady; ++attempt) {
                     auto *target = targets[(startTarget + attempt) % targets.size()];
-                    for (const float baseLift : {18.f, 36.f}) {
+                    for (const float baseLift : {3.5f, 12.f}) {
                         auto launch = fortLaunchOrigin(*fort, pIsland, target->GetPos(),
                                                        serial + unsigned(attempt), owner, baseLift);
                         auto aim = variedShipHullPoint(target, launch, pSea, serial, owner);
@@ -4482,7 +4482,7 @@ void SHIP::ExecutePhonkOrdnance(uint32_t deltaTime)
                     if (activeForShot >= 3) continue;
                     const auto position = nuclearPosition(shot, shot.age);
                     const auto velocity = nuclearVelocity(shot, shot.age);
-                    const CVECTOR launch = fortLaunchOrigin(*fort, pIsland, position, fortState->airDefenseSerial + 1u, ownerIndex, 16.f);
+                    const CVECTOR launch = fortLaunchOrigin(*fort, pIsland, position, fortState->airDefenseSerial + 1u, ownerIndex, 3.5f);
                     const auto relative = position - launch;
                     if ((~relative) > 5000.f*5000.f ||
                         ((relative | velocity) >= 0.f && !risingCarrierThreat(shot, launch, velocity, 5000.f))) continue;
