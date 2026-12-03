@@ -29,15 +29,22 @@ find the actual change, port it to `src/gameplay/`, and re-run sync.
 See `docs/DEVELOPMENT.md` for the full workflow. Key commands:
 ```sh
 python3 tools/prepare_metal_inputs.py --check
-experiments/native-metal/run.sh --stage-only        # engine + full staging
+experiments/native-metal/build.sh                    # canonical arm64 engine-1 compile (do not assume cmake on PATH)
+experiments/native-metal/run.sh --stage-only         # engine + full staging + install to /Applications
 python3 tools/sync_metal_gameplay.py apply           # script-only delivery
 python3 tools/sync_metal_gameplay.py apply --path PROGRAM/store/initGoods.c  # single file
 ```
+Never run `run.sh --stage-only` or overwrite `/Applications/Corsairs Iddictive Remaster.app` while `metal-engine` is running (`pgrep -fl "metal-engine|Corsairs"` first).
 
-## Ballistic missiles submodule
+## Ballistic missiles submodule & ordnance verification
 
 Pure missile flight profiles, procedural 3D geometry, warheads, evasion, air-intercept, reentry heating, guidance, and trail-timing headers are owned by the `third_party/ballistic-missiles` submodule (`iddictive/ballistic-missiles`).
 Forwarding headers in `experiments/native-metal/engine/src/libs/ship/src/` (`phonk_missile_profiles.hpp`, `phonk_evasion_threats.hpp`, `phonk_air_intercept.hpp`, `phonk_air_intercept_batch.hpp`) and `experiments/native-metal/missile_trail_timing.hpp` must stay thin `#include <ballistic_missiles/...>` shims; make changes in `ballistic-missiles` and pull the submodule instead of duplicating code here.
+
+Before compiling or installing `engine-1` after any trajectory, warhead, cluster-release, or air-intercept edit:
+1. Run `third_party/ballistic-missiles/tests/test_missiles.cpp` covering all 5 strike types × short/mid/long/max range (checking actual unguided landing miss, monotonic terminal dive, and negative cases).
+2. Audit the runtime caller (`phonk_ordnance.hpp` / `phonk_ordnance.cpp`) for legacy overrides, asymmetric entity-update-order checks, and duplicated gameplay defaults across `src/gameplay/PROGRAM/scripts/sea_phonk.c` and `src/gameplay/PROGRAM/interface/debuger.c`.
+3. For air-intercept or solver edits, verify numerical convergence across the full target speed matrix (`640–3800 m/s`), never fixed-point iteration by eye.
 
 ## Evidence and cache
 
