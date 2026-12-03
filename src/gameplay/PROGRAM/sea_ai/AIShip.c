@@ -2603,6 +2603,7 @@ void Ship_CheckSituation()
 	    }
 	    else
 	    {
+	        int prevMainRel = GetRelation(GetMainCharacterIndex(), sti(rCharacter.index));
 	        // далее насильственное установление враждебности для определённых НПС
 	        // boal 030804 узнал на днях, что можно это всё делать оин раз и оно ПОМНИТ!!!  но тогда нужно ИД проверять, тк перекрываем выше
 	        if (CheckAttribute(rCharacter, "AlwaysEnemy"))
@@ -2750,8 +2751,10 @@ void Ship_CheckSituation()
 
 	        if (GetRelation(GetMainCharacterIndex(), sti(rCharacter.index)) == RELATION_ENEMY)
 	        {
-	            Group_SetTaskAttack(sGroupID, PLAYER_GROUP);
-	            UpdateRelations(); // перенес от ниже, тк исходим из того, что изначально все друзья всё равно
+	            if (prevMainRel != RELATION_ENEMY || !CheckAttribute(rCharacter, "SeaAI.Task") || sti(rCharacter.SeaAI.Task) != AITASK_ATTACK)
+	                Group_SetTaskAttack(sGroupID, PLAYER_GROUP);
+	            if (prevMainRel != RELATION_ENEMY)
+	                UpdateRelations();
 	        }
 	        //UpdateRelations();  // to_do это тонкое место, это тормоз, но рефрешить нужно
 	    }
@@ -3884,10 +3887,12 @@ void Ship_HullHitEvent()
 	// <<<---	ZhilyaevDm
 
 	// Establish evidence and group hostility before a lethal hit can run ShipDead.
+	int prevRelationToPlayer = RELATION_ENEMY;
 	if (iBallCharacterIndex == GetMainCharacterIndex() &&
 		GetNationRelation2MainCharacter(sti(rOurCharacter.nation)) != RELATION_ENEMY &&
 		!isOurCompanion && !CheckAttribute(rOurCharacter, "Coastal_Captain"))
 	{
+		prevRelationToPlayer = GetRelation(GetMainCharacterIndex(), sti(rOurCharacter.index));
 		if (!WdmMilitaryParticipationHit(rOurCharacter, Crime_HasPlayerIntent(rOurCharacter)))
 			CrimeSea_PreparePlayerBallHit(rOurCharacter);
 	}
@@ -4010,8 +4015,10 @@ void Ship_HullHitEvent()
     {
         if (!isOurCompanion && !CheckAttribute(rOurCharacter, "Coastal_Captain")) // по своим можно палить таможня пофиг
         {
-            // Yellow-reticle aggression was handled before hull damage.
-            DoQuestCheckDelay("NationUpdate", 0.7);
+            // Yellow-reticle aggression was handled before hull damage; only refresh
+            // relations/BI when this hit actually changed hostility, not on every ball.
+            if (prevRelationToPlayer != RELATION_ENEMY && !CheckAttribute(pchar, "PostEventQuest.questDelay.NationUpdate"))
+                DoQuestCheckDelay("NationUpdate", 0.7);
         }
     }
     // boal 290704 раз в минуту проверяем обиду на гл героя, если жухлит через жёлтый прицел <--

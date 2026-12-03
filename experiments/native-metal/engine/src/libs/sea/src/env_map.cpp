@@ -249,12 +249,15 @@ bool SEA::EnvMap_Render()
     const CVECTOR deltaGeoOrigin = currentOrigin - envMapLastGeoOrigin;
     const float deltaSq = ~deltaOrigin;
     const float deltaGeoSq = ~deltaGeoOrigin;
-    // Update all 5 upper cube faces synchronously from currentOrigin each frame
-    // to prevent stale-face clipping and deck tearing during camera motion.
-    const bool fullPrime = true;
-
+    // Keep all 5 geometry faces synchronized at currentOrigin each frame to
+    // prevent stale-face clipping/tearing, while rotating sky background passes
+    // (1 face/frame after initial prime; StormMetalCaptureSeaReflectionBackgroundMask
+    // blits the cached sky background onto the remaining geometry-dirty faces).
+    const bool skyFullPrime = !envMapPrimed || (bUnderSea != envMapLastUnderSea) ||
+                              (bSimpleSea != envMapLastSimpleSea) ||
+                              (channelDelta(horizonColor, envMapLastHorizonColor) >= 2);
     uint32_t skyMask = 0;
-    if (fullPrime)
+    if (skyFullPrime)
     {
         skyMask = expectedMask;
     }
@@ -272,13 +275,13 @@ bool SEA::EnvMap_Render()
         }
     }
 
-    const bool syncGeo = fullPrime || (deltaGeoSq > 0.50f * 0.50f) || (envMapGeoAge >= 4u);
-    CVECTOR passOrigin = syncGeo ? currentOrigin : envMapLastGeoOrigin;
+    const bool syncGeo = true;
+    CVECTOR passOrigin = currentOrigin;
     uint32_t dirtyMask = expectedMask;
 
 #ifdef STORM_METAL_DYNAMIC_SKY_BRIDGE
     const float passOriginArr[] = {passOrigin.x, passOrigin.y, passOrigin.z};
-    if (const uint32_t backendMask = StormMetalBeginSeaReflectionCube(rs->GetNativeDevice(), pEnvMap, expectedMask, skyMask, passOriginArr))
+    if (const uint32_t backendMask = StormMetalBeginSeaReflectionCube(rs->GetNativeDevice(), pEnvMap, expectedMask, expectedMask, passOriginArr))
     {
         dirtyMask = backendMask;
         skyMask |= StormMetalSeaReflectionMissingBackgroundMask(rs->GetNativeDevice(), pEnvMap, dirtyMask);

@@ -459,20 +459,24 @@ bool AIShip::Fire(bool bCameraOutside)
                     continue;
                 if (!pFort->isNormalMode())
                     continue;
+                const CVECTOR ourPos = GetPos();
+                const float maxFortRange = GetCannonController()->GetFireDistance(true) + 35.0f;
+                const float maxFortRangeSq = maxFortRange * maxFortRange;
                 iMax = pFort->GetAllCannonsNum(); // boal fix
                 for (i = 0; i < iMax; i++)
                 {
                     auto *const pC = pFort->GetCannon(i);
-                    if (pC && !pC->isDamaged() &&
-                        (!GetCannonController()->IsSingleFireMode() || GetCannonController()->isCanFirePos(pC->GetPos())) &&
-                        isCanFire(pC->GetPos()))
+                    if (!pC || pC->isDamaged())
+                        continue;
+                    const CVECTOR cannonPos = pC->GetPos();
+                    const float dx = cannonPos.x - ourPos.x, dz = cannonPos.z - ourPos.z;
+                    if (dx * dx + dz * dz > maxFortRangeSq)
+                        continue;
+                    if ((!GetCannonController()->IsSingleFireMode() || GetCannonController()->isCanFirePos(cannonPos)) &&
+                        isCanFire(cannonPos))
                     {
                         // check for friendly fire
-                        // uint32_t dwIdx = aShipFire.Add();
-                        // aShipFire[dwIdx].pShip = null;
-                        // aShipFire[dwIdx].pFortCannon = pC;
-                        // aShipFire[dwIdx].fDistance = GetDistance(pC->GetPos());
-                        aShipFire.push_back(can_fire_t{nullptr, pC, GetDistance(pC->GetPos())});
+                        aShipFire.push_back(can_fire_t{nullptr, pC, GetDistance(cannonPos)});
                     }
                 }
             }

@@ -32,6 +32,34 @@ inline std::shared_ptr<Entry> getLocked(entid_t id,int n,NODE *node) {
 }
 inline bool enabled(GEOS *g,int object){GEOS::OBJECT value{};g->GetObj(object,value);return (value.flags&(GEOS::VISIBLE|GEOS::COLLISION_ENABLE))!=0;}
 inline void nodes(NODE *node,bool trace,std::vector<NODE*>&out){if(!node)return;const int self=trace?NODE::TRACE_ENABLE:NODE::CLIP_ENABLE,tree=trace?NODE::TRACE_ENABLE_TREE:NODE::CLIP_ENABLE_TREE;if((node->flags&self)&&node->geo)out.push_back(node);if(node->flags&tree)for(auto*child:node->next)nodes(child,trace,out);}
+template<size_t N>
+inline void nodesSmall(NODE *node,bool trace,NODE *(&buf)[N],size_t &count,std::vector<NODE*>&overflow){
+    if(!node)return;
+    const int self=trace?NODE::TRACE_ENABLE:NODE::CLIP_ENABLE,tree=trace?NODE::TRACE_ENABLE_TREE:NODE::CLIP_ENABLE_TREE;
+    if((node->flags&self)&&node->geo){
+        if(overflow.empty()&&count<N)buf[count++]=node;
+        else{if(overflow.empty()){overflow.reserve(N*2);overflow.insert(overflow.end(),buf,buf+count);}overflow.push_back(node);}
+    }
+    if(node->flags&tree)for(auto*child:node->next)nodesSmall(child,trace,buf,count,overflow);
+}
+inline bool segmentIntersectsAabb(const V &a,const V &b,const GEOS::INFO &bounds,float pad){
+    const float hx=0.5f*bounds.boxsize.x+pad,hy=0.5f*bounds.boxsize.y+pad,hz=0.5f*bounds.boxsize.z+pad;
+    const float minX=bounds.boxcenter.x-hx,maxX=bounds.boxcenter.x+hx;
+    const float minY=bounds.boxcenter.y-hy,maxY=bounds.boxcenter.y+hy;
+    const float minZ=bounds.boxcenter.z-hz,maxZ=bounds.boxcenter.z+hz;
+    if(std::max(a.x,b.x)<minX||std::min(a.x,b.x)>maxX)return false;
+    if(std::max(a.y,b.y)<minY||std::min(a.y,b.y)>maxY)return false;
+    if(std::max(a.z,b.z)<minZ||std::min(a.z,b.z)>maxZ)return false;
+    float tmin=0.f,tmax=1.f;
+    auto slab=[&](float p0,float d,float lo,float hi){
+        if(std::abs(d)<1e-8f)return p0>=lo&&p0<=hi;
+        float inv=1.f/d,t0=(lo-p0)*inv,t1=(hi-p0)*inv;
+        if(t0>t1)std::swap(t0,t1);
+        tmin=std::max(tmin,t0);tmax=std::min(tmax,t1);
+        return tmin<=tmax;
+    };
+    return slab(a.x,b.x-a.x,minX,maxX)&&slab(a.y,b.y-a.y,minY,maxY)&&slab(a.z,b.z-a.z,minZ,maxZ);
+}
 inline V local(CMatrix &m,CVECTOR p){CVECTOR q;m.MulToInv(p,q);return {q.x,q.y,q.z};}
 // A query may produce a legacy hit while still being incomplete: a node that
 // fell back to native geometry can lack BSP and hide a nearer intersection.
@@ -41,23 +69,30 @@ inline ModelTrace traceModelLocked(entid_t id, CVECTOR a, CVECTOR b, TRIANGLE &h
     auto *model = id ? dynamic_cast<MODEL *>(core.GetEntityPointer(id)) : nullptr;
     auto *root = model ? model->GetNode(0) : nullptr;
     if (!root) return {GroundRayState::unavailable, initial};
-    std::vector<NODE*> active; nodes(root,true,active);
-    if (active.empty()) return {GroundRayState::unavailable, initial};
+    NODE *activeBuf[32];
+    size_t activeCount = 0;
+    std::vector<NODE*> activeOverflow;
+    nodesSmall(root, true, activeBuf, activeCount, activeOverflow);
+    NODE *const *activeData = activeOverflow.empty() ? activeBuf : activeOverflow.data();
+    const size_t totalActive = activeOverflow.empty() ? activeCount : activeOverflow.size();
+    if (totalActive == 0) return {GroundRayState::unavailable, initial};
     float best=initial;
     bool unavailable=false;
-    for(int n=0;n<int(active.size());n++){auto*node=active[n];
+    static thread_local int tlDepth = 0;
+    static thread_local std::vector<uint32_t> tlCandidates;
+    const bool useTls = (tlDepth == 0);
+    ++tlDepth;
+    struct DepthGuard { ~DepthGuard() { --tlDepth; } } depthGuard;
+    std::vector<uint32_t> localCandidates;
+    auto &candidates = useTls ? tlCandidates : localCandidates;
+    for(int n=0;n<int(totalActive);n++){auto*node=activeData[n];
         // Only the aggregate collision query discards availability state.
         // Keep ground-depth diagnostics and modified geometry on the full path.
         if(boundedMiss && !node->geo->HasWorldCuts()) {
             GEOS::INFO bounds{};node->geo->GetInfo(bounds);
             const auto x=local(node->glob_mtx,a), y=local(node->glob_mtx,b);
-            const float dx=y.x-x.x,dy=y.y-x.y,dz=y.z-x.z;
-            const float ox=bounds.boxcenter.x-x.x,oy=bounds.boxcenter.y-x.y,oz=bounds.boxcenter.z-x.z;
-            const float d2=dx*dx+dy*dy+dz*dz;
-            const float t=(d2>0.f && std::isfinite(d2)) ? std::clamp((ox*dx+oy*dy+oz*dz)/d2,0.f,1.f) : 0.f;
-            const float px=ox-t*dx,py=oy-t*dy,pz=oz-t*dz,c2=px*px+py*py+pz*pz;
-            const float r=0.5f*sqrtf(bounds.boxsize.x*bounds.boxsize.x+bounds.boxsize.y*bounds.boxsize.y+bounds.boxsize.z*bounds.boxsize.z)+1.f;
-            if(std::isfinite(d2)&&std::isfinite(c2)&&std::isfinite(r)&&r>0.f&&c2>r*r) continue;
+            if(std::isfinite(bounds.boxsize.x)&&std::isfinite(bounds.boxsize.y)&&std::isfinite(bounds.boxsize.z)&&
+               !segmentIntersectsAabb(x,y,bounds,1.f)) continue;
         }
         auto nativeTrace=[&](bool reliable){
             auto &m=node->glob_mtx;auto x=local(m,a),y=local(m,b);
@@ -72,7 +107,7 @@ inline ModelTrace traceModelLocked(entid_t id, CVECTOR a, CVECTOR b, TRIANGLE &h
         auto entry=getLocked(id,n,node);
         if(!entry){unavailable=true;nativeTrace(false);continue;}
         auto &m=node->glob_mtx;auto x=local(m,a),y=local(m,b);
-        std::vector<uint32_t> candidates;entry->index.queryRay(x,y,candidates);uint32_t winner=UINT32_MAX;
+        candidates.clear();entry->index.queryRay(x,y,candidates);uint32_t winner=UINT32_MAX;
         for(auto i:candidates){if(!enabled(node->geo,entry->objects[i]))continue;float u=0,v=0;auto &t=entry->triangles[i];
             float f=storm_ship_laser::trace(t,x,y,u,v);if(!std::isfinite(f)||f<0.f)unavailable=true;
             if(f>1.f||f>best||(f==best&&i>=winner))continue;best=f;winner=i;

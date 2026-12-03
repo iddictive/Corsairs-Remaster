@@ -3128,10 +3128,31 @@ uint64_t SHIP::ProcessMessage(MESSAGE &message)
         replacedHull = true;
         aFirePlaces.clear();
         return true;
-    case MSG_SEA_REFLECTION_DRAW:
+    case MSG_SEA_REFLECTION_DRAW: {
+        if (bMounted && pRS)
+        {
+            if (const PLANE *planes = pRS->GetPlanes())
+            {
+                const CVECTOR center = State.vPos;
+                const CVECTOR box = State.vBoxSize;
+                const float radius = 0.5f * std::sqrt(box.x * box.x + box.y * box.y + box.z * box.z) + 60.0f;
+                bool outside = false;
+                for (int p = 0; p < 4; ++p)
+                {
+                    const float dist = center.x * planes[p].Nx + center.y * planes[p].Ny + center.z * planes[p].Nz - planes[p].D;
+                    if (dist < -radius)
+                    {
+                        outside = true;
+                        break;
+                    }
+                }
+                if (outside) break;
+            }
+        }
         Realize(0);
         DrawPhonkGlow(0);
         break;
+    }
     case AI_MESSAGE_SET_LAYERS:
         ExecuteLayer = message.Long();
         RealizeLayer = message.Long();

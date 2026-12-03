@@ -820,6 +820,7 @@ void DoQuestFunctionDelay(string questFunctionName, float delayInSecond)
 
 void DoQuestCheckDelay(string questCheckName, float delayInSecond)
 {
+	if (questCheckName == "NationUpdate" && CheckAttribute(pchar, "PostEventQuest.questDelay.NationUpdate")) return;
 	bool deleteOldQuest=false;
 	if( CheckAttribute(pchar,"quest."+questCheckName) )	deleteOldQuest=true;
 	pchar.PostEventQuest.questDelay.(questCheckName).delay = delayInSecond;
