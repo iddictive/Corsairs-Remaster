@@ -15,8 +15,10 @@
       "license_url": "https://creativecommons.org/publicdomain/zero/1.0/"
     },
     "RESOURCE/Sounds/Phonk/missile-patriot-launch.wav": {
-      "source": "missile-patriot-source.wav", "source_sha256": "80b67598d5b49fc8cc299f7c5b0315453b8e0b58a3a930c934b2326992dc552f",
-      "prepared": "missile-patriot-launch.wav", "sha256": "f617974275fa0543ff5f6d51326be202f24920037ff6c85cee89088bfc5e2858",
+      "source": "missile-patriot-source.wav",
+      "source_sha256": "80b67598d5b49fc8cc299f7c5b0315453b8e0b58a3a930c934b2326992dc552f",
+      "prepared": "missile-patriot-launch.wav",
+      "sha256": "f617974275fa0543ff5f6d51326be202f24920037ff6c85cee89088bfc5e2858",
       "consumer": "phonk_missile_interceptor_patriot",
       "provenance": "PAC-3 launch recorded by John Drew Hamilton, White Sands Missile Range Public Affairs, 2018; DVIDS marks this video public domain. Excerpt 7.90–11.10s, mono 22050 Hz; high-pass 32 Hz, low-pass 8500 Hz and short fades. Source video SHA-256 b1636ab23302165c7e27e99e797db432226d17b56417cb598fa6f57e972dce84.",
       "url": "https://www.dvidshub.net/video/782607/pac-3-launch"
@@ -32,58 +34,87 @@
       "page": "https://ncs.io/Faster"
     },
     "RESOURCE/Sounds/Phonk/missile-heavy.wav": {
-      "source": "missile-heavy.wav", "source_sha256": "bf419da15f140a693ab8e27309740eecd368819d89c762b891d1920da17a9eac",
-      "prepared": "missile-heavy.wav", "sha256": "bf419da15f140a693ab8e27309740eecd368819d89c762b891d1920da17a9eac",
-      "consumer": "phonk_missile_heavy", "provenance": "U.S. Navy Strategic Systems Programs, Trident II launch from USS Wyoming (2021); public domain in the U.S.; audio excerpt 20.0-22.4s, mono 22050 Hz with fades. Original video SHA-256 fbd5e39814f9e2a12353a42c6f1ac1c042a85e72f569248e01be6188b33c81b5.",
+      "source": "missile-heavy.wav",
+      "source_sha256": "bf419da15f140a693ab8e27309740eecd368819d89c762b891d1920da17a9eac",
+      "prepared": "missile-heavy.wav",
+      "sha256": "bf419da15f140a693ab8e27309740eecd368819d89c762b891d1920da17a9eac",
+      "consumer": "phonk_missile_heavy",
+      "provenance": "U.S. Navy Strategic Systems Programs, Trident II launch from USS Wyoming (2021); public domain in the U.S.; audio excerpt 20.0-22.4s, mono 22050 Hz with fades. Original video SHA-256 fbd5e39814f9e2a12353a42c6f1ac1c042a85e72f569248e01be6188b33c81b5.",
       "url": "https://commons.wikimedia.org/wiki/File:Trident_II_UGM-133A_D5LE_Missile_from_USS_Wyoming,_2021.webm"
     },
     "RESOURCE/Sounds/Phonk/missile-oreshnik-launch.wav": {
-      "source": "missile-heavy.wav", "source_sha256": "bf419da15f140a693ab8e27309740eecd368819d89c762b891d1920da17a9eac",
-      "prepared": "missile-oreshnik-launch.wav", "sha256": "a6f0546de20e802c8d0100a8bcd46d0760555511795584dbd327d3f3c1795323",
+      "source": "missile-heavy.wav",
+      "source_sha256": "bf419da15f140a693ab8e27309740eecd368819d89c762b891d1920da17a9eac",
+      "prepared": "missile-oreshnik-launch.wav",
+      "sha256": "a6f0546de20e802c8d0100a8bcd46d0760555511795584dbd327d3f3c1795323",
       "consumer": "phonk_missile_launch_oreshnik",
       "provenance": "Designed approximation, not an Oreshnik recording. Derived from the retained missile-heavy.wav excerpt of the U.S. Navy Strategic Systems Programs USS Wyoming Trident II launch (2021), public domain in the U.S.; source video SHA-256 fbd5e39814f9e2a12353a42c6f1ac1c042a85e72f569248e01be6188b33c81b5. Mono 22050 Hz PCM. FFmpeg 9.0.2 recipe from repository root: ffmpeg -i src/assets/audio/missile-heavy.wav -af 'asetrate=19845,aresample=22050,highpass=f=35,lowpass=f=7000,volume=1.25,afade=t=in:st=0:d=0.025,afade=t=out:st=2.22:d=0.44' -c:a pcm_s16le -ac 1 src/assets/audio/missile-oreshnik-launch.wav.",
       "url": "https://commons.wikimedia.org/wiki/File:Trident_II_UGM-133A_D5LE_Missile_from_USS_Wyoming,_2021.webm"
     },
     "RESOURCE/Sounds/Phonk/missile-cruise.wav": {
-      "source": "missile-cruise.wav", "source_sha256": "88040c02c8ef94b4c259b2001f831be3eac4efbdc192f493933dcbed1f2388e1",
-      "prepared": "missile-cruise.wav", "sha256": "88040c02c8ef94b4c259b2001f831be3eac4efbdc192f493933dcbed1f2388e1",
-      "consumer": "phonk_missile_cruise", "provenance": "U.S. Navy / Jonathan Sunderman, USS Barry Tomahawk launch (2011), public domain in the U.S. and CC BY 2.0; excerpt 1.25-4.05s, converted to mono 22050 Hz with fades. Original SHA-256 058a8f76ec157c803ad0d3b8baa8b56341b074646e1dc53259d6acfa41af391a.",
-      "url": "https://commons.wikimedia.org/wiki/File:USS_Barry_fires_Tomahawk_for_Operation_Odyssey_Dawn.ogv", "license_url": "https://creativecommons.org/licenses/by/2.0/"
+      "source": "missile-cruise.wav",
+      "source_sha256": "88040c02c8ef94b4c259b2001f831be3eac4efbdc192f493933dcbed1f2388e1",
+      "prepared": "missile-cruise.wav",
+      "sha256": "88040c02c8ef94b4c259b2001f831be3eac4efbdc192f493933dcbed1f2388e1",
+      "consumer": "phonk_missile_cruise",
+      "provenance": "U.S. Navy / Jonathan Sunderman, USS Barry Tomahawk launch (2011), public domain in the U.S. and CC BY 2.0; excerpt 1.25-4.05s, converted to mono 22050 Hz with fades. Original SHA-256 058a8f76ec157c803ad0d3b8baa8b56341b074646e1dc53259d6acfa41af391a.",
+      "url": "https://commons.wikimedia.org/wiki/File:USS_Barry_fires_Tomahawk_for_Operation_Odyssey_Dawn.ogv",
+      "license_url": "https://creativecommons.org/licenses/by/2.0/"
     },
     "RESOURCE/Sounds/Phonk/missile-interceptor.wav": {
-      "source": "missile-interceptor.wav", "source_sha256": "4e9ff406a4af0b413c3cfd43777d3bafeb92f06b615ae9ce35e9cff23d154b9c",
-      "prepared": "missile-interceptor.wav", "sha256": "4e9ff406a4af0b413c3cfd43777d3bafeb92f06b615ae9ce35e9cff23d154b9c",
-      "consumer": "phonk_missile_interceptor", "provenance": "U.S. Navy, Petty Officer 2nd Class Sawyer Connally, USS Porter SM-2 launch (2023); public domain in the U.S.; audio excerpt 49.5-51.5s, mono 22050 Hz with fades. Original video SHA-256 713c26c4a91f5432eaa7d269ceaae86b9f7e0f3561f693e9da4d253666f57a66.",
+      "source": "missile-interceptor.wav",
+      "source_sha256": "4e9ff406a4af0b413c3cfd43777d3bafeb92f06b615ae9ce35e9cff23d154b9c",
+      "prepared": "missile-interceptor.wav",
+      "sha256": "4e9ff406a4af0b413c3cfd43777d3bafeb92f06b615ae9ce35e9cff23d154b9c",
+      "consumer": "phonk_missile_interceptor",
+      "provenance": "U.S. Navy, Petty Officer 2nd Class Sawyer Connally, USS Porter SM-2 launch (2023); public domain in the U.S.; audio excerpt 49.5-51.5s, mono 22050 Hz with fades. Original video SHA-256 713c26c4a91f5432eaa7d269ceaae86b9f7e0f3561f693e9da4d253666f57a66.",
       "url": "https://commons.wikimedia.org/wiki/File:230520-N-NQ285-2004_-_USS_Porter_SM-2_launch_Formidable_Shield_2023.webm"
     },
     "RESOURCE/Sounds/Phonk/missile-flyby.wav": {
-      "source": "missile-flyby.wav", "source_sha256": "783df3722c905f0773ad01225f9c3a8411dc85c6bcebe3c3bc045384ed718e3d",
-      "prepared": "missile-flyby.wav", "sha256": "783df3722c905f0773ad01225f9c3a8411dc85c6bcebe3c3bc045384ed718e3d",
-      "consumer": "phonk_missile_flyby", "provenance": "U.S. Navy / Jonathan Sunderman, USS Barry Tomahawk launch (2011), public domain in the U.S. and CC BY 2.0; launch tail used as flyby approximation, excerpt 4.0-5.5s, converted to mono 22050 Hz with fades. Original SHA-256 058a8f76ec157c803ad0d3b8baa8b56341b074646e1dc53259d6acfa41af391a.",
-      "url": "https://commons.wikimedia.org/wiki/File:USS_Barry_fires_Tomahawk_for_Operation_Odyssey_Dawn.ogv", "license_url": "https://creativecommons.org/licenses/by/2.0/"
+      "source": "missile-flyby.wav",
+      "source_sha256": "783df3722c905f0773ad01225f9c3a8411dc85c6bcebe3c3bc045384ed718e3d",
+      "prepared": "missile-flyby.wav",
+      "sha256": "783df3722c905f0773ad01225f9c3a8411dc85c6bcebe3c3bc045384ed718e3d",
+      "consumer": "phonk_missile_flyby",
+      "provenance": "U.S. Navy / Jonathan Sunderman, USS Barry Tomahawk launch (2011), public domain in the U.S. and CC BY 2.0; launch tail used as flyby approximation, excerpt 4.0-5.5s, converted to mono 22050 Hz with fades. Original SHA-256 058a8f76ec157c803ad0d3b8baa8b56341b074646e1dc53259d6acfa41af391a.",
+      "url": "https://commons.wikimedia.org/wiki/File:USS_Barry_fires_Tomahawk_for_Operation_Odyssey_Dawn.ogv",
+      "license_url": "https://creativecommons.org/licenses/by/2.0/"
     },
     "RESOURCE/Sounds/Phonk/missile-impact.wav": {
-      "source": "missile-impact.wav", "source_sha256": "e9792aba6a40a2246cbe1733fddc927807ef66774ca0e86af8ea2830e30845f3",
-      "prepared": "missile-impact.wav", "sha256": "e9792aba6a40a2246cbe1733fddc927807ef66774ca0e86af8ea2830e30845f3",
-      "consumer": "phonk_missile_impact", "provenance": "Impact synchronized for playback: removed 57 ms of low-level lead-in and faded the first 1 ms. State Emergency Service of Ukraine, disposal of explosive objects in Mykolaiv Oblast (2024), CC BY 4.0; explosion excerpt 2.17-4.67s, converted to mono 22050 Hz with fades. Original SHA-256 a024dc5b37679c8640b9eb76f9420285e1daf969bc5896afbe54f01bbe98f13c.",
-      "url": "https://commons.wikimedia.org/wiki/File:Disposal_of_explosive_objects_in_Mykolaiv_Oblast_(2024-04-11).webm", "license_url": "https://creativecommons.org/licenses/by/4.0/"
+      "source": "missile-impact.wav",
+      "source_sha256": "e9792aba6a40a2246cbe1733fddc927807ef66774ca0e86af8ea2830e30845f3",
+      "prepared": "missile-impact.wav",
+      "sha256": "e9792aba6a40a2246cbe1733fddc927807ef66774ca0e86af8ea2830e30845f3",
+      "consumer": "phonk_missile_impact",
+      "provenance": "Impact synchronized for playback: removed 57 ms of low-level lead-in and faded the first 1 ms. State Emergency Service of Ukraine, disposal of explosive objects in Mykolaiv Oblast (2024), CC BY 4.0; explosion excerpt 2.17-4.67s, converted to mono 22050 Hz with fades. Original SHA-256 a024dc5b37679c8640b9eb76f9420285e1daf969bc5896afbe54f01bbe98f13c.",
+      "url": "https://commons.wikimedia.org/wiki/File:Disposal_of_explosive_objects_in_Mykolaiv_Oblast_(2024-04-11).webm",
+      "license_url": "https://creativecommons.org/licenses/by/4.0/"
     },
     "RESOURCE/Sounds/Phonk/missile-heavy-trident-2014.wav": {
-      "source": "missile-heavy-trident-2014.wav", "source_sha256": "837b045be6ef805bee4a3ae7af4e04b159ab26a41f697403714b79949b1279f8",
-      "prepared": "missile-heavy-trident-2014.wav", "sha256": "837b045be6ef805bee4a3ae7af4e04b159ab26a41f697403714b79949b1279f8",
-      "consumer": "phonk_missile_heavy", "provenance": "U.S. Navy Strategic Systems Programs, USS West Virginia Trident II test launch (2014); public domain in the U.S. Excerpt starting 13.35s, 2.8s requested; mono 22050 Hz PCM, 20ms fade-in, 350ms fade-out starting 2.45s. Original video SHA-256 79e6c05da05099f3cd40685d62f88bbe0a5938f0247c651dab6553135cbb187a.",
+      "source": "missile-heavy-trident-2014.wav",
+      "source_sha256": "837b045be6ef805bee4a3ae7af4e04b159ab26a41f697403714b79949b1279f8",
+      "prepared": "missile-heavy-trident-2014.wav",
+      "sha256": "837b045be6ef805bee4a3ae7af4e04b159ab26a41f697403714b79949b1279f8",
+      "consumer": "phonk_missile_heavy",
+      "provenance": "U.S. Navy Strategic Systems Programs, USS West Virginia Trident II test launch (2014); public domain in the U.S. Excerpt starting 13.35s, 2.8s requested; mono 22050 Hz PCM, 20ms fade-in, 350ms fade-out starting 2.45s. Original video SHA-256 79e6c05da05099f3cd40685d62f88bbe0a5938f0247c651dab6553135cbb187a.",
       "url": "https://commons.wikimedia.org/wiki/File:DASO_25_Video_(Cleared_for_Release)_VP8_001_Trident_II_UGM_133A_Test_Launch_02_June_2014.webm"
     },
     "RESOURCE/Sounds/Phonk/missile-interceptor-oscar-austin.wav": {
-      "source": "missile-interceptor-oscar-austin.wav", "source_sha256": "451bc6a637b7bb3f36fe8c4ebb7f5cd683b002b1555cc829882d10eb2a38f38c",
-      "prepared": "missile-interceptor-oscar-austin.wav", "sha256": "451bc6a637b7bb3f36fe8c4ebb7f5cd683b002b1555cc829882d10eb2a38f38c",
-      "consumer": "phonk_missile_interceptor", "provenance": "U.S. Navy / Lt.j.g. Thomas McGowan, USS Oscar Austin SM-2 launch (2023); public domain in the U.S. Excerpt 3.65-6.15s; mono 22050 Hz PCM, 20ms fade-in and 350ms fade-out. Original video SHA-256 b64f4ee2be684bfa8c8e186887e5cb3859a842b94f87505eb98f06649376f5b4.",
+      "source": "missile-interceptor-oscar-austin.wav",
+      "source_sha256": "451bc6a637b7bb3f36fe8c4ebb7f5cd683b002b1555cc829882d10eb2a38f38c",
+      "prepared": "missile-interceptor-oscar-austin.wav",
+      "sha256": "451bc6a637b7bb3f36fe8c4ebb7f5cd683b002b1555cc829882d10eb2a38f38c",
+      "consumer": "phonk_missile_interceptor",
+      "provenance": "U.S. Navy / Lt.j.g. Thomas McGowan, USS Oscar Austin SM-2 launch (2023); public domain in the U.S. Excerpt 3.65-6.15s; mono 22050 Hz PCM, 20ms fade-in and 350ms fade-out. Original video SHA-256 b64f4ee2be684bfa8c8e186887e5cb3859a842b94f87505eb98f06649376f5b4.",
       "url": "https://commons.wikimedia.org/wiki/File:230520-N-UD253-915_-_USS_Oscar_Austin_(DDG-79)_Completes_an_SM-2_Engagement_In_Support_of_Exercise_Formidable_Shield_2023.webm"
     },
     "RESOURCE/Sounds/Phonk/missile-impact-festival.wav": {
-      "source": "missile-impact-festival.wav", "source_sha256": "47e68b981c46d6881e96edf6de62d7105ccd0246f9c47f2fb0f5b1bee38d1772",
-      "prepared": "missile-impact-festival.wav", "sha256": "47e68b981c46d6881e96edf6de62d7105ccd0246f9c47f2fb0f5b1bee38d1772",
-      "consumer": "phonk_missile_impact", "provenance": "Impact synchronized for playback: removed 595 ms of low-level lead-in and faded the first 1 ms. Fg2, single explosion recorded at Nikko Toshogu Spring Festival (2009), released to the public domain worldwide by the author. Converted to mono 22050 Hz PCM, 5ms fade-in and 200ms fade-out starting 1.35s; original recording peaks at full scale. Original Ogg SHA-256 d61096c83e7d63867e9f26f8d1a5e029bdda00e60a333d07b0fd1ca2093dc71e.",
+      "source": "missile-impact-festival.wav",
+      "source_sha256": "47e68b981c46d6881e96edf6de62d7105ccd0246f9c47f2fb0f5b1bee38d1772",
+      "prepared": "missile-impact-festival.wav",
+      "sha256": "47e68b981c46d6881e96edf6de62d7105ccd0246f9c47f2fb0f5b1bee38d1772",
+      "consumer": "phonk_missile_impact",
+      "provenance": "Impact synchronized for playback: removed 595 ms of low-level lead-in and faded the first 1 ms. Fg2, single explosion recorded at Nikko Toshogu Spring Festival (2009), released to the public domain worldwide by the author. Converted to mono 22050 Hz PCM, 5ms fade-in and 200ms fade-out starting 1.35s; original recording peaks at full scale. Original Ogg SHA-256 d61096c83e7d63867e9f26f8d1a5e029bdda00e60a333d07b0fd1ca2093dc71e.",
       "url": "https://commons.wikimedia.org/wiki/File:Explosion-LS100155.ogg"
     },
     "RESOURCE/Sounds/AMBIENT/SEA/cinematic-rumble-tail-a.wav": {
@@ -151,10 +182,10 @@
     "RESOURCE/Sounds/Phonk/sea-muzzle-bomb-2.wav": {
       "source": "sea-muzzle-bomb-2.wav",
       "prepared": "sea-muzzle-bomb-2.wav",
-      "sha256": "fcfefa9057035b313d962734b17b9b7350a9a47abcbbc89bc1b99edac377e4be",
-      "source_sha256": "fcfefa9057035b313d962734b17b9b7350a9a47abcbbc89bc1b99edac377e4be",
+      "sha256": "3a749e92ef6e89c0517b6d0f4a7f4bbf8ee2f4eab4bdc06b8fbea14074391604",
+      "source_sha256": "3a749e92ef6e89c0517b6d0f4a7f4bbf8ee2f4eab4bdc06b8fbea14074391604",
       "consumer": "naval_muzzle_bomb",
-      "provenance": "qubodup, Howling Massive Explosion (recorded firework). CC0 1.0. Edited field recording for fictional game audio, not a recording of the named in-game munition. Crop 20.140s for 1.300s, 42–3200 Hz EQ; 0.013s attack and 0.340s release fades; mono 24000 Hz PCM, peak -9 dBFS.",
+      "provenance": "qubodup, Howling Massive Explosion (recorded firework). CC0 1.0. Edited field recording for fictional game audio, not a recording of the named in-game munition. Crop 20.140s for 1.300s, 42–3200 Hz EQ; 0.013s attack and 0.340s release fades; mono 24000 Hz PCM, peak -9 dBFS. Leading 56.1 ms 1300 Hz firework howl trimmed (4 ms fade-in); duration 1.244s.",
       "url": "https://freesound.org/people/qubodup/sounds/840512/",
       "recording_download": "https://cdn.freesound.org/previews/840/840512_71257-hq.mp3",
       "recording_sha256": "b72f432afb968a8ff7ccc042ac32a137fce342e76f688533568e37aa631b4253",
@@ -393,12 +424,12 @@
       "license": "US government recording, public domain"
     },
     "RESOURCE/Sounds/Phonk/sea-kalibr-launch.wav": {
-        "source": "missile-cruise.wav",
-        "source_sha256": "88040c02c8ef94b4c259b2001f831be3eac4efbdc192f493933dcbed1f2388e1",
-        "prepared": "sea-kalibr-launch.wav",
-        "sha256": "8edd1c591a41c24c565cf75f97dd1e44d2d870b419f1808486f476a5013e41ca",
-        "consumer": "phonk_missile_launch_kalibr",
-        "provenance": "In-game launch edit of the already shipped missile-cruise.wav (see its provenance above): 95ms source offset, short smooth attack, progressive two-pole low-pass and rounded peaks. Mono 22050 Hz PCM, prepared by tools/prepare_kalibr_game_launch.py."
+      "source": "missile-cruise.wav",
+      "source_sha256": "88040c02c8ef94b4c259b2001f831be3eac4efbdc192f493933dcbed1f2388e1",
+      "prepared": "sea-kalibr-launch.wav",
+      "sha256": "8edd1c591a41c24c565cf75f97dd1e44d2d870b419f1808486f476a5013e41ca",
+      "consumer": "phonk_missile_launch_kalibr",
+      "provenance": "In-game launch edit of the already shipped missile-cruise.wav (see its provenance above): 95ms source offset, short smooth attack, progressive two-pole low-pass and rounded peaks. Mono 22050 Hz PCM, prepared by tools/prepare_kalibr_game_launch.py."
     },
     "RESOURCE/Sounds/Phonk/missile-field-splash-a.wav": {
       "source": "missile-field-splash-a.wav",
@@ -442,10 +473,10 @@
     "RESOURCE/Sounds/Phonk/missile-air-crack-b.wav": {
       "source": "missile-air-crack-b.wav",
       "prepared": "missile-air-crack-b.wav",
-      "sha256": "fc3667e0597fb00553fefa411deb2a1afcc404a06d9f226eefef0cb638d575ee",
-      "source_sha256": "fc3667e0597fb00553fefa411deb2a1afcc404a06d9f226eefef0cb638d575ee",
+      "sha256": "544564baf45a6cd45298216af81cb8d849d2f301d7bb1a189ec94eeaae6e7e71",
+      "source_sha256": "544564baf45a6cd45298216af81cb8d849d2f301d7bb1a189ec94eeaae6e7e71",
       "consumer": "phonk_missile_sonic, phonk_missile_self_destruct",
-      "provenance": "qubodup, Howling Massive Explosion (recorded firework). CC0 1.0. Edited field recording for fictional game audio, not a recording of the named in-game munition. Crop 20.130s for 0.550s, 145–3800 Hz EQ; 0.007s attack and 0.160s release fades; mono 24000 Hz PCM, peak -11 dBFS.",
+      "provenance": "qubodup, Howling Massive Explosion (recorded firework). CC0 1.0. Edited field recording for fictional game audio, not a recording of the named in-game munition. Crop 20.130s for 0.550s, 145–3800 Hz EQ; 0.007s attack and 0.160s release fades; mono 24000 Hz PCM, peak -11 dBFS. Leading 68.2 ms 1300 Hz firework howl trimmed (4 ms fade-in); duration 0.482s.",
       "url": "https://freesound.org/people/qubodup/sounds/840512/",
       "recording_download": "https://cdn.freesound.org/previews/840/840512_71257-hq.mp3",
       "recording_sha256": "b72f432afb968a8ff7ccc042ac32a137fce342e76f688533568e37aa631b4253",
@@ -467,10 +498,10 @@
     "RESOURCE/Sounds/Phonk/missile-heavy-impact-b.wav": {
       "source": "missile-heavy-impact-b.wav",
       "prepared": "missile-heavy-impact-b.wav",
-      "sha256": "40b95cd66ab7e83ba1b080755ad337d93b88e54f236b1d28a88ccb15892fcff6",
-      "source_sha256": "40b95cd66ab7e83ba1b080755ad337d93b88e54f236b1d28a88ccb15892fcff6",
+      "sha256": "7e0fa007ac07339c7d6b6ce6125c1239392b868d4e3616f7b74ed0c7c133195b",
+      "source_sha256": "7e0fa007ac07339c7d6b6ce6125c1239392b868d4e3616f7b74ed0c7c133195b",
       "consumer": "phonk_missile_impact_oreshnik, phonk_missile_impact_kinzhal",
-      "provenance": "qubodup, Howling Massive Explosion (recorded firework). CC0 1.0. Edited field recording for fictional game audio, not a recording of the named in-game munition. Crop 20.120s for 3.500s, 32–4300 Hz EQ; 0.007s attack and 0.550s release fades; mono 24000 Hz PCM, peak -6 dBFS.",
+      "provenance": "qubodup, Howling Massive Explosion (recorded firework). CC0 1.0. Edited field recording for fictional game audio, not a recording of the named in-game munition. Crop 20.120s for 3.500s, 32–4300 Hz EQ; 0.007s attack and 0.550s release fades; mono 24000 Hz PCM, peak -6 dBFS. Leading 76.1 ms 1300 Hz firework howl trimmed (4 ms fade-in); duration 3.424s.",
       "url": "https://freesound.org/people/qubodup/sounds/840512/",
       "recording_download": "https://cdn.freesound.org/previews/840/840512_71257-hq.mp3",
       "recording_sha256": "b72f432afb968a8ff7ccc042ac32a137fce342e76f688533568e37aa631b4253",
@@ -734,10 +765,10 @@
     "RESOURCE/Sounds/Phonk/body-cannon-heavy-b.wav": {
       "source": "body-cannon-heavy-b.wav",
       "prepared": "body-cannon-heavy-b.wav",
-      "sha256": "08d389d55c0e48bfabaaede11fef66509b46be0708a84a5075c0f188b1a40b04",
-      "source_sha256": "08d389d55c0e48bfabaaede11fef66509b46be0708a84a5075c0f188b1a40b04",
+      "sha256": "12074a2aa7edb2a8f6454b8369b3ad60a2dfe65a7126e0cb9579e0d6fb7dcc84",
+      "source_sha256": "12074a2aa7edb2a8f6454b8369b3ad60a2dfe65a7126e0cb9579e0d6fb7dcc84",
       "consumer": "cannon_fire calibre banks",
-      "provenance": "qubodup, Howling Massive Explosion (recorded firework). CC0 1.0. Edited field recording for fictional game audio, not a recording of the named in-game munition. Crop 20.110s for 1.410s, 39–4320 Hz EQ; 0.009s attack and 0.390s release fades; 108/250 Hz EQ (0/2.5 dB) and 2.7:1 peak control; mono 24000 Hz PCM, peak -7 dBFS.",
+      "provenance": "qubodup, Howling Massive Explosion (recorded firework). CC0 1.0. Edited field recording for fictional game audio, not a recording of the named in-game munition. Crop 20.110s for 1.410s, 39–4320 Hz EQ; 0.009s attack and 0.390s release fades; 108/250 Hz EQ (0/2.5 dB) and 2.7:1 peak control; mono 24000 Hz PCM, peak -7 dBFS. Leading 88.0 ms 1300 Hz firework howl trimmed (4 ms fade-in); duration 1.322s.",
       "url": "https://freesound.org/people/qubodup/sounds/840512/",
       "recording_download": "https://cdn.freesound.org/previews/840/840512_71257-hq.mp3",
       "recording_sha256": "b72f432afb968a8ff7ccc042ac32a137fce342e76f688533568e37aa631b4253",

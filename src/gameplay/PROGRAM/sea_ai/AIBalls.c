@@ -63,8 +63,8 @@ void CreateBallsEnvironment()
 	Bombs.Particle = "Bomb_Smoke";
 
 	// Grapes
-	Grapes.SubTexIndex = 2;		Grapes.Size = 0.055;		Grapes.GoodIndex = GOOD_GRAPES;
-	Grapes.Particle = "";
+	Grapes.SubTexIndex = 2;		Grapes.Size = 0.085;		Grapes.GoodIndex = GOOD_GRAPES;
+	Grapes.Particle = "Grapes_Tracer";
 
 	// Balls
 	Balls.SubTexIndex = 2;		Balls.Size = 0.2;		Balls.GoodIndex = GOOD_BALLS;
@@ -299,7 +299,7 @@ void Ball_AddBall(aref aCharacter, float fX, float fY, float fZ, float fSpeedV0,
 		float baseAng = stf(AIBalls.Ang);
 		float baseSpd = stf(AIBalls.SpdV0);
 		float baseSize = stf(AIBalls.SizeMultiply);
-		AIBalls.SizeMultiply = baseSize * 0.40;
+		AIBalls.SizeMultiply = baseSize * 0.65;
 
 		int iPellets = 6 * debugSalvo;
 		for (int ig = 0; ig < iPellets; ig++)

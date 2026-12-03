@@ -914,11 +914,12 @@ void AIBalls::AddBall(ATTRIBUTES *pABall)
         pBall->dartViewLaunch = pABall->GetAttributeAsDword("TargetValid") != 0;
     }
 
-    if (pBall->dartGood < 0 && aBallTypes[i].sParticleName.size())
+    if (aBallTypes[i].sParticleName.size())
     {
         static uint32_t s_grapeCounter = 0;
         const bool isGrapes = storm::iEquals(aBallTypes[i].sName, "Grapes");
-        if (!isGrapes || (++s_grapeCounter % 4 == 0))
+        const bool allowParticle = !isGrapes || aBallTypes[i].Balls.size() <= 180 || ((++s_grapeCounter & 1u) == 0u);
+        if (allowParticle)
         {
             entid_t eidParticle;
             if (eidParticle = core.GetEntityId("particles"))
@@ -957,7 +958,7 @@ void AIBalls::Execute(uint32_t Delta_Time)
     aBallRects.clear();
     dartRects.clear();
     dartDirections.clear();
-    dartTrace.clear();
+    tracerRibbons.clear();
     uint32_t playerDarts = 0;
     BALL_PARAMS *viewBall = nullptr;
     auto *mainCharacter = static_cast<VDATA *>(core.GetScriptVariable("nMainCharacterIndex"));
@@ -1408,13 +1409,13 @@ void AIBalls::Execute(uint32_t Delta_Time)
                     dartRects.push_back(sprite);
                     dartDirections.push_back(vDst-vSrc);
                 }
-                const CVECTOR direction = !(vDst-vSrc);
-                const float length = std::min(7.f, (pBall->vPos-pBall->vFirstPos).GetLength());
-                for (int segment=0; segment<3; ++segment)
+                const CVECTOR step = vDst - vSrc;
+                const float traveled = (pBall->vPos - pBall->vFirstPos).GetLength();
+                const float length = std::min(7.5f, traveled);
+                if ((~step) > 1.e-6f && length > 0.15f)
                 {
-                    const uint32_t colors[] = {0xE8FFE2AAu,0x9ACA9A5Cu,0x4A806D50u,0x00806D50u};
-                    dartTrace.push_back({vDst-direction*(length*float(segment)/3.f),colors[segment]});
-                    dartTrace.push_back({vDst-direction*(length*float(segment+1)/3.f),colors[segment+1]});
+                    const CVECTOR direction = !step;
+                    tracerRibbons.push_back({vDst, vDst - direction * length, 0.045f, 1.15f, 0x8824201Cu, 0xDCFFF0C8u});
                 }
             }
             else if (pBall->sBallEvent.empty() || airburstGood >= 0 || fragment || heated)
@@ -1549,19 +1550,68 @@ void AIBalls::DrawBlastWaves()
     rs->SetTransform(storm_render::TransformWorld, world);
 }
 
+void AIBalls::DrawTracerRibbons()
+{
+    if (tracerRibbons.empty()) return;
+    tracerVertices.clear();
+    tracerVertices.reserve(tracerRibbons.size() * 12);
+    CVECTOR camera, angles;
+    float fov = 0.0f;
+    AIHelper::pRS->GetCamera(camera, angles, fov);
+    storm_render::Viewport viewport{};
+    AIHelper::pRS->GetViewport(&viewport);
+    const float pixelsPerUnit = 0.5f * static_cast<float>(viewport.Height) *
+                                std::abs(AIHelper::pRS->GetProjection().m[1][1]);
+    const auto emitQuad = [&](const CVECTOR &head, const CVECTOR &tail, const CVECTOR &side,
+                              float headHalf, float tailHalf, uint32_t headColor) {
+        const uint32_t tailColor = headColor & 0x00FFFFFFu;
+        const CVECTOR h0 = head - side * headHalf;
+        const CVECTOR h1 = head + side * headHalf;
+        const CVECTOR t0 = tail - side * tailHalf;
+        const CVECTOR t1 = tail + side * tailHalf;
+        tracerVertices.push_back({h0, headColor});
+        tracerVertices.push_back({h1, headColor});
+        tracerVertices.push_back({t1, tailColor});
+        tracerVertices.push_back({h0, headColor});
+        tracerVertices.push_back({t1, tailColor});
+        tracerVertices.push_back({t0, tailColor});
+    };
+    for (const auto &ribbon : tracerRibbons)
+    {
+        const CVECTOR axis = ribbon.head - ribbon.tail;
+        const float axisLenSq = ~axis;
+        if (!(axisLenSq > 1.e-6f)) continue;
+        const CVECTOR dir = axis * (1.0f / std::sqrt(axisLenSq));
+        const CVECTOR mid = (ribbon.head + ribbon.tail) * 0.5f;
+        const CVECTOR toCam = camera - mid;
+        const float dist = std::sqrt(~toCam);
+        CVECTOR side = toCam ^ dir;
+        const float sideLenSq = ~side;
+        if (!(sideLenSq > 1.e-8f)) continue;
+        side *= 1.0f / std::sqrt(sideLenSq);
+        float coreHalf = ribbon.halfWidth;
+        if (pixelsPerUnit > 1.0f && std::isfinite(dist) && dist > 1.0f)
+            coreHalf = std::max(coreHalf, (ribbon.minPixels * dist) / (2.0f * pixelsPerUnit));
+        const float outerHalf = coreHalf * 1.95f;
+        // Dark smoke backing first so tracers stay crisp against bright sky/clouds,
+        // then bright warm core for contrast against dark sea and ship hulls.
+        emitQuad(ribbon.head, ribbon.tail, side, outerHalf, outerHalf * 0.35f, ribbon.outerColor);
+        emitQuad(ribbon.head, ribbon.tail, side, coreHalf, coreHalf * 0.15f, ribbon.coreColor);
+    }
+    if (tracerVertices.empty()) return;
+    CMatrix world;
+    AIHelper::pRS->GetTransform(storm_render::TransformWorld, world);
+    AIHelper::pRS->SetTransform(storm_render::TransformWorld, CMatrix());
+    AIHelper::pRS->DrawPrimitiveUP(storm_render::PrimitiveTriangleList,
+        storm_render::vertexFormat::xyz | storm_render::vertexFormat::diffuse,
+        tracerVertices.size() / 3, tracerVertices.data(), sizeof(RS_LINE), "DartTracer");
+    AIHelper::pRS->SetTransform(storm_render::TransformWorld, world);
+}
+
 void AIBalls::Realize(uint32_t Delta_Time)
 {
     DrawBlastWaves();
-    if (!dartTrace.empty())
-    {
-        // Execute emits world positions. Unlike DrawRects, DrawLines does not
-        // establish an identity world transform for its caller.
-        CMatrix world;
-        AIHelper::pRS->GetTransform(storm_render::TransformWorld, world);
-        AIHelper::pRS->SetTransform(storm_render::TransformWorld, CMatrix());
-        AIHelper::pRS->DrawLines(dartTrace.data(), dartTrace.size()/2, "DartTracer");
-        AIHelper::pRS->SetTransform(storm_render::TransformWorld, world);
-    }
+    DrawTracerRibbons();
     if (!dartRects.empty() && dartTexture >= 0)
     {
         // The optional impact view is applied after Execute. Align the sprite

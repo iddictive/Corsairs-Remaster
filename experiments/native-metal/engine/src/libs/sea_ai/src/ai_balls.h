@@ -76,7 +76,18 @@ class AIBalls : public Entity
     std::vector<RS_RECT> aBallRects;   // Balls container for render
     std::vector<RS_RECT> dartRects;
     std::vector<CVECTOR> dartDirections;
-    std::vector<RS_LINE> dartTrace;
+    struct TracerRibbon
+    {
+        CVECTOR head{};
+        CVECTOR tail{};
+        float halfWidth = 0.05f;
+        float minPixels = 1.4f;
+        uint32_t outerColor = 0xC0201E1Cu;
+        uint32_t coreColor = 0xF2FFF0C4u;
+    };
+    std::vector<TracerRibbon> tracerRibbons;
+    std::vector<RS_LINE> tracerVertices;
+    void DrawTracerRibbons();
     struct BlastWave { CVECTOR center{}; float age = -1.0f; bool shrapnel = false; };
     static constexpr size_t MaxBlastWaves = 32;
     std::array<BlastWave, MaxBlastWaves> blastWaves{};

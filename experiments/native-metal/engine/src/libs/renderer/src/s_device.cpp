@@ -2065,13 +2065,21 @@ bool DX9RENDER::SetCamera(const CVECTOR &pos, const CVECTOR &ang)
 bool DX9RENDER::SetCamera(CVECTOR lookFrom, CVECTOR lookTo, CVECTOR up)
 {
     CMatrix mtx;
-    if (!mtx.BuildViewMatrix(lookFrom, lookTo, up))
+    if (!mtx.BuildViewMatrix(CVECTOR(0.0f), lookTo - lookFrom, up))
         return false;
-    // if(CHECKD3DERR(SetTransform(D3DTS_VIEW, mtx))==true)    return false;
-    SetTransform(storm_render::TransformView, mtx);
+    const CVECTOR vOldWordRelationPos = vWordRelationPos;
     Pos = lookFrom;
+    vWordRelationPos = -Pos;
+    renderDevice->SetTransform(storm_render::TransformView, mtx);
+    vViewRelationPos = -(mtx * vWordRelationPos);
+    CMatrix mw;
+    renderDevice->GetTransform(storm_render::TransformWorld, mw);
+    mw.Pos() += vWordRelationPos - vOldWordRelationPos;
 #ifdef STORM_METAL_DYNAMIC_LIGHTING_BRIDGE
+    StormMetalRebaseWorld(renderDevice, mw);
     StormMetalSetWorldOrigin(renderDevice, &vWordRelationPos.x);
+#else
+    renderDevice->SetTransform(storm_render::TransformWorld, mw);
 #endif
 
     // calculate the angle of the camera

@@ -222,16 +222,16 @@ class MissileTrailVfx {
     struct Flash { simd_float3 position; double birth; MissileVfxType type; };
     // Nine one-second cohorts cover the maximum eight-second lifetime,
     // including both partially occupied end seconds.
-    static constexpr size_t cohortCount=9, cohortCapacity=320, capacity=cohortCount*cohortCapacity, maxHeads=1024;
+    static constexpr size_t cohortCount=9, cohortCapacity=2048, capacity=cohortCount*cohortCapacity, maxHeads=4096;
     struct Cohort { int64_t second=INT64_MIN; uint64_t seen=0; size_t count=0; };
     std::array<Puff,capacity> puffs{}; std::array<Cohort,cohortCount> cohorts{}; size_t count=0;
-    static constexpr size_t retirementCapacity=256;
+    static constexpr size_t retirementCapacity=1024;
     static constexpr float retirementDuration=.25f;
     std::array<RetiringPuff,retirementCapacity> retiring{}; size_t retireNext=0, retireCount=0;
     std::array<MissileVfxSprite,maxHeads> heads{}; size_t headCount=0, secondaryCount=0, shockCount=0;
-    static constexpr size_t maxSecondaryHeads=512, maxShockHeads=40;
+    static constexpr size_t maxSecondaryHeads=2048, maxShockHeads=160;
     bool canAddSecondary() const { return headCount<maxHeads && secondaryCount<maxSecondaryHeads; }
-    std::array<Flash,128> flashes{}; size_t flashNext=0, flashCount=0;
+    std::array<Flash,512> flashes{}; size_t flashNext=0, flashCount=0;
     std::vector<MissileVfxSprite> sprites{};
     double lastEmission=-100.0;
     double clock=0, reentryClock=0; uint32_t serial=1;

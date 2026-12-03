@@ -2983,7 +2983,7 @@ extern "C" bool StormMetalClusterImpact(void*pointer,const float*position,const 
  if(d->shipFireSceneClosed||d->hudSceneSnapshotReady)return false;
  simd_float3 incoming={direction[0],direction[1],direction[2]};float length=simd_length(incoming);
  if(!std::isfinite(length)||length<1.e-5f||!d->prepareClusterImpacts())return false;
- constexpr size_t maxClusterImpacts = 96;
+ constexpr size_t maxClusterImpacts = 512;
  if(d->clusterImpacts.size()>=maxClusterImpacts){
   auto oldest = std::max_element(d->clusterImpacts.begin(),d->clusterImpacts.end(),[](const auto &a,const auto &b){return a.age<b.age;});
   if(oldest!=d->clusterImpacts.end()) d->clusterImpacts.erase(oldest);

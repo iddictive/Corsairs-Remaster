@@ -198,8 +198,10 @@ bool CoreImpl::Run()
 
     if (fTimeScale > 0.f && fTimeScale < 1.f)
     {
-        // Carry sub-millisecond gameplay time instead of losing it at high FPS.
-        const double scaledDelta = Timer.Delta_Time * static_cast<double>(fTimeScale) + scaledDeltaRemainder;
+        // Carry unrounded sub-millisecond gameplay time instead of truncating each frame
+        // to integer ms before scaling (which otherwise produces uneven slow-motion steps).
+        const double scaledDelta =
+            static_cast<double>(Timer.GetVisualDeltaTime()) * static_cast<double>(fTimeScale) + scaledDeltaRemainder;
         Timer.Delta_Time = static_cast<uint32_t>(scaledDelta);
         scaledDeltaRemainder = scaledDelta - Timer.Delta_Time;
     }
