@@ -949,52 +949,7 @@ float3 modernSeaCubeReflection(SeaO o,constant SeaU&u,float3 ray,float fresnel,f
                              texturecube<float> color,texturecube<float> radialDepth,
                              texturecube<float> background,texturecube<float> radialDepthCoarse,sampler state) {
     uint mask=uint(u.reflectionCameraOffset.w);
-    if(mask==0u)return color.sample(state,ray).rgb;
-    uint initialFace=seaCubeFace(ray);
-    float3 missRay=seaClampMissingLowerCubeRay(ray,mask,background);
-    if(!(mask&(1u<<initialFace)))return color.sample(state,ray).rgb;
-    float3 origin=u.reflectionCameraOffset.xyz-o.viewToEye;
-    float radius=length(origin);
-    if(radius<.01f)return color.sample(state,ray).rgb;
-    constexpr sampler depthState(coord::normalized,address::clamp_to_edge,filter::nearest);
-    float angle=acos(clamp(dot(origin/radius,ray),-1.f,1.f));
-    float fineWidth=float(radialDepth.get_width());
-    if(angle<.5f/fineWidth)return color.sample(state,ray).rgb;
-    // Traverse angular texels along the physical ray, not from the cube origin.
-    // t=r*f/(1-f) supplies fine nearby coverage and reaches the capture's far range.
-    uint steps=uint(clamp(ceil(angle*fineWidth*1.5f),4.f,48.f));
-    float maxDistance=8000.f+radius,limit=maxDistance/(maxDistance+radius);
-    float previous=0.f;
-    for(uint step=1;step<=steps;step++) {
-        float current=limit*float(step)/float(steps),middle=(previous+current)*.5f;
-        float3 direction=origin+ray*(radius*middle/(1.f-middle));
-        if(!(mask&(1u<<seaCubeFace(direction))))return background.sample(state,missRay).rgb;
-        float depth=radialDepth.sample(depthState,direction).r;
-        if(depth>0.f) {
-            float ra=length(origin+ray*(radius*previous/(1.f-previous)));
-            float rb=length(origin+ray*(radius*current/(1.f-current)));
-            float tolerance=max(.25f,depth*3.f/fineWidth);
-            if(min(ra,rb)<=depth+tolerance&&max(ra,rb)>=depth) {
-                float lo=previous,hi=current;
-                for(uint refine=0;refine<6;refine++) {
-                    float f=(lo+hi)*.5f;
-                    float3 p=origin+ray*(radius*f/(1.f-f));
-                    if(!(mask&(1u<<seaCubeFace(p))))return background.sample(state,missRay).rgb;
-                    float sampled=radialDepth.sample(depthState,p).r;
-                    if(sampled>0.f&&length(p)>=sampled)hi=f;else lo=f;
-                }
-                float f=(lo+hi)*.5f;
-                float3 p=origin+ray*(radius*f/(1.f-f));
-                if((mask&(1u<<seaCubeFace(p)))) {
-                    float sampled=radialDepth.sample(depthState,p).r;
-                    if(sampled>0.f&&abs(length(p)-sampled)<=tolerance)
-                        return color.sample(state,seaClampMissingLowerCubeRay(p,mask,color)).rgb;
-                }
-            }
-        }
-        previous=current;
-    }
-    return background.sample(state,missRay).rgb;
+    return color.sample(state,seaClampMissingLowerCubeRay(ray,mask,color)).rgb;
 }
 float4 sea2ModernColor(SeaO o,constant SeaU& u,array<texture2d<float>,8> t,texture3d<float> bump,texturecube<float> reflection,array<sampler,8> s,texture2d<float> scene,depth2d<float> sceneDepth,texturecube<float> reflectionDepth,texturecube<float> reflectionBackground,texturecube<float> reflectionDepthCoarse,float4 localTransport=float4(0,0,0,1)) {
     float cell,returnLight;float3 n=modernSeaCubeNormal(o,u,t[0],bump,s[0],cell,returnLight);

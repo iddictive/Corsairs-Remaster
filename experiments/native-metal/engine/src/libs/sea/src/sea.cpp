@@ -41,7 +41,7 @@ CREATE_CLASS(SEA)
 #define MIPSLVLS 4
 
 namespace {
-constexpr uint32_t kReflectionSize = 256;
+constexpr uint32_t kReflectionSize = 512;
 
 struct HullWaterCutout {
     std::vector<CVECTOR> polygon;
