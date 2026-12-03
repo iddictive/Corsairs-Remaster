@@ -99,8 +99,9 @@ vertex O missile_vfx_vs(uint v [[vertex_id]], uint i [[instance_id]], constant V
   if(a.params.z>2.5 && a.params.z<3.5 && center.w>1e-4 && edge.w>1e-4) {
    float halfWidth=length((edge.xy/edge.w-center.xy/center.w)*view.viewport.zw*.5);
    float unforeshortenedHalfLen=halfWidth*(a.axisLength.w/max(a.positionSize.w,1e-4));
-   float wScale=clamp(2.0/max(halfWidth,1e-4),1.,6.);
-   float lScale=clamp(3.5/max(unforeshortenedHalfLen,1e-4),1.,6.);
+   float hotBoost=mix(1.0,2.2,clamp(a.params.y,0.,1.));
+   float wScale=clamp((3.2*hotBoost)/max(halfWidth,1e-4),1.,14.);
+   float lScale=clamp((7.5*hotBoost)/max(unforeshortenedHalfLen,1e-4),1.,14.);
    r*=wScale;
    a.positionSize.xyz+=u*a.axisLength.w*.6*(1.-lScale);
    u*=lScale;
@@ -171,8 +172,11 @@ fragment float4 missile_vfx_fs(O i [[stage_in]], constant V& view [[buffer(0)]],
   float alpha=clamp(max(wake*.72,head),0.,1.)*i.color.a;
   float endGlow=(1.-smoothstep(.12,.96,length(p)))*i.color.a;
   alpha=mix(alpha,endGlow,i.axial);
-  float edgeWarm=i.params.y*.14*(1.-head*.8);
-  float3 tint=mix(i.color.rgb,float3(1.,.62,.28),edgeWarm);
+  float edgeWarm=i.params.y*.16*(1.-head*.8);
+  float3 tint=mix(i.color.rgb,float3(1.,.60,.24),edgeWarm);
+  // Extra incandescent core brightness for genuinely white-hot reentry bodies.
+  float coreBoost=clamp(head,0.,1.)*clamp(i.params.y,0.,1.);
+  tint=mix(tint,float3(1.42,1.28,1.04),coreBoost*.60);
   return float4(tint*alpha,alpha);
  }
  if(i.params.z>1.5) { float r=length(p); float a=(1.-smoothstep(.12,1.,r))*i.color.a; return float4(mix(i.color.rgb,float3(1.,.95,.78),1.-smoothstep(0.,.45,r))*a,a); }
@@ -217,14 +221,17 @@ fragment float4 missile_vfx_fs(O i [[stage_in]], constant V& view [[buffer(0)]],
 )MSL";
 
 class MissileTrailVfx {
-    struct Puff { simd_float3 origin, drift, axis; double birth; float life, size, seed; MissileVfxType type; };
+    struct Puff { simd_float3 origin, drift, axis; double birth; float life, size, seed; float density=1.f; MissileVfxType type; };
     struct RetiringPuff { Puff puff; double retired; size_t slot; };
     struct Flash { simd_float3 position; double birth; MissileVfxType type; };
     // Nine one-second cohorts cover the maximum eight-second lifetime,
     // including both partially occupied end seconds.
     static constexpr size_t cohortCount=9, cohortCapacity=2048, capacity=cohortCount*cohortCapacity, maxHeads=4096;
+    static constexpr size_t spatialHashSize=2048;
+    struct SpatialEntry { uint64_t key=0; uint32_t slot=0; int64_t second=INT64_MIN; };
     struct Cohort { int64_t second=INT64_MIN; uint64_t seen=0; size_t count=0; };
     std::array<Puff,capacity> puffs{}; std::array<Cohort,cohortCount> cohorts{}; size_t count=0;
+    std::array<SpatialEntry,spatialHashSize> spatialGrid{};
     static constexpr size_t retirementCapacity=1024;
     static constexpr float retirementDuration=.25f;
     std::array<RetiringPuff,retirementCapacity> retiring{}; size_t retireNext=0, retireCount=0;
@@ -240,6 +247,26 @@ class MissileTrailVfx {
     static bool finite(simd_float3 v) { return std::isfinite(v.x)&&std::isfinite(v.y)&&std::isfinite(v.z); }
     uint32_t randomBits() { serial^=serial<<13; serial^=serial>>17; serial^=serial<<5; return serial; }
     float random() { return float(randomBits()&65535)/65535.f; }
+    static float coalesceCellSize(MissileVfxType type) {
+        switch(type) {
+            case MissileVfxType::KalibrEject:
+            case MissileVfxType::Fragment:
+            case MissileVfxType::Interceptor: return 1.8f;
+            case MissileVfxType::Kalibr:
+            case MissileVfxType::Patriot: return 2.6f;
+            default: return 3.8f;
+        }
+    }
+    static uint64_t spatialKey(simd_float3 pos, MissileVfxType type) {
+        const float invCell=1.f/coalesceCellSize(type);
+        const int64_t cx=static_cast<int64_t>(std::floor(pos.x*invCell));
+        const int64_t cy=static_cast<int64_t>(std::floor(pos.y*invCell));
+        const int64_t cz=static_cast<int64_t>(std::floor(pos.z*invCell));
+        uint64_t h=uint64_t(cx)*0x9e3779b97f4a7c15ull ^ uint64_t(cy)*0xbf58476d1ce4e5b9ull ^
+                   uint64_t(cz)*0x94d049bb133111ebull ^ (uint64_t(type)<<56);
+        h^=h>>30; h*=0xbf58476d1ce4e5b9ull; h^=h>>27; h*=0x94d049bb133111ebull; h^=h>>31;
+        return h?h:1ull;
+    }
     void store(const Puff &p) {
         if(clock-p.birth>=8.0) return;
         const int64_t second=static_cast<int64_t>(std::floor(p.birth));
@@ -248,6 +275,32 @@ class MissileTrailVfx {
         if(cohort.second!=second) {
             if(cohort.second>second) return;
             count-=cohort.count; cohort={second,0,0};
+        }
+        // O(1) spatial coalescence: when salvos emit overlapping puffs into the
+        // same 3D cell within the same age cohort, fold mass into the existing
+        // puff (smooth radius growth + saturating optical density) instead of
+        // stacking redundant billboards and burning GPU fillrate.
+        const uint64_t key=spatialKey(p.origin,p.type);
+        auto &cell=spatialGrid[key&(spatialHashSize-1)];
+        if(cell.second==second && cell.key==key && cell.slot<capacity) {
+            const size_t existingBucket=cell.slot/cohortCapacity;
+            const size_t existingIndex=cell.slot%cohortCapacity;
+            if(existingBucket==bucket && existingIndex<cohort.count) {
+                auto &existing=puffs[cell.slot];
+                if(existing.type==p.type && std::abs(existing.birth-p.birth)<0.85) {
+                    const float mergeRadius=(existing.size+p.size)*0.45f;
+                    const simd_float3 d=p.origin-existing.origin;
+                    if(simd_dot(d,d)<=mergeRadius*mergeRadius) {
+                        const float maxSize=p.size*1.85f;
+                        if(existing.size<maxSize) existing.size+=(maxSize-existing.size)*0.15f;
+                        existing.density=std::min(2.3f,existing.density+(2.3f-existing.density)*0.22f);
+                        existing.origin=existing.origin*0.86f+p.origin*0.14f;
+                        existing.drift=existing.drift*0.86f+p.drift*0.14f;
+                        existing.life=std::max(existing.life,p.life+float(std::max(0.0,p.birth-existing.birth))*0.35f);
+                        return;
+                    }
+                }
+            }
         }
         // Reservoir sampling shares each second's fixed budget across all
         // emitters. A burst cannot evict smoke from a different age cohort.
@@ -266,6 +319,7 @@ class MissileTrailVfx {
             retireCount=std::min(retirementCapacity,retireCount+1);
         }
         puffs[slot]=p;
+        cell={key,uint32_t(slot),second};
     }
     bool prepare(id<MTLDevice> device, MTLPixelFormat color, MTLPixelFormat depth) {
         if(owner!=device){ owner=device; library=nil; pipeline=nil; depthStates[0]=depthStates[1]=nil; }
@@ -287,8 +341,8 @@ public:
     bool ready(id<MTLDevice> device, MTLPixelFormat color, MTLPixelFormat depth) { return device && prepare(device,color,depth); }
     // Once per render frame, including after all missiles disappear. dt is game time.
     // Large gaps advance time but never schedule delayed emissions.
-    void beginFrame(float dt) { if(std::isfinite(dt)&&dt>0) { clock+=dt; reentryClock=std::fmod(reentryClock+dt,1024.0); if(clock-lastEmission>=8.f) { cohorts={}; count=retireNext=retireCount=flashNext=flashCount=0; } } headCount=secondaryCount=shockCount=0; }
-    void clear() { cohorts={}; count=retireNext=retireCount=headCount=secondaryCount=shockCount=flashNext=flashCount=0; clock=0; lastEmission=-100.f; }
+    void beginFrame(float dt) { if(std::isfinite(dt)&&dt>0) { clock+=dt; reentryClock=std::fmod(reentryClock+dt,1024.0); if(clock-lastEmission>=8.f) { cohorts={}; spatialGrid={}; count=retireNext=retireCount=flashNext=flashCount=0; } } headCount=secondaryCount=shockCount=0; }
+    void clear() { cohorts={}; spatialGrid={}; count=retireNext=retireCount=headCount=secondaryCount=shockCount=flashNext=flashCount=0; clock=0; lastEmission=-100.f; }
     size_t storedCount() const { return count; }
     bool hasVisible() const { return headCount || (count && clock-lastEmission<8.f) || (flashCount && clock-lastEmission<.45f); }
     // One-shot launch/ignition cloud. The cloud stays in world space and is
@@ -405,9 +459,9 @@ public:
             float cycles=1200.f+std::floor(pulse*601.f);
             float anim=float(reentryClock)*(6.2831853f/1024.f)*cycles+shape*6.2831853f;
             float flicker=.96f+.04f*std::sin(anim);
-            float scale=.3f+.7f*heat;
-            float length=(style==0?2.5f+4.f*load:3.f+8.f*load)*scale*(.84f+.32f*proportion);
-            float width=(.65f+1.25f*load)*scale*(.88f+.24f*shape);
+            float scale=.35f+.65f*heat;
+            float length=(style==0?3.2f+5.2f*load:4.2f+10.5f*load)*scale*(.84f+.32f*proportion);
+            float width=(.85f+1.55f*load)*scale*(.88f+.24f*shape);
             float opacity=std::clamp(load*2.f,0.f,1.f)*flicker*heat*(.88f+.12f*pulse);
             float hot=std::clamp((heat-.12f)/.45f,0.f,1.f);
             hot=hot*hot*(3.f-2.f*hot);
@@ -471,12 +525,12 @@ public:
         const float directionLength=simd_length(direction);
         if(!std::isfinite(directionLength) || directionLength<1e-4f) return;
         const auto axis=direction/directionLength;
-        const float length=(style==1 ? 14.f : 9.f)*(.65f+.35f*glow);
-        const float width=(style==1 ? 3.2f : 2.1f)*(.65f+.35f*glow);
+        const float length=(style==1 ? 20.f : 13.f)*(.65f+.35f*glow);
+        const float width=(style==1 ? 4.8f : 3.1f)*(.65f+.35f*glow);
         const float phase=float(seed&65535u)*(6.2831853f/65536.f);
         const float motion=phase+1.1f*std::sin(float(reentryClock)*(6.2831853f/1024.f)*1200.f+phase);
         heads[headCount++]={simd_make_float4(head-axis*(length*.5f),width),simd_make_float4(axis,length*.5f),
-            {.4f,hot,3,motion},{1.f,.34f+.42f*glow,.12f+.33f*glow,.28f*glow}};
+            {.4f,hot,3,motion},{1.f,.38f+.46f*glow,.14f+.36f*glow,.48f*glow}};
         ++secondaryCount;
     }
     // One instantaneous lateral attitude-motor jet. Caller supplies the
@@ -525,7 +579,8 @@ public:
                 float t=std::clamp((dist-3000.f)/1200.f,0.f,1.f);
                 visibility=1.f-t*t*(3.f-2.f*t);
             }
-            float opacity=retirementFade*visibility*(p.type==MissileVfxType::KalibrEject?.30f:p.type==MissileVfxType::Interceptor?.12f:.17f);
+            float baseAlpha=(p.type==MissileVfxType::KalibrEject?.30f:p.type==MissileVfxType::Interceptor?.12f:.17f);
+            float opacity=std::min(.86f,retirementFade*visibility*baseAlpha*std::clamp(p.density,1.f,2.3f));
             const simd_float3 tint=p.type==MissileVfxType::KalibrEject?simd_make_float3(.19f,.18f,.17f):p.type==MissileVfxType::Kalibr?simd_make_float3(.56f,.59f,.60f):
                 (p.type==MissileVfxType::Interceptor||p.type==MissileVfxType::Patriot)?simd_make_float3(.93f,.93f,.90f):
                 p.type==MissileVfxType::Shtorm?simd_make_float3(.72f,.74f,.76f):

@@ -428,6 +428,12 @@ float2 modernSeaProfileSubstrate(SeaO o,constant SeaU& u) {
     // lattices. Blending their values must never stretch absolute-world UVs.
     return o.worldXZ+o.surfaceNormal.xz*(3.f*u.vc[247].y-5.3f);
 }
+bool seaUnderSurface(SeaO o,constant SeaU&u) {
+    // Only use underwater optics when the camera itself is submerged (depthPad1==1).
+    // Never classify tall above-water wave walls (e.g. tsunami crests above camera.y)
+    // as underwater; depthPad1==2 preserves the legacy viewToEye.y<0 path for isolated fixtures.
+    return u.depthPad1==1u||(u.depthPad1==2u&&o.viewToEye.y<0.f);
+}
 float4 seaFoamModernColor(SeaO o,constant SeaU& u,array<texture2d<float>,8> t,array<sampler,8> s,texture3d<float> heights) {
     const uint profiles=modernSeaProfileCount(u);
     float4 foam=float4(0);
@@ -462,7 +468,7 @@ float4 seaFoamModernColor(SeaO o,constant SeaU& u,array<texture2d<float>,8> t,ar
         alpha=amount*(.13f+.87f*cells);
         pigment=mix(float3(.70f),float3(1.f),saturate(foam.r));
     }
-    float4 ordinary=(o.viewToEye.y<0.f||u.depthPad1!=0u)?saturate(float4(pigment*tint,alpha*(u.fogEnabled?saturate(o.fog):1.f))):seaFog(float4(pigment*tint,alpha),o,u);
+    float4 ordinary=seaUnderSurface(o,u)?saturate(float4(pigment*tint,alpha*(u.fogEnabled?saturate(o.fog):1.f))):seaFog(float4(pigment*tint,alpha),o,u);
     if(u.vc[240].x>.5f&&(u.vc[240].y>0.f||u.vc[245].w>0.f||u.vc[243].z>0.f)&&u.stride>=40u)
         return seaCombinedFoam(ordinary,o,u,t[0],s[0]);
     return ordinary;
@@ -624,9 +630,6 @@ struct SeaUnderwaterOptics {
     float3 tRayG;
     float3 tRayB;
 };
-bool seaUnderSurface(SeaO o,constant SeaU&u) {
-    return o.viewToEye.y<0.f||u.depthPad1!=0u;
-}
 SeaUnderwaterOptics evalSeaUnderwaterOptics(SeaO o,constant SeaU&u,float3 normal) {
     SeaUnderwaterOptics out{false,float3(0.f),float3(0.f),float3(0.f),float3(0.f),float3(0.f),float3(0.f)};
     if(!seaUnderSurface(o,u))return out;

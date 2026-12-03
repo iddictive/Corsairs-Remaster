@@ -1836,7 +1836,10 @@ storm_render::Result applyStateLegacy(uint64_t shaderKey,id<MTLLibrary> shaderLi
   std::memcpy(uniforms.vc+24,physicalSea,sizeof(physicalSea));uniforms.logicalClipZRow=logicalSeaZ;uniforms.padScene[0]=1;
  }
  const float camWaterDepth=storm::sea_camera_medium::depth();
- if(!interfaceBackSceneActive&&target==back&&std::isfinite(camWaterDepth)&&camWaterDepth>0.f)uniforms.padScene[1]=1u;
+ if(!interfaceBackSceneActive&&target==back){
+  if(std::isfinite(camWaterDepth))uniforms.padScene[1]=camWaterDepth>0.f?1u:0u;
+  else uniforms.padScene[1]=2u; // isolated fixtures without published camera depth keep legacy viewToEye.y<0 fallback
+ }
  const storm_weather_surface::Color authoredWater{uniforms.vc[29].x,uniforms.vc[29].y,uniforms.vc[29].z};const storm_weather_surface::Color fog{uniforms.fogColor.x,uniforms.fogColor.y,uniforms.fogColor.z};auto ambientColor=color(rs[storm_render::RenderAmbient]);const storm_weather_surface::Color ambient{ambientColor.x,ambientColor.y,ambientColor.z};const auto weatherPalette=storm_weather_surface::derive(authoredWater,fog,ambient);uniforms.weatherWater={weatherPalette.water[0],weatherPalette.water[1],weatherPalette.water[2],storm_weather_surface::reflectionCeiling(fog)};uniforms.weatherFoam={weatherPalette.foam[0],weatherPalette.foam[1],weatherPalette.foam[2],1.f};
  auto bumpMatrix=[&](int stage){simd_float4 m;uint32_t bits[4]={ts[stage][storm_render::StageBumpEnvMatrix00],ts[stage][storm_render::StageBumpEnvMatrix01],ts[stage][storm_render::StageBumpEnvMatrix10],ts[stage][storm_render::StageBumpEnvMatrix11]};memcpy(&m,bits,16);return m;};uniforms.bump1=bumpMatrix(1);uniforms.bump3=bumpMatrix(3);
  uniforms.solarSpectrum=outdoorSkyLightingReady()?simd_make_float4(volumetricSky.surfaceSpectrum,1.f):simd_make_float4(1.f,1.f,1.f,1.f);
@@ -2983,13 +2986,52 @@ extern "C" bool StormMetalClusterImpact(void*pointer,const float*position,const 
  if(d->shipFireSceneClosed||d->hudSceneSnapshotReady)return false;
  simd_float3 incoming={direction[0],direction[1],direction[2]};float length=simd_length(incoming);
  if(!std::isfinite(length)||length<1.e-5f||!d->prepareClusterImpacts())return false;
+ const simd_float3 pos={position[0],position[1],position[2]};
+ // Spatial coalescence for stacked salvo hits: once 2+ volumetric plumes
+ // already saturate the exact same spot (or a twin hit lands within 0.14s on
+ // the same point), fold the new smoke mass smoothly into the nearest existing
+ // plume (wider radius, gently refreshed smoke life) instead of stacking
+ // redundant raymarch volumes on the same pixels.
+ if(warhead!=storm_metal::focusedContactStyle){
+  const float tightRadius=std::max(1.5f,radius*0.24f);
+  const float clusterRadius=std::max(3.0f,radius*0.46f);
+  unsigned overlapCount=0;
+  size_t bestIdx=SIZE_MAX;
+  float bestDistSq=clusterRadius*clusterRadius;
+  for(size_t i=0;i<d->clusterImpacts.size();++i){
+   auto &ex=d->clusterImpacts[i];
+   if(ex.surface!=surface||ex.warhead!=warhead)continue;
+   const float life=storm_metal::clusterImpactLife(ex.warhead);
+   if(ex.age>=life*0.85f)continue;
+   const simd_float3 delta=pos-ex.position;
+   const float distSq=simd_dot(delta,delta);
+   if(distSq<=tightRadius*tightRadius && ex.age<0.14f){
+    const float maxR=std::max(ex.radius,radius)*1.45f;
+    ex.radius=std::min(maxR,ex.radius+(maxR-ex.radius)*0.22f);
+    ex.position=ex.position*0.85f+pos*0.15f;
+    return true;
+   }
+   if(distSq<=clusterRadius*clusterRadius){
+    ++overlapCount;
+    if(distSq<bestDistSq){bestDistSq=distSq;bestIdx=i;}
+   }
+  }
+  if(overlapCount>=2u && bestIdx<d->clusterImpacts.size()){
+   auto &ex=d->clusterImpacts[bestIdx];
+   const float maxR=std::max(ex.radius,radius)*1.60f;
+   ex.radius=std::min(maxR,ex.radius+(maxR-ex.radius)*0.18f);
+   ex.position=ex.position*0.88f+pos*0.12f;
+   if(ex.age>0.75f)ex.age=std::max(0.65f,ex.age-0.35f);
+   return true;
+  }
+ }
  constexpr size_t maxClusterImpacts = 512;
  if(d->clusterImpacts.size()>=maxClusterImpacts){
   auto oldest = std::max_element(d->clusterImpacts.begin(),d->clusterImpacts.end(),[](const auto &a,const auto &b){return a.age<b.age;});
   if(oldest!=d->clusterImpacts.end()) d->clusterImpacts.erase(oldest);
  }
  if(d->clusterImpacts.size()+d->clusterImpactFallbacks.size()>=maxClusterImpacts)return false;
- d->clusterImpacts.push_back({{position[0],position[1],position[2]},incoming/length,0.f,float(++d->clusterImpactSerial%4096u),radius,surface,warhead});
+ d->clusterImpacts.push_back({pos,incoming/length,0.f,float(++d->clusterImpactSerial%4096u),radius,surface,warhead});
  return true;
 }
 extern "C" void StormMetalClusterImpactCapture(void*pointer){
