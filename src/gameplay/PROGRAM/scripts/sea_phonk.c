@@ -257,12 +257,15 @@ void SeaPhonk_SetActive(bool active)
     Sea.Phonk.Active = active;
     if (active)
     {
-        Sea.Phonk.AirDefenseType = 0;
+        Sea.Phonk.AirDefenseType = 3;
         if (CheckAttribute(pchar, "SeaPhonk.AirDefenseType"))
             Sea.Phonk.AirDefenseType = SeaPhonk_PlayerDefenseType(sti(pchar.SeaPhonk.AirDefenseType));
-        Sea.Phonk.AirDefensePerTarget = 2;
+        Sea.Phonk.AirDefensePerTarget = 3;
         if (CheckAttribute(pchar, "SeaPhonk.AirDefensePerTarget"))
             Sea.Phonk.AirDefensePerTarget = SeaPhonk_DefensePerTarget(sti(pchar.SeaPhonk.AirDefensePerTarget));
+        if (!CheckAttribute(&Sea, "Phonk.AirDefenseRange")) Sea.Phonk.AirDefenseRange = 3000;
+        if (!CheckAttribute(&Sea, "Phonk.AirDefenseInterval")) Sea.Phonk.AirDefenseInterval = 0.15;
+        if (!CheckAttribute(&Sea, "Phonk.AirDefenseMax")) Sea.Phonk.AirDefenseMax = 12;
     }
     if (active && !CheckAttribute(&Sea, "Phonk.MissileType")) Sea.Phonk.MissileType = 3;
     if (active && !CheckAttribute(&Sea, "Phonk.MissileWarhead")) Sea.Phonk.MissileWarhead = 5;

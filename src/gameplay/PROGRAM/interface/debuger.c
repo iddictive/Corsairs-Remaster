@@ -605,13 +605,13 @@ void PhonkMissile_ResetSection()
 	else if (PhonkMissileSection == 2)
 	{
 		Sea.Phonk.AirDefenseEconomy = 1;
-		Sea.Phonk.AirDefenseType = 0;
-		pchar.SeaPhonk.AirDefenseType = 0;
-		Sea.Phonk.AirDefensePerTarget = 2;
-		pchar.SeaPhonk.AirDefensePerTarget = 2;
-		Sea.Phonk.AirDefenseRange = 800;
-		Sea.Phonk.AirDefenseInterval = 0.25;
-		Sea.Phonk.AirDefenseMax = 8;
+		Sea.Phonk.AirDefenseType = 3;
+		pchar.SeaPhonk.AirDefenseType = 3;
+		Sea.Phonk.AirDefensePerTarget = 3;
+		pchar.SeaPhonk.AirDefensePerTarget = 3;
+		Sea.Phonk.AirDefenseRange = 3000;
+		Sea.Phonk.AirDefenseInterval = 0.15;
+		Sea.Phonk.AirDefenseMax = 12;
 		PhonkLastStatus = "Настройки вашего ПВО сброшены к стандартным.";
 	}
 	else if (PhonkMissileSection == 3)
@@ -1210,17 +1210,17 @@ void InitInterface(string iniName)
 		if (!CheckAttribute(&Sea,"Phonk.NuclearPowerLimit")) Sea.Phonk.NuclearPowerLimit = 1;
 		if (!CheckAttribute(&Sea,"Phonk.NuclearInterval")) Sea.Phonk.NuclearInterval = 1.0;
 		if (!CheckAttribute(&Sea,"Phonk.AirDefenseEnabled")) Sea.Phonk.AirDefenseEnabled = 0;
-		if (!CheckAttribute(&Sea,"Phonk.AirDefenseType")) Sea.Phonk.AirDefenseType = 0;
+		if (!CheckAttribute(&Sea,"Phonk.AirDefenseType")) Sea.Phonk.AirDefenseType = 3;
 		Sea.Phonk.AirDefenseType = SeaPhonk_PlayerDefenseType(sti(Sea.Phonk.AirDefenseType));
 		if (!CheckAttribute(&Sea,"Phonk.AirDefenseEconomy")) Sea.Phonk.AirDefenseEconomy = 1;
-		if (!CheckAttribute(&Sea,"Phonk.AirDefenseRange")) Sea.Phonk.AirDefenseRange = 800;
-		if (!CheckAttribute(&Sea,"Phonk.AirDefenseInterval")) Sea.Phonk.AirDefenseInterval = 0.25;
+		if (!CheckAttribute(&Sea,"Phonk.AirDefenseRange")) Sea.Phonk.AirDefenseRange = 3000;
+		if (!CheckAttribute(&Sea,"Phonk.AirDefenseInterval")) Sea.Phonk.AirDefenseInterval = 0.15;
 		if (stf(Sea.Phonk.AirDefenseInterval) < 0.1) Sea.Phonk.AirDefenseInterval = 0.1;
 		if (stf(Sea.Phonk.AirDefenseInterval) > 5.0) Sea.Phonk.AirDefenseInterval = 5.0;
-		if (!CheckAttribute(&Sea,"Phonk.AirDefenseMax")) Sea.Phonk.AirDefenseMax = 8;
+		if (!CheckAttribute(&Sea,"Phonk.AirDefenseMax")) Sea.Phonk.AirDefenseMax = 12;
 		if (sti(Sea.Phonk.AirDefenseMax) < 1) Sea.Phonk.AirDefenseMax = 1;
 		if (sti(Sea.Phonk.AirDefenseMax) > 32) Sea.Phonk.AirDefenseMax = 32;
-		if (!CheckAttribute(&Sea,"Phonk.AirDefensePerTarget")) Sea.Phonk.AirDefensePerTarget = 2;
+		if (!CheckAttribute(&Sea,"Phonk.AirDefensePerTarget")) Sea.Phonk.AirDefensePerTarget = 3;
 		Sea.Phonk.AirDefensePerTarget = SeaPhonk_DefensePerTarget(sti(Sea.Phonk.AirDefensePerTarget));
 		if (!CheckAttribute(pchar,"SeaPhonk.Spawn.Distance")) pchar.SeaPhonk.Spawn.Distance = 0;
 		if (sti(pchar.SeaPhonk.Spawn.Distance) < 0) pchar.SeaPhonk.Spawn.Distance = 0;
