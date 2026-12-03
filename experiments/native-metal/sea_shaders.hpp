@@ -952,226 +952,47 @@ float3 modernSeaCubeReflection(SeaO o,constant SeaU&u,float3 ray,float fresnel,f
     if(mask==0u)return color.sample(state,ray).rgb;
     uint initialFace=seaCubeFace(ray);
     float3 missRay=seaClampMissingLowerCubeRay(ray,mask,background);
-    if(!(mask&(1u<<initialFace))&&initialFace!=3u)return color.sample(state,ray).rgb;
-    if(u.fogEnabled&&saturate(o.fog)<=.015f)
-        return background.sample(state,missRay).rgb;
-    if(u.reflectionGeometryMask==0u)
-        return background.sample(state,missRay).rgb;
-    uint originFace=(mask&(1u<<initialFace))?initialFace:seaCubeFace(missRay);
-    float3 originOff0=u.reflectionFaceOffsets[originFace].xyz;
-    float3 origin=originOff0-o.viewToEye;
-    if(!(mask&(1u<<3u))&&origin.y<=0.f&&ray.y<0.f)
-        return background.sample(state,missRay).rgb;
-    float r2=dot(origin,origin);
-    float radius=sqrt(r2);
-    if(radius<.01f)return (mask&(1u<<initialFace))?color.sample(state,ray).rgb:background.sample(state,missRay).rgb;
-    float oDotR=dot(origin,ray);
-    float c=clamp(oDotR/radius,-1.f,1.f);
-    float angle=sqrt(max(0.f,2.f*(1.f-c)));
+    if(!(mask&(1u<<initialFace)))return color.sample(state,ray).rgb;
+    float3 origin=u.reflectionCameraOffset.xyz-o.viewToEye;
+    float radius=length(origin);
+    if(radius<.01f)return color.sample(state,ray).rgb;
+    constexpr sampler depthState(coord::normalized,address::clamp_to_edge,filter::nearest);
+    float angle=acos(clamp(dot(origin/radius,ray),-1.f,1.f));
     float fineWidth=float(radialDepth.get_width());
-    if(angle<.5f/fineWidth)return (mask&(1u<<initialFace))?color.sample(state,ray).rgb:background.sample(state,missRay).rgb;
-    constexpr sampler depthState(coord::normalized,address::clamp_to_edge,filter::nearest,mip_filter::nearest);
-    float maxDistance=8000.f+radius;
-    if(!(mask&(1u<<3u))&&origin.y>0.f&&ray.y<-1.e-4f)
-        maxDistance=min(maxDistance,-origin.y/ray.y);
-    if(maxDistance<=0.f)return background.sample(state,missRay).rgb;
-    float limit=maxDistance/(maxDistance+radius);
-    uint mipCount=radialDepthCoarse.get_num_mip_levels();
-    uint topLod=mipCount>0u?(mipCount-1u):0u;
-    float topMip=float(topLod);
-    float coarse4Width=float(radialDepthCoarse.get_width());
-    float coarseTopWidth=float(radialDepthCoarse.get_width(topLod));
-    uint outerSteps=uint(clamp(ceil(angle*coarseTopWidth),2.f,16.f));
-    const float tPeak=-oDotR;
-    const float rMinPeak=sqrt(max(0.f,r2-oDotR*oDotR));
-    uint fineStepBudget=64u;
-    uint fineDepthBudget=48u;
-    float prevDepth=0.f,prevMidF=0.f,prevMidR=radius;
-    uint prevFace=originFace;
-    float outerPrevF=0.f,outerTa=0.f,outerRa=radius;
-    float2 prevTop=float2(0.f);
-    float prevTopShift=0.f;
-    {
-        SeaCubeSample sp0=seaEvalCubeSample(origin,ray,0.f,radius,originFace,mask,u,o.viewToEye);
-        if(sp0.valid&&u.reflectionFaceOffsets[sp0.face].w>0.f) {
-            prevTop=radialDepthCoarse.sample(depthState,sp0.p,level(topMip)).rg;
-            if(sp0.face!=originFace)prevTopShift=length(u.reflectionFaceOffsets[sp0.face].xyz-originOff0);
-        }
-    }
-    const bool wideAngle=(angle*coarseTopWidth)>float(outerSteps);
-    for(uint step=1u;step<=outerSteps&&fineStepBudget>0u&&fineDepthBudget>0u;++step) {
-        float outerCurrF=limit*float(step)/float(outerSteps);
-        float outerTb=radius*outerCurrF/(1.f-outerCurrF);
-        float outerRb=sqrt(max(0.f,fma(outerTb,outerTb+2.f*oDotR,r2)));
-        float2 currTop=float2(0.f);
-        float currTopShift=0.f;
-        {
-            SeaCubeSample spB=seaEvalCubeSample(origin,ray,outerTb,outerRb,originFace,mask,u,o.viewToEye);
-            if(spB.valid&&u.reflectionFaceOffsets[spB.face].w>0.f) {
-                currTop=radialDepthCoarse.sample(depthState,spB.p,level(topMip)).rg;
-                if(spB.face!=originFace)currTopShift=length(u.reflectionFaceOffsets[spB.face].xyz-originOff0);
-            }
-        }
-        float outerMin=1.e30f,outerMax=0.f,outerShift=max(prevTopShift,currTopShift);
-        if(prevTop.y>0.f){outerMin=min(outerMin,prevTop.x);outerMax=max(outerMax,prevTop.y);}
-        if(currTop.y>0.f){outerMin=min(outerMin,currTop.x);outerMax=max(outerMax,currTop.y);}
-        if(wideAngle) {
-            float midTopF=(outerPrevF+outerCurrF)*.5f;
-            float tm=radius*midTopF/(1.f-midTopF);
-            float rm=sqrt(max(0.f,fma(tm,tm+2.f*oDotR,r2)));
-            SeaCubeSample spM=seaEvalCubeSample(origin,ray,tm,rm,originFace,mask,u,o.viewToEye);
-            if(spM.valid&&u.reflectionFaceOffsets[spM.face].w>0.f) {
-                float2 midTop=radialDepthCoarse.sample(depthState,spM.p,level(topMip)).rg;
-                if(midTop.y>0.f){outerMin=min(outerMin,midTop.x);outerMax=max(outerMax,midTop.y);}
-                if(spM.face!=originFace)outerShift=max(outerShift,length(u.reflectionFaceOffsets[spM.face].xyz-originOff0));
-            }
-        }
-        float rLoOuter=min(outerRa,outerRb);
-        if(outerTa<tPeak&&tPeak<outerTb)rLoOuter=min(rLoOuter,rMinPeak);
-        rLoOuter-=outerShift;
-        float rHiOuter=max(outerRa,outerRb)+outerShift;
-        float outerTol=max(.1f,outerMax*2.f/fineWidth);
-        if(outerMax>0.f&&rLoOuter<=outerMax+outerTol&&rHiOuter>=outerMin-outerTol) {
-            float cosOuter=clamp((r2+oDotR*(outerTa+outerTb)+outerTa*outerTb)/max(outerRa*outerRb,1.e-8f),-1.f,1.f);
-            float outerStepAngle=sqrt(max(0.f,2.f*(1.f-cosOuter)));
-            uint midSteps=max(2u,uint(ceil(outerStepAngle*coarse4Width*1.1f)));
-            float midPrevF=outerPrevF,midTa=outerTa,midRa=outerRa;
-            float2 prevTile=float2(0.f);
-            float prevTileShift=0.f;
-            {
-                SeaCubeSample spMA=seaEvalCubeSample(origin,ray,midTa,midRa,originFace,mask,u,o.viewToEye);
-                if(spMA.valid&&u.reflectionFaceOffsets[spMA.face].w>0.f) {
-                    prevTile=radialDepthCoarse.sample(depthState,spMA.p,level(0.f)).rg;
-                    if(spMA.face!=originFace)prevTileShift=length(u.reflectionFaceOffsets[spMA.face].xyz-originOff0);
+    if(angle<.5f/fineWidth)return color.sample(state,ray).rgb;
+    // Traverse angular texels along the physical ray, not from the cube origin.
+    // t=r*f/(1-f) supplies fine nearby coverage and reaches the capture's far range.
+    uint steps=uint(clamp(ceil(angle*fineWidth*1.5f),4.f,48.f));
+    float maxDistance=8000.f+radius,limit=maxDistance/(maxDistance+radius);
+    float previous=0.f;
+    for(uint step=1;step<=steps;step++) {
+        float current=limit*float(step)/float(steps),middle=(previous+current)*.5f;
+        float3 direction=origin+ray*(radius*middle/(1.f-middle));
+        if(!(mask&(1u<<seaCubeFace(direction))))return background.sample(state,missRay).rgb;
+        float depth=radialDepth.sample(depthState,direction).r;
+        if(depth>0.f) {
+            float ra=length(origin+ray*(radius*previous/(1.f-previous)));
+            float rb=length(origin+ray*(radius*current/(1.f-current)));
+            float tolerance=max(.25f,depth*3.f/fineWidth);
+            if(min(ra,rb)<=depth+tolerance&&max(ra,rb)>=depth) {
+                float lo=previous,hi=current;
+                for(uint refine=0;refine<6;refine++) {
+                    float f=(lo+hi)*.5f;
+                    float3 p=origin+ray*(radius*f/(1.f-f));
+                    if(!(mask&(1u<<seaCubeFace(p))))return background.sample(state,missRay).rgb;
+                    float sampled=radialDepth.sample(depthState,p).r;
+                    if(sampled>0.f&&length(p)>=sampled)hi=f;else lo=f;
+                }
+                float f=(lo+hi)*.5f;
+                float3 p=origin+ray*(radius*f/(1.f-f));
+                if((mask&(1u<<seaCubeFace(p)))) {
+                    float sampled=radialDepth.sample(depthState,p).r;
+                    if(sampled>0.f&&abs(length(p)-sampled)<=tolerance)
+                        return color.sample(state,seaClampMissingLowerCubeRay(p,mask,color)).rgb;
                 }
             }
-            for(uint m=1u;m<=midSteps&&fineStepBudget>0u&&fineDepthBudget>0u;++m) {
-                float midCurrF=mix(outerPrevF,outerCurrF,float(m)/float(midSteps));
-                float midTb=radius*midCurrF/(1.f-midCurrF);
-                float midRb=sqrt(max(0.f,fma(midTb,midTb+2.f*oDotR,r2)));
-                float2 currTile=float2(0.f);
-                float currTileShift=0.f;
-                {
-                    SeaCubeSample spMB=seaEvalCubeSample(origin,ray,midTb,midRb,originFace,mask,u,o.viewToEye);
-                    if(spMB.valid&&u.reflectionFaceOffsets[spMB.face].w>0.f) {
-                        currTile=radialDepthCoarse.sample(depthState,spMB.p,level(0.f)).rg;
-                        if(spMB.face!=originFace)currTileShift=length(u.reflectionFaceOffsets[spMB.face].xyz-originOff0);
-                    }
-                }
-                float tileMin=1.e30f,tileMax=0.f,tileShift=max(prevTileShift,currTileShift);
-                if(prevTile.y>0.f){tileMin=min(tileMin,prevTile.x);tileMax=max(tileMax,prevTile.y);}
-                if(currTile.y>0.f){tileMin=min(tileMin,currTile.x);tileMax=max(tileMax,currTile.y);}
-                float mLo=min(midRa,midRb);
-                if(midTa<tPeak&&tPeak<midTb)mLo=min(mLo,rMinPeak);
-                mLo-=tileShift;
-                float mHi=max(midRa,midRb)+tileShift;
-                float tileTol=max(.1f,tileMax*2.f/fineWidth);
-                if(tileMax>0.f&&mLo<=tileMax+tileTol&&mHi>=tileMin-tileTol) {
-                    float cosMid=clamp((r2+oDotR*(midTa+midTb)+midTa*midTb)/max(midRa*midRb,1.e-8f),-1.f,1.f);
-                    float midStepAngle=sqrt(max(0.f,2.f*(1.f-cosMid)));
-                    uint desiredSub=max(2u,uint(ceil(midStepAngle*fineWidth*1.1f)));
-                    float subPrevF=midPrevF,tSubA=midTa,subRa=midRa;
-                    for(uint sub=1u;sub<=desiredSub&&fineStepBudget>0u&&fineDepthBudget>0u;++sub) {
-                        fineStepBudget--;
-                        float subCurrF=mix(midPrevF,midCurrF,float(sub)/float(desiredSub));
-                        float subMidF=(subPrevF+subCurrF)*.5f;
-                        float tMid=radius*subMidF/(1.f-subMidF);
-                        float rMid0=sqrt(max(0.f,fma(tMid,tMid+2.f*oDotR,r2)));
-                        SeaCubeSample spMid=seaEvalCubeSample(origin,ray,tMid,rMid0,originFace,mask,u,o.viewToEye);
-                        float tSubB=radius*subCurrF/(1.f-subCurrF);
-                        float subRb=sqrt(max(0.f,fma(tSubB,tSubB+2.f*oDotR,r2)));
-                        if(spMid.valid&&u.reflectionFaceOffsets[spMid.face].w>0.f) {
-                            float depth=radialDepth.sample(depthState,spMid.p).r;
-                            if(depth>0.f) {
-                                fineDepthBudget--;
-                                float stepRa=subRa,stepRb=subRb;
-                                if(spMid.face!=originFace) {
-                                    float3 originStep=u.reflectionFaceOffsets[spMid.face].xyz-o.viewToEye;
-                                    stepRa=length(originStep+ray*tSubA);
-                                    stepRb=length(originStep+ray*tSubB);
-                                }
-                                float rMin=min(stepRa,stepRb);
-                                if(spMid.face==originFace&&tSubA<tPeak&&tPeak<tSubB)rMin=min(rMin,rMinPeak);
-                                float rMax=max(stepRa,stepRb);
-                                float tolerance=max(.1f,depth*2.f/fineWidth);
-                                bool intervalHit=(rMin<=depth+tolerance)&&(rMax>=depth-tolerance);
-                                float slopeLimit=max(.5f,min(prevDepth,depth)*8.f/fineWidth);
-                                bool sameSurface=(prevFace==spMid.face&&prevDepth>0.f&&abs(prevDepth-depth)<=slopeLimit);
-                                bool crossed=sameSurface&&
-                                             ((prevMidR<=prevDepth+tolerance&&spMid.r>=depth-tolerance)||
-                                              (prevMidR>=prevDepth-tolerance&&spMid.r<=depth+tolerance));
-                                if(intervalHit||crossed) {
-                                    float lo=(crossed&&!intervalHit)?min(prevMidF,subMidF):subPrevF;
-                                    float hi=(crossed&&!intervalHit)?max(prevMidF,subMidF):subCurrF;
-                                    float loDepth=(crossed&&!intervalHit)?prevDepth:depth;
-                                    float hiDepth=depth;
-                                    float tMidRef=radius*((lo+hi)*.5f)/(1.f-(lo+hi)*.5f);
-                                    bool rInc=(tMidRef>=tPeak);
-                                    float lastHitF=subMidF;
-                                    for(uint refine=0u;refine<4u;++refine) {
-                                        float f=(lo+hi)*.5f;
-                                        float tf=radius*f/(1.f-f);
-                                        float rf=sqrt(max(0.f,fma(tf,tf+2.f*oDotR,r2)));
-                                        SeaCubeSample spF=seaEvalCubeSample(origin,ray,tf,rf,originFace,mask,u,o.viewToEye);
-                                        float sampled=(spF.valid&&u.reflectionFaceOffsets[spF.face].w>0.f)?radialDepth.sample(depthState,spF.p).r:0.f;
-                                        if(sampled>0.f) {
-                                            lastHitF=f;
-                                            bool goLeft=rInc?(spF.r>=sampled):(spF.r<=sampled);
-                                            if(goLeft){hi=f;hiDepth=sampled;}
-                                            else{lo=f;loDepth=sampled;}
-                                        } else {
-                                            if(f>lastHitF)hi=f;else lo=f;
-                                        }
-                                    }
-                                    float f=(lo+hi)*.5f;
-                                    float tf=radius*f/(1.f-f);
-                                    float rf=sqrt(max(0.f,fma(tf,tf+2.f*oDotR,r2)));
-                                    SeaCubeSample spFinal=seaEvalCubeSample(origin,ray,tf,rf,originFace,mask,u,o.viewToEye);
-                                    float sampled=(spFinal.valid&&u.reflectionFaceOffsets[spFinal.face].w>0.f)?radialDepth.sample(depthState,spFinal.p).r:0.f;
-                                    if(sampled>0.f) {
-                                        float finalTol=max(.1f,sampled*2.f/fineWidth);
-                                        if(abs(spFinal.r-sampled)<=finalTol)
-                                            return color.sample(state,seaClampMissingLowerCubeRay(spFinal.p,mask,color)).rgb;
-                                        float bracketLimit=max(.5f,min(loDepth,hiDepth)*8.f/fineWidth);
-                                        if(loDepth>0.f&&hiDepth>0.f&&abs(loDepth-hiDepth)<=bracketLimit&&
-                                           spFinal.r>=min(loDepth,hiDepth)-finalTol&&
-                                           spFinal.r<=max(loDepth,hiDepth)+finalTol)
-                                            return color.sample(state,seaClampMissingLowerCubeRay(spFinal.p,mask,color)).rgb;
-                                    }
-                                    if(intervalHit)
-                                        return color.sample(state,seaClampMissingLowerCubeRay(spMid.p,mask,color)).rgb;
-                                }
-                                prevDepth=depth;
-                                prevMidF=subMidF;
-                                prevMidR=spMid.r;
-                                prevFace=spMid.face;
-                            } else {
-                                prevDepth=0.f;
-                            }
-                        } else {
-                            prevDepth=0.f;
-                        }
-                        subPrevF=subCurrF;
-                        tSubA=tSubB;
-                        subRa=subRb;
-                    }
-                } else {
-                    prevDepth=0.f;
-                }
-                midPrevF=midCurrF;
-                midTa=midTb;
-                midRa=midRb;
-                prevTile=currTile;
-                prevTileShift=currTileShift;
-            }
-        } else {
-            prevDepth=0.f;
         }
-        outerPrevF=outerCurrF;
-        outerTa=outerTb;
-        outerRa=outerRb;
-        prevTop=currTop;
-        prevTopShift=currTopShift;
+        previous=current;
     }
     return background.sample(state,missRay).rgb;
 }
