@@ -543,6 +543,51 @@ void DECK_CAMERA::Move(uint32_t DeltaTime)
     glbRotMtx.BuildMatrix(camera_ang);
     CMatrix rotMtx;
     pathNode->glob_mtx.Get3X3(&rotMtx);
+    const float zoomMag = aimZoom.magnification();
+    const float teleMag = (telescope && GetPerspective() > 0.01f && GetPerspective() < 1.15f)
+                              ? (std::tan(1.285f * 0.5f) / std::tan(GetPerspective() * 0.5f))
+                              : 1.0f;
+    const float effectiveMag = std::max(zoomMag, teleMag);
+    if (rotMtx.Vy().y > 0.55f)
+    {
+        // Natural horizon stabilization: subtle ~12% baseline at 1x deck aiming (~8% in
+        // third-person deck walk), tapering gently in heavy storm heel so big swells still
+        // feel real, then ramping up to strong optical gyro-stabilization under zoom/spyglass.
+        const CVECTOR shipFwd = rotMtx * CVECTOR(0.f, 0.f, 1.f);
+        const float horizLenSq = shipFwd.x * shipFwd.x + shipFwd.z * shipFwd.z;
+        if (horizLenSq > 1.e-4f)
+        {
+            const float uprightBlend = std::clamp((rotMtx.Vy().y - 0.55f) / 0.25f, 0.f, 1.f);
+            const float calmFactor = std::clamp((rotMtx.Vy().y - 0.88f) / 0.10f, 0.35f, 1.f);
+            const float baseStab = (thirdPerson ? 0.08f : 0.12f) * calmFactor;
+            const float zoomStab = effectiveMag > 1.001f
+                                       ? (1.f - 1.f / (effectiveMag * effectiveMag * std::sqrt(effectiveMag)))
+                                       : 0.f;
+            const float stab = uprightBlend * (baseStab + (1.f - baseStab) * zoomStab);
+            const float shipYaw = atan2f(shipFwd.x, shipFwd.z);
+            CMatrix yawMtx;
+            yawMtx.BuildRotateY(shipYaw);
+            const CVECTOR stableZ = yawMtx * CVECTOR(0.f, 0.f, 1.f);
+            const CVECTOR stableY(0.f, 1.f, 0.f);
+            const CVECTOR fullZ = shipFwd;
+            const CVECTOR fullY = rotMtx * CVECTOR(0.f, 1.f, 0.f);
+            CVECTOR blendedZ = fullZ * (1.f - stab) + stableZ * stab;
+            CVECTOR blendedY = fullY * (1.f - stab) + stableY * stab;
+            if ((~blendedZ) > 1.e-6f && (~blendedY) > 1.e-6f)
+            {
+                blendedZ = !blendedZ;
+                CVECTOR blendedX = blendedY ^ blendedZ;
+                if ((~blendedX) > 1.e-6f)
+                {
+                    blendedX = !blendedX;
+                    blendedY = !(blendedZ ^ blendedX);
+                    rotMtx.Vx() = blendedX;
+                    rotMtx.Vy() = blendedY;
+                    rotMtx.Vz() = blendedZ;
+                }
+            }
+        }
+    }
     glbRotMtx *= rotMtx;
     auto cx = cosf(camera_ang.x);
     auto sx = sinf(camera_ang.x);

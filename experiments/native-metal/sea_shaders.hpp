@@ -502,7 +502,9 @@ float modernSeaRippleEnvelope(SeaO o,constant SeaU& u) {
                       .43f*sin(dot(p,float2(.039f,-.173f))+1.41f);
     const float quiet=smoothstep(-.28f,.58f,patch);
     const float weather=smoothstep(3.5f,13.f,o.t4.x);
-    const float base=mix(quiet,mix(.62f,1.f,quiet),weather);
+    // Keep natural wind-gust modulation across the sea without creating flat
+    // zero-ripple oil-slick patches inside choppy water.
+    const float base=mix(mix(.42f,1.f,quiet),mix(.72f,1.f,quiet),weather);
     // In calm water the small slopes should not turn each distant texture
     // repeat into a distinct reflected pinprick. Fade only the added ripple,
     // leaving the geometric surface, rain and authored reflection untouched.
@@ -804,8 +806,8 @@ float2 modernSeaShortSlope(SeaO o,constant SeaU& u,float envelope) {
     // Evaluate derivatives before the per-pixel early-out. Reject the
     // steepest harmonic before it approaches one turn per two pixels.
     float footprint=max(length(dfdx(o.worldXZ)),length(dfdy(o.worldXZ)));
-    float signal=(1.f-smoothstep(.09f,.21f,footprint))*
-                 (1.f-smoothstep(45.f,105.f,length(o.viewToEye)));
+    float signal=(1.f-smoothstep(.08f,.22f,footprint))*
+                 (1.f-smoothstep(55.f,135.f,length(o.viewToEye)));
     if(signal<=0.f||envelope<=0.f)return float2(0.f);
     const float tau=6.2831853f;
     float2 crossK=float2(-1.94f,3.40f),crestK=float2(4.59f,2.30f);
@@ -815,10 +817,10 @@ float2 modernSeaShortSlope(SeaO o,constant SeaU& u,float envelope) {
     float crestCos=cos(crestPhase),crestSin=sin(crestPhase);
     // Analytic gradient of a sharpened crest plus the crossing train. Keep
     // coarse wave motion/foam authored; the micro-normal only bends lighting.
-    float2 slope=.012f*crestCos*(1.f+.38f*crestSin)*(crestK+.52f*crossCos*crossK)
-                +.006f*crossCos*crossK;
+    float2 slope=.017f*crestCos*(1.f+.38f*crestSin)*(crestK+.52f*crossCos*crossK)
+                +.0085f*crossCos*crossK;
     float rough=smoothstep(.25f,7.5f,o.t4.x);
-    return slope*signal*envelope*mix(.25f,.82f,rough)*mix(.85f,1.16f,saturate(o.t4.y));
+    return slope*signal*envelope*mix(.32f,.92f,rough)*mix(.85f,1.18f,saturate(o.t4.y));
 }
 float3 modernSeaApplyShortSlope(float3 n,float2 slope) {
     return seaNormalize(float3(n.x+slope.x*n.y,n.y,n.z+slope.y*n.y));
@@ -826,8 +828,8 @@ float3 modernSeaApplyShortSlope(float3 n,float2 slope) {
 float3 seaCubeFacetNormal(SeaO o,float3 broad,float3 fine,float envelope){
     if(o.t4.x<=.001f)return modernSeaNormal(o,broad,fine,envelope);
     float rough=smoothstep(1.2f,12.f,o.t4.x);
-    float2 grad=broad.xz/max(broad.y,.32f)*mix(2.2f,3.6f,rough)
-               +seaDetailToWorld(fine.xz)/max(fine.y,.32f)*mix(.69f,1.15f,rough);
+    float2 grad=broad.xz/max(broad.y,.32f)*mix(1.55f,2.55f,rough)
+               +seaDetailToWorld(fine.xz)/max(fine.y,.32f)*mix(1.05f,1.65f,rough);
     float3 n=seaNormalize(o.surfaceNormal);
     // Fade *extra* ripple contrast once a pixel covers the waves. Do not put
     // a flashing unfiltered normal lattice or a fixed LOD ring on the horizon.
@@ -976,10 +978,35 @@ float4 sea2ModernColor(SeaO o,constant SeaU& u,array<texture2d<float>,8> t,textu
     }
     float fresnel=max(modernSeaFresnel(dot(n,eye)),modernSeaFresnel(dot(seaNormalize(o.surfaceNormal),eye)));
     float3 ray=reflect(-eye,n);
-    float3 env=weatherBoundedReflection(modernSeaCubeReflection(o,u,ray,fresnel,viewDist,reflection,reflectionDepth,reflectionBackground,reflectionDepthCoarse,s[3]),u);
-    if(u.depthRefractionEnabled)return seaWaterHalo(modernSeaDepthComposite(o,u,n,env,float3(0),scene,sceneDepth,cell,localTransport),o,u,localTransport.a);
+    // Steep ripple backs can bend reflection rays below the horizon (ray.y < 0).
+    // Physically those rays bounce off the neighboring wave face toward the sky
+    // rather than sampling dark under-horizon cubemap texels (which look like
+    // muddy grey/taupe blotches on open water). Above-water reflections stay exact.
+    const float rawRayY=ray.y;
+    if(rawRayY<.03f) {
+        ray.y=max(rawRayY,.025f+max(0.f,-rawRayY)*.35f);
+        ray=seaNormalize(ray);
+    }
+    const float bounceAtten=mix(.74f,1.f,smoothstep(-.28f,.05f,rawRayY));
+    float3 env=weatherBoundedReflection(modernSeaCubeReflection(o,u,ray,fresnel,viewDist,reflection,reflectionDepth,reflectionBackground,reflectionDepthCoarse,s[3]),u)*bounceAtten;
+    // Restrained liquid micro-facet sky/sun glint so ripples read as wet water
+    // even outside the narrow SunRoad corridor, gated by daylight & weather ceiling.
+    float3 sheen=float3(0.f);
+    const float daylight=saturate(u.pc[31].w);
+    const float lightLen2=dot(u.pc[31].xyz,u.pc[31].xyz);
+    if(daylight>.02f&&lightLen2>.25f) {
+        const float3 lightDir=u.pc[31].xyz*rsqrt(lightLen2);
+        const float3 halfVec=seaNormalize(eye+lightDir);
+        const float ndh=saturate(dot(n,halfVec));
+        const float ndl=saturate(dot(n,lightDir));
+        const float lobe=pow(ndh,180.f)*.28f+pow(ndh,28.f)*.038f;
+        const float weatherCeil=u.weatherWater.w>0.f?saturate(u.weatherWater.w):1.f;
+        const float3 specTint=u.solarSpectrum.w>0.f?u.solarSpectrum.rgb:float3(1.f);
+        sheen=modernSeaDisplay(specTint*(lobe*ndl*daylight*weatherCeil*mix(.28f,1.f,fresnel)));
+    }
+    if(u.depthRefractionEnabled)return seaWaterHalo(modernSeaDepthComposite(o,u,n,env,sheen,scene,sceneDepth,cell,localTransport),o,u,localTransport.a);
     // SunRoad is still rendered by the unchanged subsequent additive pass.
-    return seaWaterHalo(modernSeaComposite(modernSeaMaterial(o,u,n,eye,env),o,u,float3(0)),o,u);
+    return seaWaterHalo(modernSeaComposite(modernSeaMaterial(o,u,n,eye,env),o,u,sheen),o,u);
 }
 fragment float4 sea2_modern_fs(SeaO o [[stage_in]],constant SeaU& u [[buffer(1)]],array<texture2d<float>,8> t [[texture(0)]],texture3d<float> bump [[texture(8)]],texturecube<float> reflection [[texture(9)]],array<sampler,8> s [[sampler(0)]],texture2d<float> scene [[texture(10)]],depth2d<float> sceneDepth [[texture(11)]],texturecube<float> reflectionDepth [[texture(14)]],texturecube<float> reflectionBackground [[texture(15)]],texturecube<float> reflectionDepthCoarse [[texture(16)]]) {
     return sea2ModernColor(o,u,t,bump,reflection,s,scene,sceneDepth,reflectionDepth,reflectionBackground,reflectionDepthCoarse);
