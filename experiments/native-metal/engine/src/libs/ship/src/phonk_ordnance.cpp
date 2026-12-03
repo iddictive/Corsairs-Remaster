@@ -3173,16 +3173,22 @@ void SHIP::ExecutePhonkMissilesForOwner(SHIP *sourceShip, entid_t fortModel, uin
                 const float currentSpeed = std::sqrt(~velocityAtStart);
                 const float aimFloor = std::max(pSea->WaveXZ(clusterAim.x, clusterAim.z), clusterAim.y);
                 const float h = std::max(0.f, before.y - aimFloor);
-                const float fallTravel = clusterFallTravel(h, velocityAtStart.y);
+                const float fallSec = clusterFallSeconds(h, velocityAtStart.y);
+                const float fallTravel = dragTravelTime(clusterAirDrag, fallSec);
                 const float ballisticCarry = std::hypot(velocityAtStart.x, velocityAtStart.z) * fallTravel;
+                const float ballisticCarry3D = currentSpeed * fallTravel;
                 const bool armedRange = missile.manualFlight || missile.coasting ||
                     (missile.type == missile::Type::Oreshnik && h >= 120.f) ||
                     (flightDistance >= clusterMinArmRange && traveledHoriz >= clusterMinArmTraveled);
                 float releaseRadius = 200.f;
-                if (missile.cluster && (!armedRange || currentSpeed < clusterMinOpenSpeed || h < clusterMinOpenHeight || !std::isfinite(ballisticCarry) || ballisticCarry < clusterMinOpenCarry)) {
+                if (missile.cluster && (!armedRange || currentSpeed < clusterMinOpenSpeed || h < clusterMinOpenHeight || !std::isfinite(ballisticCarry3D) || ballisticCarry3D < clusterMinOpenCarry)) {
                     releaseRadius = -1.f;
                 } else if (missile.type == missile::Type::Oreshnik) {
-                    releaseRadius = std::clamp(currentSpeed * .16f, 220.f, 480.f);
+                    // Steep hypersonic dive: wait until descending cleanly into the terminal window
+                    // (~0.65 s to impact) instead of opening at apex or being clipped by horizontal-only carry.
+                    releaseRadius = (velocityAtStart.y < 0.f && fallSec <= .65f)
+                        ? std::clamp(currentSpeed * .24f, 320.f, 900.f)
+                        : -1.f;
                 } else if (missile.type == missile::Type::Zircon) {
                     releaseRadius = std::clamp(currentSpeed * std::max(.12f, fallTravel * .95f), 110.f, 340.f);
                 } else if (missile.type == missile::Type::Kalibr) {
@@ -3191,7 +3197,7 @@ void SHIP::ExecutePhonkMissilesForOwner(SHIP *sourceShip, entid_t fortModel, uin
                     const float maxRelease = 280.f;
                     releaseRadius = std::min(maxRelease, std::max(90.f, flightDistance * .12f));
                 }
-                if (releaseRadius > 0.f && missile.cluster && std::isfinite(ballisticCarry)) {
+                if (releaseRadius > 0.f && missile.cluster && missile.type != missile::Type::Oreshnik && std::isfinite(ballisticCarry)) {
                     releaseRadius = std::min(releaseRadius, ballisticCarry * .92f);
                 }
                 const float reach = releaseRadius + std::hypot(after.x-before.x, after.z-before.z);
