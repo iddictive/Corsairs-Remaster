@@ -37,10 +37,6 @@ bool isPayloadCarrier(const NuclearMissile &m)
 // instead of floating like feathers; close-range or low-speed shots stay intact HE.
 constexpr float clusterFollowSeconds = 2.5f;
 constexpr float clusterPayloadMaxLife = 18.0f;
-bool canOpenGameCluster(float height, float speedSquared, float verticalSpeed)
-{
-    return canOpenCluster(height, speedSquared, verticalSpeed);
-}
 
 CVECTOR fortAaShellPosition(const FortAaShell &shell, float age)
 {
@@ -3163,97 +3159,32 @@ void SHIP::ExecutePhonkMissilesForOwner(SHIP *sourceShip, entid_t fortModel, uin
             }
             else if (isPayloadCarrier(missile) && !missile.intercepted && (missile.manualFlight || missile.coasting || missile.age >= missile.duration * .35f) &&
                 (missile.manualFlight || missile.coasting || missile.type != storm::ship::phonk::missile::Type::Kalibr || missile.ignitionPlayed)) {
-                const float flightX = missile.target.x - missile.launch.x;
-                const float flightZ = missile.target.z - missile.launch.z;
-                const float flightDistance = std::sqrt(flightX*flightX + flightZ*flightZ);
-                const float traveledHoriz = std::hypot(before.x - missile.launch.x, before.z - missile.launch.z);
-                const auto velocityAtStart = nuclearVelocity(missile, substepStartAge);
-                const auto clusterAim = clusterImpactAim(missile, before, velocityAtStart, pSea);
-                const float x = before.x - clusterAim.x, z = before.z - clusterAim.z;
-                const float currentSpeed = std::sqrt(~velocityAtStart);
-                const float aimFloor = std::max(pSea->WaveXZ(clusterAim.x, clusterAim.z), clusterAim.y);
-                const float h = std::max(0.f, before.y - aimFloor);
-                const float fallSec = clusterFallSeconds(h, velocityAtStart.y);
-                const float fallTravel = dragTravelTime(clusterAirDrag, fallSec);
-                const float ballisticCarry = std::hypot(velocityAtStart.x, velocityAtStart.z) * fallTravel;
-                const float ballisticCarry3D = currentSpeed * fallTravel;
-                const bool armedRange = missile.manualFlight || missile.coasting ||
-                    (missile.type == missile::Type::Oreshnik && h >= 120.f) ||
-                    (flightDistance >= clusterMinArmRange && traveledHoriz >= clusterMinArmTraveled);
-                float releaseRadius = 200.f;
-                if (missile.cluster && (!armedRange || currentSpeed < clusterMinOpenSpeed || h < clusterMinOpenHeight || !std::isfinite(ballisticCarry3D) || ballisticCarry3D < clusterMinOpenCarry)) {
-                    releaseRadius = -1.f;
-                } else if (missile.type == missile::Type::Oreshnik) {
-                    // Steep hypersonic dive: wait until descending cleanly into the terminal window
-                    // (~0.65 s to impact) instead of opening at apex or being clipped by horizontal-only carry.
-                    releaseRadius = (velocityAtStart.y < 0.f && fallSec <= .65f)
-                        ? std::clamp(currentSpeed * .24f, 320.f, 900.f)
-                        : -1.f;
-                } else if (missile.type == missile::Type::Zircon) {
-                    releaseRadius = std::clamp(currentSpeed * std::max(.12f, fallTravel * .95f), 110.f, 340.f);
-                } else if (missile.type == missile::Type::Kalibr) {
-                    releaseRadius = std::clamp(currentSpeed * fallTravel * .95f, 80.f, 320.f);
-                } else {
-                    const float maxRelease = 280.f;
-                    releaseRadius = std::min(maxRelease, std::max(90.f, flightDistance * .12f));
-                }
-                if (releaseRadius > 0.f && missile.cluster && missile.type != missile::Type::Oreshnik && std::isfinite(ballisticCarry)) {
-                    releaseRadius = std::min(releaseRadius, ballisticCarry * .92f);
-                }
-                const float reach = releaseRadius + std::hypot(after.x-before.x, after.z-before.z);
-                if (releaseRadius >= 0.f && x*x + z*z <= reach * reach) {
-                    const auto velocity = nuclearVelocity(missile, missile.age);
-                    const float targetFloor = std::max(pSea->WaveXZ(before.x, before.z), clusterAim.y);
-                    const float height = std::max(0.f, before.y - targetFloor);
-                    const float travel = std::max(.05f, clusterFallTravel(height, velocity.y));
-                    const CVECTOR correction((clusterAim.x-before.x)/travel-velocity.x, 0.f,
-                                             (clusterAim.z-before.z)/travel-velocity.z);
-                    const float limit = 45.f + .45f * std::sqrt(~velocity);
-                    const bool pastOutsideCore = (x*velocity.x + z*velocity.z >= 0.f) &&
-                                                 (x*x + z*z > (releaseRadius * .65f) * (releaseRadius * .65f));
-                    if ((missile.type == missile::Type::Oreshnik && velocity.y > 0.f) ||
-                        pastOutsideCore || (missile.type != missile::Type::Zircon && (~correction) > limit*limit))
-                        releaseRadius = -1.f;
-                }
-                const float dx = after.x - before.x, dz = after.z - before.z;
-                const float c = x*x + z*z - releaseRadius*releaseRadius;
-                if (releaseRadius >= 0.f && c <= 0.f) release = 0.f;
-                else if (releaseRadius >= 0.f) {
-                    const float a = dx*dx + dz*dz, b = x*dx + z*dz;
-                    const float discriminant = b*b - a*c;
-                    if (a > .0001f && discriminant >= 0.f) {
-                        const float entry = (-b - std::sqrt(discriminant)) / a;
-                        if (entry >= 0.f && entry <= 1.f) release = entry;
+                const float flightDistance = std::hypot(missile.target.x - missile.launch.x, missile.target.z - missile.launch.z);
+                const bool bypassArm = missile.manualFlight || missile.coasting;
+                const auto evalAt = [&](float u) {
+                    const float sampleAge = substepStartAge + (missile.age - substepStartAge) * u;
+                    const CVECTOR p = before + (after - before) * u;
+                    const CVECTOR v = nuclearVelocity(missile, sampleAge);
+                    const CVECTOR aim = clusterImpactAim(missile, p, v, pSea);
+                    const float waveY = pSea ? pSea->WaveXZ(p.x, p.z) : 0.f;
+                    const float traveled = std::hypot(p.x - missile.launch.x, p.z - missile.launch.z);
+                    return evaluateAutoClusterRelease(p.x, p.y, p.z, v.x, v.y, v.z,
+                        aim.x, aim.y, aim.z, waveY, flightDistance, traveled, bypassArm);
+                };
+                if (evalAt(0.f).ready) {
+                    release = 0.f;
+                } else if (evalAt(1.f).ready) {
+                    float lo = 0.f, hi = 1.f;
+                    for (unsigned iter = 0; iter < 5; ++iter) {
+                        const float mid = (lo + hi) * .5f;
+                        if (evalAt(mid).ready) hi = mid; else lo = mid;
                     }
+                    release = hi;
                 }
-                // The missile can cover a large distance during one step.
-                // Recheck at the actual release point, not just its start.
-                if (release <= 1.f) {
-                    const auto point = before + (after-before)*release;
-                    const auto velocity = nuclearVelocity(missile, substepStartAge + (missile.age-substepStartAge)*release);
-                    const auto aim = clusterImpactAim(missile, point, velocity, pSea);
-                    const float targetFloor = std::max(pSea->WaveXZ(point.x, point.z), aim.y);
-                    const float height = std::max(0.f, point.y - targetFloor);
-                    const float travel = std::max(.05f, clusterFallTravel(height, velocity.y));
-                    const CVECTOR correction((aim.x-point.x)/travel-velocity.x, 0.f,
-                                             (aim.z-point.z)/travel-velocity.z);
-                    const float limit = 45.f + .45f*std::sqrt(~velocity);
-                    if ((~correction) > limit*limit) release = 2.f;
-                }
-                // Preserve the independent paired-payload contact fallback.
-                if (!missile.cluster && surface == ImpactSurface::Water && hit <= 1.f)
-                    release = std::min(release, std::max(0.f, hit - .001f));
             }
-            if (missile.cluster && !missile.intercepted && release <= 1.f) {
-                const auto point = before + (after-before)*release;
+            if (missile.cluster && !missile.intercepted && missile.manualCluster && release <= 1.f) {
                 const auto v = nuclearVelocity(missile, substepStartAge + (missile.age-substepStartAge)*release);
-                if (missile.manualCluster) {
-                    if (!canOpenManualCluster(~v)) release = 2.f;
-                } else {
-                    const auto aim = clusterImpactAim(missile, point, v, pSea);
-                    const float targetFloor = std::max(pSea->WaveXZ(point.x, point.z), aim.y);
-                    if (!canOpenGameCluster(point.y - targetFloor, ~v, v.y)) release = 2.f;
-                }
+                if (!canOpenManualCluster(~v)) release = 2.f;
             }
             if (planning) {
                 const float start = seconds * float(n) / float(steps);
@@ -3477,7 +3408,11 @@ void SHIP::ExecutePhonkMissilesForOwner(SHIP *sourceShip, entid_t fortModel, uin
                 if (isPayloadCarrier(missile) && !missile.intercepted) {
                     const float targetFloor = std::max(pSea->WaveXZ(clusterAim.x, clusterAim.z), clusterAim.y);
                     const float height = std::max(0.f, burstPosition.y - targetFloor);
-                    scatterTravel = std::max(.05f, clusterFallTravel(height, releaseVelocity.y));
+                    const float fallSec = clusterFallSeconds(height, releaseVelocity.y);
+                    const float relSpeed = std::sqrt(~releaseVelocity);
+                    const float directSec = relSpeed > 1.f ? std::sqrt(~(clusterAim - burstPosition)) / relSpeed : fallSec;
+                    const float approachSec = std::max(.05f, std::min(fallSec, directSec * 1.15f));
+                    scatterTravel = std::max(.05f, dragTravelTime(clusterAirDrag, approachSec));
                 }
                 const size_t separatedBefore = separated.size();
                 unsigned airburstCount = 0;
