@@ -3408,11 +3408,7 @@ void SHIP::ExecutePhonkMissilesForOwner(SHIP *sourceShip, entid_t fortModel, uin
                 if (isPayloadCarrier(missile) && !missile.intercepted) {
                     const float targetFloor = std::max(pSea->WaveXZ(clusterAim.x, clusterAim.z), clusterAim.y);
                     const float height = std::max(0.f, burstPosition.y - targetFloor);
-                    const float fallSec = clusterFallSeconds(height, releaseVelocity.y);
-                    const float relSpeed = std::sqrt(~releaseVelocity);
-                    const float directSec = relSpeed > 1.f ? std::sqrt(~(clusterAim - burstPosition)) / relSpeed : fallSec;
-                    const float approachSec = std::max(.05f, std::min(fallSec, directSec * 1.15f));
-                    scatterTravel = std::max(.05f, dragTravelTime(clusterAirDrag, approachSec));
+                    scatterTravel = std::max(.05f, clusterFallTravel(height, releaseVelocity.y));
                 }
                 const size_t separatedBefore = separated.size();
                 unsigned airburstCount = 0;

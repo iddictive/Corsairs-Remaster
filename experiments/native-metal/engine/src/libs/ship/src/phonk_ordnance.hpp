@@ -480,27 +480,6 @@ inline CVECTOR nuclearPosition(const NuclearMissile &missile, float age)
         const float envelope = 4.f * progress * (1.f - progress);
         result.y += missile.terrainLift * envelope * envelope;
     }
-    if (missile.cluster && missile.split && !missile.intercepted &&
-        missile.type != missile::Type::Oreshnik && missile.type != missile::Type::Zircon) {
-        // Blend into a straight descending approach before release. Keep Kalibr
-        // high enough to open its bomblets cleanly above deck/waves.
-        const float horizontal2 = delta.x * delta.x + delta.z * delta.z;
-        if (horizontal2 > 1.f) {
-            const float progress = std::clamp(((result.x - missile.launch.x) * delta.x +
-                                               (result.z - missile.launch.z) * delta.z) / horizontal2, 0.f, 1.f);
-            if (progress > .55f) {
-                const float horizontal = std::sqrt(horizontal2);
-                const float altitude = missile::arcAltitude(missile.type, horizontal, missile.flightVariation);
-                const float arc = missile::arcProgress(missile.type, .6f, missile.flightVariation, horizontal);
-                float anchor = missile.launch.y + delta.y * .6f + 4.f * altitude * arc * (1.f - arc);
-                if (missile.type == missile::Type::Kalibr && horizontal2 > 200.f * 200.f)
-                    anchor = std::max(anchor, missile.target.y + 42.f);
-                const float line = missile.target.y + (anchor - missile.target.y) * (1.f - progress) / .4f;
-                const float u = std::clamp((progress - .55f) / .2f, 0.f, 1.f);
-                result.y += (line - result.y) * u * u * (3.f - 2.f * u);
-            }
-        }
-    }
     if (missile.shotId && (missile.type == missile::Type::Oreshnik || missile.type == missile::Type::Shtorm)) {
         const float horizontal = std::hypot(delta.x, delta.z);
         if (horizontal > .001f) {
