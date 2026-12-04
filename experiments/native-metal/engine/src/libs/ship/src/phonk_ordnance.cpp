@@ -1003,7 +1003,8 @@ bool sonicBoom(bool &played, float &cooldown, const CVECTOR &before, const CVECT
 enum class ImpactSurface { Other = 0, Land = 1, Water = 2, Ship = 3, Air = 4 };
 float firstSurface(SEA_BASE *sea, ISLAND_BASE *island, const std::vector<entid_t> &ships,
                    const CVECTOR &from, const CVECTOR &to, entid_t ignore = 0,
-                   ImpactSurface *surface = nullptr, bool hullOnly = false, entid_t *hitShip = nullptr)
+                   ImpactSurface *surface = nullptr, bool hullOnly = false, entid_t *hitShip = nullptr,
+                   bool ignoreWater = false)
 {
     float contact = 2.f;
     if (surface) *surface = ImpactSurface::Other;
@@ -1039,7 +1040,7 @@ float firstSurface(SEA_BASE *sea, ISLAND_BASE *island, const std::vector<entid_t
             if (hitShip) *hitShip = id;
         }
     }
-    if (sea) {
+    if (sea && !ignoreWater) {
         const auto hit = manual_aim::waterContact(from, to,
             [&](float x, float z) { return sea->WaveXZ(x, z); });
         if (hit < contact) { contact = hit; if (surface) *surface = ImpactSurface::Water; if (hitShip) *hitShip = 0; }
@@ -1063,7 +1064,8 @@ bool pickTarget(SEA_BASE *sea, ISLAND_BASE *island, const std::vector<entid_t> &
     if (a > 1.e-8f) reach = std::min(reach, (-b + std::sqrt(std::max(0.f, discriminant))) / a);
     const auto end = camera + direction * reach;
     ImpactSurface surface = ImpactSurface::Other;
-    const float hit = firstSurface(sea, island, ships, camera, end, 0, &surface, hullOnly);
+    const bool lookingOutOfWater = camera.y < sea->WaveXZ(camera.x, camera.z) && direction.y > 0.f;
+    const float hit = firstSurface(sea, island, ships, camera, end, 0, &surface, hullOnly, nullptr, lookingOutOfWater);
     if (hit <= 1.f) target = camera + (end - camera) * hit;
     else
     {
@@ -3115,11 +3117,14 @@ void SHIP::ExecutePhonkMissilesForOwner(SHIP *sourceShip, entid_t fortModel, uin
                     if (!sourceLive()) return;
                 }
             }
+            if (missile.launchedUnderwater && pSea && before.y > pSea->WaveXZ(before.x, before.z) + 1.f)
+                missile.launchedUnderwater = false;
+            const bool climbingUnderwaterExit = missile.launchedUnderwater && after.y >= before.y;
             ImpactSurface surface = ImpactSurface::Other;
             entid_t fragmentHitShip = 0;
             const entid_t selfIgnore = (sourceShip && missile.flightElapsed < .35f) ? sourceId : 0;
             float hit = missile.intercepted ? 2.f : firstSurface(pSea, pIsland, collisionShips, before, after, selfIgnore, &surface, true,
-                missile.interceptionFragment ? &fragmentHitShip : nullptr);
+                missile.interceptionFragment ? &fragmentHitShip : nullptr, climbingUnderwaterExit);
             if (zirconSkimCruise && hit >= 0.f && hit <= 1.f && surface == ImpactSurface::Water) {
                 missile.terrainLift = std::min(48.f, missile.terrainLift + 6.f);
                 hit = 2.f;
@@ -6219,6 +6224,7 @@ void SHIP::ExecutePhonkOrdnance(uint32_t deltaTime)
                     missileSafetyCoverage(missile.type, missile.warhead, missile.blastScale, missile.yield.radius),
                     state.targetShip, 48, state.targetLand)) continue;
             initializeKinzhalTiming(missile);
+            missile.launchedUnderwater = pSea && shotLaunch.y < pSea->WaveXZ(shotLaunch.x, shotLaunch.z);
             state.missiles.push_back(missile);
 #ifdef STORM_METAL_SCENE_HUD_BOUNDARY
             StormMetalMissileVfxBurst(pRS->GetNativeDevice(), &shotLaunch.x, missileVfxType(state.missileType));

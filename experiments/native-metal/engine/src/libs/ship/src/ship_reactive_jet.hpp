@@ -31,6 +31,7 @@ struct ReactiveJet
     std::unordered_map<entid_t, JetHullCache> neighbors;
     std::vector<roundhouse::ReactiveForce> forces;
     bool active = false, wet = false, preparationReported = false;
+    bool submarine = false, submarineLatch = false;
     ReactiveLanding landing;
     float buoyancy = 1.f, installedThrust = 0.f;
     uint64_t terrainStamp = 0;

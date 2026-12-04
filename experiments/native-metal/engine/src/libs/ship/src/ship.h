@@ -257,6 +257,8 @@ class SHIP : public SHIP_BASE
     void GatherStrengthImpulses(CVECTOR &speed, CVECTOR &rotate, float &angularImpulse,
                                float &linearImpulse, bool consume);
     bool PhonkActive();
+    bool PhonkSubmarineActive();
+    void SetPhonkSubmarine(bool active);
     bool PhonkMotionAllowed();
     bool MissileCameraControlsActive();
     bool AdvancePhonkJet(uint32_t milliseconds, bool prediction);
@@ -475,10 +477,15 @@ class SHIP : public SHIP_BASE
     CVECTOR GetPos() const override;
     bool HasWaterContact() const override
     {
-        return !pSea || (!bLandContact &&
-            State.vPos.y <= pSea->WaveXZ(State.vPos.x + fXOffset, State.vPos.z + fZOffset) + 3.f);
+        if (!pSea) return true;
+        if (bLandContact) return false;
+        const float waveY = pSea->WaveXZ(State.vPos.x + fXOffset, State.vPos.z + fZOffset);
+        if (phonkJet.submarine && State.vPos.y < waveY - std::max(4.f, State.fShipImmersion * 1.15f))
+            return false;
+        return State.vPos.y <= waveY + 3.f;
     }
     bool HasRigidFlight() const override { return phonkJet.active; }
+    bool HasSubmarineMode() const override { return phonkJet.submarine; }
 #ifdef STORM_METAL_RENDERER_CONSUMERS
     float GetWaterHaloStrength() override
     {
@@ -486,10 +493,12 @@ class SHIP : public SHIP_BASE
         // The projected halo is in world XZ, so its water contact must use
         // the same coordinates, including after floating-origin recentering.
         const float gap = State.vPos.y - pSea->WaveXZ(State.vPos.x + fXOffset, State.vPos.z + fZOffset);
+        const float subDepth = std::max(4.f, State.fShipImmersion * 1.15f);
+        const float submerged = phonkJet.submarine ? std::clamp((gap + subDepth) / 2.f, 0.f, 1.f) : 1.f;
         // Fade before the existing three-metre contact cutoff instead of
         // popping from a fully lit ring to nothing at the top of a crest.
         const float wet = std::clamp((3.f-gap)/1.25f, 0.f, 1.f);
-        return storm::ship::phonk::haloOpacity(.65f, phonkSeconds)*wet*wet*(3.f-2.f*wet);
+        return storm::ship::phonk::haloOpacity(.65f, phonkSeconds)*wet*wet*(3.f-2.f*wet)*submerged;
     }
 #endif
     bool IsAuxiliaryDetailVisible() override;

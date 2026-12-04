@@ -962,25 +962,43 @@ bool ReactiveWorld::Step(ReactiveBody &state, const std::vector<ReactiveForce> &
                     dragReference.SetZ(driveAuthority >= 1.f ? atBuoyancy.GetZ() :
                         dragReference.GetZ() + (atBuoyancy.GetZ() - dragReference.GetZ()) * driveAuthority);
                 }
-                // The enclosing hull includes empty interior. At its normal
-                // draft retain the established drag; progressively damp rapid
-                // motion when substantially more of that hull is submerged.
-                const float reference = fluid.buoyancy > 0.f ?
-                    std::clamp(1.f / fluid.buoyancy, 0.f, .95f) : .95f;
-                const float excess = w.coarseWater && total > 0.f ?
-                    std::clamp((submerged / total - reference) / (1.f - reference), 0.f, 1.f) : 0.f;
-                applied = body.ApplyBuoyancyImpulse(total, submerged, center, fluid.buoyancy,
-                    .5f + 49.5f * excess * excess, .1f + .9f * excess * excess,
-                    dragReference, w.physics.GetGravity(), dt);
+                // In submarine mode, target neutral submerged buoyancy (1.0 * mg when fully
+                // submerged) and smooth hydrodynamic drag without excess-volume braking walls.
+                float buoyancyCoeff = fluid.buoyancy;
+                float linearDrag = .5f;
+                float angularDrag = .1f;
+                if (drive.submarine)
+                {
+                    buoyancyCoeff = 1.0f;
+                    linearDrag = .65f;
+                    angularDrag = 2.2f;
+                }
+                else
+                {
+                    const float reference = fluid.buoyancy > 0.f ?
+                        std::clamp(1.f / fluid.buoyancy, 0.f, .95f) : .95f;
+                    const float excess = w.coarseWater && total > 0.f ?
+                        std::clamp((submerged / total - reference) / (1.f - reference), 0.f, 1.f) : 0.f;
+                    linearDrag = .5f + 49.5f * excess * excess;
+                    angularDrag = .1f + .9f * excess * excess;
+                }
+                applied = body.ApplyBuoyancyImpulse(total, submerged, center, buoyancyCoeff,
+                    linearDrag, angularDrag, dragReference, w.physics.GetGravity(), dt);
             }
             if (applied) bodies.ActivateBody(w.moving);
             w.wet |= applied;
         }
         w.waterSupport = waterWeight;
-        // On dry frames the airborne motor is unchanged. As a tipped hull
-        // immerses, restore horizontal drag instead of powering it on its roof.
-        force += (1.f - waterWeight * (1.f - driveAuthority)) * Vec(drive.airForce);
-        force += (waterWeight * driveAuthority) * Vec(drive.waterForce);
+        // On dry frames (and submarine 3D hydrojet frames) apply airForce directly.
+        if (drive.submarine)
+        {
+            force += Vec(drive.airForce);
+        }
+        else
+        {
+            force += (1.f - waterWeight * (1.f - driveAuthority)) * Vec(drive.airForce);
+            force += (waterWeight * driveAuthority) * Vec(drive.waterForce);
+        }
         if (force.LengthSq() > 0.f || torque.LengthSq() > 0.f)
             bodies.AddForceAndTorque(w.moving, force, torque, JPH::EActivation::Activate);
         w.updateError = w.physics.Update(dt, 1, &w.allocator, &w.jobs);

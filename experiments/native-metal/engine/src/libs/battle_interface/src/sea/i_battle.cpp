@@ -121,10 +121,10 @@ void BATTLE_INTERFACE::Execute(uint32_t delta_time)
                 {
                     CONTROL_STATE jet{};
                     core.Controls->GetControlState("Phonk_Jet", jet);
-                    constexpr int controlKey = 0x11;
+                    constexpr int shiftKey = 0x10;
                     banking = jet.state == CST_ACTIVE || jet.state == CST_ACTIVATED ||
-                              core.Controls->GetAsyncKeyState(controlKey) < 0 ||
-                              core.Controls->GetDebugAsyncKeyState(controlKey) < 0;
+                              core.Controls->GetAsyncKeyState(shiftKey) < 0 ||
+                              core.Controls->GetDebugAsyncKeyState(shiftKey) < 0;
                 }
                 if (!banking) BattleNavigator.DecrementScale();
             }

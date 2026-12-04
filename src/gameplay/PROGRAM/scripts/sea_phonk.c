@@ -98,26 +98,46 @@ void SeaPhonk_FlightControl(bool restore)
 {
     string path = "keygroups.Sailing3Pers.Phonk_Jet";
     bool hasMain = CheckAttribute(&objControlsState, path);
-    if (restore || !hasMain)
+    if (restore || !hasMain || objControlsState.(path) == "VK_CONTROL" || objControlsState.(path) == "vk_control")
     {
         if (!hasMain) path = "keygroups.Sailing1Pers.Phonk_Jet";
         if (!CheckAttribute(&objControlsState, path)) path = "keygroups.BattleInterfaceControls.Phonk_Jet";
-        int key = CI_GetKeyCode("VK_CONTROL");
+        int key = CI_GetKeyCode("VK_SHIFT");
         int flags = 0;
         if (CheckAttribute(&objControlsState, path))
         {
             string name = objControlsState.(path);
-            key = -1; // Preserve deliberate unbinding as well as a custom key.
-            if (name != "") key = CI_GetKeyCode(name);
-            if (CheckAttribute(&objControlsState, path + ".state")) flags = sti(objControlsState.(path).state);
-            if (key < 0 && flags == 0) flags = -1;
+            if (name == "VK_CONTROL" || name == "vk_control")
+            {
+                key = CI_GetKeyCode("VK_SHIFT");
+            }
+            else
+            {
+                key = -1; // Preserve deliberate unbinding as well as a custom key.
+                if (name != "") key = CI_GetKeyCode(name);
+                if (CheckAttribute(&objControlsState, path + ".state")) flags = sti(objControlsState.(path).state);
+                if (key < 0 && flags == 0) flags = -1;
+            }
         }
         CI_CreateAndSetControls("Sailing3Pers", "Phonk_Jet", key, flags, true);
     }
-    if (!CheckAttribute(&objControlsState, "keygroups.Sailing1Pers.Phonk_Jet"))
+    if (!CheckAttribute(&objControlsState, "keygroups.Sailing1Pers.Phonk_Jet") ||
+        objControlsState.keygroups.Sailing1Pers.Phonk_Jet == "VK_CONTROL" ||
+        objControlsState.keygroups.Sailing1Pers.Phonk_Jet == "vk_control")
         MapControlToGroup("Phonk_Jet", "Sailing1Pers");
-    if (!CheckAttribute(&objControlsState, "keygroups.BattleInterfaceControls.Phonk_Jet"))
+    if (!CheckAttribute(&objControlsState, "keygroups.BattleInterfaceControls.Phonk_Jet") ||
+        objControlsState.keygroups.BattleInterfaceControls.Phonk_Jet == "VK_CONTROL" ||
+        objControlsState.keygroups.BattleInterfaceControls.Phonk_Jet == "vk_control")
         MapControlToGroup("Phonk_Jet", "BattleInterfaceControls");
+
+    if (!CheckAttribute(&objControlsState, "keygroups.Sailing3Pers.Phonk_Submarine"))
+    {
+        CI_CreateAndSetControls("Sailing3Pers", "Phonk_Submarine", CI_GetKeyCode("VK_CONTROL"), 0, true);
+    }
+    if (!CheckAttribute(&objControlsState, "keygroups.Sailing1Pers.Phonk_Submarine"))
+        MapControlToGroup("Phonk_Submarine", "Sailing1Pers");
+    if (!CheckAttribute(&objControlsState, "keygroups.BattleInterfaceControls.Phonk_Submarine"))
+        MapControlToGroup("Phonk_Submarine", "BattleInterfaceControls");
 }
 
 void SeaPhonk_InitControls()
@@ -290,7 +310,30 @@ void SeaPhonk_SetActive(bool active)
     if (active && !CheckAttribute(&Sea, "Phonk.MissileWarhead")) Sea.Phonk.MissileWarhead = 5;
     if (active && sti(Sea.Phonk.MissileWarhead) == 3) Sea.Phonk.MissileWarhead = 1;
     if (IsEntity(pchar)) pchar.SeaPhonk.Active = active;
+    if (!active)
+    {
+        Sea.Phonk.Submarine = 0;
+        if (IsEntity(pchar)) pchar.SeaPhonk.Submarine = 0;
+    }
     SeaPhonk_RestoreAppearance(pchar);
+}
+
+bool SeaPhonk_IsSubmarine()
+{
+    if (!SeaPhonk_IsActive()) return false;
+    return CheckAttribute(&Sea, "Phonk.Submarine") && sti(Sea.Phonk.Submarine) != 0;
+}
+
+bool SeaPhonk_ToggleSubmarine()
+{
+    if (!bSeaActive || !IsEntity(&Sea) || IsEntity(&worldMap) || bAbordageStarted) return false;
+    if (!SeaPhonk_IsActive() && !SeaPhonk_Toggle()) return false;
+    bool next = !SeaPhonk_IsSubmarine();
+    Sea.Phonk.Submarine = next;
+    if (IsEntity(pchar)) pchar.SeaPhonk.Submarine = next;
+    if (next) Log_SetStringToLog("Режим подлодки: ВКЛ (мышь/W — курс, Q — глубже, E — выше, Shift — взлёт, Ctrl — всплыть)");
+    else Log_SetStringToLog("Режим подлодки: ВЫКЛ (всплытие)");
+    return true;
 }
 
 bool SeaPhonk_IsMusicMuted()
@@ -353,7 +396,12 @@ void SeaPhonk_Reset(bool restoreMusic)
     DeleteAttribute(&Sea, "Phonk");
     if (IsEntity(pchar) && CheckAttribute(pchar, "Ship.ReactiveFlight")) DeleteAttribute(pchar, "Ship.ReactiveFlight");
     DelEventHandler("frame", "SeaPhonk_Frame");
-    if (restoreMusic && IsEntity(pchar)) pchar.SeaPhonk.Active = false;
+    DelEventHandler("SeaPhonk_LogSubmarine", "SeaPhonk_OnLogSubmarine");
+    if (restoreMusic && IsEntity(pchar))
+    {
+        pchar.SeaPhonk.Active = false;
+        pchar.SeaPhonk.Submarine = false;
+    }
     if (!SeaPhonk_StopMusic(200)) return;
     if (restoreMusic) SeaPhonk_ResumeOrdinaryMusic(previous);
 }
@@ -398,8 +446,16 @@ bool SeaPhonk_Toggle()
     Sea.Phonk.Weapon = 7;
     Sea.Phonk.ReturnMusic = musicName;
     SetEventHandler("frame", "SeaPhonk_Frame", 0);
+    SetEventHandler("SeaPhonk_LogSubmarine", "SeaPhonk_OnLogSubmarine", 0);
     SeaPhonk_Music(SEA_PHONK_TRACK);
     return true;
+}
+
+void SeaPhonk_OnLogSubmarine()
+{
+    int on = GetEventData();
+    if (on != 0) Log_SetStringToLog("Режим подлодки: ВКЛ (мышь/W — курс, Q — глубже, E — выше, Shift — взлёт, Ctrl — всплыть)");
+    else Log_SetStringToLog("Режим подлодки: ВЫКЛ (всплытие)");
 }
 
 void SeaPhonk_StartPerfCapture()

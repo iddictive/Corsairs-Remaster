@@ -45,6 +45,7 @@ struct NuclearMissile
     bool flybyPlayed = false;
     bool sonicBoomPlayed = false;
     bool ignitionPlayed = false;
+    bool launchedUnderwater = false;
     bool intercepted = false;
     bool interceptionFragment = false;
     CVECTOR interceptedVelocity = CVECTOR(0.f);

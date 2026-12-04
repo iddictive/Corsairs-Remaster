@@ -1003,6 +1003,7 @@ string DebugMenu_StatusText(string action)
 		case "B_F13": state = !CheckAttribute(pchar,"worldmapencountersoff") || pchar.worldmapencountersoff != "1"; toggle = true; break;
 		case "B_F14": state = globalSGMode; toggle = true; break;
 		case "PHONK": state = CheckAttribute(pchar,"SeaPhonk.Active") && sti(pchar.SeaPhonk.Active) != 0; toggle = true; break;
+		case "PHONK_SUBMARINE": state = SeaPhonk_IsSubmarine(); toggle = true; break;
 		case "PHONK_MUSIC": state = !SeaPhonk_IsMusicMuted(); toggle = true; break;
 		case "INFINITE_ENERGY": state = LAi_HasInfiniteEnergy(pchar); toggle = true; break;
 		case "ENEMY_ALL": state = CheckAttribute(pchar,"DebugEnemyAll") && sti(pchar.DebugEnemyAll); toggle = true; break;
@@ -1062,6 +1063,7 @@ bool DebugMenu_Enabled(string action)
 		case "WEATHER_STORM": return !bAbordageStarted && bSeaActive && IsEntity(&Weather); break;
 		case "WEATHER_NEXT": return !bAbordageStarted && bSeaActive && IsEntity(&Weather); break;
 		case "PHONK": return !bAbordageStarted && !IsEntity(&worldMap); break;
+		case "PHONK_SUBMARINE": return seaEffects; break;
 		case "PHONK_MUSIC": return seaEffects; break;
 		case "WHIRLPOOL": return seaEffects && !GreatRecipe_Locked(); break;
 		case "AUTOPILOT_TRADE": return seaEffects || IsEntity(&worldMap); break;
@@ -1258,6 +1260,7 @@ void DebugEffects_Run(string node)
 		case "WEATHER_TORNADO": resume = Whr_DebugTornado(); break;
 		case "WEATHER_NEXT": Whr_LoadNextWeather(1); resume = true; break;
 		case "PHONK": SeaPhonk_Toggle(); DebugMenu_Refresh(); break;
+		case "PHONK_SUBMARINE": SeaPhonk_ToggleSubmarine(); DebugMenu_Refresh(); break;
 		case "PHONK_MUSIC": SeaPhonk_ToggleMusic(); DebugMenu_Refresh(); break;
 		case "WHIRLPOOL": resume = DebugEffects_Whirlpool(); break;
 		case "AUTOPILOT_TRADE": SeaAutopilot_SetMode(1); resume = true; break;
@@ -1503,6 +1506,7 @@ void CalculateInfoData()
 	DebugMenu_Add(0,"SURVIVAL_CHEATS","Бессмертие и энергия");
 	DebugMenu_Add(0,"CANNON_CHEATS","Пушки без перезарядки и БК");
 	DebugMenu_Add(0,"PHONK","Фонк-режим");
+	DebugMenu_Add(0,"PHONK_SUBMARINE","Режим подлодки");
 	DebugMenu_Add(0,"PHONK_MUSIC","Фонк-музыка");
 	DebugMenu_Add(0,"B_F14","Дробовик");
 	DebugMenu_Add(0,"ENEMY_ALL","Враг всем");

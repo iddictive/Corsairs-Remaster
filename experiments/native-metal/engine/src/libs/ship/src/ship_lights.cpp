@@ -183,16 +183,18 @@ void ShipLights::AddDynamicLights(VAI_OBJBASE *pObject, const CVECTOR &vPos)
     light.fTotalBrokenTime = 0.0f;
     light.Light = {};
     light.Light.Type = storm_render::LightKind::Point;
-    light.Light.Diffuse.r = pLT->cLightColor.r;
-    light.Light.Diffuse.g = pLT->cLightColor.g;
-    light.Light.Diffuse.b = pLT->cLightColor.b;
+    // Warm blackpowder amber-orange flash with smooth quadratic attenuation instead of
+    // sterile white 2.0/2.0/2.0 light clipping radially on fort masonry.
+    light.Light.Diffuse.r = 1.55f;
+    light.Light.Diffuse.g = .72f;
+    light.Light.Diffuse.b = .24f;
     light.Light.Diffuse.a = 1.0f;
-    light.Light.Range = pLT->fRange;
-    light.Light.Attenuation0 = pLT->fAttenuation0;
-    light.Light.Attenuation1 = pLT->fAttenuation1;
-    light.Light.Attenuation2 = pLT->fAttenuation2;
+    light.Light.Range = std::max(18.0f, pLT->fRange);
+    light.Light.Attenuation0 = 1.0f;
+    light.Light.Attenuation1 = .28f;
+    light.Light.Attenuation2 = .045f;
     light.pLT = pLT;
-    light.baseLightColor = pLT->cLightColor;
+    light.baseLightColor = {light.Light.Diffuse.r, light.Light.Diffuse.g, light.Light.Diffuse.b, 1.0f};
     aLights.push_back(light);
 }
 
@@ -661,9 +663,10 @@ void ShipLights::Execute(uint32_t dwDeltaTime)
             }
 
             float fIntensity = (L.fCurTime < L.fUpTime)
-                                   ? L.fCurTime / L.fUpTime
-                                   : (1.0f - (L.fCurTime - L.fUpTime) / (L.fTotalTime - L.fUpTime));
-            fIntensity = 0.5f + Clampf(fIntensity, -0.5f, 0.5f);
+                                   ? (L.fCurTime / std::max(.001f, L.fUpTime))
+                                   : std::max(0.0f, 1.0f - (L.fCurTime - L.fUpTime) / std::max(.001f, L.fTotalTime - L.fUpTime));
+            fIntensity *= fIntensity;
+            L.fCoronaIntensity = fIntensity;
             L.Light.Diffuse.r = L.baseLightColor.r * fIntensity;
             L.Light.Diffuse.g = L.baseLightColor.g * fIntensity;
             L.Light.Diffuse.b = L.baseLightColor.b * fIntensity;
@@ -700,14 +703,18 @@ void ShipLights::Realize(uint32_t dwDeltaTime)
             fDistanceFade = 1.0f - Clamp(fDistance / L.pLT->fSunRoadFlareFadeDistance);
         }
 
-        if (L.bDynamicLight && bReflection)
+        if (L.bDynamicLight)
         {
+            // Cannon muzzle flashes use the 3D particle fire sprites and point light directly;
+            // skip the white lantern starburst corona billboard in the main camera view.
+            if (!bReflection || L.fCoronaIntensity <= .01f) continue;
             RS_RECT r;
             r.vPos = L.vCurPos;
             r.fAngle = 0.0f;
             r.dwSubTexture = 0;
-            r.fSize = 10.0f;
-            r.dwColor = ARGB(255, 255, 255, 255);
+            r.fSize = 3.5f * L.fCoronaIntensity;
+            const auto alpha = uint8_t(std::clamp(160.f * L.fCoronaIntensity * fDistanceFade, 0.f, 255.f));
+            r.dwColor = ARGB(alpha, 255, 165, 70);
             aRects.push_back(r);
             continue;
         }

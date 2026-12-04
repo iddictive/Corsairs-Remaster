@@ -12,6 +12,7 @@ Do **not** dump completed logs or long historical readbacks here.
 | --- | --- | --- | --- | --- |
 | `WRECK-01` | Ship / Ordnance | `backlog` | Allow shooting/demasting/splitting sinking wrecks until submerged; keep split halves optional (`CP-01` nuclear sink already fixed in `2d55da0c`) | [WRECK-01](active/WRECK-01-wreck-destruction-and-split.md) |
 | `VFX-SPRAY-01` | Metal VFX | `backlog` | Lightweight realistic GPU vertical water plumes/splashes on missile & cluster impacts | [VFX-SPRAY-01](active/VFX-SPRAY-01-water-plume-splashes.md) |
+| `SUB-01` | Ordnance / Submarine | `backlog` | Underwater SLBM launch bubbles, slower hydro climb + water-entry fuze threshold, plunge drag & submerged blast | [SUB-01](active/SUB-01-underwater-missiles-and-water-fuze.md) |
 | `CW-02` | Sea Renderer | `backlog` | Fix moving `SeaMorphGrid` tile mosaic in flight + diagonal wave pattern / grazing "plasticine" sheen | [CW-02](active/CW-02-water-grid-mosaic-and-angle-shine.md) |
 | `ISLAND-01` | Island Geom / Light | `backlog` | Fix jagged polygon faceting and abrupt adjacent dark/bright triangle shadows on islands | [ISLAND-01](active/ISLAND-01-island-smoothing-and-facet-lighting.md) |
 | `DEVX-01` | DevX / Tooling | `backlog` | Rework `run.sh` into fast cached CLI (`build`/`install`/`launch`) without raw JSON/probe output spam | [DEVX-01](active/DEVX-01-clean-fast-run-sh.md) |

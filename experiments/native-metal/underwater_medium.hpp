@@ -34,14 +34,15 @@ fragment float4 underwater_fs(V in [[stage_in]], texture2d<float, access::read> 
     float waterDepth = max(u.parameters.x, 0.f);
     float waterDistance = direction.y > .001f ? min(distance, waterDepth / direction.y) : distance;
     float fade = smoothstep(0.f, .06f, waterDepth);
-    float3 extinction = float3(.13f, .052f, .022f);
+    // Clear tropical diving optics so submerged hulls, seabed, and forts remain readable at chase range.
+    float3 extinction = float3(.036f, .014f, .0065f);
     float3 transmission = exp(-max(waterDistance, 0.f) * extinction);
-    float3 depthAtten = exp(-extinction * (waterDepth * 1.10f + max(-direction.y, 0.f) * waterDistance * .18f));
-    float3 envLight = max(u.ambientColor.rgb, float3(.18f));
+    float3 depthAtten = exp(-extinction * (min(waterDepth, 45.f) * .28f + max(-direction.y, 0.f) * waterDistance * .10f));
+    float3 envLight = max(u.ambientColor.rgb, float3(.34f));
     float3 sunDir = length(u.lightDirection.xyz) > 1.e-4f ? normalize(u.lightDirection.xyz) : float3(0.f, 1.f, 0.f);
     float cosSun = saturate(dot(direction, sunDir));
     float sunCone = pow(cosSun, 5.f) * u.lightDirection.w * smoothstep(-.15f, .45f, direction.y);
-    float3 scatter = (float3(.004f, .036f, .060f) * envLight + float3(.018f, .080f, .115f) * sunCone) * depthAtten;
+    float3 scatter = (float3(.022f, .095f, .155f) * envLight + float3(.045f, .165f, .225f) * sunCone) * depthAtten;
     float3 linearOrig = pow(max(original.rgb, float3(0.f)), float3(2.2f));
     float3 linearColor = mix(linearOrig, linearOrig * transmission + scatter * (1.f - transmission), fade);
     if (empty && direction.y <= .02f) {

@@ -368,7 +368,9 @@ float4 shadeLand(O v,constant U&u,constant LandSampling&s,array<texture2d<float>
    if(distanceSquared>=range*range)continue;
    float distance=sqrt(distanceSquared);
    if(distance>=range)continue;
-   float attenuation=1./max(.0001,lamp.attenuation.x+lamp.attenuation.y*distance+lamp.attenuation.z*distance*distance);
+   float rangeRatio=distance/range;
+   float rangeWindow=clamp(1.f-rangeRatio*rangeRatio,0.f,1.f);
+   float attenuation=(rangeWindow*rangeWindow)/max(.0001,lamp.attenuation.x+lamp.attenuation.y*distance+lamp.attenuation.z*distance*distance);
    float3 contribution=v.landDiffuse*lamp.color.rgb*max(0.,dot(normal,delta/max(distance,.0001)))*attenuation;
    float lampVisibility=1.;
    if(needsPoint && slot>=1u&&slot<=8u) {

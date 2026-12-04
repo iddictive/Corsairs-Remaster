@@ -220,6 +220,7 @@ class SHIP_BASE : public VAI_OBJBASE
     // their established water effects unless they explicitly leave the water.
     virtual bool HasWaterContact() const { return true; }
     virtual bool HasRigidFlight() const { return false; }
+    virtual bool HasSubmarineMode() const { return false; }
     virtual SHIP_WATER_IMPACT GetWaterImpact() const { return {}; }
 #ifdef STORM_METAL_RENDERER_CONSUMERS
   private:

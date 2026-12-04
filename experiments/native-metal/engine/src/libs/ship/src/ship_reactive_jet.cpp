@@ -148,6 +148,10 @@ bool Held(const char *name)
         if (state.state == CST_ACTIVE || state.state == CST_ACTIVATED) return true;
         if (std::strcmp(name, "Phonk_Jet") == 0)
         {
+            return core.Controls->GetAsyncKeyState(0x10) < 0 || core.Controls->GetDebugAsyncKeyState(0x10) < 0;
+        }
+        if (std::strcmp(name, "Phonk_Submarine") == 0)
+        {
             return core.Controls->GetAsyncKeyState(0x11) < 0 || core.Controls->GetDebugAsyncKeyState(0x11) < 0;
         }
         if (std::strcmp(name, "Phonk_BankLeft") == 0 || std::strcmp(name, "Phonk_BankRight") == 0)
@@ -340,6 +344,31 @@ const char *SHIP::PreparePhonkJetWorld()
     return nullptr;
 }
 
+bool SHIP::PhonkSubmarineActive()
+{
+    if (!pSea || !pSea->AttributesPointer || isDead()) return false;
+    auto *character = GetACharacter();
+    if (!character || character->GetAttributeAsDword("MainCharacter", 0) == 0) return false;
+    auto *phonk = pSea->AttributesPointer->FindAClass(pSea->AttributesPointer, "Phonk");
+    if (!phonk || phonk->GetAttributeAsDword("Active", 0) == 0) return false;
+    return phonk->GetAttributeAsDword("Submarine", 0) != 0;
+}
+
+void SHIP::SetPhonkSubmarine(bool active)
+{
+    phonkJet.submarine = active;
+    if (pSea && pSea->AttributesPointer)
+    {
+        if (auto *phonk = pSea->AttributesPointer->VerifyAttributeClass("Phonk"))
+            phonk->SetAttributeUseDword("Submarine", active ? 1u : 0u);
+    }
+    if (auto *character = GetACharacter())
+    {
+        if (auto *sp = character->FindAClass(character, "SeaPhonk"))
+            sp->SetAttributeUseDword("Submarine", active ? 1u : 0u);
+    }
+}
+
 bool SHIP::AdvancePhonkJet(uint32_t milliseconds, bool prediction)
 {
     // An already active contact prediction projects current motion regardless
@@ -348,9 +377,35 @@ bool SHIP::AdvancePhonkJet(uint32_t milliseconds, bool prediction)
     const bool allowMotion = sampleKeys && PhonkMotionAllowed();
     const bool held = sampleKeys && (allowMotion || phonkJet.active || phonkJet.landing.waitForRelease) &&
         Held("Phonk_Jet");
-    if (!prediction) phonkJet.landing.observeKey(held);
+    const bool subKeyHeld = sampleKeys && allowMotion && Held("Phonk_Submarine");
+    bool submarineActive = PhonkSubmarineActive();
+    if (!prediction)
+    {
+        phonkJet.landing.observeKey(held);
+        const bool subEdge = subKeyHeld && !phonkJet.submarineLatch;
+        phonkJet.submarineLatch = subKeyHeld;
+        if (subEdge && allowMotion && pSea)
+        {
+            submarineActive = !submarineActive;
+            SetPhonkSubmarine(submarineActive);
+            if (auto *logEntity = pSea->AttributesPointer)
+                core.Event("SeaPhonk_LogSubmarine", "l", submarineActive ? 1 : 0);
+        }
+        else if (!PhonkActive() && submarineActive)
+        {
+            submarineActive = false;
+            SetPhonkSubmarine(false);
+        }
+    }
     const bool thrust = allowMotion && phonkJet.landing.powered(held);
-    if (!phonkJet.active && !thrust)
+    if (!prediction && thrust && submarineActive)
+    {
+        // Shift launches directly into rocket flight out of submarine mode.
+        submarineActive = false;
+        SetPhonkSubmarine(false);
+    }
+    phonkJet.submarine = submarineActive;
+    if (!phonkJet.active && !thrust && !submarineActive)
     {
         if (!prediction) phonkJet.preparationReported = false;
         return false;
@@ -394,6 +449,7 @@ bool SHIP::AdvancePhonkJet(uint32_t milliseconds, bool prediction)
         State.vRotate.x = State.vRotate.z = 0.f;
         phonkYawLanding = .5f;
         phonkJet.active = phonkJet.wet = phonkJet.preparationReported = false;
+        if (phonkJet.submarine) SetPhonkSubmarine(false);
         phonkJet.landing.complete(held);
         phonkJet.forces.clear();
         phonkJet.neighbors.clear();
@@ -480,9 +536,10 @@ bool SHIP::AdvancePhonkJet(uint32_t milliseconds, bool prediction)
     // body.velocity dot normal already removes motion across the slope.
     const float surfaceRise = (tide.slopeX * tide.directionX + tide.slopeZ * tide.directionZ) * tide.speed;
     roundhouse::ReactiveDrive drive;
-    drive.nativeHorizontal = true;
+    drive.nativeHorizontal = !submarineActive;
     drive.referenceSubmerged = 1.f / fluid.buoyancy;
-    drive.recoverWaterAttitude = !thrust && !isDead();
+    drive.recoverWaterAttitude = !thrust && !submarineActive && !isDead();
+    drive.submarine = submarineActive && !thrust;
     CVECTOR targetSpeed(0.f), targetRotate(0.f), driveSpeed(0.f), response = sailingSpeed, rotation(0.f);
     CalculateNewSpeedVector(&targetSpeed, &targetRotate, false);
     SailingInertia(1.f, targetSpeed, targetRotate, driveSpeed, rotation);
@@ -498,9 +555,111 @@ bool SHIP::AdvancePhonkJet(uint32_t milliseconds, bool prediction)
     const bool playerInput = allowMotion && !phonkJet.landing.captured;
     const bool gas = playerInput && (Held("Ship_SailUp") || Held("Ship_SailUp1"));
     const bool brake = playerInput && (Held("Ship_SailDown") || Held("Ship_SailDown1"));
-    const bool shift = playerInput && (Held("ILeftShift") || Held("IRightShift"));
-    const bool airBoost = storm::ship::phonk::ReactiveAirBoost(phonkJet.landing, phonkJet.wet, thrust, shift, brake);
-    if (playerInput)
+    const bool airBoost = false; // Shift now triggers Phonk_Jet flight rather than air super-boost
+    if (playerInput && submarineActive && !thrust)
+    {
+        const bool inWater = phonkJet.wet || body.pose.Pos().y < fluid.height + 1.5f;
+        const bool climbKey = Held("Phonk_BankRight");
+        const bool diveKey = Held("Phonk_BankLeft");
+        const bool turnLeft = Held("Ship_TurnLeft");
+        const bool turnRight = Held("Ship_TurnRight");
+        CVECTOR camDir = body.pose.Vz();
+        if (pRS)
+        {
+            CMatrix viewMtx;
+            pRS->GetTransform(storm_render::TransformView, viewMtx);
+            viewMtx.Transposition();
+            if ((~viewMtx.Vz()) > 1.e-4f) camDir = !viewMtx.Vz();
+        }
+        const float input = float(gas) - float(brake);
+        const float vTrim = float(climbKey) - float(diveKey);
+        if (inWater)
+        {
+            const bool atSurface = State.vPos.y >= fluid.height - .4f;
+            CVECTOR forward = body.pose.Vz();
+            if (atSurface && forward.y > 0.f)
+            {
+                forward.y = 0.f;
+                const float hLen = std::sqrt(forward.x * forward.x + forward.z * forward.z);
+                if (hLen > 1.e-4f) { forward.x /= hLen; forward.z /= hLen; }
+            }
+            const float fwdSpeed = body.velocity | forward;
+            const float targetFwd = input > 0.f ? 46.f : (input < 0.f ? -18.f : 0.f);
+            const float fwdAccel = input != 0.f ? std::clamp((targetFwd - fwdSpeed) * 3.4f, -34.f, 52.f) : -fwdSpeed * 1.4f;
+            CVECTOR subForce = forward * (body.mass * fwdAccel);
+            const float autoDiveDepth = fluid.height - std::clamp(draft * 2.6f, 12.f, 16.f);
+            if (climbKey || diveKey)
+            {
+                float targetVy = vTrim * 18.f;
+                if (atSurface && targetVy > 0.f)
+                    targetVy = std::min(0.f, (fluid.height - State.vPos.y) * 2.5f);
+                subForce.y += body.mass * std::clamp((targetVy - body.velocity.y) * 4.0f, -24.f, 24.f);
+            }
+            else if (!(gas && camDir.y > .15f) && State.vPos.y > autoDiveDepth)
+            {
+                // Critically-damped descent to cruise depth right beneath the surface.
+                const float targetVy = std::clamp((autoDiveDepth - State.vPos.y) * 1.4f, -7.5f, 0.f);
+                subForce.y += body.mass * std::clamp((targetVy - body.velocity.y) * 4.5f, -14.f, 14.f);
+            }
+            else if (!gas)
+            {
+                // Hover hold at current submerged depth when controls are neutral.
+                subForce.y -= body.mass * std::clamp(body.velocity.y * 5.0f, -20.f, 20.f);
+            }
+            // Strict water-surface ceiling in submarine mode (Shift takes off into flight).
+            if (State.vPos.y > fluid.height - .5f)
+            {
+                const float excessY = State.vPos.y - (fluid.height - .5f);
+                subForce.y -= body.mass * std::clamp(excessY * 12.f + std::max(0.f, body.velocity.y) * 4.f, 0.f, 32.f);
+            }
+            // Abyss floor safety in deep open ocean.
+            if (State.vPos.y < fluid.height - 160.f)
+            {
+                const float depthBelow = (fluid.height - 160.f) - State.vPos.y;
+                subForce.y += body.mass * std::clamp(depthBelow * 4.f - std::min(0.f, body.velocity.y) * 3.f, 0.f, 40.f);
+            }
+            drive.airForce = subForce;
+            drive.waterForce = CVECTOR(0.f);
+
+            float yawTarget = 0.f;
+            if (turnLeft || turnRight)
+                yawTarget = (turnRight ? 1.55f : 0.f) - (turnLeft ? 1.55f : 0.f);
+            else if (gas)
+            {
+                const float camYaw = std::atan2(camDir.x, camDir.z);
+                const float yawErr = std::remainder(camYaw - State.vAng.y, 6.28318530718f);
+                yawTarget = std::clamp(yawErr * 2.4f, -1.35f, 1.35f);
+            }
+            float desiredPitch = 0.f;
+            if (gas || climbKey || diveKey)
+            {
+                float camPitch = -std::asin(std::clamp(camDir.y, -.78f, .78f));
+                if (atSurface) camPitch = std::max(camPitch, 0.f);
+                const float manualPitch = (float(diveKey) - (atSurface ? 0.f : float(climbKey))) * .55f;
+                desiredPitch = gas ? std::clamp(camPitch + manualPitch * .5f, -.82f, .82f) :
+                                     std::clamp(manualPitch, -.75f, .75f);
+            }
+            const float desiredRoll = -std::clamp(yawTarget, -1.5f, 1.5f) * .22f;
+            const float pitchErr = std::remainder(desiredPitch - State.vAng.x, 6.28318530718f);
+            const float rollErr = std::remainder(desiredRoll - State.vAng.z, 6.28318530718f);
+            const float pitchTarget = std::clamp(pitchErr * 3.2f, -1.4f, 1.4f);
+            const float rollTarget = std::clamp(rollErr * 3.4f, -1.8f, 1.8f);
+            const auto dot = [](const CVECTOR &a, const CVECTOR &b) { return a.x*b.x+a.y*b.y+a.z*b.z; };
+            const CVECTOR omega(dot(body.angularVelocity, body.pose.Vx()),
+                                dot(body.angularVelocity, body.pose.Vy()),
+                                dot(body.angularVelocity, body.pose.Vz()));
+            const float blend = 1.f - std::exp(-5.5f * seconds);
+            body.angularVelocity += body.pose.Vx() * ((pitchTarget - omega.x) * blend)
+                                 + body.pose.Vy() * ((yawTarget - omega.y) * (1.f - std::exp(-4.0f * seconds)))
+                                 + body.pose.Vz() * ((rollTarget - omega.z) * blend);
+        }
+        else
+        {
+            drive.airForce = CVECTOR(0.f);
+            drive.waterForce = CVECTOR(0.f);
+        }
+    }
+    else if (playerInput)
     {
         // The water motor remains separate from the airborne controller.
         // Both feed the solver rather than advancing the pose themselves.
@@ -529,7 +688,7 @@ bool SHIP::AdvancePhonkJet(uint32_t milliseconds, bool prediction)
         {
             storm::ship::phonk::Drift motor;
             motor.advance(storm::ship::phonk::motorAcceleration, Strength[STRENGTH_MAIN].vRotate.y,
-                State.vAng.y, seconds, sailingSpeed.x, sailingSpeed.z, gas, brake, false, shift);
+                State.vAng.y, seconds, sailingSpeed.x, sailingSpeed.z, gas, brake, false, false);
             const CVECTOR acceleration((KNOTS2METERS(motor.worldX)-body.velocity.x)/seconds, 0.f,
                                        (KNOTS2METERS(motor.worldZ)-body.velocity.z)/seconds);
             drive.waterForce = body.mass*acceleration-drive.airForce;
@@ -664,7 +823,8 @@ bool SHIP::AdvancePhonkJet(uint32_t milliseconds, bool prediction)
         GatherStrengthImpulses(consumedSpeed, consumedRotation, angularImpulse, linearImpulse, true);
         const float normalSpeed = (body.velocity | fluid.normal) - fluid.normal.y * surfaceRise;
         const auto tiltSpin = body.angularVelocity - fluid.normal * (body.angularVelocity | fluid.normal);
-        const bool settled = !isDead() && phonkJet.landing.advance(support, incomingNormalSpeed, normalSpeed,
+        const bool settled = !submarineActive && !isDead() && State.vPos.y >= fluid.height - 2.0f &&
+            phonkJet.landing.advance(support, incomingNormalSpeed, normalSpeed,
             body.pose.Vy() | fluid.normal, ~tiltSpin, seconds, thrust, held);
         if (thrust && !phonkJet.landing.captured) {
             phonkDrift.worldX = std::sin(State.vAng.y) * State.vSpeed.z;

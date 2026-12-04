@@ -4227,6 +4227,7 @@ void SHIP::Save(CSaveLoad *pSL)
         {
             jet->SetAttributeUseDword("Version", 1);
             jet->SetAttributeUseDword("Active", phonkJet.active ? 1 : 0);
+            jet->SetAttributeUseDword("Submarine", phonkJet.submarine ? 1 : 0);
         }
     }
 #ifdef STORM_METAL_SHIP_FIRE
@@ -4408,7 +4409,10 @@ void SHIP::Load(CSaveLoad *pSL)
 
     if (auto *character = GetACharacter())
         if (auto *jet = character->FindAClass(character, "Ship.ReactiveFlight"))
+        {
             phonkJet.active = jet->GetAttributeAsDword("Version") == 1 && jet->GetAttributeAsDword("Active") != 0;
+            phonkJet.submarine = phonkJet.active && jet->GetAttributeAsDword("Submarine") != 0;
+        }
     phonkJet.landing = {};
     // Existing descending mid-flight saves have already left water. A save
     // captured during an upward launch can still establish dry clearance.

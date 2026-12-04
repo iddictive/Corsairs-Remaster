@@ -25,6 +25,8 @@ class SHIP_CAMERA : public COMMON_CAMERA
     float fInvertMouseX, fInvertMouseY;
     CVECTOR vCenter, vAng;
     float fModelAy;
+    float prevModelAy = 0.f;
+    bool hasPrevModelAy = false;
 
     // camera ellipsoid parameters
     float a = 1e-10f;

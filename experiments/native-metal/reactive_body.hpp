@@ -36,6 +36,7 @@ struct ReactiveDrive
     float referenceSubmerged = 1.f;
     bool nativeHorizontal = false;
     bool recoverWaterAttitude = false; // live hull, thrust released; never affects dry flight
+    bool submarine = false;
 };
 
 class ReactiveWorld
