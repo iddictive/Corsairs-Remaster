@@ -285,9 +285,6 @@ void SeaPhonk_SetActive(bool active)
         Sea.Phonk.EnemyCannonRange = 0;
         if (CheckAttribute(pchar, "SeaPhonk.Enemy.CannonRange"))
             Sea.Phonk.EnemyCannonRange = sti(pchar.SeaPhonk.Enemy.CannonRange);
-        Sea.Phonk.EnemyCannonReloadScale = 1.0;
-        if (CheckAttribute(pchar, "SeaPhonk.Enemy.CannonReloadScale"))
-            Sea.Phonk.EnemyCannonReloadScale = stf(pchar.SeaPhonk.Enemy.CannonReloadScale);
     }
     if (active && !CheckAttribute(&Sea, "Phonk.MissileType")) Sea.Phonk.MissileType = 3;
     if (active && !CheckAttribute(&Sea, "Phonk.MissileWarhead")) Sea.Phonk.MissileWarhead = 5;

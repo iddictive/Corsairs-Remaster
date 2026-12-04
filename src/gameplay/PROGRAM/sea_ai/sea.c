@@ -1781,7 +1781,6 @@ void Sea_FirstInit()
 		if (CheckAttribute(pchar, "SeaPhonk.AirDefensePerTarget")) Sea.Phonk.AirDefensePerTarget = SeaPhonk_DefensePerTarget(sti(pchar.SeaPhonk.AirDefensePerTarget));
 		if (CheckAttribute(pchar, "SeaPhonk.Enemy.CannonsEnabled")) Sea.Phonk.EnemyCannonsEnabled = sti(pchar.SeaPhonk.Enemy.CannonsEnabled) != 0;
 		if (CheckAttribute(pchar, "SeaPhonk.Enemy.CannonRange")) Sea.Phonk.EnemyCannonRange = sti(pchar.SeaPhonk.Enemy.CannonRange);
-		if (CheckAttribute(pchar, "SeaPhonk.Enemy.CannonReloadScale")) Sea.Phonk.EnemyCannonReloadScale = stf(pchar.SeaPhonk.Enemy.CannonReloadScale);
 		Sea.Phonk.ReturnMusic = musicName;
 		SetEventHandler("frame", "SeaPhonk_Frame", 0);
 		SeaPhonk_Music(SEA_PHONK_TRACK);
@@ -1890,7 +1889,6 @@ void Sea_Save()
 		if (CheckAttribute(&Sea, "Phonk.AirDefensePerTarget")) pchar.SeaPhonk.AirDefensePerTarget = SeaPhonk_DefensePerTarget(sti(Sea.Phonk.AirDefensePerTarget));
 		if (CheckAttribute(&Sea, "Phonk.EnemyCannonsEnabled")) pchar.SeaPhonk.Enemy.CannonsEnabled = sti(Sea.Phonk.EnemyCannonsEnabled) != 0;
 		if (CheckAttribute(&Sea, "Phonk.EnemyCannonRange")) pchar.SeaPhonk.Enemy.CannonRange = sti(Sea.Phonk.EnemyCannonRange);
-		if (CheckAttribute(&Sea, "Phonk.EnemyCannonReloadScale")) pchar.SeaPhonk.Enemy.CannonReloadScale = stf(Sea.Phonk.EnemyCannonReloadScale);
 	}
 
 	SendMessage(&AISea, "l", AI_MESSAGE_SEASAVE);
