@@ -139,7 +139,7 @@ class PhonkNuclearRenderer
         const float shockBound=age<opticsLife?pressureFront/radius+2.0f*band:0.f;
         const float horizontal=std::max(1.70f,shockBound);
         const float plumeLowY=clampedStemFloor-0.30f;
-        const float lowY=smokeSurface==0u?std::min(-1.05f,-shockBound):std::min(plumeLowY,clampedStemFloor-0.25f*band);
+        const float lowY=smokeSurface==1u?std::min(plumeLowY,clampedStemFloor-0.25f*band):std::min(plumeLowY,-shockBound);
         const float highY=std::max(3.25f,clampedStemFloor+shockBound);
         for (float x:{-horizontal,horizontal}) for (float y:{lowY,highY}) for (float z:{-horizontal,horizontal})
         {

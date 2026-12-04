@@ -1,0 +1,19 @@
+---
+id: CA-01-02
+title: Combat audio postmix balance, salvo masking, and phase A/V sync
+status: backlog
+owner: native-audio
+updated_at: 2026-11-29
+source: Sentinel_9504a5508b00819196dd1ab7f13e920a
+evidence: docs/destruction-atmosphere-handoff.md#handoff-20261129
+---
+
+# Goal
+
+Resolve remaining live combat audio mix and phase-alignment gaps ([handoff details](../../destruction-atmosphere-handoff.md#handoff-20261129)):
+- `CA-01`: Consistent postmix loudness and punch without heavy-salvo masking, preserving `Shtorm`.
+- `CA-02`: Seamless `launch -> motor` handoff, deduplicated contacts (`ship_sink`, `interceptionFragment`), clean pause/scene-exit cleanup.
+
+## Acceptance Criteria
+
+- [ ] Live postmix comparison between single-shot and dense multi-ship battle passes listening acceptance without clipping or dropped tails.
