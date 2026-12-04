@@ -510,13 +510,13 @@ float modernSeaRippleEnvelope(SeaO o,constant SeaU& u) {
     const float weather=smoothstep(3.5f,13.f,o.t4.x);
     // Keep natural wind-gust modulation across the sea without creating flat
     // zero-ripple oil-slick patches inside choppy water.
-    const float base=mix(mix(.42f,1.f,quiet),mix(.72f,1.f,quiet),weather);
+    const float base=mix(mix(.58f,1.f,quiet),mix(.76f,1.f,quiet),weather);
     // In calm water the small slopes should not turn each distant texture
     // repeat into a distinct reflected pinprick. Fade only the added ripple,
     // leaving the geometric surface, rain and authored reflection untouched.
-    const float breeze=smoothstep(.5f,3.5f,o.t4.x);
+    const float breeze=smoothstep(.4f,3.2f,o.t4.x);
     const float resolved=1.f-smoothstep(.20f,.85f,footprint);
-    return base*mix(.68f*resolved,1.f,breeze);
+    return base*mix(.78f*resolved,1.f,breeze);
 }
 float3 modernSeaNormal(SeaO o,float3 coarse,float3 detail,float envelope) {
     float3 n=seaNormalize(o.surfaceNormal);
@@ -785,13 +785,13 @@ SeaBumpSamples modernSeaBumps(SeaO o,constant SeaU& u,texture2d<float> flat,
             float2 uv=seaWhirlpoolUV(o,u,substrate*profile.x);
             result.coarse+=seaBump(float3(uv,phase.x),u,flat,bump,sampleState)*profile.y;
             float2 crossUV=native?float2(.8f*uv.x-.6f*uv.y,.6f*uv.x+.8f*uv.y):uv;
-            result.fine+=seaBump(float3(crossUV*2.17f+float2(.137f,.319f),phase.y),u,flat,bump,sampleState)*profile.y;
+            result.fine+=seaBump(float3(crossUV*2.65f+float2(.137f,.319f),phase.y),u,flat,bump,sampleState)*profile.y;
         }
     } else {
         float2 uv=seaWhirlpoolUV(o,u,o.t0.xy);
         result.coarse=seaBump(float3(uv,phase.x),u,flat,bump,sampleState);
         float2 crossUV=native?float2(.8f*uv.x-.6f*uv.y,.6f*uv.x+.8f*uv.y):uv;
-        result.fine=seaBump(float3(crossUV*2.17f+float2(.137f,.319f),phase.y),u,flat,bump,sampleState);
+        result.fine=seaBump(float3(crossUV*2.65f+float2(.137f,.319f),phase.y),u,flat,bump,sampleState);
     }
     return result;
 }
@@ -804,26 +804,33 @@ float2 seaDetailToWorld(float2 slope){return float2(.8f*slope.x+.6f*slope.y,-.6f
 // screen overlay. Bending the primary train with a crossing train produces
 // compressed crest facets and wider troughs as the sun/camera move. Work in
 // world space after the native origin rebase and use its periodic wave clocks.
-float2 modernSeaShortSlope(SeaO o,constant SeaU& u,float envelope) {
-    if(o.t4.x<=.001f||u.vc[2].w!=1.f)return float2(0.f);
-    // Evaluate derivatives before the per-pixel early-out. Reject the
-    // steepest harmonic before it approaches one turn per two pixels.
+float2 modernSeaShortSlope(SeaO o,constant SeaU& u,texture3d<float> bump,sampler sampleState,float envelope) {
+    if(o.t4.x<=.001f||!u.bumpIsVolume||u.vc[2].w!=1.f)return float2(0.f);
+    // Evaluate derivatives before the per-pixel early-out so mip levels and far
+    // attenuation stay completely continuous with zero lattice shimmering.
     float footprint=max(length(dfdx(o.worldXZ)),length(dfdy(o.worldXZ)));
-    float signal=(1.f-smoothstep(.08f,.22f,footprint))*
-                 (1.f-smoothstep(55.f,135.f,length(o.viewToEye)));
+    float signal=(1.f-smoothstep(.045f,.22f,footprint))*
+                 (1.f-smoothstep(45.f,135.f,length(o.viewToEye)));
     if(signal<=0.f||envelope<=0.f)return float2(0.f);
-    const float tau=6.2831853f;
-    float2 crossK=float2(-1.94f,3.40f),crestK=float2(4.59f,2.30f);
-    float crossPhase=dot(o.worldXZ,crossK)-tau*u.vc[2].z;
-    float crossCos=cos(crossPhase),crossSin=sin(crossPhase);
-    float crestPhase=dot(o.worldXZ,crestK)-tau*u.vc[2].y+.52f*crossSin;
-    float crestCos=cos(crestPhase),crestSin=sin(crestPhase);
-    // Analytic gradient of a sharpened crest plus the crossing train. Keep
-    // coarse wave motion/foam authored; the micro-normal only bends lighting.
-    float2 slope=.017f*crestCos*(1.f+.38f*crestSin)*(crestK+.52f*crossCos*crossK)
-                +.0085f*crossCos*crossK;
-    float rough=smoothstep(.25f,7.5f,o.t4.x);
-    return slope*signal*envelope*mix(.32f,.92f,rough)*mix(.85f,1.18f,saturate(o.t4.y));
+    float2 phase=modernSeaBumpPhases(o,u);
+    float2 baseUV=modernSeaProfileCount(u)?(modernSeaProfileSubstrate(o,u)*max(u.vc[248].x,.01f)):o.t0.xy;
+    float2 p=seaWhirlpoolUV(o,u,baseUV);
+    // Two irrational-angle, incommensurate-scale fetches of the mipmapped 3D
+    // wave-normal volume break up coarse blockiness into organic liquid capillary
+    // ripples without any periodic sine-wave checkerboard.
+    const float c1=.7986f,s1=.6018f; // ~37 deg
+    float2 uv1=float2(c1*p.x-s1*p.y,s1*p.x+c1*p.y)*4.35f+float2(.019f*u.vc[2].y,-.013f*u.vc[2].z);
+    float3 n1=bump.sample(sampleState,float3(uv1,fract(phase.y+.471f))).bgr*2.f-1.f;
+    float2 w1=float2(c1*n1.x+s1*n1.z,-s1*n1.x+c1*n1.z)/max(n1.y,.38f);
+
+    const float c2=-.3907f,s2=.9205f; // ~113 deg
+    float2 uv2=float2(c2*p.x-s2*p.y,s2*p.x+c2*p.y)*9.15f+float2(-.011f*u.vc[2].z,.017f*u.vc[2].y);
+    float3 n2=bump.sample(sampleState,float3(uv2,fract(1.f-phase.x*.83f+.613f))).bgr*2.f-1.f;
+    float2 w2=float2(c2*n2.x+s2*n2.z,-s2*n2.x+c2*n2.z)/max(n2.y,.38f);
+
+    float rough=smoothstep(.4f,8.f,o.t4.x);
+    float2 slope=(w1*.34f+w2*.24f)*mix(.72f,1.05f,rough);
+    return slope*signal*envelope;
 }
 float3 modernSeaApplyShortSlope(float3 n,float2 slope) {
     return seaNormalize(float3(n.x+slope.x*n.y,n.y,n.z+slope.y*n.y));
@@ -831,13 +838,13 @@ float3 modernSeaApplyShortSlope(float3 n,float2 slope) {
 float3 seaCubeFacetNormal(SeaO o,float3 broad,float3 fine,float envelope){
     if(o.t4.x<=.001f)return modernSeaNormal(o,broad,fine,envelope);
     float rough=smoothstep(1.2f,12.f,o.t4.x);
-    float2 grad=broad.xz/max(broad.y,.32f)*mix(1.55f,2.55f,rough)
-               +seaDetailToWorld(fine.xz)/max(fine.y,.32f)*mix(1.05f,1.65f,rough);
+    float2 grad=broad.xz/max(broad.y,.35f)*mix(.44f,1.38f,rough)
+               +seaDetailToWorld(fine.xz)/max(fine.y,.35f)*mix(.62f,1.28f,rough);
     float3 n=seaNormalize(o.surfaceNormal);
     // Fade *extra* ripple contrast once a pixel covers the waves. Do not put
     // a flashing unfiltered normal lattice or a fixed LOD ring on the horizon.
     float footprint=max(length(dfdx(o.worldXZ)),length(dfdy(o.worldXZ)));
-    grad*=(1.f-smoothstep(.20f,1.30f,footprint))*envelope;
+    grad*=(1.f-smoothstep(.16f,1.15f,footprint))*envelope;
     return seaNormalize(float3(n.x+grad.x*n.y,max(n.y,.08f),n.z+grad.y*n.y));
 }
 float3 modernSeaCubeNormal(SeaO o,constant SeaU& u,texture2d<float> flat,texture3d<float> bump,sampler sampleState,thread float &cell,thread float &returnLight) {
@@ -846,7 +853,7 @@ float3 modernSeaCubeNormal(SeaO o,constant SeaU& u,texture2d<float> flat,texture
     // BuildVolumeTexture writes ARGB(blue, green, red): restore world XYZ order.
     const float envelope=modernSeaRippleEnvelope(o,u);
     float3 n=seaCubeFacetNormal(o,samples.coarse.bgr*2.f-1.f,samples.fine.bgr*2.f-1.f,envelope);
-    float2 shortSlope=modernSeaShortSlope(o,u,envelope);
+    float2 shortSlope=modernSeaShortSlope(o,u,bump,sampleState,envelope);
     if(any(shortSlope!=float2(0.f)))n=modernSeaApplyShortSlope(n,shortSlope);
     return modernSeaRainNormal(o,u,n,returnLight);
 }
@@ -1002,7 +1009,7 @@ float4 sea2ModernColor(SeaO o,constant SeaU& u,array<texture2d<float>,8> t,textu
         const float3 halfVec=seaNormalize(eye+lightDir);
         const float ndh=saturate(dot(n,halfVec));
         const float ndl=saturate(dot(n,lightDir));
-        const float lobe=pow(ndh,180.f)*.28f+pow(ndh,28.f)*.038f;
+        const float lobe=pow(ndh,240.f)*.32f+pow(ndh,64.f)*.020f;
         const float weatherCeil=u.weatherWater.w>0.f?saturate(u.weatherWater.w):1.f;
         const float3 specTint=u.solarSpectrum.w>0.f?u.solarSpectrum.rgb:float3(1.f);
         sheen=modernSeaDisplay(specTint*(lobe*ndl*daylight*weatherCeil*mix(.28f,1.f,fresnel)));
@@ -1063,7 +1070,7 @@ float4 sea3ModernColor(SeaO o,constant SeaU& u,array<texture2d<float>,8> t,textu
     const float envelope=modernSeaRippleEnvelope(o,u);
     float3 n=modernSeaNormal(o,coarse,detail,envelope);
     float2 perturb=(coarse.xz*.25f+detail.xz*.06f)*envelope;
-    float2 shortSlope=modernSeaShortSlope(o,u,envelope);
+    float2 shortSlope=modernSeaShortSlope(o,u,bump,s[0],envelope);
     if(any(shortSlope!=float2(0.f))){
         float3 shortNormal=modernSeaApplyShortSlope(n,shortSlope);
         perturb+=shortNormal.xz-n.xz;

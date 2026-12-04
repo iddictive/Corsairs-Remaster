@@ -557,9 +557,27 @@ struct Device : storm_render::Device {
  storm_metal::MissileTrailVfx missileVfx;
  storm_metal::ClusterImpactRenderer clusterImpactRenderer;
  struct ClusterImpact { simd_float3 position,direction; float age,seed,radius,baseRadius; unsigned surface,warhead; uint8_t mergeCount; };
- struct QueuedNuclearBlast { simd_float3 center; float radius,age,seed,pressureFront,pressureLife; bool light; unsigned smokeSurface; simd_float4x4 view,projection; simd_float3 origin; MTLViewport viewport; };
+ struct QueuedNuclearBlast { simd_float3 center; float radius,baseRadius,age,seed,pressureFront,pressureLife; bool light; unsigned smokeSurface; float stemFloor; simd_float4x4 view,projection; simd_float3 origin; MTLViewport viewport; };
  std::vector<ClusterImpact> clusterImpacts,clusterImpactFallbacks;
  std::vector<QueuedNuclearBlast> nuclearBlasts;
+ static void prepareNuclearBlasts(std::vector<QueuedNuclearBlast>& blasts, simd_float3 eye){
+  if(blasts.empty())return;
+  const auto prominence=[&](const QueuedNuclearBlast&b){
+   const float dist=std::max(10.f,simd_length(b.center-eye));
+   return (b.radius/(1.f+b.age*0.25f))/dist;
+  };
+  // Draw every active nuclear blast without dropping any; bound only the expensive
+  // framebuffer refraction snapshot to the top 4 most prominent nearby blasts.
+  std::sort(blasts.begin(),blasts.end(),[&](const auto&a,const auto&b){return prominence(a)>prominence(b);});
+  size_t fullBudget=4;
+  for(auto&b:blasts){
+   if(!b.light&&b.age<std::max(9.f,b.pressureLife)&&fullBudget>0){--fullBudget;}
+   else{b.light=true;}
+  }
+  std::stable_sort(blasts.begin(),blasts.end(),[&](const auto&a,const auto&b){
+   return simd_length_squared(a.center-eye)>simd_length_squared(b.center-eye);
+  });
+ }
  bool clusterImpactDrawn=false,clusterVolumeReady=false;
  MTLPixelFormat clusterImpactFormat=MTLPixelFormatInvalid;
  storm_metal::ClusterImpactPreload clusterImpactPreload;
@@ -1265,9 +1283,7 @@ flushPendingClear();finish();if(!prepareLocalWeather())return;if(!command)comman
     fprintf(stderr,"[StormMetal] cluster pressure snapshot unavailable\n");
   }
   if(!nuclearBlasts.empty()){
-   std::stable_sort(nuclearBlasts.begin(),nuclearBlasts.end(),[&](const auto&a,const auto&b){
-    return simd_length_squared(a.center-eye)>simd_length_squared(b.center-eye);
-   });
+   prepareNuclearBlasts(nuclearBlasts, eye);
    size_t ciCursor=0;
    for(const auto&nb:nuclearBlasts){
     const float nbDistSq=simd_length_squared(nb.center-eye);
@@ -1279,7 +1295,7 @@ flushPendingClear();finish();if(!prepareLocalWeather())return;if(!command)comman
     const float c[3]={nb.center.x,nb.center.y,nb.center.z};
     if(phonkNuclear.encode(metal,command,sceneColor(),sceneDepth(),nb.view,nb.projection,nb.origin,
         {float(nb.viewport.originX),float(nb.viewport.originY),float(nb.viewport.width),float(nb.viewport.height)},
-        c,nb.radius,nb.age,nb.seed,nb.pressureFront,nb.pressureLife,nb.light,nb.smokeSurface)){
+        c,nb.radius,nb.age,nb.seed,nb.pressureFront,nb.pressureLife,nb.light,nb.smokeSurface,nb.stemFloor)){
      sceneAA().invalidate(true,false);if(profile.enabled){++profile.draws;profile.vertices+=3;}
     }
    }
@@ -1364,9 +1380,7 @@ flushPendingClear();finish();if(!prepareLocalWeather())return;if(!command)comman
     fprintf(stderr,"[StormMetal] cluster pressure snapshot unavailable\n");
   }
   if(!nuclearBlasts.empty()){
-   std::stable_sort(nuclearBlasts.begin(),nuclearBlasts.end(),[&](const auto&a,const auto&b){
-    return simd_length_squared(a.center-worldEye)>simd_length_squared(b.center-worldEye);
-   });
+   prepareNuclearBlasts(nuclearBlasts, worldEye);
   }
   size_t vfxCursor=0, ciCursor=0, nbCursor=0;
   unsigned halfBatchesUsed=0;
@@ -1385,7 +1399,7 @@ flushPendingClear();finish();if(!prepareLocalWeather())return;if(!command)comman
     const float c[3]={nb.center.x,nb.center.y,nb.center.z};
     if(phonkNuclear.encode(metal,command,sceneColor(),sceneDepth(),nb.view,nb.projection,nb.origin,
         {float(nb.viewport.originX),float(nb.viewport.originY),float(nb.viewport.width),float(nb.viewport.height)},
-        c,nb.radius,nb.age,nb.seed,nb.pressureFront,nb.pressureLife,nb.light,nb.smokeSurface)){
+        c,nb.radius,nb.age,nb.seed,nb.pressureFront,nb.pressureLife,nb.light,nb.smokeSurface,nb.stemFloor)){
      sceneAA().invalidate(true,false);if(profile.enabled){++profile.draws;profile.vertices+=3;}
     }
    }else{
@@ -3103,55 +3117,6 @@ extern "C" bool StormMetalClusterImpact(void*pointer,const float*position,const 
  simd_float3 incoming={direction[0],direction[1],direction[2]};float length=simd_length(incoming);
  if(!std::isfinite(length)||length<1.e-5f||!d->prepareClusterImpacts())return false;
  const simd_float3 pos={position[0],position[1],position[2]};
- // Spatial coalescence for stacked salvo hits: once 2+ volumetric plumes
- // already saturate the exact same spot (or a twin hit lands within 0.14s on
- // the same point), fold the new smoke mass smoothly into the nearest existing
- // plume (wider radius, gently refreshed smoke life) instead of stacking
- // redundant raymarch volumes on the same pixels.
- if(warhead!=storm_metal::focusedContactStyle){
-  const float tightRadius=std::max(1.5f,radius*0.24f);
-  const float clusterRadius=std::max(3.0f,radius*0.46f);
-  unsigned overlapCount=0;
-  size_t bestIdx=SIZE_MAX;
-  float bestDistSq=clusterRadius*clusterRadius;
-  for(size_t i=0;i<d->clusterImpacts.size();++i){
-   auto &ex=d->clusterImpacts[i];
-   if(ex.surface!=surface||ex.warhead!=warhead)continue;
-   const float life=storm_metal::clusterImpactLife(ex.warhead);
-   if(ex.age>=life*0.85f)continue;
-   const simd_float3 delta=pos-ex.position;
-   const float distSq=simd_dot(delta,delta);
-   if(distSq<=tightRadius*tightRadius && ex.age<0.14f){
-    ex.baseRadius=std::max(ex.baseRadius,radius);
-    const float maxR=std::min(ex.baseRadius*1.35f,110.f);
-    ex.radius=std::min(maxR,ex.radius+(maxR-ex.radius)*0.22f);
-    ex.position=ex.position*0.85f+pos*0.15f;
-    return true;
-   }
-   if(distSq<=clusterRadius*clusterRadius){
-    ++overlapCount;
-    if(distSq<bestDistSq){bestDistSq=distSq;bestIdx=i;}
-   }
-  }
-  if(overlapCount>=2u && bestIdx<d->clusterImpacts.size()){
-   auto &ex=d->clusterImpacts[bestIdx];
-   ex.baseRadius=std::max(ex.baseRadius,radius);
-   const float maxR=std::min(ex.baseRadius*1.45f,110.f);
-   ex.radius=std::min(maxR,ex.radius+(maxR-ex.radius)*0.18f);
-   ex.position=ex.position*0.88f+pos*0.12f;
-   if(ex.mergeCount<3u){
-    ++ex.mergeCount;
-    if(ex.age>0.75f)ex.age=std::max(0.65f,ex.age-0.30f);
-   }
-   return true;
-  }
- }
- constexpr size_t maxClusterImpacts = 512;
- if(d->clusterImpacts.size()>=maxClusterImpacts){
-  auto oldest = std::max_element(d->clusterImpacts.begin(),d->clusterImpacts.end(),[](const auto &a,const auto &b){return a.age<b.age;});
-  if(oldest!=d->clusterImpacts.end()) d->clusterImpacts.erase(oldest);
- }
- if(d->clusterImpacts.size()+d->clusterImpactFallbacks.size()>=maxClusterImpacts)return false;
  d->clusterImpacts.push_back({pos,incoming/length,0.f,float(++d->clusterImpactSerial%4096u),radius,radius,surface,warhead,0u});
  return true;
 }
@@ -3213,7 +3178,7 @@ extern "C" void StormMetalMissileVfxDivert(void*pointer,const float*position,con
  if(!pointer||!position||!direction)return;auto*d=static_cast<Device*>(static_cast<storm_render::Device*>(pointer));
  d->missileVfx.divert({position[0],position[1],position[2]},{direction[0],direction[1],direction[2]},intensity,phase);
 }
-extern "C" void StormMetalDrawPhonkNuclearBlast(void*pointer,const float*center,float radius,float age,float seed,float pressureFront,float pressureLife,bool light,unsigned smokeSurface){
+extern "C" void StormMetalDrawPhonkNuclearBlast(void*pointer,const float*center,float radius,float age,float seed,float pressureFront,float pressureLife,bool light,unsigned smokeSurface,float stemFloor){
  if(!pointer||!center)return;auto*d=static_cast<Device*>(static_cast<storm_render::Device*>(pointer));
  if(d->target!=d->back||d->zbuffer!=d->depth||!d->depth||!d->sceneDepthReady||d->shipFireSceneClosed||d->hudSceneSnapshotReady||d->landShadow.prepass.inPass||
     d->vp.MinZ!=0.f||d->vp.MaxZ!=1.f)return;
@@ -3221,7 +3186,7 @@ extern "C" void StormMetalDrawPhonkNuclearBlast(void*pointer,const float*center,
  projection=d->physicalProjection();
  if(std::abs(projection.columns[2].w)<1.e-6f||std::abs(projection.columns[3].w)>1.e-6f)return;
  const auto viewport=d->rasterViewport(MTLViewport{double(d->vp.X),double(d->vp.Y),double(d->vp.Width),double(d->vp.Height),0,1});
- d->nuclearBlasts.push_back({{center[0],center[1],center[2]},radius,age,seed,pressureFront,pressureLife,light,smokeSurface,view,projection,d->landShadow.worldOrigin,viewport});
+ d->nuclearBlasts.push_back({{center[0],center[1],center[2]},radius,radius,age,seed,pressureFront,pressureLife,light,smokeSurface,stemFloor,view,projection,d->landShadow.worldOrigin,viewport});
 }
 extern "C" void StormMetalDrawParticleSprites(void*pointer,const BridgeSprite*sprites,size_t count,uint32_t plane,uint32_t blend){if(!pointer||(!sprites&&count)||plane>1||blend>1)return;auto*d=static_cast<Device*>(static_cast<storm_render::Device*>(pointer));uint32_t oldBlend=d->rs[storm_render::RenderBlend],oldSrc=d->rs[storm_render::RenderSourceBlend],oldDst=d->rs[storm_render::RenderDestinationBlend],oldCull=d->rs[storm_render::RenderCullMode],oldZWrite=d->rs[storm_render::RenderDepthWrite];d->rs[storm_render::RenderBlend]=true;d->rs[storm_render::RenderDepthWrite]=false;d->rs[storm_render::RenderSourceBlend]=blend?storm_render::BlendOne:storm_render::BlendSourceAlpha;d->rs[storm_render::RenderDestinationBlend]=storm_render::BlendInverseSourceAlpha;d->rs[storm_render::RenderCullMode]=storm_render::CullNone;d->drawBridge(sprites,count*sizeof(*sprites),count*6,@"bridge_sprite_vs",3+blend,plane);d->rs[storm_render::RenderBlend]=oldBlend;d->rs[storm_render::RenderDepthWrite]=oldZWrite;d->rs[storm_render::RenderSourceBlend]=oldSrc;d->rs[storm_render::RenderDestinationBlend]=oldDst;d->rs[storm_render::RenderCullMode]=oldCull;}
 extern "C" void StormMetalDrawAdvancedParticles(void*pointer,const BridgeAdvanced*particles,size_t count,uint32_t blend){if(!pointer||(!particles&&count)||blend>1)return;auto*d=static_cast<Device*>(static_cast<storm_render::Device*>(pointer));uint32_t oldBlend=d->rs[storm_render::RenderBlend],oldSrc=d->rs[storm_render::RenderSourceBlend],oldDst=d->rs[storm_render::RenderDestinationBlend],oldCull=d->rs[storm_render::RenderCullMode],oldZWrite=d->rs[storm_render::RenderDepthWrite];d->rs[storm_render::RenderBlend]=true;d->rs[storm_render::RenderDepthWrite]=false;d->rs[storm_render::RenderSourceBlend]=blend?storm_render::BlendOne:storm_render::BlendSourceAlpha;d->rs[storm_render::RenderDestinationBlend]=storm_render::BlendInverseSourceAlpha;d->rs[storm_render::RenderCullMode]=storm_render::CullNone;d->drawAdvancedBillboards(particles,count,blend);d->rs[storm_render::RenderBlend]=oldBlend;d->rs[storm_render::RenderDepthWrite]=oldZWrite;d->rs[storm_render::RenderSourceBlend]=oldSrc;d->rs[storm_render::RenderDestinationBlend]=oldDst;d->rs[storm_render::RenderCullMode]=oldCull;}

@@ -104,7 +104,7 @@ class PhonkNuclearRenderer
     bool encode(id<MTLDevice> device,id<MTLCommandBuffer> command,id<MTLTexture> target,id<MTLTexture> depth,
                 const simd_float4x4 &view,const simd_float4x4 &projection,simd_float3 worldOrigin,
                 simd_float4 viewport,const float *center,float radius,float age,float seed,float pressureFront,float pressureLife,
-                bool light=false,unsigned smokeSurface=0)
+                bool light=false,unsigned smokeSurface=0,float stemFloor=0.f)
     {
         if (!device || !command || !target || !depth || !center || target.sampleCount != 1 ||
             depth.sampleCount != 1 || target.width != depth.width || target.height != depth.height ||
@@ -112,6 +112,7 @@ class PhonkNuclearRenderer
             !std::isfinite(seed) || !std::isfinite(pressureFront) || pressureFront < 0.f ||
             !std::isfinite(pressureLife) || pressureLife <= 0.f) return false;
         for (unsigned n=0;n<3;++n) if (!std::isfinite(center[n])) return false;
+        const float clampedStemFloor = smokeSurface > 0u && std::isfinite(stemFloor) ? std::clamp(stemFloor, -0.85f, 0.f) : 0.f;
         PhonkNuclearUniforms uniform{};
         uniform.viewProjection = simd_mul(projection,view);
         const float determinant = simd_determinant(uniform.viewProjection);
@@ -121,24 +122,25 @@ class PhonkNuclearRenderer
         // One metre-based band owner feeds both the material and raster crop.
         uniform.eye.w = (8.f+std::min(age,8.f)*2.5f)/radius;
         uniform.sourceRadius = simd_make_float4(simd_make_float3(center[0],center[1],center[2])+worldOrigin,radius);
-        // Water-adjacent condensation/refraction is decorative. Fade it
-        // independently of the receiving event so almost-invisible air does
-        // not keep copying the scene. The plume, sea height and game clock
-        // still consume their original state.
-        constexpr float waterOpticsLife = 1.75f;
-        const float opticsLife = smokeSurface==1u ? std::min(pressureLife,waterOpticsLife) : pressureLife;
+        // Refractive screen distortion fades smoothly to zero by 1.8s so skipping the
+        // scene blit afterward never pops the visual wave; condensation lives out cleanly.
+        constexpr float refractLife = 1.80f;
+        const float refractWeight = (!light && age < refractLife) ? std::clamp((refractLife - age) / .70f, 0.f, 1.f) : 0.f;
+        const float opticsLife = smokeSurface==1u ? std::min(pressureLife, 5.5f) : pressureLife;
         uniform.params = {age,pressureFront/radius,light ? -opticsLife : opticsLife,seed};
         uniform.viewport = viewport;
         // The perspective projection passed here must match the attached depth.
         const bool reverseZ=projection.columns[3].z>0.f;
-        uniform.depthConvention = {reverseZ?1.f:0.f,smokeSurface<=2?float(smokeSurface):0.f,0,0};
+        uniform.depthConvention = {reverseZ?1.f:0.f,smokeSurface<=2?float(smokeSurface):0.f,clampedStemFloor,refractWeight};
         if (viewport.z<=0.f || viewport.w<=0.f || !prepare(device,target.pixelFormat)) return false;
         float minX=viewport.x+viewport.z,minY=viewport.y+viewport.w,maxX=viewport.x,maxY=viewport.y;
         bool crossesNear=false;
         const float band=uniform.eye.w;
-        const float horizontal=age<opticsLife?std::max(1.65f,pressureFront/radius+2.85f*band):1.65f;
-        const float lowY=age<opticsLife?std::min(-.26f,-.15f*band):-.26f;
-        const float highY=age<opticsLife?std::max(3.2f,3.05f*band):3.2f;
+        const float shockBound=age<opticsLife?pressureFront/radius+2.0f*band:0.f;
+        const float horizontal=std::max(1.70f,shockBound);
+        const float plumeLowY=clampedStemFloor-0.30f;
+        const float lowY=smokeSurface==0u?std::min(-1.05f,-shockBound):std::min(plumeLowY,clampedStemFloor-0.25f*band);
+        const float highY=std::max(3.25f,clampedStemFloor+shockBound);
         for (float x:{-horizontal,horizontal}) for (float y:{lowY,highY}) for (float z:{-horizontal,horizontal})
         {
             const auto corner=uniform.sourceRadius.xyz+simd_make_float3(x,y,z)*radius;
@@ -156,29 +158,46 @@ class PhonkNuclearRenderer
         const auto right=NSUInteger(std::clamp(std::ceil(maxX)+2.f,0.f,float(target.width)));
         const auto bottom=NSUInteger(std::clamp(std::ceil(maxY)+2.f,0.f,float(target.height)));
         if (right<=left || bottom<=top) return true;
+        const NSUInteger hw = std::max<NSUInteger>(1, target.width / 2);
+        const NSUInteger hh = std::max<NSUInteger>(1, target.height / 2);
+        const float sx = float(hw) / float(target.width), sy = float(hh) / float(target.height);
+        const auto hLeft = NSUInteger(std::clamp(std::floor(float(left) * sx) - 1.f, 0.f, float(hw)));
+        const auto hTop = NSUInteger(std::clamp(std::floor(float(top) * sy) - 1.f, 0.f, float(hh)));
+        const auto hRight = NSUInteger(std::clamp(std::ceil(float(right) * sx) + 1.f, 0.f, float(hw)));
+        const auto hBottom = NSUInteger(std::clamp(std::ceil(float(bottom) * sy) + 1.f, 0.f, float(hh)));
+        if (hRight <= hLeft || hBottom <= hTop) return true;
         // Pressure is clear refracting air with condensation, so retain the
         // current scene rather than painting an opaque ring over its detail.
-        if (age<opticsLife && !light) {
+        if (refractWeight > 0.f) {
             if (!scene || scene.width!=target.width || scene.height!=target.height || scene.pixelFormat!=target.pixelFormat) {
                 auto snapshot=[MTLTextureDescriptor texture2DDescriptorWithPixelFormat:target.pixelFormat
                     width:target.width height:target.height mipmapped:NO];
                 snapshot.storageMode=MTLStorageModePrivate;snapshot.usage=MTLTextureUsageShaderRead;
                 scene=[device newTextureWithDescriptor:snapshot];if(!scene)return false;
+                // Prime entire scene buffer on allocation so refraction never reads uninitialized GPU memory.
+                auto initBlit=[command blitCommandEncoder];if(!initBlit)return false;
+                [initBlit copyFromTexture:target sourceSlice:0 sourceLevel:0 sourceOrigin:MTLOriginMake(0,0,0)
+                    sourceSize:MTLSizeMake(target.width,target.height,1) toTexture:scene destinationSlice:0
+                    destinationLevel:0 destinationOrigin:MTLOriginMake(0,0,0)];
+                [initBlit endEncoding];
+            } else {
+                const auto srcLeft=NSUInteger(std::clamp(std::floor(float(hLeft)/sx)-2.f,0.f,float(target.width)));
+                const auto srcTop=NSUInteger(std::clamp(std::floor(float(hTop)/sy)-2.f,0.f,float(target.height)));
+                const auto srcRight=NSUInteger(std::clamp(std::ceil(float(hRight)/sx)+2.f,0.f,float(target.width)));
+                const auto srcBottom=NSUInteger(std::clamp(std::ceil(float(hBottom)/sy)+2.f,0.f,float(target.height)));
+                const auto padX=NSUInteger(std::ceil(0.015f*float(target.width)))+6u;
+                const auto padY=NSUInteger(std::ceil(0.015f*float(target.height)))+6u;
+                const auto copyLeft=srcLeft>padX?srcLeft-padX:NSUInteger(0);
+                const auto copyTop=srcTop>padY?srcTop-padY:NSUInteger(0);
+                const auto copyRight=std::min(target.width,srcRight+padX);
+                const auto copyBottom=std::min(target.height,srcBottom+padY);
+                auto blit=[command blitCommandEncoder];if(!blit)return false;
+                [blit copyFromTexture:target sourceSlice:0 sourceLevel:0 sourceOrigin:MTLOriginMake(copyLeft,copyTop,0)
+                    sourceSize:MTLSizeMake(copyRight-copyLeft,copyBottom-copyTop,1) toTexture:scene destinationSlice:0
+                    destinationLevel:0 destinationOrigin:MTLOriginMake(copyLeft,copyTop,0)];
+                [blit endEncoding];
             }
-            const auto padX=NSUInteger(std::ceil(0.013f*float(target.width)))+4u;
-            const auto padY=NSUInteger(std::ceil(0.013f*float(target.height)))+4u;
-            const auto copyLeft=left>padX?left-padX:NSUInteger(0);
-            const auto copyTop=top>padY?top-padY:NSUInteger(0);
-            const auto copyRight=std::min(target.width,right+padX);
-            const auto copyBottom=std::min(target.height,bottom+padY);
-            auto blit=[command blitCommandEncoder];if(!blit)return false;
-            [blit copyFromTexture:target sourceSlice:0 sourceLevel:0 sourceOrigin:MTLOriginMake(copyLeft,copyTop,0)
-                sourceSize:MTLSizeMake(copyRight-copyLeft,copyBottom-copyTop,1) toTexture:scene destinationSlice:0
-                destinationLevel:0 destinationOrigin:MTLOriginMake(copyLeft,copyTop,0)];
-            [blit endEncoding];
         }
-        const NSUInteger hw = std::max<NSUInteger>(1, target.width / 2);
-        const NSUInteger hh = std::max<NSUInteger>(1, target.height / 2);
         if (!halfTarget || halfTarget.width != hw || halfTarget.height != hh || halfTarget.pixelFormat != target.pixelFormat) {
             auto hDesc = [MTLTextureDescriptor texture2DDescriptorWithPixelFormat:target.pixelFormat width:hw height:hh mipmapped:NO];
             hDesc.storageMode = MTLStorageModePrivate;
@@ -186,13 +205,7 @@ class PhonkNuclearRenderer
             halfTarget = [device newTextureWithDescriptor:hDesc];
             if (!halfTarget) return false;
         }
-        const float sx = float(hw) / float(target.width), sy = float(hh) / float(target.height);
         uniform.viewport = {viewport.x * sx, viewport.y * sy, std::max(1.f, viewport.z * sx), std::max(1.f, viewport.w * sy)};
-        const auto hLeft = NSUInteger(std::clamp(std::floor(float(left) * sx) - 1.f, 0.f, float(hw)));
-        const auto hTop = NSUInteger(std::clamp(std::floor(float(top) * sy) - 1.f, 0.f, float(hh)));
-        const auto hRight = NSUInteger(std::clamp(std::ceil(float(right) * sx) + 1.f, 0.f, float(hw)));
-        const auto hBottom = NSUInteger(std::clamp(std::ceil(float(bottom) * sy) + 1.f, 0.f, float(hh)));
-        if (hRight <= hLeft || hBottom <= hTop) return true;
         auto pass=[MTLRenderPassDescriptor renderPassDescriptor];
         pass.colorAttachments[0].texture=halfTarget;
         pass.colorAttachments[0].loadAction=MTLLoadActionClear;

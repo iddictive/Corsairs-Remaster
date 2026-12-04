@@ -2573,6 +2573,8 @@ void SHIP::ExecutePhonkMissilesForOwner(SHIP *sourceShip, entid_t fortModel, uin
                         b.active = true;
                         b.seed = float(++state.blastSerial % 4096u);
                         b.smokeSurface = BlastSmokeSurface::Water;
+                        b.stemFloor = 0.f;
+                        b.yield = nuclearYieldForTier(1);
                         pSea->StartNuclearWave(nx, nz, 0, true, 1.f);
                     }
                 }
@@ -3836,7 +3838,8 @@ void SHIP::ExecutePhonkMissilesForOwner(SHIP *sourceShip, entid_t fortModel, uin
 #ifdef STORM_METAL_SCENE_HUD_BOUNDARY
                     if (missile.intercepted || hit <= 1.f || surface != ImpactSurface::Other) {
                         const uint32_t fxVariant = uint32_t(missile.submunitionVariant) + 1u;
-                        const float sizeVar = .74f + .54f * shotVariation(missile.shotId, fxVariant, 0x4b1d92f3u);
+                        const float sizeVar = (.78f + .44f * shotVariation(missile.shotId, fxVariant, 0x4b1d92f3u)) *
+                                              (.90f + .20f * shotVariation(missile.shotId, fxVariant ^ uint32_t(missile.owner), 0x8f2c71a5u));
                         auto direction = missile.intercepted ? missile.interceptedVelocity : after-before;
                         if ((~direction) < .001f) direction = CVECTOR(0.f,-1.f,0.f);
                         else direction = !direction;
@@ -3885,13 +3888,27 @@ void SHIP::ExecutePhonkMissilesForOwner(SHIP *sourceShip, entid_t fortModel, uin
             blast->center = impact; blast->active = true;
             blast->intercepted = missile.intercepted;
             blast->allowOwner = missile.intercepted || missile.flightElapsed >= .35f;
-            if (!missile.intercepted && hit <= 1.f) {
-                if (surface == ImpactSurface::Water) blast->smokeSurface = BlastSmokeSurface::Water;
-                else if (surface == ImpactSurface::Land || surface == ImpactSurface::Ship) blast->smokeSurface = BlastSmokeSurface::Solid;
-            }
             blast->seed = float(++state.blastSerial); blast->owner = missile.owner;
             blast->surrenderEpoch = missile.surrenderEpoch;
             blast->yield = missile.yield;
+            // +/-10% natural yield scatter per nuclear detonation so simultaneous salvos don't clone identically.
+            const float yieldVar = .90f + .20f * shotVariation(missile.shotId, state.blastSerial, 0x5c3d9a1fu);
+            blast->yield.radius *= yieldVar;
+            blast->yield.visibleRadius *= yieldVar;
+            const float seaY = simulationSea ? simulationSea->WaveXZ(impact.x, impact.z) : 0.f;
+            const float waterClearance = impact.y - seaY;
+            if (surface == ImpactSurface::Land && hit <= 1.f) {
+                blast->smokeSurface = BlastSmokeSurface::Solid;
+                blast->stemFloor = 0.f;
+            } else if (surface == ImpactSurface::Water ||
+                       (surface == ImpactSurface::Ship && waterClearance <= blast->yield.radius * .75f) ||
+                       waterClearance <= blast->yield.radius * .55f) {
+                blast->smokeSurface = BlastSmokeSurface::Water;
+                blast->stemFloor = std::clamp((seaY - impact.y) / std::max(1.f, blast->yield.radius), -.85f, 0.f);
+            } else {
+                blast->smokeSurface = BlastSmokeSurface::Unconfirmed;
+                blast->stemFloor = 0.f;
+            }
             const float seed = blast->seed;
             if (!sourceShip) return; // Fort ordnance is conventional.
             sourceShip->ApplyPhonkNuclearImpact(impact, blast->yield.radius, missile.owner, *blast);
@@ -3900,8 +3917,8 @@ void SHIP::ExecutePhonkMissilesForOwner(SHIP *sourceShip, entid_t fortModel, uin
             // Water and the visible detonation retire the same bounded slot.
             // The validated pointer belongs to this exact sea entity/frame.
             simulationSea->StartNuclearWave(impact.x, impact.z, unsigned(state.blastSerial % 4),
-                std::abs(impact.y - simulationSea->WaveXZ(impact.x, impact.z)) <= blast->yield.radius,
-                float(blast->yield.tier));
+                std::abs(waterClearance) <= blast->yield.radius,
+                std::cbrt(float(std::max(1u, blast->yield.tier))) * yieldVar);
         }
         if (!planning)
             updateMissileMotor(missile, listener,
@@ -6966,14 +6983,12 @@ void SHIP::DrawPhonkOrdnanceForOwner(SHIP *sourceShip, entid_t fortModel, uint64
     }
     }
     pRS->SetTransform(storm_render::TransformWorld, previous);
-    const auto firstVisible = phonkOrdnance.blasts.size() > 32 ? phonkOrdnance.blasts.size() - 32 : 0;
-    for (size_t i = 0; i < phonkOrdnance.blasts.size(); ++i)
+    for (const auto &blast : phonkOrdnance.blasts)
     {
-        const auto &blast = phonkOrdnance.blasts[i];
         if (blast.active)
             StormMetalDrawPhonkNuclearBlast(pRS->GetNativeDevice(), &blast.center.x, blast.yield.radius, blast.age,
                                            blast.seed, nuclearPressureFront(blast.yield, blast.age), nuclearPressureLife,
-                                           i < firstVisible, unsigned(blast.smokeSurface));
+                                           false, unsigned(blast.smokeSurface), blast.stemFloor);
     }
 
     // -------------------------------------------------------------

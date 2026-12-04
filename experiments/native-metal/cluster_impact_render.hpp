@@ -23,12 +23,12 @@ static_assert(tandemWarhead == 7, "Update the Metal tandem/cumulative wire value
 // ordering, visibility and a frame-wide budget. Coordinates follow the existing
 // nuclear renderer: center is game space, worldOrigin is the renderer's rebase.
 enum class ClusterImpactSurface : unsigned { Sea = 0, Land = 1, Air = 2 };
-inline constexpr float clusterImpactLifetime = 9.5f;
+inline constexpr float clusterImpactLifetime = 12.0f;
 inline constexpr float clusterImpactLife(unsigned warhead) {
     return warhead == focusedContactStyle ? storm::focused_contact_art::lifetime :
-           warhead == 2u ? 6.5f :
-           warhead == 4u ? 14.0f :
-           warhead == thermobaricWarhead ? 11.5f :
+           warhead == 2u ? 8.5f :
+           warhead == 4u ? 16.5f :
+           warhead == thermobaricWarhead ? 14.0f :
            clusterImpactLifetime;
 }
 
@@ -267,14 +267,15 @@ float ciFrontDist(float3 p, thread const CiMotionLobe &v) {
     return dot(q, q);
 }
 
-// Volumetric spherical shock condensation shell (analytic outer-minus-inner sphere chord, zero loop cost).
-float4 ciSphericalShock(float3 origin, float3 ray, float stop, float age, float renderRadius, bool thermo, bool water) {
-    const float maxAge = thermo ? 0.44f : 0.32f;
+// Volumetric spherical shock condensation shell broken up by 3D directional turbulence.
+float4 ciSphericalShock(float3 origin, float3 ray, float stop, float age, float renderRadius,
+                        bool thermo, bool water, float seed, texture3d<float> noise) {
+    const float maxAge = thermo ? 0.56f : 0.42f;
     if (age >= maxAge || renderRadius < 9.f) return 0.f;
-    float speed = thermo ? 3.1f : 2.35f;
+    float speed = thermo ? 2.85f : 2.15f;
     float front = 0.22f + age * speed;
-    float thick = (thermo ? 0.14f : 0.09f) + 0.08f * front;
-    float rOut = front + thick * 0.5f, rIn = max(0.01f, front - thick * 0.5f);
+    float thick = (thermo ? 0.17f : 0.11f) + 0.11f * front;
+    float rOut = front + thick * 0.72f, rIn = max(0.01f, front - thick * 0.65f);
     float b = dot(origin, ray);
     float cOut = dot(origin, origin) - rOut * rOut;
     float discOut = b * b - cOut;
@@ -290,20 +291,27 @@ float4 ciSphericalShock(float3 origin, float3 ray, float stop, float age, float 
         float i0 = max(t0, -b - sqIn), i1 = min(t1, -b + sqIn);
         if (i1 > i0) shellPath -= (i1 - i0);
     }
-    float optical = 1.f - exp(-shellPath / max(thick, 0.04f) * 0.65f);
-    float env = smoothstep(0.006f, 0.045f, age) * (1.f - smoothstep(0.09f, maxAge, age));
+    float tFront = t0;
+    float3 hitDir = normalize(origin + ray * tFront + float3(1e-5f));
+    float3 seedOff = float3(fract(seed * 0.173f), fract(seed * 0.317f), fract(seed * 0.619f)) * 19.f;
+    float turb = ciFbm2(hitDir * 3.8f + seedOff + float3(age * 1.1f, -age * 0.6f, age * 0.8f), noise);
+    float wisps = smoothstep(0.28f, 0.76f, turb);
+    float radialAtten = 1.f - smoothstep(0.55f, 1.0f, abs(length(origin + ray * (0.5f * (t0 + t1))) - front) / max(thick * 0.72f, 0.04f));
+    float optical = (1.f - exp(-shellPath / max(thick, 0.04f) * 0.58f)) * (0.28f + 0.92f * wisps) * (0.45f + 0.55f * radialAtten);
+    float env = smoothstep(0.006f, 0.045f, age) * pow(1.f - smoothstep(0.08f, maxAge, age), 1.4f);
     float yieldBoost = clamp((renderRadius - 8.f) / 36.f, 0.28f, 1.f);
-    float alpha = (thermo ? 0.26f : 0.16f) * optical * env * yieldBoost;
-    if (alpha <= 0.002f) return 0.f;
+    float alpha = (thermo ? 0.24f : 0.15f) * optical * env * yieldBoost;
+    if (alpha <= 0.001f) return 0.f;
     float3 col = water ? float3(0.82f, 0.90f, 0.94f) : float3(0.88f, 0.84f, 0.78f);
     return float4(col * alpha, saturate(alpha));
 }
 
 // Ground-hugging shock / spray / dust blast ring + spherical shock front.
 float4 ciSurfaceShockAccent(float3 origin, float3 ray, float stop, float age,
-                            float ca, float sa, bool water, bool thermo, float scale, float renderRadius, texture3d<float> noise) {
-    float4 sphere = ciSphericalShock(origin, ray, stop, age, renderRadius, thermo, water);
-    const float maxAge = thermo ? 0.36f : 0.28f;
+                            float ca, float sa, bool water, bool thermo, float scale, float renderRadius,
+                            float seed, texture3d<float> noise) {
+    float4 sphere = ciSphericalShock(origin, ray, stop, age, renderRadius, thermo, water, seed, noise);
+    const float maxAge = thermo ? 0.44f : 0.34f;
     if (age >= maxAge || abs(ray.y) < 1e-4f) return sphere;
     const float ringHeight = thermo ? 0.14f : 0.08f;
     float tPlane = (ringHeight * scale - origin.y) / ray.y;
@@ -329,7 +337,7 @@ float4 ciSurfaceShockAccent(float3 origin, float3 ray, float stop, float age,
 // Unified high-contrast procedural volumetric surface blast for HE (1), Cluster (2),
 // Incendiary (4), and Thermobaric (6) on Sea / Land / Ship.
 // Uses hardware 3D noise lattice + tight dynamic bounds + adaptive inner-fire stepping.
-float4 ciSurfaceUnified(float3 origin, float3 ray, float3 safe, float stop, float age,
+float4 ciSurfaceUnified(float3 origin, float3 ray, float3 safe, float stop, float age, float rawAge, float life,
                         float ca, float sa, float widthScale, float heightScale, float seed,
                         bool water, float projected, float renderRadius,
                         unsigned warhead, float ign, texture3d<float> noise) {
@@ -340,14 +348,17 @@ float4 ciSurfaceUnified(float3 origin, float3 ray, float3 safe, float stop, floa
 
     const float flameEnd = isIncendiary ? 2.45f : isThermo ? 1.35f : isCluster ? 0.56f : 0.84f;
     const float smokeStart = isIncendiary ? 0.08f : isThermo ? 0.10f : isCluster ? 0.06f : 0.07f;
-    const float smokeFadeStart = isIncendiary ? 7.8f : isThermo ? 6.2f : isCluster ? 3.5f : 5.2f;
-    const float smokeEnd = isIncendiary ? 13.0f : isThermo ? 10.8f : isCluster ? 6.0f : 9.0f;
+    const float smokeFadeStart = isIncendiary ? 7.2f : isThermo ? 5.8f : isCluster ? 2.8f : 4.6f;
+    const float smokeEnd = isIncendiary ? 15.8f : isThermo ? 13.4f : isCluster ? 8.1f : 11.4f;
 
     const float burnIn = smoothstep(0.008f, isHE ? 0.07f : isThermo ? 0.07f : 0.042f, age);
     const float burnOut = 1.f - smoothstep(flameEnd * 0.42f, flameEnd, age);
     const float lightLife = burnIn * burnOut;
-    const float ashLife = smoothstep(smokeStart, smokeStart + 0.28f, age) *
-                          (1.f - smoothstep(smokeFadeStart, smokeEnd, age));
+    const float outerFade = life > 0.f ? (1.f - smoothstep(life * 0.42f, life * 0.96f, rawAge)) : 1.f;
+    const float ashFade = 1.f - smoothstep(smokeFadeStart, smokeEnd, age);
+    const float ashIn = smoothstep(smokeStart, smokeStart + 0.24f, age);
+    const float ashDissipate = ashFade * outerFade;
+    const float ashLife = ashIn * pow(saturate(ashDissipate), 1.65f);
     const float pulse = 1.f - smoothstep(0.010f, isThermo ? 0.135f : isIncendiary ? 0.125f : 0.080f, age);
 
     const float flameCapBase = isThermo ? 12.f : isIncendiary ? 9.5f : isCluster ? 7.5f : (water ? 6.5f : 7.0f);
@@ -557,14 +568,14 @@ float4 ciSurfaceUnified(float3 origin, float3 ray, float3 safe, float stop, floa
             }
         }
 
-        if (ashDist < 1.52f && ashLife > 0.02f) {
+        if (ashDist < 1.52f && ashLife > 0.001f) {
             float curl = fireActive ? (ciNoise(world * 12.8f + float3(0.3f, -age * 1.15f, 0.7f) + noiseOffset, noise) - 0.50f) : 0.f;
             float lit = 0.f, total = 0.f;
-            float ashRise = smoothstep(0.08f, 0.42f, ashLife);
+            float edgeErode = (1.f - ashDissipate) * 0.34f;
             for (uint j = 0u; j < ashCount; ++j) {
                 float3 local = (p - ash[j].o) * ash[j].inv;
-                float edge = dot(local, local) + rough * (fireActive ? 1.05f : 1.10f) + curl * 0.28f + (1.f - ashRise) * 0.32f;
-                float shell = 1.f - smoothstep(0.30f, 1.00f, edge);
+                float edge = dot(local, local) + rough * (fireActive ? 1.05f : 1.15f) + curl * 0.28f + (1.f - ashIn) * 0.32f + edgeErode;
+                float shell = 1.f - smoothstep(0.30f, 1.02f, edge);
                 float w = shell * ash[j].opacity;
                 float phase = saturate(dot(local, lightDir) * 0.85f + 0.38f);
                 lit += w * saturate(phase + clamp(edge * 0.22f + 0.14f, 0.f, 0.34f) + rough * 0.52f);
@@ -572,7 +583,7 @@ float4 ciSurfaceUnified(float3 origin, float3 ray, float3 safe, float stop, floa
             }
             float shape = 1.f - exp(-total * (isCluster ? 1.18f : 1.44f));
             float sootScale = isIncendiary ? 3.55f : isThermo ? 3.25f : isCluster ? 2.15f : 3.05f;
-            float soot = shape * ashRise * ashLife * smoothstep(0.018f, 0.115f, p.y);
+            float soot = shape * ashLife * smoothstep(0.018f, 0.115f, p.y);
             float selfShadow = exp(-max(0.f, 0.85f - p.y) * 0.42f);
             float relief = smoothstep(0.04f, 0.92f, (lit / max(total, 0.001f)) * (0.48f + 0.52f * selfShadow));
             ashTone = mix(dark, sky, relief);
@@ -601,19 +612,22 @@ float4 ciSurfaceUnified(float3 origin, float3 ray, float3 safe, float stop, floa
 }
 
 // Smooth 3D omni-directional procedural volumetric airburst (midair intercepts / flak / airburst).
-float4 ciAirBody(float3 origin, float3 ray, float3 safe, float stop, float age,
+float4 ciAirBody(float3 origin, float3 ray, float3 safe, float stop, float age, float rawAge, float life,
                  float ca, float sa, float widthScale, float heightScale, float seed,
                  float projected, float renderRadius, unsigned warhead,
                  float3 incomingAxis, float ign, texture3d<float> noise) {
     const bool isIncendiary = warhead == 4u;
     const bool isThermo = warhead == 6u;
     const float flameEnd = isIncendiary ? 1.15f : isThermo ? 1.05f : 0.62f;
-    const float smokeEnd = isIncendiary ? 4.8f : isThermo ? 4.4f : 3.8f;
+    const float smokeEnd = isIncendiary ? 8.8f : isThermo ? 7.8f : 6.4f;
 
     const float burnIn = smoothstep(0.006f, 0.042f, age);
     const float burnOut = 1.f - smoothstep(flameEnd * 0.35f, flameEnd, age);
     const float lightLife = burnIn * burnOut;
-    const float ashLife = smoothstep(0.055f, 0.24f, age) * (1.f - smoothstep(smokeEnd * 0.55f, smokeEnd, age));
+    const float outerFade = life > 0.f ? (1.f - smoothstep(life * 0.42f, life * 0.96f, rawAge)) : 1.f;
+    const float ashIn = smoothstep(0.055f, 0.24f, age);
+    const float ashDissipate = (1.f - smoothstep(smokeEnd * 0.36f, smokeEnd, age)) * outerFade;
+    const float ashLife = ashIn * pow(saturate(ashDissipate), 1.65f);
     const float pulse = 1.f - smoothstep(0.008f, 0.085f, age);
 
     const float flameCap = (isThermo ? 10.f : 7.5f) + 0.32f * max(0.f, renderRadius - 12.f);
@@ -737,21 +751,21 @@ float4 ciAirBody(float3 origin, float3 ray, float3 safe, float stop, float age,
                     flameTone = mix(flameTone, float3(2.45f, 1.85f, 1.05f), smoothstep(0.55f, 0.95f, energy) * (0.52f + 0.42f * heatRidge));
                 }
 
-                if (ashDist < 1.5f && ashLife > 0.02f) {
+                if (ashDist < 1.5f && ashLife > 0.001f) {
                     float curl = ciNoise(localAxis * 12.2f - radialFlow * 1.1f, noise) - 0.50f;
                     float lit = 0.f, total = 0.f;
-                    float ashRise = smoothstep(0.08f, 0.42f, ashLife);
+                    float edgeErode = (1.f - ashDissipate) * 0.34f;
                     for (uint j = 0u; j < 5u; ++j) {
                         float3 local = (p - ash[j].o) * ash[j].inv;
-                        float edge = dot(local, local) + rough * 1.05f + curl * 0.28f + (1.f - ashRise) * 0.32f;
-                        float shell = 1.f - smoothstep(0.30f, 1.00f, edge);
+                        float edge = dot(local, local) + rough * 1.10f + curl * 0.28f + (1.f - ashIn) * 0.32f + edgeErode;
+                        float shell = 1.f - smoothstep(0.30f, 1.02f, edge);
                         float w = shell * ash[j].opacity;
                         float phase = saturate(dot(local, lightDir) * 0.85f + 0.40f);
                         lit += w * saturate(phase + clamp(edge * 0.20f + 0.16f, 0.f, 0.34f) + rough * 0.50f);
                         total += w;
                     }
                     float shape = 1.f - exp(-total * 1.32f);
-                    float soot = shape * ashRise * ashLife;
+                    float soot = shape * ashLife;
                     float relief = smoothstep(0.05f, 0.92f, lit / max(total, 0.001f));
                     ashTone = mix(dark, sky, relief);
                     ashTone += float3(1.0f, 0.40f, 0.08f) * 0.32f * lightLife * (0.5f + 0.5f * relief);
@@ -797,7 +811,7 @@ float2 ciIntersectAxisCyl(float3 origin, float3 ray, float3 axis, float cylR, fl
 }
 
 // High-impact shaped-charge cumulative jet shader (warhead == 7).
-float4 ciCumulativeJet(float3 origin, float3 ray, float3 safe, float stop, float age,
+float4 ciCumulativeJet(float3 origin, float3 ray, float3 safe, float stop, float age, float rawAge, float life,
                        float ca, float sa, bool water, bool air, float projected, float renderRadius,
                        float3 incomingAxis, float seed, float ign, texture3d<float> noise) {
     float3 b1, b2;
@@ -810,7 +824,9 @@ float4 ciCumulativeJet(float3 origin, float3 ray, float3 safe, float stop, float
     const float jetPunch = smoothstep(0.003f, 0.032f, age);
     const float flash = 1.f - smoothstep(0.010f, 0.18f, age);
     const float spallLife = smoothstep(0.008f, 0.045f, age) * (1.f - smoothstep(0.20f, 0.50f, age));
-    const float ashLife = smoothstep(0.055f, 0.25f, age) * (1.f - smoothstep(2.45f, 3.85f, age));
+    const float outerFade = life > 0.f ? (1.f - smoothstep(life * 0.42f, life * 0.96f, rawAge)) : 1.f;
+    const float ashFade = 1.f - smoothstep(3.2f, 8.2f, age);
+    const float ashLife = smoothstep(0.055f, 0.25f, age) * pow(saturate(ashFade * outerFade), 1.65f);
 
     float4 jetCol = 0.f;
     if (jetLife > 0.002f || flash > 0.002f) {
@@ -991,15 +1007,16 @@ fragment float4 cluster_surface_fs(float4 pixel [[position]], constant ClusterIm
     float stop = hasScene ? max(0.f, dot(ciUnproject(pixel.xy, d, u) - u.eye.xyz, ray)) / radius : 1.e7f;
     float3 origin = (u.eye.xyz - u.centerRadius.xyz) / radius;
     float3 safe = select(ray, select(float3(-1.e-6f), float3(1.e-6f), ray >= 0.f), abs(ray) < 1.e-6f);
-    float age = u.params.x * (0.78f + 0.44f * fract(abs(u.params.z) * 0.618f));
+    float rawAge = u.params.x;
+    float age = rawAge * (1.00f + 0.20f * fract(abs(u.params.z) * 0.618f));
     float angle = u.volumeParams.y, ca = cos(angle), sa = sin(angle);
     bool water = u.params.y < 0.5f;
     unsigned warhead = uint(round(u.params.w));
     float ign = ciIgn(pixel.xy);
 
-    float4 combined = ciSurfaceUnified(origin, ray, safe, stop, age, ca, sa, u.volumeParams.z, u.volumeParams.w, u.params.z, water, u.waveParams.w, radius, warhead, ign, noise);
+    float4 combined = ciSurfaceUnified(origin, ray, safe, stop, age, rawAge, u.waveParams.z, ca, sa, u.volumeParams.z, u.volumeParams.w, u.params.z, water, u.waveParams.w, radius, warhead, ign, noise);
     const float cueScale = (warhead == 6u) ? 1.f : (warhead == 2u ? 0.65f : 1.f);
-    float4 cue = ciSurfaceShockAccent(origin, ray, stop, age, ca, sa, water, warhead == 6u, cueScale, radius, noise);
+    float4 cue = ciSurfaceShockAccent(origin, ray, stop, age, ca, sa, water, warhead == 6u, cueScale, radius, u.params.z, noise);
     combined = cue + combined * (1.f - cue.a);
 
     if (warhead != 1u && warhead != 3u) {
@@ -1020,13 +1037,14 @@ fragment float4 cluster_air_fs(float4 pixel [[position]], constant ClusterImpact
     float stop = hasScene ? max(0.f, dot(ciUnproject(pixel.xy, d, u) - u.eye.xyz, ray)) / radius : 1.e7f;
     float3 origin = (u.eye.xyz - u.centerRadius.xyz) / radius;
     float3 safe = select(ray, select(float3(-1.e-6f), float3(1.e-6f), ray >= 0.f), abs(ray) < 1.e-6f);
-    float age = u.params.x * (0.78f + 0.44f * fract(abs(u.params.z) * 0.618f));
+    float rawAge = u.params.x;
+    float age = rawAge * (1.00f + 0.20f * fract(abs(u.params.z) * 0.618f));
     float angle = u.volumeParams.y, ca = cos(angle), sa = sin(angle);
     unsigned warhead = uint(round(u.params.w));
     float3 incomingAxis = normalize(u.incoming.xyz);
 
-    float4 body = ciAirBody(origin, ray, safe, stop, age, ca, sa, u.volumeParams.z, u.volumeParams.w, u.params.z, u.waveParams.w, radius, warhead, incomingAxis, ciIgn(pixel.xy), noise);
-    float4 shock = ciSphericalShock(origin, ray, stop, age, radius, warhead == 6u, false);
+    float4 body = ciAirBody(origin, ray, safe, stop, age, rawAge, u.waveParams.z, ca, sa, u.volumeParams.z, u.volumeParams.w, u.params.z, u.waveParams.w, radius, warhead, incomingAxis, ciIgn(pixel.xy), noise);
+    float4 shock = ciSphericalShock(origin, ray, stop, age, radius, warhead == 6u, false, u.params.z, noise);
     body = shock + body * (1.f - shock.a);
     float sparkKind = (warhead == 1u || warhead == 3u) ? 3.f : u.params.w;
     float4 sparks = ciWarheadSparks(origin, ray, stop, age, sparkKind, u.params.z, true, incomingAxis, 0.85f, u.waveParams.w);
@@ -1043,11 +1061,12 @@ fragment float4 cluster_jet_fs(float4 pixel [[position]], constant ClusterImpact
     float stop = hasScene ? max(0.f, dot(ciUnproject(pixel.xy, d, u) - u.eye.xyz, ray)) / radius : 1.e7f;
     float3 origin = (u.eye.xyz - u.centerRadius.xyz) / radius;
     float3 safe = select(ray, select(float3(-1.e-6f), float3(1.e-6f), ray >= 0.f), abs(ray) < 1.e-6f);
-    float age = u.params.x * (0.78f + 0.44f * fract(abs(u.params.z) * 0.618f));
+    float rawAge = u.params.x;
+    float age = rawAge * (1.00f + 0.20f * fract(abs(u.params.z) * 0.618f));
     float angle = u.volumeParams.y, ca = cos(angle), sa = sin(angle);
     bool water = u.params.y < 0.5f;
     bool air = u.params.y > 1.5f;
-    return ciCumulativeJet(origin, ray, safe, stop, age, ca, sa, water, air, u.waveParams.w, radius, normalize(u.incoming.xyz), u.params.z, ciIgn(pixel.xy), noise);
+    return ciCumulativeJet(origin, ray, safe, stop, age, rawAge, u.waveParams.z, ca, sa, water, air, u.waveParams.w, radius, normalize(u.incoming.xyz), u.params.z, ciIgn(pixel.xy), noise);
 }
 
 fragment float4 cluster_impact_fs(float4 pixel [[position]], constant ClusterImpactUniforms &u [[buffer(0)]],
@@ -1308,7 +1327,7 @@ public:
         u.incoming = simd_make_float4(incoming / directionLength, 0.f);
         u.volumeParams = {0.f, seed * 2.39996f, 0.78f + 0.48f * variation, 0.76f + 0.52f * std::fmod(std::fabs(seed) * 0.56984f, 1.f)};
         const bool reverseZ = projection.columns[3].z > 0.f;
-        u.waveParams = {0.f, reverseZ ? 1.f : 0.f, focused ? storm::focused_contact_art::lifetime : 0.f, 0.f};
+        u.waveParams = {0.f, reverseZ ? 1.f : 0.f, focused ? storm::focused_contact_art::lifetime : clusterImpactLife(warhead), 0.f};
 
         const bool midair = surface == ClusterImpactSurface::Air;
         const bool isJet = warhead == tandemWarhead && !focused;
@@ -1317,8 +1336,8 @@ public:
 
         float left = viewport.x + viewport.z, top = viewport.y + viewport.w, right = viewport.x, bottom = viewport.y;
         bool nearPlane = false;
-        const float volumeAge = age * (0.78f + 0.44f * std::fmod(std::fabs(seed) * 0.618f, 1.f));
-        const float shockBound = volumeAge < 0.45f ? 0.12f + volumeAge * 4.4f : 0.f;
+        const float volumeAge = age * (1.00f + 0.20f * std::fmod(std::fabs(seed) * 0.618f, 1.f));
+        const float shockBound = volumeAge < 0.62f ? 0.22f + volumeAge * 3.8f : 0.f;
         const bool compactSmoke = volumeAge > 1.0f && !isThermo && !isIncendiary && !midair;
         const float bound = focused ? 1.2f :
                             isJet ? 1.85f :
@@ -1354,7 +1373,7 @@ public:
 
         const auto projected = simd_mul(vp, simd_make_float4(visualCenter, 1.f));
         u.waveParams.w = 0.5f * std::abs(projection.columns[0].x) * radius / std::max(0.01f, projected.w);
-        if (!focused && u.waveParams.w < 0.0025f) return true;
+        if (!focused && u.waveParams.w < 0.0010f) return true;
 
         if (!prepare(device, target.pixelFormat)) return false;
         auto encoder = batch ? batch : beginBatch(device, command, target);

@@ -125,6 +125,7 @@ class SEA : public SEA_BASE
     std::vector<SeaNuclearWave> nuclearWaves;
     bool nuclearWavesActive = false;
     SeaNuclearWaveSample NuclearWaveSample(float x, float z) const;
+    SeaNuclearWaveSample NuclearWaveSampleSlice(const SeaNuclearWave *const *waves, size_t waveCount, float x, float z) const;
     float NuclearWaveHeightBound() const;
     void AdvanceNuclearWaves(float seconds);
     void ResetNuclearWaves() { nuclearWaves.clear(); nuclearWavesActive = false; }
@@ -134,7 +135,8 @@ class SEA : public SEA_BASE
     struct HeelContact { entid_t ship; uint32_t generation; SeaWaveHeel heel; bool seen = false; };
     std::vector<HeelContact> waveHeels;
     void AdvanceWaveHeels(float seconds);
-    void ApplyTsunami(float x, float z, float &height, CVECTOR *normal, float *eventMaterial = nullptr);
+    void ApplyTsunami(float x, float z, float &height, CVECTOR *normal, float *eventMaterial = nullptr,
+                      const SeaNuclearWave *const *nuclearSlice = nullptr, size_t nuclearSliceCount = 0, bool useSlice = false);
     void PublishTsunamiActive();
     void ResetTsunami() { tsunami.Cancel(); tsunamiContacts.clear(); tsunamiPlayerPassed = false; PublishTsunamiActive(); }
     float fGridStep;
@@ -221,7 +223,8 @@ class SEA : public SEA_BASE
 
     CMatrix mTexProjection;
 
-    void SSE_WaveXZ(SeaVertex **pArray);
+    void SSE_WaveXZ(SeaVertex **pArray, const SeaNuclearWave *const *nuclearSlice = nullptr,
+                    size_t nuclearSliceCount = 0, bool useSlice = false);
     float WaveXZ(float x, float z, CVECTOR *pNormal = nullptr) override;
     bool HasActiveSurface() const override { return !bStop; }
 

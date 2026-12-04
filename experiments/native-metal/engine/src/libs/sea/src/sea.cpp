@@ -762,11 +762,14 @@ void SEA::BuildTree(int32_t iTX, int32_t iTY, int32_t iLev, uint32_t viewDimensi
     BuildTree(iTX + 1, iTY + 1, iLev, viewDimension);
 }
 
-void SEA::ApplyTsunami(float x, float z, float &height, CVECTOR *normal, float *eventMaterial)
+void SEA::ApplyTsunami(float x, float z, float &height, CVECTOR *normal, float *eventMaterial,
+                       const SeaNuclearWave *const *nuclearSlice, size_t nuclearSliceCount, bool useSlice)
 {
     const auto sample = EvaluateSeaTsunami(tsunami.Frame(), x, z);
     const auto vortex = GetWhirlpoolSample(x, z);
-    const auto nuclear = NuclearWaveSample(x, z);
+    const auto nuclear = useSlice
+        ? NuclearWaveSampleSlice(nuclearSlice, nuclearSliceCount, x, z)
+        : NuclearWaveSample(x, z);
     height += sample.height + vortex.height + nuclear.height;
     if (eventMaterial)
     {
@@ -776,12 +779,17 @@ void SEA::ApplyTsunami(float x, float z, float &height, CVECTOR *normal, float *
         eventMaterial[3] = nuclear.foam;
         eventMaterial[4] = nuclear.height;
     }
-    if (normal && (sample.height != 0.f || vortex.height != 0.f || nuclear.height != 0.f))
+    const bool hasSlope = (sample.height != 0.f || vortex.height != 0.f || nuclear.height != 0.f ||
+                           sample.slopeX != 0.f || sample.slopeZ != 0.f ||
+                           vortex.slopeX != 0.f || vortex.slopeZ != 0.f ||
+                           nuclear.slopeX != 0.f || nuclear.slopeZ != 0.f);
+    if (normal && hasSlope)
     {
-        // Compose gradients with the existing normal, then renormalize once.
-        // This also handles the ordinary flat-water distance cutoff.
+        // Compose gradients with the existing normal, keep y positive enough to prevent
+        // horizontal wave-shift triangle inversion, then normalize once.
         normal->x -= (sample.slopeX + vortex.slopeX + nuclear.slopeX) * normal->y;
         normal->z -= (sample.slopeZ + vortex.slopeZ + nuclear.slopeZ) * normal->y;
+        normal->y = std::max(normal->y, 0.45f);
         *normal = !(*normal);
     }
 }
@@ -884,7 +892,8 @@ void SEA::SampleOrdinaryWaves(float x, float z, float &height, CVECTOR *normal) 
     }
 }
 
-void SEA::SSE_WaveXZ(SeaVertex **pArray)
+void SEA::SSE_WaveXZ(SeaVertex **pArray, const SeaNuclearWave *const *nuclearSlice,
+                     size_t nuclearSliceCount, bool useSlice)
 {
     CVECTOR normals[4];
     bool distancePass = false;
@@ -915,7 +924,8 @@ void SEA::SSE_WaveXZ(SeaVertex **pArray)
     }
     for (unsigned i = 0; i < 4; ++i) {
         ApplyTsunami(pArray[i]->vPos.x, pArray[i]->vPos.z, pArray[i]->vPos.y,
-                     &pArray[i]->vNormal, pArray[i]->eventMaterial);
+                     &pArray[i]->vNormal, pArray[i]->eventMaterial,
+                     nuclearSlice, nuclearSliceCount, useSlice);
         if (impactWaves.Active()) ApplyImpactWaves(pArray[i]->vPos.x, pArray[i]->vPos.z,
                                                    pArray[i]->vPos.y, &pArray[i]->vNormal);
         ApplyShipWake(pArray[i]->vPos.x,pArray[i]->vPos.z,pArray[i]->vPos.y,&pArray[i]->vNormal);
@@ -1100,6 +1110,25 @@ void SEA::SSE_WaveXZBlock(SeaBlock &pB)
     y1 += vSeaCenterPos.z;
     y2 += vSeaCenterPos.z;
 
+    const SeaNuclearWave *blockNuclearWaves[SeaNuclearWave::maxActiveWaves * 2];
+    size_t blockNuclearCount = 0;
+    bool useBlockNuclearSlice = true;
+    if (nuclearWavesActive && !nuclearWaves.empty()) {
+        if (nuclearWaves.size() <= sizeof(blockNuclearWaves) / sizeof(blockNuclearWaves[0])) {
+            const float pad = std::max(fStep * 4.f, 16.f);
+            const float minX = std::min(x1, x2) - pad;
+            const float maxX = std::max(x1, x2) + pad;
+            const float minZ = std::min(y1, y2) - pad;
+            const float maxZ = std::max(y1, y2) + pad;
+            for (const auto &wave : nuclearWaves) {
+                if (wave.IntersectsBox(minX, minZ, maxX, maxZ))
+                    blockNuclearWaves[blockNuclearCount++] = &wave;
+            }
+        } else {
+            useBlockNuclearSlice = false;
+        }
+    }
+
     // CVECTOR vNormal, vTmp;
     int32_t iCurrentV = 0;
 
@@ -1131,7 +1160,7 @@ void SEA::SSE_WaveXZBlock(SeaBlock &pB)
 
             if (iCurrentV == 4)
             {
-                SSE_WaveXZ(&vTmp[0]);
+                SSE_WaveXZ(&vTmp[0], blockNuclearWaves, blockNuclearCount, useBlockNuclearSlice);
                 iCurrentV = 0;
 
                 for (int32_t i = 0; i < 4; i++)
@@ -1162,7 +1191,7 @@ void SEA::SSE_WaveXZBlock(SeaBlock &pB)
         for (int32_t i = iCurrentV; i < 4; i++)
             vTmp[i] = &vFake;
 
-        SSE_WaveXZ(&vTmp[0]);
+        SSE_WaveXZ(&vTmp[0], blockNuclearWaves, blockNuclearCount, useBlockNuclearSlice);
         for (int32_t i = 0; i < iCurrentV; i++)
         {
             vTmp[i]->tu = (vTmp[i]->vPos.x - vTmp[i]->vNormal.x * 5.3f) * fBumpScale;
@@ -2278,14 +2307,54 @@ void SEA::AdvanceNuclearWaves(float seconds)
 float SEA::NuclearWaveHeightBound() const
 {
     float height = 0.f;
-    if (nuclearWavesActive) for (const auto &wave : nuclearWaves) height += wave.amplitude;
-    return height;
+    if (nuclearWavesActive)
+        for (const auto &wave : nuclearWaves)
+            height += std::max(wave.amplitude, wave.craterAmplitude);
+    return std::min(height, 24.f);
+}
+
+namespace {
+void AccumulateAndClampNuclearWaves(SeaNuclearWaveSample &result)
+{
+    // Bound combined height and slope across stacked detonations so horizontal
+    // displacement never folds adjacent sea triangles or creates backface-culled holes.
+    constexpr float maxCombinedHeight = 22.f;
+    if (std::abs(result.height) > maxCombinedHeight * 0.5f)
+        result.height = maxCombinedHeight * std::tanh(result.height / maxCombinedHeight);
+    constexpr float maxCombinedSlope = 0.55f;
+    const float slopeSq = result.slopeX * result.slopeX + result.slopeZ * result.slopeZ;
+    // Skip sqrt + tanh in the linear small-slope regime (< 1% deviation below slope 0.1).
+    if (slopeSq > 0.01f) {
+        const float slopeLen = std::sqrt(slopeSq);
+        const float clampedSlope = maxCombinedSlope * std::tanh(slopeLen / maxCombinedSlope);
+        const float scale = clampedSlope / slopeLen;
+        result.slopeX *= scale;
+        result.slopeZ *= scale;
+    }
+}
+} // namespace
+
+SeaNuclearWaveSample SEA::NuclearWaveSampleSlice(const SeaNuclearWave *const *waves, size_t waveCount,
+                                                 float x, float z) const
+{
+    SeaNuclearWaveSample result;
+    if (!nuclearWavesActive || !waves || waveCount == 0) return result;
+    for (size_t i = 0; i < waveCount; ++i) {
+        const auto sample = EvaluateSeaNuclearWave(*waves[i], x, z);
+        result.height += sample.height;
+        result.slopeX += sample.slopeX;
+        result.slopeZ += sample.slopeZ;
+        result.foam = std::max(result.foam, sample.foam);
+        result.load = std::max(result.load, sample.load);
+    }
+    AccumulateAndClampNuclearWaves(result);
+    return result;
 }
 
 SeaNuclearWaveSample SEA::NuclearWaveSample(float x, float z) const
 {
     SeaNuclearWaveSample result;
-    if (!nuclearWavesActive) return result;
+    if (!nuclearWavesActive || nuclearWaves.empty()) return result;
     for (const auto &wave : nuclearWaves) {
         const auto sample = EvaluateSeaNuclearWave(wave, x, z);
         result.height += sample.height;
@@ -2294,6 +2363,7 @@ SeaNuclearWaveSample SEA::NuclearWaveSample(float x, float z) const
         result.foam = std::max(result.foam, sample.foam);
         result.load = std::max(result.load, sample.load);
     }
+    AccumulateAndClampNuclearWaves(result);
     return result;
 }
 

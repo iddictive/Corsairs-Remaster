@@ -136,6 +136,7 @@ struct NuclearBlast
     bool allowOwner = false;
     // Renderer metadata from the existing event, never read by gameplay.
     BlastSmokeSurface smokeSurface = BlastSmokeSurface::Unconfirmed;
+    float stemFloor = 0.f;
     float seed = 0.f;
     int32_t owner = -1;
     uint32_t surrenderEpoch = 0;
@@ -595,7 +596,8 @@ void StopPhonkOrdnanceAudio(OrdnanceState &state);
 // Absolute-world center; age advances only with the game's simulation clock.
 extern "C" void StormMetalDrawPhonkNuclearBlast(void *device, const float *center,
                                                float radius, float age, float seed, float pressureFront,
-                                               float pressureLife, bool light, unsigned smokeSurface);
+                                               float pressureLife, bool light, unsigned smokeSurface,
+                                               float stemFloor);
 #ifdef STORM_METAL_SCENE_HUD_BOUNDARY
 extern "C" void StormMetalMissileVfxTick(void *device, uint64_t sea, float dt);
 extern "C" void StormMetalMissileVfxBurst(void *device, const float *position, unsigned type);

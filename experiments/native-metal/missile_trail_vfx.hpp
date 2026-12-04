@@ -139,7 +139,7 @@ fragment float4 missile_vfx_fs(O i [[stage_in]], constant V& view [[buffer(0)]],
   float2 uv=clamp((cell+p)/8.,cell/8.+texel*.51,(cell+1.)/8.-texel*.51);
   float2 nextUV=clamp((nextCell+p)/8.,nextCell/8.+texel*.51,(nextCell+1.)/8.-texel*.51);
   float4 a=mix(smoke.sample(sm,uv),smoke.sample(sm,nextUV),fract(frame));
-  float fade=smoothstep(0.,.06,i.params.x)*(1.-smoothstep(.4,1.,progress));
+  float fade=smoothstep(0.,.06,i.params.x)*pow(1.-smoothstep(.28,1.,progress),1.45);
   // The atlas is premultiplied dark smoke. Preserve its density and texture
   // while lighting it with the exhaust's material instead of multiplying black.
   float detail=clamp(dot(a.rgb,float3(.2126,.7152,.0722))/max(a.a,.001),0.,1.);
@@ -299,7 +299,7 @@ class MissileTrailVfx {
                         existing.density=std::min(1.85f,existing.density+(1.85f-existing.density)*0.22f);
                         existing.origin=existing.origin*0.86f+p.origin*0.14f;
                         existing.drift=existing.drift*0.86f+p.drift*0.14f;
-                        existing.life=std::min(p.life*1.25f,std::max(existing.life,p.life+float(std::max(0.0,p.birth-existing.birth))*0.35f));
+                        existing.life=std::min(7.9f,std::max(existing.life,p.life+float(std::max(0.0,p.birth-existing.birth))*0.35f));
                         return;
                     }
                 }
