@@ -12,8 +12,9 @@ evidence: docs/destruction-atmosphere-handoff.md#handoff-20261129
 
 Resolve remaining live combat audio mix and phase-alignment gaps ([handoff details](../../destruction-atmosphere-handoff.md#handoff-20261129)):
 - `CA-01`: Consistent postmix loudness and punch without heavy-salvo masking, preserving `Shtorm`.
-- `CA-02`: Seamless `launch -> motor` handoff, deduplicated contacts (`ship_sink`, `interceptionFragment`), clean pause/scene-exit cleanup.
+- `CA-02`: Seamless `launch -> motor` handoff, deduplicated contacts (`ship_sink`, `interceptionFragment`), clean pause/scene-exit cleanup, plus **nuclear shockwave front vs audio synchronization** (`phonk_ordnance.cpp:3780` currently fires 3D impact audio at `t = 0` with no acoustic arrival crack/boom tied to `nuclearPressureFront(blast.yield, blast.age)` crossing the camera/listener).
 
 ## Acceptance Criteria
 
 - [ ] Live postmix comparison between single-shot and dense multi-ship battle passes listening acceptance without clipping or dropped tails.
+- [ ] Distant nuclear shockwave audio arrival matches visual `nuclearPressureFront` reaching the camera/listener cleanly (without silent visual waves or mismatched timing).
