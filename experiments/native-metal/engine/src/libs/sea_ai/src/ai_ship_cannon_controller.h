@@ -108,9 +108,13 @@ class AIShipCannonController
                        const MANUAL_AIM_SOLUTION *manual = nullptr, AIShip *targetShip = nullptr,
                        float targetLeadDelay = -1.f, float targetFlightTime = -1.f, bool fortTargets = false);
 
+    [[nodiscard]] float GetBaseSpeedV0() const;
     [[nodiscard]] float GetSpeedV0() const;
 
   public:
+    [[nodiscard]] bool IsHostileToPlayer() const;
+    [[nodiscard]] bool IsEnemyCannonsEnabled() const;
+    [[nodiscard]] float GetEnemyCannonRangeOverride() const;
     bool IsSingleFireMode() const;
     [[nodiscard]] bool HasPendingFire() const;
     [[nodiscard]] bool HasReadyFire() const;

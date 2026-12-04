@@ -56,6 +56,92 @@ float SeaPhonkTest_SpawnRadius(bool allied)
     return radius;
 }
 
+void SeaPhonkTest_ApplyLoadout(ref captain)
+{
+    bool custom = CheckAttribute(pchar, "SeaPhonk.Spawn.Custom") && sti(pchar.SeaPhonk.Spawn.Custom) != 0;
+    // Per-ship loadout for the native test-enemy launcher; it must consume
+    // these attributes before they can affect missile behavior.
+    DeleteAttribute(captain, "PhonkTest.Custom");
+    DeleteAttribute(captain, "PhonkTest.MissileRange");
+    captain.PhonkTest.MissileType = rand(2); // 0 Kinzhal, 1 Kalibr, 2 Shtorm
+    int warheadChoice = rand(3);
+    captain.PhonkTest.Warhead = 1;
+    if (warheadChoice == 1) captain.PhonkTest.Warhead = 2;
+    if (warheadChoice == 2) captain.PhonkTest.Warhead = 4;
+    if (warheadChoice == 3) captain.PhonkTest.Warhead = PHONK_WARHEAD_THERMOBARIC;
+    captain.PhonkTest.CooldownMin = 3;
+    captain.PhonkTest.CooldownMax = 10;
+    captain.PhonkTest.Volley = 1 + rand(4);
+    if (custom)
+    {
+        captain.PhonkTest.Custom = 1;
+        captain.PhonkTest.MissileType = sti(pchar.SeaPhonk.Spawn.MissileType);
+        captain.PhonkTest.Warhead = sti(pchar.SeaPhonk.Spawn.Warhead);
+        captain.PhonkTest.Volley = sti(pchar.SeaPhonk.Spawn.Volley);
+        captain.PhonkTest.CooldownMin = stf(pchar.SeaPhonk.Spawn.FireInterval);
+        captain.PhonkTest.CooldownMax = stf(pchar.SeaPhonk.Spawn.FireInterval);
+        if (CheckAttribute(pchar, "SeaPhonk.Spawn.MissileRange") && sti(pchar.SeaPhonk.Spawn.MissileRange) > 0)
+            captain.PhonkTest.MissileRange = stf(pchar.SeaPhonk.Spawn.MissileRange);
+    }
+    bool defenseCustom = custom;
+    if (CheckAttribute(pchar, "SeaPhonk.Spawn.DefenseCustom")) defenseCustom = sti(pchar.SeaPhonk.Spawn.DefenseCustom) != 0;
+    captain.PhonkTest.DefenseSettings = 1;
+    captain.PhonkTest.DefenseCustom = defenseCustom;
+    int defenseType = 2;
+    if (CheckAttribute(pchar, "SeaPhonk.Spawn.AirDefenseType")) defenseType = SeaPhonk_SpawnDefenseType(sti(pchar.SeaPhonk.Spawn.AirDefenseType));
+    if (defenseType == 2 || defenseType < 0 || defenseType > 4) {
+        int pick = rand(2);
+        if (pick == 0) defenseType = 0;      // 33% Панцирь
+        else if (pick == 1) defenseType = 1; // 33% Patriot
+        else defenseType = 4;                // 33% Панцирь + Patriot 10%
+    }
+    captain.PhonkTest.AirDefenseType = defenseType;
+    if (defenseCustom)
+    {
+        captain.PhonkTest.DefenseEnabled = sti(pchar.SeaPhonk.Spawn.DefenseEnabled);
+        captain.PhonkTest.DefenseRange = stf(pchar.SeaPhonk.Spawn.DefenseRange);
+        captain.PhonkTest.DefenseInterval = stf(pchar.SeaPhonk.Spawn.DefenseInterval);
+        captain.PhonkTest.DefenseMax = sti(pchar.SeaPhonk.Spawn.DefenseMax);
+        captain.PhonkTest.DefenseSpeed = stf(pchar.SeaPhonk.Spawn.DefenseSpeed);
+        if (CheckAttribute(pchar, "SeaPhonk.Spawn.DefensePerTarget"))
+            captain.PhonkTest.DefensePerTarget = SeaPhonk_DefensePerTarget(sti(pchar.SeaPhonk.Spawn.DefensePerTarget));
+        else
+            captain.PhonkTest.DefensePerTarget = 3;
+    }
+    else
+    {
+        captain.PhonkTest.DefenseEnabled = 1;
+        captain.PhonkTest.DefenseRange = 1200 + rand(24) * 100;
+        captain.PhonkTest.DefenseInterval = 0.3 + rand(9) * 0.1;
+        if (defenseType == 1) captain.PhonkTest.DefenseInterval = stf(captain.PhonkTest.DefenseInterval) * 1.5;
+        int perTarget = 2 + rand(2); // 2..4 ракет на цель
+        captain.PhonkTest.DefensePerTarget = perTarget;
+        captain.PhonkTest.DefenseMax = perTarget * 4; // x4 от этого диапазон одновременно летящих ракет (8..16)
+        captain.PhonkTest.DefenseSpeed = 450 + rand(6) * 50;
+    }
+}
+
+int SeaPhonkTest_ApplyToLive()
+{
+    if (!CheckAttribute(&SeaPhonkTest, "enemies")) return 0;
+    int updated = 0;
+    aref enemies;
+    makearef(enemies, SeaPhonkTest.enemies);
+    for (int i = 0; i < GetAttributesNum(enemies); i++)
+    {
+        aref entry = GetAttributeN(enemies, i);
+        if (!CheckAttribute(entry, "index")) continue;
+        int idx = sti(entry.index);
+        if (idx < 0 || idx >= TOTAL_CHARACTERS) continue;
+        ref captain = &Characters[idx];
+        if (!IsEntity(captain) || LAi_IsDead(captain)) continue;
+        if (CheckAttribute(entry, "debugGhost")) continue;
+        SeaPhonkTest_ApplyLoadout(captain);
+        updated++;
+    }
+    return updated;
+}
+
 bool SeaPhonkTest_StartSide(bool allied)
 {
     if (!bSeaActive || !bSeaLoaded || !IsEntity(&AISea)) return false;
@@ -94,7 +180,6 @@ bool SeaPhonkTest_StartSide(bool allied)
     fleet.RealEncounterType = ENCOUNTER_TYPE_PATROL_SMALL;
     fleet.Nation = PIRATE;
     fleet.Type = "war";
-    bool custom = CheckAttribute(pchar, "SeaPhonk.Spawn.Custom") && sti(pchar.SeaPhonk.Spawn.Custom) != 0;
     int shipChoice = 0;
     if (CheckAttribute(pchar, "SeaPhonk.Spawn.ShipClass")) shipChoice = sti(pchar.SeaPhonk.Spawn.ShipClass);
     if (shipChoice < 1 || shipChoice > 5) shipChoice = 1 + rand(4);
@@ -132,58 +217,7 @@ bool SeaPhonkTest_StartSide(bool allied)
     }
     string key = "c" + index;
     captain.PhonkTestOwner = groupID;
-    // Per-ship loadout for the native test-enemy launcher; it must consume
-    // these attributes before they can affect missile behavior.
-    captain.PhonkTest.MissileType = rand(2); // 0 Kinzhal, 1 Kalibr, 2 Shtorm
-    int warheadChoice = rand(3);
-    captain.PhonkTest.Warhead = 1;
-    if (warheadChoice == 1) captain.PhonkTest.Warhead = 2;
-    if (warheadChoice == 2) captain.PhonkTest.Warhead = 4;
-    if (warheadChoice == 3) captain.PhonkTest.Warhead = PHONK_WARHEAD_THERMOBARIC;
-    captain.PhonkTest.CooldownMin = 3;
-    captain.PhonkTest.CooldownMax = 10;
-    captain.PhonkTest.Volley = 1 + rand(4);
-    if (custom)
-    {
-        captain.PhonkTest.Custom = 1;
-        captain.PhonkTest.MissileType = sti(pchar.SeaPhonk.Spawn.MissileType);
-        captain.PhonkTest.Warhead = sti(pchar.SeaPhonk.Spawn.Warhead);
-        captain.PhonkTest.Volley = sti(pchar.SeaPhonk.Spawn.Volley);
-        captain.PhonkTest.CooldownMin = stf(pchar.SeaPhonk.Spawn.FireInterval);
-        captain.PhonkTest.CooldownMax = stf(pchar.SeaPhonk.Spawn.FireInterval);
-    }
-    bool defenseCustom = custom;
-    if (CheckAttribute(pchar, "SeaPhonk.Spawn.DefenseCustom")) defenseCustom = sti(pchar.SeaPhonk.Spawn.DefenseCustom) != 0;
-    captain.PhonkTest.DefenseSettings = 1;
-    captain.PhonkTest.DefenseCustom = defenseCustom;
-    int defenseType = 2;
-    if (CheckAttribute(pchar, "SeaPhonk.Spawn.AirDefenseType")) defenseType = SeaPhonk_SpawnDefenseType(sti(pchar.SeaPhonk.Spawn.AirDefenseType));
-    if (defenseType == 2 || defenseType < 0 || defenseType > 4) {
-        int pick = rand(2);
-        if (pick == 0) defenseType = 0;      // 33% Панцирь
-        else if (pick == 1) defenseType = 1; // 33% Patriot
-        else defenseType = 4;                // 33% Панцирь + Patriot 10%
-    }
-    captain.PhonkTest.AirDefenseType = defenseType;
-    if (defenseCustom)
-    {
-        captain.PhonkTest.DefenseEnabled = sti(pchar.SeaPhonk.Spawn.DefenseEnabled);
-        captain.PhonkTest.DefenseRange = stf(pchar.SeaPhonk.Spawn.DefenseRange);
-        captain.PhonkTest.DefenseInterval = stf(pchar.SeaPhonk.Spawn.DefenseInterval);
-        captain.PhonkTest.DefenseMax = sti(pchar.SeaPhonk.Spawn.DefenseMax);
-        captain.PhonkTest.DefenseSpeed = stf(pchar.SeaPhonk.Spawn.DefenseSpeed);
-    }
-    else
-    {
-        captain.PhonkTest.DefenseEnabled = 1;
-        captain.PhonkTest.DefenseRange = 1200 + rand(24) * 100;
-        captain.PhonkTest.DefenseInterval = 0.3 + rand(9) * 0.1;
-        if (defenseType == 1) captain.PhonkTest.DefenseInterval = stf(captain.PhonkTest.DefenseInterval) * 1.5;
-        int perTarget = 2 + rand(2); // 2..4 ракет на цель
-        captain.PhonkTest.DefensePerTarget = perTarget;
-        captain.PhonkTest.DefenseMax = perTarget * 4; // x4 от этого диапазон одновременно летящих ракет (8..16)
-        captain.PhonkTest.DefenseSpeed = 450 + rand(6) * 50;
-    }
+    SeaPhonkTest_ApplyLoadout(captain);
     SeaPhonkTest.enemies.(key).index = index;
     SeaPhonkTest.enemies.(key).group = groupID;
     SeaPhonkTest.enemies.(key).shipType = captain.Ship.Type;

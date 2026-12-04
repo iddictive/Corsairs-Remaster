@@ -4927,7 +4927,15 @@ void SHIP::ExecutePhonkOrdnance(uint32_t deltaTime)
                 const float choice = shotVariation(enemyState.testEnemySerial, enemyIndex, 0x5e10412du);
                 auto kind = randomMissileType(choice);
                 const auto selectedType = testLoadout ? testLoadout->GetAttributeAsDword("MissileType", 3) : 3u;
-                if (customLoadout && (selectedType < 3 || selectedType == 4)) kind = static_cast<missile::Type>(selectedType);
+                if (customLoadout && (selectedType < 3 || selectedType == 4 || selectedType == 7)) kind = static_cast<missile::Type>(selectedType);
+                const float rawMissileRange = (testLoadout && customLoadout) ? testLoadout->GetAttributeAsFloat("MissileRange", 0.f) : 0.f;
+                const float missileRange = (std::isfinite(rawMissileRange) && rawMissileRange > 0.f) ? std::clamp(rawMissileRange, 500.f, 25000.f) : 0.f;
+                const float missileRangeSq = missileRange * missileRange;
+                const auto withinMissileRange = [&](const CVECTOR &pos) {
+                    if (missileRange <= 0.f) return true;
+                    const CVECTOR delta = pos - testShip->GetPos();
+                    return delta.x * delta.x + delta.z * delta.z <= missileRangeSq;
+                };
                 std::vector<SHIP *> targets;
                 std::vector<AIFort::AI_FORT *> fortTargets;
                 const size_t candidateCount = receivers.size() + 1;
@@ -4935,7 +4943,8 @@ void SHIP::ExecutePhonkOrdnance(uint32_t deltaTime)
                     for (unsigned fn = 0; fn < AIFort::pAIFort->GetNumForts(); ++fn) {
                         auto *fort = AIFort::pAIFort->GetFort(fn);
                         if (fort && !fort->isDead() && fort->isNormalMode() && fort->GetModel() && ATTRIBUTES::IsLive(fort->GetACharacter()) &&
-                            Helper.isEnemy(testShip->GetACharacter(), fort->GetACharacter()))
+                            Helper.isEnemy(testShip->GetACharacter(), fort->GetACharacter()) &&
+                            withinMissileRange(fort->GetPos()))
                             fortTargets.push_back(fort);
                     }
                 }
@@ -4946,7 +4955,8 @@ void SHIP::ExecutePhonkOrdnance(uint32_t deltaTime)
                     auto *captain = candidate ? candidate->GetACharacter() : nullptr;
                     if (!candidate || candidate == testShip || !candidate->bMounted || candidate->isDead() ||
                         !ATTRIBUTES::IsLive(captain) || !candidate->GetModel()) continue;
-                    if (Helper.isEnemy(testShip->GetACharacter(), captain)) targets.push_back(candidate);
+                    if (Helper.isEnemy(testShip->GetACharacter(), captain) && withinMissileRange(candidate->GetPos()))
+                        targets.push_back(candidate);
                 }
                 enemyState.testTargetCursor = (enemyState.testTargetCursor + targetBudget) % candidateCount;
                 if (!targets.empty() || !fortTargets.empty()) {

@@ -93,6 +93,8 @@ void AIShip::Execute(float fDeltaTime)
     fAbordageDistance = (pAAIInit) ? pAAIInit->GetAttributeAsFloat("AbordageDistance", 30.0f) : 30.0f;
     fFollowDistance = (pAAIInit) ? pAAIInit->GetAttributeAsFloat("FollowDistance", 200.0f) : 200.0f;
     fAttackDistance = (pAAIInit) ? pAAIInit->GetAttributeAsFloat("AttackDistance", 150.0f) : 150.0f;
+    if (const float cannonRangeOverride = GetCannonController()->GetEnemyCannonRangeOverride(); cannonRangeOverride > 0.f)
+        fAttackDistance = std::clamp(cannonRangeOverride * 0.72f, 120.f, 2200.f);
 
     if (isMainCharacter())
     {
@@ -424,6 +426,8 @@ bool AIShip::Fire(bool bCameraOutside)
     }
     if (bCameraOutside)
     {
+        if (!GetCannonController()->IsEnemyCannonsEnabled())
+            return false;
         aShipFire.clear();
 
         for (i = 0; i < AIShips.size(); i++)

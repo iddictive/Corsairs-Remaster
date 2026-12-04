@@ -556,7 +556,7 @@ struct Device : storm_render::Device {
  storm_metal::PhonkNuclearRenderer phonkNuclear;
  storm_metal::MissileTrailVfx missileVfx;
  storm_metal::ClusterImpactRenderer clusterImpactRenderer;
- struct ClusterImpact { simd_float3 position,direction; float age,seed,radius; unsigned surface,warhead; };
+ struct ClusterImpact { simd_float3 position,direction; float age,seed,radius,baseRadius; unsigned surface,warhead; uint8_t mergeCount; };
  struct QueuedNuclearBlast { simd_float3 center; float radius,age,seed,pressureFront,pressureLife; bool light; unsigned smokeSurface; simd_float4x4 view,projection; simd_float3 origin; MTLViewport viewport; };
  std::vector<ClusterImpact> clusterImpacts,clusterImpactFallbacks;
  std::vector<QueuedNuclearBlast> nuclearBlasts;
@@ -3122,7 +3122,8 @@ extern "C" bool StormMetalClusterImpact(void*pointer,const float*position,const 
    const simd_float3 delta=pos-ex.position;
    const float distSq=simd_dot(delta,delta);
    if(distSq<=tightRadius*tightRadius && ex.age<0.14f){
-    const float maxR=std::max(ex.radius,radius)*1.45f;
+    ex.baseRadius=std::max(ex.baseRadius,radius);
+    const float maxR=std::min(ex.baseRadius*1.35f,110.f);
     ex.radius=std::min(maxR,ex.radius+(maxR-ex.radius)*0.22f);
     ex.position=ex.position*0.85f+pos*0.15f;
     return true;
@@ -3134,10 +3135,14 @@ extern "C" bool StormMetalClusterImpact(void*pointer,const float*position,const 
   }
   if(overlapCount>=2u && bestIdx<d->clusterImpacts.size()){
    auto &ex=d->clusterImpacts[bestIdx];
-   const float maxR=std::max(ex.radius,radius)*1.60f;
+   ex.baseRadius=std::max(ex.baseRadius,radius);
+   const float maxR=std::min(ex.baseRadius*1.45f,110.f);
    ex.radius=std::min(maxR,ex.radius+(maxR-ex.radius)*0.18f);
    ex.position=ex.position*0.88f+pos*0.12f;
-   if(ex.age>0.75f)ex.age=std::max(0.65f,ex.age-0.35f);
+   if(ex.mergeCount<3u){
+    ++ex.mergeCount;
+    if(ex.age>0.75f)ex.age=std::max(0.65f,ex.age-0.30f);
+   }
    return true;
   }
  }
@@ -3147,7 +3152,7 @@ extern "C" bool StormMetalClusterImpact(void*pointer,const float*position,const 
   if(oldest!=d->clusterImpacts.end()) d->clusterImpacts.erase(oldest);
  }
  if(d->clusterImpacts.size()+d->clusterImpactFallbacks.size()>=maxClusterImpacts)return false;
- d->clusterImpacts.push_back({pos,incoming/length,0.f,float(++d->clusterImpactSerial%4096u),radius,surface,warhead});
+ d->clusterImpacts.push_back({pos,incoming/length,0.f,float(++d->clusterImpactSerial%4096u),radius,radius,surface,warhead,0u});
  return true;
 }
 extern "C" void StormMetalClusterImpactCapture(void*pointer){

@@ -294,12 +294,12 @@ class MissileTrailVfx {
                     const float mergeRadius=(existing.size+p.size)*0.45f;
                     const simd_float3 d=p.origin-existing.origin;
                     if(simd_dot(d,d)<=mergeRadius*mergeRadius) {
-                        const float maxSize=p.size*1.85f;
+                        const float maxSize=std::min(p.size*1.55f,7.5f);
                         if(existing.size<maxSize) existing.size+=(maxSize-existing.size)*0.15f;
-                        existing.density=std::min(2.3f,existing.density+(2.3f-existing.density)*0.22f);
+                        existing.density=std::min(1.85f,existing.density+(1.85f-existing.density)*0.22f);
                         existing.origin=existing.origin*0.86f+p.origin*0.14f;
                         existing.drift=existing.drift*0.86f+p.drift*0.14f;
-                        existing.life=std::max(existing.life,p.life+float(std::max(0.0,p.birth-existing.birth))*0.35f);
+                        existing.life=std::min(p.life*1.25f,std::max(existing.life,p.life+float(std::max(0.0,p.birth-existing.birth))*0.35f));
                         return;
                     }
                 }

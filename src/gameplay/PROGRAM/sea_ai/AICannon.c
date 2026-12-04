@@ -378,6 +378,14 @@ float Cannon_GetRechargeTime()
 	{
 		fReloadTime /= stf(ammo.ReloadSpeed);
 	}
+	if (CheckAttribute(&Sea, "Phonk.EnemyCannonReloadScale") && CheckAttribute(aCharacter, "index") &&
+		sti(aCharacter.index) != GetMainCharacterIndex() && GetRelation(GetMainCharacterIndex(), sti(aCharacter.index)) == RELATION_ENEMY)
+	{
+		float enemyScale = stf(Sea.Phonk.EnemyCannonReloadScale);
+		if (enemyScale < 0.25) enemyScale = 0.25;
+		if (enemyScale > 3.0) enemyScale = 3.0;
+		fReloadTime *= enemyScale;
+	}
 	return  fMultiply * fReloadTime * fCannonSkill;
 }
 

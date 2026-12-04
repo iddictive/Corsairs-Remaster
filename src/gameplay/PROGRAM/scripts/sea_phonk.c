@@ -47,6 +47,16 @@ int SeaPhonk_NextMissileType(int type)
     return 3;
 }
 
+int SeaPhonk_NextAttackMissileType(int type)
+{
+    if (type == 3) return 0;
+    if (type == 0) return 7;
+    if (type == 7) return 1;
+    if (type == 1) return 2;
+    if (type == 2) return 4;
+    return 3;
+}
+
 // Presentation only; the existing saved/native profile ID remains unchanged.
 string SeaPhonk_FocusedImpactLabel()
 {
@@ -266,6 +276,18 @@ void SeaPhonk_SetActive(bool active)
         if (!CheckAttribute(&Sea, "Phonk.AirDefenseRange")) Sea.Phonk.AirDefenseRange = 3000;
         if (!CheckAttribute(&Sea, "Phonk.AirDefenseInterval")) Sea.Phonk.AirDefenseInterval = 0.15;
         if (!CheckAttribute(&Sea, "Phonk.AirDefenseMax")) Sea.Phonk.AirDefenseMax = 12;
+    }
+    if (active)
+    {
+        Sea.Phonk.EnemyCannonsEnabled = 1;
+        if (CheckAttribute(pchar, "SeaPhonk.Enemy.CannonsEnabled"))
+            Sea.Phonk.EnemyCannonsEnabled = sti(pchar.SeaPhonk.Enemy.CannonsEnabled) != 0;
+        Sea.Phonk.EnemyCannonRange = 0;
+        if (CheckAttribute(pchar, "SeaPhonk.Enemy.CannonRange"))
+            Sea.Phonk.EnemyCannonRange = sti(pchar.SeaPhonk.Enemy.CannonRange);
+        Sea.Phonk.EnemyCannonReloadScale = 1.0;
+        if (CheckAttribute(pchar, "SeaPhonk.Enemy.CannonReloadScale"))
+            Sea.Phonk.EnemyCannonReloadScale = stf(pchar.SeaPhonk.Enemy.CannonReloadScale);
     }
     if (active && !CheckAttribute(&Sea, "Phonk.MissileType")) Sea.Phonk.MissileType = 3;
     if (active && !CheckAttribute(&Sea, "Phonk.MissileWarhead")) Sea.Phonk.MissileWarhead = 5;

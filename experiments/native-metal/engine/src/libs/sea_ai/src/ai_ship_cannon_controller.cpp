@@ -512,7 +512,10 @@ float AIShipCannonController::CalcBortFireDistance(const AISHIP_BORT &bort, floa
         height /= AICannon::GetBallisticHeightScale(GetAIShip()->GetACharacter());
         angle = manual_aim::maximumRangeElevation(height, speed, roll + bort.fFireAngMin, angle, AIHelper::fGravity);
     }
-    return AICannon::CalcMaxFireDistance(height, speed, angle);
+    const float dist = AICannon::CalcMaxFireDistance(height, speed, angle);
+    if (const float overrideRange = GetEnemyCannonRangeOverride(); overrideRange > 0.f)
+        return std::min(dist, overrideRange);
+    return dist;
 }
 
 // return (fire distance) angle
@@ -685,6 +688,8 @@ bool AIShipCannonController::isCanFire(const CVECTOR &vCamDir) const
 bool AIShipCannonController::isCanFireBort(const AISHIP_BORT &bort, const CVECTOR &vFirePos,
                                            float *pfZapasDistance) const
 {
+    if (!IsEnemyCannonsEnabled())
+        return false;
     if (bort.aCannons.empty())
         return false;
     if (bort.isBortDamaged())
@@ -799,12 +804,77 @@ bool AIShipCannonController::isCanFire(AIShip *pEnemy)
     return IsValid(GetFirstFireBort(pEnemy->GetPos()));
 }
 
-float AIShipCannonController::GetSpeedV0() const
+bool AIShipCannonController::IsHostileToPlayer() const
+{
+    if (!pOurAIShip || pOurAIShip->isMainCharacter())
+        return false;
+    ATTRIBUTES *ourChar = pOurAIShip->GetACharacter();
+    if (!ourChar)
+        return false;
+    for (auto *ship : AIShip::AIShips)
+    {
+        if (ship && ship->isMainCharacter())
+            return Helper.isEnemy(ourChar, ship->GetACharacter());
+    }
+    return false;
+}
+
+bool AIShipCannonController::IsEnemyCannonsEnabled() const
+{
+    if (!IsHostileToPlayer())
+        return true;
+    auto *phonk = core.Entity_GetAttributeClass(core.GetEntityId("sea"), "Phonk");
+    return !phonk || phonk->GetAttributeAsDword("EnemyCannonsEnabled", 1) != 0;
+}
+
+float AIShipCannonController::GetEnemyCannonRangeOverride() const
+{
+    if (!IsHostileToPlayer())
+        return 0.f;
+    auto *phonk = core.Entity_GetAttributeClass(core.GetEntityId("sea"), "Phonk");
+    if (!phonk)
+        return 0.f;
+    const float value = phonk->GetAttributeAsFloat("EnemyCannonRange", 0.f);
+    return (std::isfinite(value) && value > 0.f) ? std::clamp(value, 150.f, 4000.f) : 0.f;
+}
+
+float AIShipCannonController::GetBaseSpeedV0() const
 {
     ATTRIBUTES *pACharacter = GetAIShip()->GetACharacter();
     if (!pACharacter) return 0.f;
     ATTRIBUTES *pACannons = pACharacter->FindAClass(pACharacter, "Ship.Cannons");
     return pACannons ? pACannons->GetAttributeAsFloat("SpeedV0") : 0.f;
+}
+
+float AIShipCannonController::GetSpeedV0() const
+{
+    const float base = GetBaseSpeedV0();
+    if (base <= 0.f)
+        return 0.f;
+    const float overrideRange = GetEnemyCannonRangeOverride();
+    if (overrideRange <= 0.f)
+        return base;
+    float refHeight = CannonHeightAboveWater(GetAIShip()->GetPos()) + 2.5f;
+    float refAngle = .26f;
+    for (const auto &bort : aShipBorts)
+    {
+        if (!bort.aCannons.empty())
+        {
+            refHeight = std::max(0.5f, bort.fOurBortFireHeight + CannonHeightAboveWater(GetAIShip()->GetPos()));
+            refAngle = std::clamp(GetBortMaxFireAngle(bort), 0.05f, 1.35f);
+            break;
+        }
+    }
+    if (AICannon::UsesFixedBallisticFrame(GetAIShip()->GetACharacter()))
+        refHeight /= AICannon::GetBallisticHeightScale(GetAIShip()->GetACharacter());
+    const float natural = AICannon::CalcMaxFireDistance(refHeight, base, refAngle);
+    if (overrideRange <= natural || natural <= 1.f)
+        return base;
+    const float cosa = std::cos(refAngle);
+    const float denom = 2.f * cosa * cosa * (overrideRange * std::tan(refAngle) + refHeight);
+    if (denom <= 0.01f)
+        return base;
+    return std::max(base, std::sqrt(AIHelper::fGravity * overrideRange * overrideRange / denom));
 }
 
 void AIShipCannonController::Realize(float fDeltaTime)
