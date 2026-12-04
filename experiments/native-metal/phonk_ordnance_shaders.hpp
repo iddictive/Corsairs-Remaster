@@ -65,19 +65,20 @@ float2 phonkNuclearField(float3 q,float age,float4 variant,float smokeSurface,fl
     float2 roll=float2(radial-rollRadius,capY);
     float turn=age*(.55f+variant.x*.35f);
     float2 rolled=float2(cos(turn)*roll.x-sin(turn)*roll.y,sin(turn)*roll.x+cos(turn)*roll.y);
-    // Single buoyant vortex ring flow: fluid circulates up the core, rolls over
-    // the cap and curls back under, while base advection locks off as it lifts.
+    // Smooth isotropic cloud-locked advection + gentle vortex curl without toroidal texel pinching.
     float baseLock=smoothstep(.45f,1.25f,q.y-stemFloor);
-    float advectAge=mix(min(age,1.8f),age,baseLock);
-    float3 flow=float3(q.x,q.y-advectAge*(.15f+variant.w*.08f),q.z);
-    float rollWeight=exp(-dot(roll,roll)*2.4f);
-    flow.y+=rollWeight*(rolled.y-roll.y);
-    flow.xz*=1.f+rollWeight*(rolled.x-roll.x)/max(radial,.15f);
+    float advectAge=mix(min(age,1.6f),age,baseLock);
+    float riseDrift=mix(min(height*.35f,.55f),height*.52f,baseLock)+advectAge*(.07f+variant.w*.04f);
+    float3 flow=float3(q.x,q.y-riseDrift,q.z);
+    float rollWeight=exp(-dot(roll,roll)*2.0f);
+    float2 safeXZ=radial>1.e-4f?(q.xz/radial):float2(1.f,0.f);
+    flow.y+=rollWeight*(rolled.y-roll.y)*.28f;
+    flow.xz+=safeXZ*(rollWeight*(rolled.x-roll.x)*.24f);
     float3 identity=(variant.xyz-.5f)*31.f;
-    float coarse=phonkNuclearNoise(flow*4.2f+float3(8,0,3)+identity,noise);
-    float medium=phonkNuclearNoise(flow*9.7f+float3(1,7,11)+identity,noise);
-    float fine=phonkNuclearNoise(flow*23.5f+float3(13,2,5)+identity,noise);
-    float extraFine=phonkNuclearNoise(flow*47.f+float3(5,17,9)+identity,noise);
+    float coarse=phonkNuclearNoise(flow*5.0f+float3(8,0,3)+identity,noise);
+    float medium=phonkNuclearNoise(flow*11.2f+float3(1,7,11)+identity,noise);
+    float fine=phonkNuclearNoise(flow*25.5f+float3(13,2,5)+identity,noise);
+    float extraFine=phonkNuclearNoise(flow*52.f+float3(5,17,9)+identity,noise);
     float churn=(coarse-.5f)*.42f+(medium-.5f)*.32f+(fine-.5f)*.18f+(extraFine-.5f)*.08f;
     float2 axis=q.xz/max(radial,.001f);
     float2 axis2=float2(axis.x*axis.x-axis.y*axis.y,2.f*axis.x*axis.y);
@@ -99,11 +100,11 @@ float2 phonkNuclearField(float3 q,float age,float4 variant,float smokeSurface,fl
         // stem column reaching down to stemFloor so the stalk never vanishes mid-plume.
         bool water=smokeSurface<1.5f;
         float together=smoothstep(.10f,1.15f,age);
-        float pinchFade=1.f-smoothstep(3.6f,8.6f,age);
+        float pinchFade=1.f-smoothstep(4.6f,8.8f,age);
         float crownY=mix(stemFloor+.24f+.16f*growth,height,together);
-        float wakeBottom=mix(stemFloor-.03f,stemFloor+max(.04f,(crownY-stemFloor)*.28f),smoothstep(4.0f,8.5f,age));
+        float wakeBottom=mix(stemFloor-.03f,stemFloor+max(.04f,(crownY-stemFloor)*.28f),smoothstep(4.8f,8.7f,age));
         float wakeT=saturate((q.y-wakeBottom)/max(crownY-wakeBottom,.12f));
-        float skirtFlare=(1.f-smoothstep(0.f,.28f,wakeT))*(water?.16f:.12f);
+        float skirtFlare=(1.f-smoothstep(0.f,.28f,wakeT))*(water?.16f:.14f);
         float waist=.21f+.055f*pinchFade;
         float wakeR=mix(waist+skirtFlare,waist+.08f*growth,wakeT);
         float2 wakeAxis=float2(sin(q.y*3.2f-age*.27f+variant.y*6.28f),cos(q.y*4.1f-age*.21f+variant.z*6.28f))*.055f*growth;
@@ -111,15 +112,16 @@ float2 phonkNuclearField(float3 q,float age,float4 variant,float smokeSurface,fl
         float rising=phonkSoftUnion(airCloud,wake,.24f);
         cloud=mix(ball,rising,smoothstep(.15f,.95f,age));
     }
-    float disperse=1.f-smoothstep(3.6f,8.85f,age);
+    float disperse=1.f-smoothstep(4.6f,8.92f,age);
     float billow=coarse*.24f+medium*.40f+fine*.24f+extraFine*.12f;
-    float edgeSoftness=mix(.14f,.28f,saturate(age*.22f));
-    float density=1.f-smoothstep(-edgeSoftness,.11f,cloud+churn+(1.f-disperse)*.34f);
-    density*=smoothstep(mix(.16f,.42f,1.f-disperse),.74f,billow)*1.15f+.12f*disperse;
+    float edgeSoftness=mix(.14f,.28f,saturate(age*.20f));
+    float density=1.f-smoothstep(-edgeSoftness,.11f,cloud+churn+(1.f-disperse)*.32f);
+    density*=smoothstep(mix(.16f,.40f,1.f-disperse),.74f,billow)*1.15f+.12f*disperse;
     if(smokeSurface>.5f) {
-        // Soften water intersection with advected turbulence right at stemFloor.
+        // Soften water or solid-ground intersection right at stemFloor so blasts
+        // on islands/terrain never hang underneath as a floating sphere.
         float localBase=contactPoint.y-stemFloor;
-        if(smokeSurface<1.5f)density*=smoothstep(-.06f,.06f,localBase+(coarse-.5f)*.075f);
+        density*=smoothstep(-.055f,.065f,localBase+(coarse-.5f)*.075f);
         density=max(density,.65f*phonkContactVeil(contactPoint,age,growth,smokeSurface,stemFloor));
     }
     density*=smoothstep(0.f,.06f,age)*disperse*disperse;
@@ -137,7 +139,8 @@ float2 phonkNuclearField(float3 q,float age,float4 variant,float smokeSurface,fl
 float4 phonkPressureField(float3 p,float front,float width,float age,float4 variation,float smokeSurface,float stemFloor,texture3d<float> noise) {
     bool onSurface=smokeSurface>.5f;
     float localY=onSurface?(p.y-stemFloor):p.y;
-    if(onSurface&&localY<-.16f*width)return 0;
+    float surfaceFloorPad=(smokeSurface>1.5f?.04f:.14f)*width;
+    if(onSurface&&localY<-surfaceFloorPad)return 0;
     float3 domeVec=float3(p.x,max(localY,onSurface?0.f:localY),p.z);
     float domeDist=length(domeVec);
     float3 domeDir=domeDist>1.e-4f?domeVec/domeDist:float3(0,1,0);
@@ -205,7 +208,7 @@ PhonkPressureSample phonkPressureVolume(float3 origin,float3 ray,float stop,floa
     float2 outer=phonkPressureSphere(domeOrigin,ray,outerR);
     float near=max(0.f,outer.x),far=min(stop,outer.y);
     if(onSurface) {
-        float floorY=stemFloor-.16f*width;
+        float floorY=stemFloor-(smokeSurface>1.5f?.04f:.14f)*width;
         if(abs(ray.y)<1.e-7f) {
             if(origin.y<floorY)return {};
         } else {
@@ -289,7 +292,7 @@ fragment float4 phonk_nuclear_fs(float4 pixel [[position]],constant PhonkNuclear
     float radius=u.sourceRadius.w;
     float3 origin=(u.eye.xyz-u.sourceRadius.xyz)/radius;
     float stemFloor=u.depthConvention.z;
-    float boxMinY=min(-.30f,stemFloor-.10f);
+    float boxMinY=u.depthConvention.y>1.5f?min(-.08f,stemFloor-.06f):min(-.30f,stemFloor-.10f);
     // Older/distant overlapping blasts retain their plume and pressure haze with a
     // shorter march without blitting the framebuffer.
     if (u.params.z < 0.f) {
@@ -365,22 +368,24 @@ fragment float4 phonk_nuclear_fs(float4 pixel [[position]],constant PhonkNuclear
         float opacity=1.f-exp(-field.x*step*3.8f);
         if(opacity>.0005f) {
             float3 light=float3(-.48f,.81f,-.32f);
-            float shadow=transmission>.05f?phonkNuclearField(point+light*.24f,u.params.x,variation,u.depthConvention.y,stemFloor,noise).x*.32f:0.f;
-            float direct=exp(-shadow*1.85f);
-            float ambient=.34f+.22f*saturate((point.y-stemFloor)*.38f);
+            float shadow=transmission>.05f?(phonkNuclearField(point+light*.22f,u.params.x,variation,u.depthConvention.y,stemFloor,noise).x*.26f
+                +phonkNuclearField(point+light*.62f,u.params.x,variation,u.depthConvention.y,stemFloor,noise).x*.44f):0.f;
+            float direct=exp(-shadow*1.95f);
+            float ambient=.32f+.28f*saturate((point.y-stemFloor)*.42f);
             float3 palette=float3(.34f,.32f,.30f);
-            float3 shadowTint=float3(.22f,.23f,.25f);
+            float3 shadowTint=float3(.19f,.21f,.24f);
             if(u.depthConvention.y>.5f) {
                 if(u.depthConvention.y<1.5f) {
                     float capMix=smoothstep(.45f,1.5f,point.y-stemFloor)*.34f;
                     palette=mix(float3(.84f,.85f,.84f),float3(.60f,.61f,.62f),capMix);
-                    shadowTint=float3(.48f,.53f,.59f);
+                    shadowTint=float3(.42f,.47f,.55f);
                 } else {
-                    palette=float3(.38f,.35f,.30f);
+                    palette=float3(.42f,.38f,.33f);
+                    shadowTint=float3(.20f,.21f,.23f);
                 }
             }
-            float3 soot=palette*ambient+palette*float3(1.03f,.98f,.92f)*.64f*direct;
-            soot=mix(shadowTint*ambient,soot,saturate(ambient*.65f+direct*.75f));
+            float3 soot=palette*ambient+palette*float3(1.04f,.99f,.92f)*.72f*direct;
+            soot=mix(shadowTint*ambient*.92f,soot,saturate(ambient*.55f+direct*.85f));
             float fire=smoothstep(.04f,.65f,field.y);
             float3 emission=mix(float3(1.6f,.18f,.014f),float3(3.6f,2.0f,.55f),fire);
             color+=transmission*opacity*(soot+emission*pow(min(field.y,1.9f),1.45f)*1.55f);

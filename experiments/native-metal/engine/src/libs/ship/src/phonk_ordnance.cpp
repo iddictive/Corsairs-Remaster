@@ -3386,8 +3386,11 @@ void SHIP::ExecutePhonkMissilesForOwner(SHIP *sourceShip, entid_t fortModel, uin
             if (visualFraction > 0.f && missile.interceptionFragment && missile.age < 5.f && (steps-n-1)*seconds/float(steps) <= .20f)
                 StormMetalMissileVfxObservedSegment(pRS->GetNativeDevice(), &before.x, &visualEnd.x, trailSpan.duration, trailSpan.endLag, 4);
             // Drop old substeps after a long stall; never replay a smoke backlog.
+            const float kalibrFlightAge = (missile.manualFlight && missile.kalibrManualAge >= 0.f)
+                ? missile.kalibrManualAge
+                : missile.age;
             const bool kalibrEject = missile.type == storm::ship::phonk::missile::Type::Kalibr &&
-                !missile.continueVelocity && missile.age <= missile::kalibrEjectionDuration(missile.flightVariation);
+                !missile.continueVelocity && kalibrFlightAge <= missile::kalibrEjectionDuration(missile.flightVariation);
             if (visualFraction > 0.f && !missile.intercepted && !missile.interceptionFragment && !isBallisticSubmunition(missile) &&
                 (steps-n-1)*seconds/float(steps) <= .20f &&
                 (missile.type != storm::ship::phonk::missile::Type::Kalibr || missile.continueVelocity || missile.ignitionPlayed || kalibrEject)) {
@@ -3897,9 +3900,21 @@ void SHIP::ExecutePhonkMissilesForOwner(SHIP *sourceShip, entid_t fortModel, uin
             blast->yield.visibleRadius *= yieldVar;
             const float seaY = simulationSea ? simulationSea->WaveXZ(impact.x, impact.z) : 0.f;
             const float waterClearance = impact.y - seaY;
-            if (surface == ImpactSurface::Land && hit <= 1.f) {
+            float terrainBelowHit = 2.f;
+            if (pIsland && surface != ImpactSurface::Water && surface != ImpactSurface::Land) {
+                entid_t terrainReceiver = 0;
+                const float probeDepth = std::max(12.f, blast->yield.radius * .40f);
+                const float downHit = pIsland->TraceWorldWeapon(impact + CVECTOR(0.f, 2.f, 0.f),
+                    impact - CVECTOR(0.f, probeDepth, 0.f), terrainReceiver);
+                if (std::isfinite(downHit) && downHit >= 0.f && downHit <= 1.f)
+                    terrainBelowHit = std::max(0.f, (downHit * (probeDepth + 2.f) - 2.f) / std::max(1.f, blast->yield.radius));
+            }
+            if (surface == ImpactSurface::Land) {
                 blast->smokeSurface = BlastSmokeSurface::Solid;
                 blast->stemFloor = 0.f;
+            } else if (terrainBelowHit <= .40f) {
+                blast->smokeSurface = BlastSmokeSurface::Solid;
+                blast->stemFloor = std::clamp(-terrainBelowHit, -.45f, 0.f);
             } else if (surface == ImpactSurface::Water ||
                        (surface == ImpactSurface::Ship && waterClearance <= blast->yield.radius * .75f) ||
                        waterClearance <= blast->yield.radius * .55f) {

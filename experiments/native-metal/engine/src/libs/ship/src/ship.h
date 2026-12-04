@@ -276,7 +276,7 @@ class SHIP : public SHIP_BASE
     bool CanFloatPhonkNuclearWreck() const;
     void PreservePhonkNuclearWreck();
     void IgnitePhonkNuclearFire(const CVECTOR &center, float strength, int32_t owner,
-                               const std::vector<entid_t> &receivers);
+                               const std::vector<entid_t> &receivers, bool engulfing = false);
     bool EnsureCutFragments();
     bool OrphanCutFragments();
     CVECTOR PhonkLaserEndpoint();

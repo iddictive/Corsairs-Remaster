@@ -95,17 +95,21 @@ void SHIP::ApplyPhonkNuclearImpact(const CVECTOR &center, float radius, int32_t 
         if (!sourceLive()) return;
         ship = static_cast<SHIP *>(core.GetEntityPointer(id));
         character = ship ? ship->GetACharacter() : nullptr;
+        if (!ship || !ship->bMounted || !ATTRIBUTES::IsLive(character) ||
+            character->GetAttributeAsDword("index", uint32_t(-1)) != characterIndex) continue;
+        // Ignite any ship engulfed inside the fireball immediately (even if this hit sank it)
+        // so dead sinking hulls burn visibly until submerged.
+        const float engulfFire = std::max(.65f, storm::ship::phonk::nuclearFireStrength(blast.yield, distance));
+        ship->IgnitePhonkNuclearFire(center, engulfFire, owner, ships, true);
+        if (!sourceLive()) return;
+        ship = static_cast<SHIP *>(core.GetEntityPointer(id));
+        character = ship ? ship->GetACharacter() : nullptr;
         if (!ATTRIBUTES::IsLive(character) || character->GetAttributeAsDword("index", uint32_t(-1)) != characterIndex) continue;
         if (wasDead) continue;
         // Script death/quests, perks and attribution retain their existing owner.
         core.Event(ownerAllowed ? "SeaPhonk_InterceptNuclearHullCut" : "SeaPhonk_NuclearHullCut", "alflll", character, owner, strength,
                    int32_t(strength >= .4f), int32_t(1), int32_t(blast.surrenderEpoch));
         if (!sourceLive()) return;
-        ship = static_cast<SHIP *>(core.GetEntityPointer(id));
-        character = ship ? ship->GetACharacter() : nullptr;
-        if (canFloat && strength >= .4f && ship && ship->bMounted && ship->isDead() &&
-            ATTRIBUTES::IsLive(character) && character->GetAttributeAsDword("index", uint32_t(-1)) == characterIndex)
-            ship->PreservePhonkNuclearWreck();
     }
 }
 
@@ -157,7 +161,6 @@ void SHIP::AdvancePhonkNuclearPressure(storm::ship::phonk::NuclearBlast &blast,
         character = ship ? ship->GetACharacter() : nullptr;
         if (!ship || !ATTRIBUTES::IsLive(character) || !ship->bMounted ||
             character->GetAttributeAsDword("index", uint32_t(-1)) != characterIndex) continue;
-        if (canFloat && ship->isDead() && fire > 0.f) ship->PreservePhonkNuclearWreck();
         // Strength slots are skipped by passive wreck Move. The shared physical
         // owner updates saved momentum for living, Phonk and dead hulls alike.
         const float impulse = nuclearPressureImpulse(blast.yield, distance) / std::max(.001f, distance);
@@ -197,7 +200,7 @@ void SHIP::PreservePhonkNuclearWreck()
 }
 
 void SHIP::IgnitePhonkNuclearFire(const CVECTOR &center, float strength, int32_t owner,
-                                const std::vector<entid_t> &receivers)
+                                const std::vector<entid_t> &receivers, bool engulfing)
 {
 #ifdef STORM_METAL_SHIP_FIRE
     if (!bMounted || !GetModel() || !(strength > 0.f)) return;
@@ -222,23 +225,25 @@ void SHIP::IgnitePhonkNuclearFire(const CVECTOR &center, float strength, int32_t
         const float distance = std::sqrt(site.squared);
         if (!std::isfinite(distance) || distance <= .001f) continue;
         const float tolerance = (shipFire.cells[site.cell].radius + 1.f) / distance;
-        if (pIsland) {
-            entid_t receiver = 0;
-            const float hit = pIsland->TraceWorldWeapon(center, site.point, receiver);
-            if (hit >= 0.f && hit < 1.f - tolerance) continue;
+        if (!engulfing) {
+            if (pIsland) {
+                entid_t receiver = 0;
+                const float hit = pIsland->TraceWorldWeapon(center, site.point, receiver);
+                if (hit >= 0.f && hit < 1.f - tolerance) continue;
+            }
+            const float ownHit = model->Trace(center, site.point);
+            if (ownHit >= 0.f && ownHit < 1.f - tolerance) continue;
+            bool shadowed = false;
+            for (const auto id : receivers) {
+                if (id == GetId()) continue;
+                auto *other = static_cast<SHIP *>(core.GetEntityPointer(id));
+                auto *occluder = other && other->bMounted ? other->GetModel() : nullptr;
+                if (!occluder) continue;
+                const float hit = occluder->Trace(center, site.point);
+                if (hit >= 0.f && hit < 1.f - tolerance) { shadowed = true; break; }
+            }
+            if (shadowed) continue;
         }
-        const float ownHit = model->Trace(center, site.point);
-        if (ownHit >= 0.f && ownHit < 1.f - tolerance) continue;
-        bool shadowed = false;
-        for (const auto id : receivers) {
-            if (id == GetId()) continue;
-            auto *other = static_cast<SHIP *>(core.GetEntityPointer(id));
-            auto *occluder = other && other->bMounted ? other->GetModel() : nullptr;
-            if (!occluder) continue;
-            const float hit = occluder->Trace(center, site.point);
-            if (hit >= 0.f && hit < 1.f - tolerance) { shadowed = true; break; }
-        }
-        if (shadowed) continue;
         // Reuse spatial heat, finite fuel, spread, repair, SAVE and fire damage.
         shipFire.ignite(site.cell, heat, owner);
         if (++ignited >= requested) break;
