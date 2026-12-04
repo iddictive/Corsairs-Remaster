@@ -16,6 +16,7 @@ extern "C" void StormMetalLandLocation(void*pointer,bool active);
 #include "anti_tiling_msl.hpp"
 #include "fxaa.hpp"
 #include "underwater_medium.hpp"
+#include "ocean_floor.hpp"
 #include "shared/sea_camera_medium.hpp"
 #include "shared/perf_capture.hpp"
 #include "antialiasing.hpp"
@@ -536,7 +537,7 @@ struct Device : storm_render::Device {
  std::array<storm_metal::SceneMSAA,FrameFlightRing::count+1> sceneMSAA;unsigned encoderSamples=1;
  storm_metal::AntialiasingMode antialiasingMode=[](){const char*v=std::getenv("STORM_METAL_AA_MODE");if(v&&v[0]>='0'&&v[0]<='3'&&!v[1])return static_cast<storm_metal::AntialiasingMode>(v[0]-'0');const char*legacy=std::getenv("STORM_METAL_ANTIALIASING");return legacy&&std::strcmp(legacy,"1")==0?storm_metal::AntialiasingMode::MSAA4FXAA:storm_metal::AntialiasingMode::Off;}();
  unsigned msaaSamples=[](){const char*v=std::getenv("STORM_METAL_MSAA");return v&&v[0]&&!v[1]&&(v[0]=='0'||v[0]=='2'||v[0]=='4'||v[0]=='8')?unsigned(v[0]-'0'):4u;}();
- storm_metal::FXAAPass fxaaPass;storm_metal::UnderwaterMedium underwaterMedium;storm_metal::UnderwaterUniforms underwaterUniforms{};bool fxaaEnabled=storm_metal::antialiasingUsesFXAA(antialiasingMode);uint64_t fxaaFrames=0;
+ storm_metal::FXAAPass fxaaPass;storm_metal::UnderwaterMedium underwaterMedium;storm_metal::UnderwaterUniforms underwaterUniforms{};storm_metal::OceanFloorRenderer oceanFloor;std::chrono::steady_clock::time_point oceanFloorEpoch=std::chrono::steady_clock::now();bool fxaaEnabled=storm_metal::antialiasingUsesFXAA(antialiasingMode);uint64_t fxaaFrames=0;
  storm_metal::MetalFXScene metalFX;unsigned upscalingMode=[](){const char*v=std::getenv("STORM_METAL_UPSCALING");return v&&v[0]>='0'&&v[0]<='3'&&!v[1]?unsigned(v[0]-'0'):0u;}();
  bool sceneFramePrepared=false,sceneScaled=false,metalFXSceneClosed=false;size_t sceneScaleSlot=0;
  bool dynamicSkyEnabled=false,dynamicSkyActive=false,skyFogActive=false,solarVisualActive=false,interfaceBackSceneActive=false,menuWindowRoomDraw=false;uint32_t solarShape=0;float dynamicSkyElapsed=0;simd_float2 dynamicSkyPhase{};simd_float3 dynamicSkyFog{},skyFogColor{};storm_metal::DynamicSkyInput dynamicSkyInput{};storm_metal::DynamicSkyTemporal dynamicSkyTemporal{};id<MTLLibrary> dynamicSkyLibrary;
@@ -3348,7 +3349,43 @@ extern "C" void StormMetalPublishSeaCamera(void*pointer,float depth){
   if(simd_length_squared(waterEnv)<1.e-4f)waterEnv={0.65f,0.65f,0.65f};
  }
  d->underwaterUniforms.lightDirection=simd_make_float4(sunDir,sunEnergy);
- d->underwaterUniforms.ambientColor=simd_make_float4(simd_clamp(waterEnv,0.05f,1.5f),1.f);}
+ d->underwaterUniforms.ambientColor=simd_make_float4(simd_clamp(waterEnv,0.05f,1.5f),1.f);
+ if(!d->landShadow.locationActive&&d->begin()){
+  if(auto pso=d->oceanFloor.pipeline(d->metal,d->encoderSamples,d->renderColor().pixelFormat,d->renderDepth()?d->renderDepth().pixelFormat:MTLPixelFormatDepth32Float)){
+   if(auto ds=d->oceanFloor.depthState(d->reverseSceneDepth())){
+    const auto camWorld=d->inverseViewForDraw(view).columns[3].xyz-d->landShadow.worldOrigin;
+    const float step=storm_metal::OceanFloorRenderer::kGridStep;
+    const float halfSpan=0.5f*float(storm_metal::OceanFloorRenderer::kGridCells)*step;
+    const float snapX=std::floor(camWorld.x/step)*step-halfSpan;
+    const float snapZ=std::floor(camWorld.z/step)*step-halfSpan;
+    simd_float3 sunCol={0.75f,0.72f,0.62f};
+    for(unsigned i=0;i<8;++i)if(d->enabled[i]&&d->lights[i].Type==storm_render::LightKind::Directional){
+     sunCol=simd_make_float3(d->lights[i].Diffuse.r,d->lights[i].Diffuse.g,d->lights[i].Diffuse.b)*d->outdoorSolarGain().xyz;
+     break;
+    }
+    const float elapsed=std::chrono::duration<float>(std::chrono::steady_clock::now()-d->oceanFloorEpoch).count();
+    storm_metal::OceanFloorUniforms u{
+     simd_mul(projection,view),
+     simd_make_float4(d->landShadow.worldOrigin,elapsed),
+     simd_make_float4(snapX,snapZ,step,float(storm_metal::OceanFloorRenderer::kGridCells)),
+     simd_make_float4(sunDir,sunEnergy),
+     simd_make_float4(sunCol,1.f),
+     d->underwaterUniforms.ambientColor
+    };
+    d->bindPipeline(pso);
+    d->bindDepth(ds);
+    d->bindCull(MTLCullModeNone);
+    d->bindDepthBias(0.f,0.f);
+    d->bindViewport(MTLViewport{double(d->vp.X),double(d->vp.Y),double(d->vp.Width),double(d->vp.Height),d->vp.MinZ,d->vp.MaxZ});
+    [d->encoder setVertexBytes:&u length:sizeof(u) atIndex:1];
+    [d->encoder setFragmentBytes:&u length:sizeof(u) atIndex:1];
+    const uint32_t vCount=storm_metal::OceanFloorRenderer::kGridCells*storm_metal::OceanFloorRenderer::kGridCells*6u;
+    [d->encoder drawPrimitives:MTLPrimitiveTypeTriangle vertexStart:0 vertexCount:vCount];
+    if(d->profile.enabled){++d->profile.draws;d->profile.vertices+=vCount;}
+   }
+  }
+ }
+ }
  storm::sea_camera_medium::publish(depth);
 }
 extern "C" bool StormMetalBeginSkyFog(void*pointer,uint32_t fogColor){return pointer&&static_cast<Device*>(static_cast<storm_render::Device*>(pointer))->beginSkyFog(fogColor);}

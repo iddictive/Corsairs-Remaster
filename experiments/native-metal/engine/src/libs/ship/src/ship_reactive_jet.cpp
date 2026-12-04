@@ -2,6 +2,7 @@
 #include "seabed_collision.hpp"
 #endif
 #include "ship.h"
+#include "ocean_floor.hpp"
 #include "ship_physics_core.hpp"
 #include "ship_contact_material.hpp"
 #include "ship_reactive_collision.hpp"
@@ -336,6 +337,7 @@ const char *SHIP::PreparePhonkJetWorld()
             model->Clip(nullptr, 0, position, radius, storm::physics::TriangleSink::Add);
 #endif
         }
+        storm_metal::appendOceanFloorTriangles(triangles, position.x, position.z, radius, 24.f);
         if (!phonkJet.world->SetStaticTriangles(triangles)) return "terrain collider rejected";
         phonkJet.terrainStamp = stamp;
         phonkJet.terrainCenter = position;
