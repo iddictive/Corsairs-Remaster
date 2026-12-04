@@ -124,11 +124,19 @@ void SHIP_CAMERA::Move(float fDeltaTime)
     const auto *shipObj = dynamic_cast<const SHIP_BASE *>(GetAIObj());
     auto boxSize = GetAIObj()->GetBoxsize();
     const float hullY = modelMtx->v.pos.y;
+    const float shipSurfaceY = shipObj ? shipObj->GetPos().y : hullY;
     // Physical field translation must not change the camera's hull dimensions.
     // Ordinary wave/immersion framing retains its inherited zero-field behavior.
     const float rawWaveY = pSea->WaveXZ(modelMtx->v.pos.x, modelMtx->v.pos.z);
-    const bool subCamera = shipObj && (shipObj->HasSubmarineMode() || hullY < rawWaveY - 2.0f);
-    const bool submergedCamera = subCamera && hullY < rawWaveY - 1.5f;
+    // Only engage underwater chase framing in Submarine mode or when the ship's actual waterline
+    // sinks more than 4.5 m below the sea surface; never trigger on ordinary surface wave troughs.
+    const bool subMode = shipObj && shipObj->HasSubmarineMode();
+    const bool subCamera = subMode || (shipObj && shipSurfaceY < rawWaveY - 4.5f);
+    const float subTarget = (subCamera && shipSurfaceY < rawWaveY - 2.0f) ? 1.f : 0.f;
+    if (fDeltaTime <= 0.f && !subCamera)
+        submergedBlend = 0.f;
+    else
+        submergedBlend += (subTarget - submergedBlend) * -std::expm1(-5.5f * std::clamp(fDeltaTime, 0.f, .1f));
     if (subCamera)
         vAng.x = std::clamp(vAng.x, fMinAngleX, std::max(fMaxAngleX, 1.28f));
     else
@@ -145,11 +153,10 @@ void SHIP_CAMERA::Move(float fDeltaTime)
     // Recalculate box size: (box size + immersion) * hand-fitted scale
     boxSize.y += hullY - framingReference;
     boxSize *= CVECTOR(SCMR_BOXSCALE_X * 0.5f, SCMR_BOXSCALE_Y * 0.5f, SCMR_BOXSCALE_Z * 0.5f);
-    if (submergedCamera)
-        boxSize.y = std::min(boxSize.y, 4.5f);
-    // Project real height (with masts); cap mast contribution underwater so chase camera stays close in water visibility.
+    boxSize.y = boxSize.y + (std::min(boxSize.y, 4.5f) - boxSize.y) * submergedBlend;
+    // Project real height (with masts); smoothly blend mast projection underwater so chase camera stays close.
     const auto realBoxSize = GetAIObj()->GetRealBoxsize();
-    const float mastProj = submergedCamera ? std::min(realBoxSize.y, 12.f) : realBoxSize.y;
+    const float mastProj = realBoxSize.y + (std::min(realBoxSize.y, 12.f) - realBoxSize.y) * submergedBlend;
     boxSize.x += mastProj;
     boxSize.z += mastProj;
 
@@ -160,13 +167,14 @@ void SHIP_CAMERA::Move(float fDeltaTime)
     const float extension = outer * outer;
     const float extraRadius = stockFar * .25f * extension;
     // Semi-axes of the ellipsoid along which the camera moves.
-    const float subScale = submergedCamera ? .68f : 1.f;
+    const float subScale = 1.f + (.68f - 1.f) * submergedBlend;
     a = (boxSize.x * 1.2f + fDistance * (stockFar - boxSize.x * 1.2f) + extraRadius) * subScale;
-    b = submergedCamera ? (10.0f + fDistance * 16.0f) :
-        (boxSize.y * 1.5f + fDistance * (70.0f - boxSize.y * 1.5f) + 12.f * extension);
+    const float normalB = boxSize.y * 1.5f + fDistance * (70.0f - boxSize.y * 1.5f) + 12.f * extension;
+    const float subB = 10.0f + fDistance * 16.0f;
+    b = normalB + (subB - normalB) * submergedBlend;
     c = (boxSize.z * 1.2f + fDistance * (stockFar - boxSize.z * 1.2f) + extraRadius) * subScale;
     // Find the position of the camera on the ellipsoid
-    vCenter.y += submergedCamera ? 2.0f : (0.5f * boxSize.y);
+    vCenter.y += (0.5f * boxSize.y) + (2.0f - 0.5f * boxSize.y) * submergedBlend;
     CVECTOR vPos;
     if (vAng.x <= 0.0f || subCamera)
     {
@@ -183,11 +191,8 @@ void SHIP_CAMERA::Move(float fDeltaTime)
         vPos.z = c * cosf(vAng.y);
     }
     vPos = CMatrix(CVECTOR(0.0f, fModelAy, 0.0f), vCenter) * vPos;
-    if (!submergedCamera)
-    {
-        vCenter.y += fDistance * 2.0f * boxSize.y;
-        vCenter.y = std::min(vCenter.y, framingReference + boxSize.y);
-    }
+    const float liftY = std::min(vCenter.y + fDistance * 2.0f * boxSize.y, framingReference + boxSize.y);
+    vCenter.y = liftY + (vCenter.y - liftY) * submergedBlend;
     if (!subCamera && vAng.x > 0.0f)
         vCenter.y += realBoxSize.y * vAng.x * 6.0f;
     // Limit the height from the bottom on ordinary ships; submarine mode freely dives underwater.
@@ -200,7 +205,7 @@ void SHIP_CAMERA::Move(float fDeltaTime)
     else
     {
         vPos.y = std::max(vPos.y, fWaveY - 175.f);
-        if (hullY < fWaveY - 1.5f && std::abs(vPos.y - fWaveY) < .35f)
+        if (shipSurfaceY < fWaveY - 2.0f && std::abs(vPos.y - fWaveY) < .35f)
             vPos.y = fWaveY + (vPos.y >= fWaveY ? .35f : -.35f);
     }
     const auto oldPosY = vPos.y;
@@ -238,6 +243,7 @@ void SHIP_CAMERA::SetCharacter(ATTRIBUTES *_pACharacter)
     hasSmoothedWaveRef = false;
     hasSmoothedPosY = false;
     hasPrevModelAy = false;
+    submergedBlend = 0.f;
     pACharacter = _pACharacter;
     if (_pACharacter) FindShip();
     pSea = static_cast<SEA_BASE *>(core.GetEntityPointer(core.GetEntityId("sea")));

@@ -36,6 +36,7 @@ class SHIP_CAMERA : public COMMON_CAMERA
     bool hasSmoothedWaveRef = false;
     float smoothedPosY = 0.f;
     bool hasSmoothedPosY = false;
+    float submergedBlend = 0.f;
 
   private:
     SEA_BASE *pSea;
