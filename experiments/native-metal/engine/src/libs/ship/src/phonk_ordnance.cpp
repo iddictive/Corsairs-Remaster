@@ -859,6 +859,51 @@ CVECTOR clusterImpactAim(const NuclearMissile &missile, const CVECTOR &position,
     const float time = clusterFallSeconds(height, velocity.y);
     return ship->GetPos() + missile.guidedOffset + ShipTurnLead(ship->State, time);
 }
+ClusterSurfaceProjection probeClusterSurface(
+    ISLAND_BASE *island, const NuclearMissile &missile, float sampleAge,
+    const CVECTOR &pos, const CVECTOR &vel)
+{
+    ClusterSurfaceProjection proj{};
+    if (!island || !manual_aim::finite(pos) || !manual_aim::finite(vel)) return proj;
+    const float speedSq = ~vel;
+    if (!std::isfinite(speedSq) || speedSq < clusterMinOpenSpeed * clusterMinOpenSpeed) return proj;
+    constexpr unsigned segs = 3;
+    CVECTOR prev = pos;
+    for (unsigned s = 1; s <= segs; ++s) {
+        const float t0 = clusterMaxOpenFallSeconds * float(s - 1) / float(segs);
+        const float t1 = clusterMaxOpenFallSeconds * float(s) / float(segs);
+        const float tr = dragTravelTime(clusterAirDrag, t1);
+        const CVECTOR next = pos + vel * tr + CVECTOR(0.f, -9.81f * (t1 - tr) / clusterAirDrag, 0.f);
+        entid_t rec = 0;
+        const float hit = island->TraceWorldWeapon(prev, next, rec);
+        if (hit >= 0.f && hit <= 1.f) {
+            const CVECTOR hitPt = prev + (next - prev) * hit;
+            if (manual_aim::finite(hitPt)) {
+                proj.hasHit = true;
+                proj.isLand = true;
+                proj.hitSeconds = t0 + (t1 - t0) * hit;
+                proj.hitX = hitPt.x;
+                proj.hitY = hitPt.y;
+                proj.hitZ = hitPt.z;
+                if (!missile.manualFlight && !missile.coasting && !missile.continueVelocity && missile.duration > 0.f) {
+                    const float checkEnd = std::min(missile.duration, sampleAge + .24f);
+                    if (checkEnd > sampleAge + 1e-4f) {
+                        const CVECTOR midPos = nuclearPosition(missile, (sampleAge + checkEnd) * .5f);
+                        const CVECTOR endPos = nuclearPosition(missile, checkEnd);
+                        const float h0 = island->TraceWorldWeapon(pos, midPos, rec);
+                        const float h1 = (h0 >= 0.f && h0 <= 1.f) ? -1.f : island->TraceWorldWeapon(midPos, endPos, rec);
+                        proj.carrierImminent = (h0 >= 0.f && h0 <= 1.f) || (h1 >= 0.f && h1 <= 1.f);
+                    }
+                } else {
+                    proj.carrierImminent = proj.hitSeconds <= .24f;
+                }
+            }
+            break;
+        }
+        prev = next;
+    }
+    return proj;
+}
 inline CVECTOR ShipLocalToWorld(const SHIP &ship, const CVECTOR &local)
 {
     const float c = std::cos(ship.State.vAng.y), s = std::sin(ship.State.vAng.y);
@@ -1758,9 +1803,10 @@ bool blastClearOfOwner(SHIP &owner, AIShip *ai, const CVECTOR &point, float seco
 }
 bool clearTrajectory(SEA_BASE *sea, ISLAND_BASE *island, const std::vector<entid_t> &ships,
                      SHIP &owner, AIShip *ai, const NuclearMissile &missile, float blastRadius, entid_t movingTarget = 0,
-                     ImpactSurface *obstruction = nullptr, unsigned steps = 48)
+                     ImpactSurface *obstruction = nullptr, unsigned steps = 48, CVECTOR *obstructionImpact = nullptr)
 {
     if (obstruction) *obstruction = ImpactSurface::Other;
+    if (obstructionImpact) *obstructionImpact = missile.target;
     if (!blastClearOfOwner(owner, ai, missile.target, missile.duration, blastRadius)) return false;
     // Sample the same bounded arc as live flight. The selected moving ship is
     // tested live during flight; its old pose cannot obstruct its led endpoint.
@@ -1775,6 +1821,7 @@ bool clearTrajectory(SEA_BASE *sea, ISLAND_BASE *island, const std::vector<entid
         {
             const auto impact = before + (after - before) * hit;
             if (obstruction) *obstruction = surface;
+            if (obstructionImpact) *obstructionImpact = impact;
             return (~(impact - missile.target)) <= 4.f && blastClearOfOwner(owner, ai, impact, age, blastRadius);
         }
         before = after;
@@ -1782,23 +1829,47 @@ bool clearTrajectory(SEA_BASE *sea, ISLAND_BASE *island, const std::vector<entid
     return true;
 }
 bool planTerrainRoute(SEA_BASE *sea, ISLAND_BASE *island, const std::vector<entid_t> &ships,
-                      SHIP &owner, AIShip *ai, NuclearMissile &missile, float radius, entid_t target, unsigned steps = 48)
+                      SHIP &owner, AIShip *ai, NuclearMissile &missile, float radius, entid_t target,
+                      unsigned steps = 48, bool targetLand = false)
 {
     ImpactSurface obstruction;
-    if (clearTrajectory(sea, island, ships, owner, ai, missile, radius, target, &obstruction, steps)) return true;
+    CVECTOR impact{};
+    if (clearTrajectory(sea, island, ships, owner, ai, missile, radius, target, &obstruction, steps, &impact)) return true;
+    const auto safeIslandApproach = [&](const CVECTOR &hitPt) {
+        const float fullDist = std::hypot(missile.target.x - missile.launch.x, missile.target.z - missile.launch.z);
+        const float hitDist = std::hypot(hitPt.x - missile.launch.x, hitPt.z - missile.launch.z);
+        const float remToAim = std::sqrt(~(hitPt - missile.target));
+        // Allow natural terrain/hillside impact when deliberately targeting land, as long as
+        // it is safely outside own ship blast radius and not an immediate cliff right off the deck.
+        return blastClearOfOwner(owner, ai, hitPt, missile.duration * .35f, radius) &&
+               (remToAim <= 220.f || hitDist >= std::min(220.f, fullDist * .45f));
+    };
     if (missile.type == missile::Type::Kalibr && obstruction == ImpactSurface::Land) {
-        for (const float lift : {250.f, 600.f, 1200.f}) {
+        if (targetLand) {
+            for (const float lift : {45.f, 110.f, 200.f}) {
+                missile.terrainLift = lift;
+                if (clearTrajectory(sea, island, ships, owner, ai, missile, radius, target, &obstruction, steps, &impact)) return true;
+                if (obstruction != ImpactSurface::Land) break;
+            }
+            missile.terrainLift = 0.f;
+            return obstruction == ImpactSurface::Land && safeIslandApproach(impact);
+        }
+        for (const float lift : {60.f, 140.f, 280.f, 520.f, 900.f}) {
             missile.terrainLift = lift;
-            if (clearTrajectory(sea, island, ships, owner, ai, missile, radius, target, &obstruction, steps)) return true;
+            if (clearTrajectory(sea, island, ships, owner, ai, missile, radius, target, &obstruction, steps, &impact)) return true;
             if (obstruction != ImpactSurface::Land) break;
         }
         missile.terrainLift = 0.f;
         return false;
     }
+    if (targetLand && obstruction == ImpactSurface::Land) {
+        missile.terrainLift = 0.f;
+        return safeIslandApproach(impact);
+    }
     if (missile.type == missile::Type::Zircon && obstruction == ImpactSurface::Water) {
         for (const float lift : {8.f, 16.f, 26.f, 40.f}) {
             missile.terrainLift = lift;
-            if (clearTrajectory(sea, island, ships, owner, ai, missile, radius, target, &obstruction, steps)) return true;
+            if (clearTrajectory(sea, island, ships, owner, ai, missile, radius, target, &obstruction, steps, &impact)) return true;
             if (obstruction != ImpactSurface::Water) break;
         }
         missile.terrainLift = 0.f;
@@ -3180,6 +3251,7 @@ void SHIP::ExecutePhonkMissilesForOwner(SHIP *sourceShip, entid_t fortModel, uin
             // missile cannot cross both the release point and the surface in
             // one tick and skip separation.
             float release = 2.f;
+            ClusterReleaseCheck releaseCheck{};
             if (missile.split && missile.cluster && missile.intercepted) release = 0.f;
             else if (!isPayloadCarrier(missile) && !missile.intercepted && !planning) {
                 if (steer && cameraControl->GetAttributeAsDword("release", 0)) {
@@ -3195,10 +3267,11 @@ void SHIP::ExecutePhonkMissilesForOwner(SHIP *sourceShip, entid_t fortModel, uin
                     if (!planning) cameraControl->SetAttributeUseDword("release", 0);
                 }
             }
-            else if (isPayloadCarrier(missile) && !missile.intercepted && (missile.manualFlight || missile.coasting || missile.age >= missile.duration * .35f) &&
+            else if (isPayloadCarrier(missile) && !missile.intercepted &&
                 (missile.manualFlight || missile.coasting || missile.type != storm::ship::phonk::missile::Type::Kalibr || missile.ignitionPlayed)) {
                 const float flightDistance = std::hypot(missile.target.x - missile.launch.x, missile.target.z - missile.launch.z);
                 const bool bypassArm = missile.manualFlight || missile.coasting;
+                const bool floorWindowReady = bypassArm || missile.age >= missile.duration * .35f;
                 const auto evalAt = [&](float u) {
                     const float sampleAge = substepStartAge + (missile.age - substepStartAge) * u;
                     const CVECTOR p = before + (after - before) * u;
@@ -3206,16 +3279,24 @@ void SHIP::ExecutePhonkMissilesForOwner(SHIP *sourceShip, entid_t fortModel, uin
                     const CVECTOR aim = clusterImpactAim(missile, p, v, pSea);
                     const float waveY = pSea ? pSea->WaveXZ(p.x, p.z) : 0.f;
                     const float traveled = std::hypot(p.x - missile.launch.x, p.z - missile.launch.z);
+                    const bool checkTerrain = pIsland && (bypassArm || traveled >= clusterMinArmTraveled);
+                    const ClusterSurfaceProjection surfProj = checkTerrain
+                        ? probeClusterSurface(pIsland, missile, sampleAge, p, v)
+                        : ClusterSurfaceProjection{};
+                    if (!floorWindowReady && !surfProj.hasHit) return ClusterReleaseCheck{};
                     return evaluateAutoClusterRelease(p.x, p.y, p.z, v.x, v.y, v.z,
-                        aim.x, aim.y, aim.z, waveY, flightDistance, traveled, bypassArm);
+                        aim.x, aim.y, aim.z, waveY, flightDistance, traveled, bypassArm, surfProj);
                 };
-                if (evalAt(0.f).ready) {
+                if (const auto r0 = evalAt(0.f); r0.ready) {
                     release = 0.f;
-                } else if (evalAt(1.f).ready) {
+                    releaseCheck = r0;
+                } else if (const auto r1 = evalAt(1.f); r1.ready) {
                     float lo = 0.f, hi = 1.f;
+                    releaseCheck = r1;
                     for (unsigned iter = 0; iter < 5; ++iter) {
                         const float mid = (lo + hi) * .5f;
-                        if (evalAt(mid).ready) hi = mid; else lo = mid;
+                        const auto rm = evalAt(mid);
+                        if (rm.ready) { hi = mid; releaseCheck = rm; } else lo = mid;
                     }
                     release = hi;
                 }
@@ -3381,7 +3462,7 @@ void SHIP::ExecutePhonkMissilesForOwner(SHIP *sourceShip, entid_t fortModel, uin
                 goto intercepted_missile;
             }
             const bool clusterRelease = release <= 1.f && (release < hit ||
-                (release == 0.f && hit == 0.f && surface == ImpactSurface::Water));
+                (release == 0.f && hit == 0.f && (surface == ImpactSurface::Water || surface == ImpactSurface::Land)));
             if (missile.interceptionFragment && (hit <= 1.f || missile.age >= missile.duration)) {
                 missile.active = false;
                 stopMotorAudio(missile.audioMotorToken, 35);
@@ -3440,14 +3521,33 @@ void SHIP::ExecutePhonkMissilesForOwner(SHIP *sourceShip, entid_t fortModel, uin
                     if ((~flightHeading) > .001f) heading = !flightHeading;
                     else if ((~heading) <= .001f) heading = CVECTOR(1.f, 0.f, 0.f);
                 }
-                const auto clusterAim = isPayloadCarrier(missile) && !missile.intercepted ?
-                    clusterImpactAim(missile, burstPosition, releaseVelocity, pSea) : missile.target;
+                const bool terrainProjected = isPayloadCarrier(missile) && !missile.intercepted && releaseCheck.surfaceProjected;
+                const auto clusterAim = terrainProjected
+                    ? CVECTOR(releaseCheck.impactX, releaseCheck.impactY, releaseCheck.impactZ)
+                    : (isPayloadCarrier(missile) && !missile.intercepted ?
+                        clusterImpactAim(missile, burstPosition, releaseVelocity, pSea) : missile.target);
                 float scatterTravel = 1.f;
                 if (isPayloadCarrier(missile) && !missile.intercepted) {
-                    const float targetFloor = std::max(pSea->WaveXZ(clusterAim.x, clusterAim.z), clusterAim.y);
-                    const float height = std::max(0.f, burstPosition.y - targetFloor);
-                    scatterTravel = std::max(.05f, clusterFallTravel(height, releaseVelocity.y));
+                    if (terrainProjected && releaseCheck.fallTravel > .01f) {
+                        scatterTravel = std::max(.05f, releaseCheck.fallTravel);
+                    } else {
+                        const float targetFloor = std::max(pSea->WaveXZ(clusterAim.x, clusterAim.z), clusterAim.y);
+                        const float height = std::max(0.f, burstPosition.y - targetFloor);
+                        scatterTravel = std::max(.05f, clusterFallTravel(height, releaseVelocity.y));
+                    }
                 }
+                const CVECTOR relFwd = (~releaseVelocity) > 1.f ? !releaseVelocity : heading;
+                CVECTOR perpAxis = relFwd ^ CVECTOR(0.f, 1.f, 0.f);
+                if ((~perpAxis) < .001f) perpAxis = CVECTOR(-heading.z, 0.f, heading.x);
+                else perpAxis = !perpAxis;
+                const CVECTOR crossUp = !(perpAxis ^ relFwd);
+                const float steepCliffBlend = terrainProjected ? std::clamp(1.f - std::abs(relFwd.y) * 1.8f, 0.f, 1.f) : 0.f;
+                CVECTOR spreadAlongAxis = heading * (1.f - steepCliffBlend) + crossUp * steepCliffBlend;
+                if ((~spreadAlongAxis) > .001f) spreadAlongAxis = !spreadAlongAxis; else spreadAlongAxis = heading;
+                const float projImpactDist = terrainProjected ? std::sqrt(~(clusterAim - burstPosition)) : 0.f;
+                const float terrainSpreadScale = (terrainProjected && projImpactDist > 1.f && projImpactDist < 140.f)
+                    ? std::clamp(projImpactDist / 140.f, .45f, 1.f)
+                    : 1.f;
                 const size_t separatedBefore = separated.size();
                 unsigned airburstCount = 0;
                 for (unsigned index = 0; index < missile.warheadCount; ++index)
@@ -3455,6 +3555,8 @@ void SHIP::ExecutePhonkMissilesForOwner(SHIP *sourceShip, entid_t fortModel, uin
                     const bool oreshnik = missile.type == missile::Type::Oreshnik;
                     float spreadAlong = 0.f, spreadSide = 0.f;
                     clusterPatternRadii(missile.type, missile.blastScale, spreadAlong, spreadSide);
+                    spreadAlong *= terrainSpreadScale;
+                    spreadSide *= terrainSpreadScale;
                     const float offset = missile.warheadCount > 1 ? 2.f * float(index) / float(missile.warheadCount - 1) - 1.f : 0.f;
                     auto target = missile.cluster ? clusterAim : missile.target + side * (180.f * offset);
                     const float baseAngle = 6.2831853f * shotVariation(missile.shotId, uint32_t(missile.owner), 0x3cf51719u);
@@ -3466,9 +3568,8 @@ void SHIP::ExecutePhonkMissilesForOwner(SHIP *sourceShip, entid_t fortModel, uin
                     if (missile.cluster) {
                         // Balanced Vogel spiral centered on clusterAim so >=20% of the
                         // core target zone remains saturated even at rim aim dispersion.
-                        const CVECTOR perpendicular(-heading.z, 0.f, heading.x);
-                        target += heading * (std::cos(vogelAngle) * vogelRadius * spreadAlong) +
-                                  perpendicular * (std::sin(vogelAngle) * vogelRadius * spreadSide);
+                        target += spreadAlongAxis * (std::cos(vogelAngle) * vogelRadius * spreadAlong) +
+                                  perpAxis * (std::sin(vogelAngle) * vogelRadius * spreadSide);
                     }
                     if (offset != 0.f && !missile.cluster) target.y = pSea->WaveXZ(target.x, target.z);
                     auto child = missileTo(burstPosition, target, missile.owner, missile.type);
@@ -3530,9 +3631,8 @@ void SHIP::ExecutePhonkMissilesForOwner(SHIP *sourceShip, entid_t fortModel, uin
                         else {
                             // Retain carrier momentum for every intact release while
                             // preserving the full Vogel coverage width.
-                            const CVECTOR perpendicular(-heading.z, 0.f, heading.x);
-                            CVECTOR impulse = heading * (std::cos(vogelAngle) * vogelRadius * spreadAlong / scatterTravel) +
-                                              perpendicular * (std::sin(vogelAngle) * vogelRadius * spreadSide / scatterTravel);
+                            CVECTOR impulse = spreadAlongAxis * (std::cos(vogelAngle) * vogelRadius * spreadAlong / scatterTravel) +
+                                              perpAxis * (std::sin(vogelAngle) * vogelRadius * spreadSide / scatterTravel);
                             const float baseLimit = 100.f + .45f * std::sqrt(~releaseVelocity);
                             const float maxLimit = 260.f + .80f * std::sqrt(~releaseVelocity);
                             CVECTOR centerCorrection(0.f);
@@ -5845,8 +5945,7 @@ void SHIP::ExecutePhonkOrdnance(uint32_t deltaTime)
                 }
             }
             if (!automatic && !isAirDef && state.targetValid && launchRequested && (canBurst || state.reload <= 0.f)) {
-                if (!planTerrainRoute(pSea, pIsland, receivers, *this, ai, missile, safetyRadius, state.targetShip) &&
-                    !(missile.type == missile::Type::Zircon && state.targetLand))
+                if (!planTerrainRoute(pSea, pIsland, receivers, *this, ai, missile, safetyRadius, state.targetShip, 48, state.targetLand))
                     state.targetValid = false;
             }
         }
@@ -6076,7 +6175,7 @@ void SHIP::ExecutePhonkOrdnance(uint32_t deltaTime)
             if (missile.type == missile::Type::Kalibr &&
                 !planTerrainRoute(pSea, pIsland, receivers, *this, ai, missile,
                     missileSafetyCoverage(missile.type, missile.warhead, missile.blastScale, missile.yield.radius),
-                    state.targetShip)) continue;
+                    state.targetShip, 48, state.targetLand)) continue;
             initializeKinzhalTiming(missile);
             state.missiles.push_back(missile);
 #ifdef STORM_METAL_SCENE_HUD_BOUNDARY
