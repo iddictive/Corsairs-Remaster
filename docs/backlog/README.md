@@ -14,6 +14,7 @@ Do **not** dump completed logs or long historical readbacks here.
 | `VFX-SPRAY-01` | Metal VFX | `backlog` | Lightweight realistic GPU vertical water plumes/splashes on missile & cluster impacts | [VFX-SPRAY-01](active/VFX-SPRAY-01-water-plume-splashes.md) |
 | `CW-02` | Sea Renderer | `backlog` | Fix moving `SeaMorphGrid` tile mosaic in flight + diagonal wave pattern / grazing "plasticine" sheen | [CW-02](active/CW-02-water-grid-mosaic-and-angle-shine.md) |
 | `ISLAND-01` | Island Geom / Light | `backlog` | Fix jagged polygon faceting and abrupt adjacent dark/bright triangle shadows on islands | [ISLAND-01](active/ISLAND-01-island-smoothing-and-facet-lighting.md) |
+| `DEVX-01` | DevX / Tooling | `backlog` | Rework `run.sh` into fast cached CLI (`build`/`install`/`launch`) without raw JSON/probe output spam | [DEVX-01](active/DEVX-01-clean-fast-run-sh.md) |
 | `EX-01` | Ordnance Submodule | `backlog` | Extract explosion/shock/fire/smoke math into standalone submodule like `ballistic-missiles` with spatial smoke coalescence | [EX-01](active/EX-01-explosions-smoke-submodule.md) |
 | `CW-01` | Sea Shader | `backlog` | Balance organic water ripples & reflections without tile repetition or patchy glares (~6.2–6.4 ms GPU budget) | [CW-01](active/CW-01-water-ripples-realism.md) |
 | `HARPOON-01` | Ordnance Physics | `backlog` | Fix infinite rope stretch; implement true tension/towing while flying | [HARPOON-01](active/HARPOON-01-tow-rope-physics.md) |
