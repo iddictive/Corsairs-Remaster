@@ -894,8 +894,54 @@ void Sharks::Realize(uint32_t delta_time)
     {
         static thread_local std::vector<FishVertex> fishVerts;
         fishVerts.clear();
-        fishVerts.reserve(kFishCount * 12);
-        static const uint32_t palette[4] = {0xffd8b44cu, 0xff5fd8e8u, 0xff9de26au, 0xffe0e8f4u};
+        fishVerts.reserve(kFishCount * 24);
+
+        // Match Shark.gm scene lighting: sample active directional sunlight + scene ambient color.
+        uint32_t ambRaw = 0x40404040u;
+        rs->GetRenderState(storm_render::RenderAmbient, &ambRaw);
+        float ambR = float((ambRaw >> 16) & 0xff) / 255.f;
+        float ambG = float((ambRaw >> 8) & 0xff) / 255.f;
+        float ambB = float(ambRaw & 0xff) / 255.f;
+        CVECTOR sunDir(0.3f, -0.85f, 0.4f);
+        float sunR = 0.65f, sunG = 0.65f, sunB = 0.60f;
+        for (uint32_t li = 0; li < 4; ++li)
+        {
+            BOOL enabled = false;
+            storm_render::Light lt{};
+            if (rs->GetLightEnable(li, &enabled) && enabled && rs->GetLight(li, &lt) &&
+                lt.Type == storm_render::LightKind::Directional)
+            {
+                const CVECTOR d(lt.Direction.x, lt.Direction.y, lt.Direction.z);
+                if ((~d) > 1e-4f) sunDir = !d;
+                sunR = std::max(0.f, lt.Diffuse.r);
+                sunG = std::max(0.f, lt.Diffuse.g);
+                sunB = std::max(0.f, lt.Diffuse.b);
+                break;
+            }
+        }
+        const auto shadeTri = [&](const CVECTOR &p0, const CVECTOR &p1, const CVECTOR &p2, uint32_t baseCol, bool doubleSided = false) {
+            CVECTOR n = (p1 - p0) ^ (p2 - p0);
+            const float nLen = std::sqrt(~n);
+            if (nLen > 1e-5f) n *= 1.f / nLen;
+            else n = CVECTOR(0.f, 1.f, 0.f);
+            float ndotl = -(n | sunDir);
+            if (doubleSided) ndotl = std::abs(ndotl);
+            const float diff = std::clamp(ndotl, 0.f, 1.f);
+            const float sky = 0.5f + 0.5f * std::clamp(n.y, -1.f, 1.f);
+            const float lr = std::clamp(ambR * (0.75f + 0.25f * sky) + sunR * diff, 0.05f, 1.25f);
+            const float lg = std::clamp(ambG * (0.75f + 0.25f * sky) + sunG * diff, 0.05f, 1.25f);
+            const float lb = std::clamp(ambB * (0.75f + 0.25f * sky) + sunB * diff, 0.05f, 1.25f);
+            const uint32_t r = std::min(255u, uint32_t(((baseCol >> 16) & 0xff) * lr));
+            const uint32_t g = std::min(255u, uint32_t(((baseCol >> 8) & 0xff) * lg));
+            const uint32_t b = std::min(255u, uint32_t((baseCol & 0xff) * lb));
+            const uint32_t col = 0xff000000u | (r << 16) | (g << 8) | b;
+            fishVerts.push_back({p0, col});
+            fishVerts.push_back({p1, col});
+            fishVerts.push_back({p2, col});
+        };
+
+        // Muted pelagic palette matching Shark.gm skin contrast (no unlit neon pop)
+        static const uint32_t palette[4] = {0xff4a585eu, 0xff3f5258u, 0xff525d56u, 0xff586268u};
         for (int32_t i = 0; i < kFishCount; ++i)
         {
             const auto &f = fish[i];
@@ -915,13 +961,11 @@ void Sharks::Realize(uint32_t delta_time)
                 const CVECTOR dorsal = mid + up * (L * 0.14f);
                 const CVECTOR lWing = f.pos - fwd * (L * 0.1f) - right * span + up * wag;
                 const CVECTOR rWing = f.pos - fwd * (L * 0.1f) + right * span + up * wag;
-                const uint32_t topCol = 0xff284256u, edgeCol = 0xff4c7694u, bellyCol = 0xffb8ccd8u;
-                for (const FishVertex &v : {
-                    FishVertex{nose, edgeCol}, {lWing, edgeCol}, {dorsal, topCol},
-                    {nose, edgeCol}, {dorsal, topCol}, {rWing, edgeCol},
-                    {dorsal, topCol}, {lWing, edgeCol}, {tail, bellyCol},
-                    {dorsal, topCol}, {tail, bellyCol}, {rWing, edgeCol}
-                }) fishVerts.push_back(v);
+                const uint32_t topCol = 0xff2b373eu, bellyCol = 0xff6e7a80u;
+                shadeTri(nose, dorsal, lWing, topCol, true);
+                shadeTri(nose, rWing, dorsal, topCol, true);
+                shadeTri(dorsal, tail, lWing, bellyCol, true);
+                shadeTri(dorsal, rWing, tail, bellyCol, true);
             }
             else
             {
@@ -933,16 +977,16 @@ void Sharks::Realize(uint32_t delta_time)
                 const CVECTOR top = f.pos + up * h, bot = f.pos - up * (h * 0.7f);
                 const CVECTOR lft = f.pos - right * w, rgt = f.pos + right * w;
                 const uint32_t mainCol = palette[f.school % 4];
-                const uint32_t bellyCol = 0xffeef6fau;
-                for (const FishVertex &v : {
-                    FishVertex{nose, mainCol}, {lft, mainCol}, {top, mainCol},
-                    FishVertex{nose, mainCol}, {top, mainCol}, {rgt, mainCol},
-                    FishVertex{nose, bellyCol}, {rgt, bellyCol}, {bot, bellyCol},
-                    FishVertex{nose, bellyCol}, {bot, bellyCol}, {lft, bellyCol},
-                    FishVertex{top, mainCol}, {base, mainCol}, {rgt, mainCol},
-                    FishVertex{top, mainCol}, {lft, mainCol}, {base, mainCol},
-                    FishVertex{base, mainCol}, {tipTop, mainCol}, {tipBot, mainCol}
-                }) fishVerts.push_back(v);
+                const uint32_t bellyCol = 0xff7c878du;
+                shadeTri(nose, lft, top, mainCol);
+                shadeTri(nose, top, rgt, mainCol);
+                shadeTri(nose, rgt, bot, bellyCol);
+                shadeTri(nose, bot, lft, bellyCol);
+                shadeTri(top, base, rgt, mainCol);
+                shadeTri(top, lft, base, mainCol);
+                shadeTri(bot, rgt, base, bellyCol);
+                shadeTri(bot, base, lft, bellyCol);
+                shadeTri(base, tipTop, tipBot, mainCol, true);
             }
         }
         if (!fishVerts.empty())

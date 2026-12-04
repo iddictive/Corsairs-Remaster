@@ -1,5 +1,4 @@
 #include "sea.h"
-#include "ocean_floor.hpp"
 #include "weather_base.h"
 #include "shared/sea_ai/manual_aim_volume_bridge.hpp"
 #ifdef STORM_METAL_SCENE_HUD_BOUNDARY
@@ -1611,8 +1610,6 @@ void SEA::Realize(uint32_t dwDeltaTime)
     RDTSC_E(dwX);
     const float cameraDepth = WaveXZ(vCamPos.x, vCamPos.z) - vCamPos.y;
     bUnderSea = cameraDepth > 0.f;
-    if (!core.GetEntityId("island"))
-        storm_metal::clearOceanCoast();
 #ifdef STORM_METAL_SCENE_HUD_BOUNDARY
     StormMetalPublishSeaCamera(rs->GetNativeDevice(), cameraDepth);
 #endif

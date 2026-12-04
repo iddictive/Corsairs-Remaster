@@ -97,6 +97,7 @@ ISLAND::ISLAND()
 
 ISLAND::~ISLAND()
 {
+    storm_metal::clearOceanCoastIfTag(uint64_t(GetId()));
     Uninit();
 }
 
@@ -473,6 +474,13 @@ void ISLAND::Realize(uint32_t Delta_Time)
     PollWorldCutWork(Delta_Time);
     if (!worldCuts.empty()) worldCutsReady = BindWorldCuts(worldCuts, false);
 #endif
+    if (!bDrawReflections && dynamic_cast<const IslandRegion *>(this) == nullptr)
+    {
+        CVECTOR camPos, camAng;
+        float persp;
+        pRS->GetCamera(camPos, camAng, persp);
+        storm_metal::updateOceanCoast(this, camPos.x, camPos.z, uint64_t(GetId()));
+    }
     uint32_t dwAmbient, dwAmbientOld;
 
     if (bForeignModels || !model_id)
@@ -509,7 +517,6 @@ void ISLAND::Realize(uint32_t Delta_Time)
     CVECTOR vCamPos, vCamAng;
     float fPerspective;
     pRS->GetCamera(vCamPos, vCamAng, fPerspective);
-    storm_metal::updateOceanCoast(this, vCamPos.x, vCamPos.z, uint64_t(GetId()));
 #ifndef STORM_METAL_RENDERER_CONSUMERS
     float fOldNear, fOldFar;
     pRS->GetNearFarPlane(fOldNear, fOldFar);

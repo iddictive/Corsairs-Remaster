@@ -123,6 +123,11 @@ inline void clearOceanCoast() {
     ++st.version;
 }
 
+inline void clearOceanCoastIfTag(uint64_t islandTag) {
+    auto &st = oceanCoastState();
+    if (st.valid && st.islandTag == islandTag) clearOceanCoast();
+}
+
 inline void sampleOceanCoast(float x, float z, float &outDist, float &outInterior) {
     const auto &st = oceanCoastState();
     if (!st.valid) {
