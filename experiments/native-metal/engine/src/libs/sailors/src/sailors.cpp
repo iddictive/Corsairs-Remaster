@@ -1568,10 +1568,9 @@ void ShipWalk::AdvanceHeelFall(ShipMan &man, uint32_t dltTime)
         if (slope > .08f)
             target = gravity * (std::min(.25f, (slope - .08f) * .5f) / slope);
         CVECTOR shift = (target - man.heelOffset) * std::min(1.f, float(dltTime) * .003f);
-        if (~shift > .00000001f && matrix.Vy().y >= .55f)
+        if (~shift > .0001f && slope > .28f && matrix.Vy().y >= .55f)
         {
-            // A single short ray limits the small lean against solid bulwarks.
-            // Normal level decks take no geometry query.
+            // Only raycast against deck bulwarks during sharp heeling; normal roll skips per-sailor traces.
             NODE *path = shipModel->FindNode("path");
             const int32_t flags = path ? path->flags : 0;
             if (path) path->flags &= ~NODE::CLIP_ENABLE;
@@ -1580,6 +1579,10 @@ void ShipWalk::AdvanceHeelFall(ShipMan &man, uint32_t dltTime)
             const float hit = shipModel->Trace(from, to);
             if (path) path->flags = flags;
             if (hit >= 0.f && hit <= 1.f) shift *= std::max(0.f, hit - .02f);
+            man.heelOffset += shift;
+        }
+        else
+        {
             man.heelOffset += shift;
         }
         const CVECTOR world = matrix * (man.pos + man.spos + man.heelOffset);
@@ -1605,8 +1608,15 @@ void ShipWalk::AdvanceHeelFall(ShipMan &man, uint32_t dltTime)
                 }
             }
     }
+    const auto box = ship->GetBoxsize();
+    const float hx = std::max(box.x * .55f, 3.f), hy = std::max(box.y * .7f, 6.f), hz = std::max(box.z * .55f, 6.f);
     auto wave = [&](float x, float z) { return shipState.sea->WaveXZ(x, z); };
     auto sweep = [&](const CVECTOR &origin, const CVECTOR &delta, float &fraction, CVECTOR &normal) {
+        if (matrix.Vy().y < .35f) return false; // inverted/capsizing hull drops crew straight to sea without mesh traces
+        CVECTOR local;
+        matrix.MulToInv(origin, local);
+        if (std::abs(local.x) > hx || local.y < -hy || local.y > hy * 2.5f || std::abs(local.z) > hz)
+            return false;
         return sea_character_collision::trace(*shipModel, origin, delta, fraction, normal);
     };
     // A stalled frame must not multiply per-person collision work without bound.

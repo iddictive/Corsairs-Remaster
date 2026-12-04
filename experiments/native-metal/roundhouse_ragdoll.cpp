@@ -845,7 +845,7 @@ static float WaterEntryBlend(float begin, float end, float value)
 static JPH::Vec3 WaterEntryAngularAcceleration(JPH::Vec3Arg up, JPH::Vec3Arg forward,
     JPH::Vec3Arg normal, JPH::Vec3Arg angular, float alignment, float waterWeight)
 {
-    const float authority = WaterEntryBlend(.02f, .60f, waterWeight);
+    const float authority = WaterEntryBlend(.02f, .35f, waterWeight);
     if (authority <= 0.f) return JPH::Vec3::sZero();
     const auto tilt = angular - normal * angular.Dot(normal); // preserve yaw momentum
     const auto error = up.Cross(normal);
@@ -853,14 +853,14 @@ static JPH::Vec3 WaterEntryAngularAcceleration(JPH::Vec3Arg up, JPH::Vec3Arg for
     auto axis = forward - normal * forward.Dot(normal);
     axis = axis.NormalizedOr(JPH::Vec3::sAxisZ());
     if (axis.Dot(tilt) < 0.f) axis = -axis;
-    if (sine > .0001f) axis = error / sine;
+    if (sine > .02f) axis = error / sine;
     const float angle = std::atan2(sine, alignment);
-    // Fade the correcting torque as the hull gets upright, not the angular
-    // damping. A near-level hull can still carry a large bank/pitch rate.
-    const float recoverRate = std::min(1.15f, 1.5f * angle) * (1.f - WaterEntryBlend(.82f, .955f, alignment));
-    const auto acceleration = (axis * recoverRate - tilt) * (2.0f * authority);
+    // When inverted or deeply heeled, drive recovery briskly instead of hanging at the 180-degree saddle point.
+    const float capsizedBoost = alignment < .5f ? 2.2f : 1.0f;
+    const float recoverRate = std::min(2.6f, 2.2f * capsizedBoost * angle) * (1.f - WaterEntryBlend(.82f, .96f, alignment));
+    const auto acceleration = (axis * recoverRate - tilt) * (2.6f * authority);
     const float speedSq = acceleration.LengthSq();
-    return speedSq > 6.25f ? acceleration * (2.5f / std::sqrt(speedSq)) : acceleration;
+    return speedSq > 196.f ? acceleration * (14.f / std::sqrt(speedSq)) : acceleration;
 }
 
 bool ReactiveWorld::Step(ReactiveBody &state, const std::vector<ReactiveForce> &forces,
@@ -896,9 +896,8 @@ bool ReactiveWorld::Step(ReactiveBody &state, const std::vector<ReactiveForce> &
         if (id.IsInvalid()) continue;
         others.emplace_back(&neighbor, id);
     }
-    // Integrate the complete frame in steps no larger than Jolt's ordinary
-    // 60 Hz cadence. LinearCast CCD remains enabled for fast translation.
-    const unsigned steps = std::max(1u, unsigned(std::ceil(seconds * 60.f)));
+    // Integrate the frame with bounded substeps so heavy collisions never spiral CPU cost.
+    const unsigned steps = std::clamp(unsigned(std::ceil(seconds * 60.f)), 1u, 3u);
     const float dt = seconds / steps;
     auto inertia = w.hullMass;
     if (drive.recoverWaterAttitude) inertia.ScaleToMass(state.mass);

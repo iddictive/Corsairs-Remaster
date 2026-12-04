@@ -390,6 +390,7 @@ bool SHIP::AdvancePhonkJet(uint32_t milliseconds, bool prediction)
         if (subEdge && allowMotion && pSea)
         {
             submarineActive = !submarineActive;
+            phonkJet.landing.forceRelease();
             SetPhonkSubmarine(submarineActive);
             if (auto *logEntity = pSea->AttributesPointer)
                 core.Event("SeaPhonk_LogSubmarine", "l", submarineActive ? 1 : 0);
@@ -401,11 +402,15 @@ bool SHIP::AdvancePhonkJet(uint32_t milliseconds, bool prediction)
         }
     }
     const bool thrust = allowMotion && phonkJet.landing.powered(held);
-    if (!prediction && thrust && submarineActive)
+    if (!prediction && thrust)
     {
-        // Shift launches directly into rocket flight out of submarine mode.
-        submarineActive = false;
-        SetPhonkSubmarine(false);
+        phonkJet.landing.forceRelease();
+        if (submarineActive)
+        {
+            // Shift launches directly into rocket flight out of submarine mode.
+            submarineActive = false;
+            SetPhonkSubmarine(false);
+        }
     }
     phonkJet.submarine = submarineActive;
     if (!phonkJet.active && !thrust && !submarineActive)
@@ -555,7 +560,7 @@ bool SHIP::AdvancePhonkJet(uint32_t milliseconds, bool prediction)
     };
     drive.airForce = body.mass * toWorld(driveSpeed);
     drive.waterForce = body.mass * toWorld(response-sailingSpeed-driveSpeed);
-    const bool playerInput = allowMotion && !phonkJet.landing.captured;
+    const bool playerInput = allowMotion;
     const bool gas = playerInput && (Held("Ship_SailUp") || Held("Ship_SailUp1"));
     const bool brake = playerInput && (Held("Ship_SailDown") || Held("Ship_SailDown1"));
     const bool airBoost = false; // Shift now triggers Phonk_Jet flight rather than air super-boost
@@ -658,7 +663,19 @@ bool SHIP::AdvancePhonkJet(uint32_t milliseconds, bool prediction)
         }
         else
         {
-            drive.airForce = CVECTOR(0.f);
+            // Airborne crest hop while submarine mode is engaged: stay steerable and pull smoothly back underwater.
+            const float turnLeft = Held("Ship_TurnLeft");
+            const float turnRight = Held("Ship_TurnRight");
+            float yawTarget = (turnRight ? 1.45f : 0.f) - (turnLeft ? 1.45f : 0.f);
+            const auto dot = [](const CVECTOR &a, const CVECTOR &b) { return a.x*b.x+a.y*b.y+a.z*b.z; };
+            const CVECTOR omega(dot(body.angularVelocity, body.pose.Vx()),
+                                dot(body.angularVelocity, body.pose.Vy()),
+                                dot(body.angularVelocity, body.pose.Vz()));
+            const float blend = 1.f - std::exp(-4.5f * seconds);
+            body.angularVelocity += body.pose.Vx() * ((0.f - omega.x) * blend)
+                                 + body.pose.Vy() * ((yawTarget - omega.y) * blend)
+                                 + body.pose.Vz() * ((0.f - omega.z) * blend);
+            drive.airForce = CVECTOR(0.f, -body.mass * 9.81f, 0.f);
             drive.waterForce = CVECTOR(0.f);
         }
     }
@@ -826,7 +843,7 @@ bool SHIP::AdvancePhonkJet(uint32_t milliseconds, bool prediction)
         GatherStrengthImpulses(consumedSpeed, consumedRotation, angularImpulse, linearImpulse, true);
         const float normalSpeed = (body.velocity | fluid.normal) - fluid.normal.y * surfaceRise;
         const auto tiltSpin = body.angularVelocity - fluid.normal * (body.angularVelocity | fluid.normal);
-        const bool settled = !submarineActive && !isDead() && State.vPos.y >= fluid.height - 2.0f &&
+        const bool settled = !submarineActive && !isDead() && State.vPos.y >= fluid.height - 2.8f &&
             phonkJet.landing.advance(support, incomingNormalSpeed, normalSpeed,
             body.pose.Vy() | fluid.normal, ~tiltSpin, seconds, thrust, held);
         if (thrust && !phonkJet.landing.captured) {

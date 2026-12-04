@@ -16,6 +16,7 @@
 #include "dx9render.h"
 #include "sea_base.h"
 #include "ship_base.h"
+#include <array>
 
 class Sharks : public Entity
 {
@@ -24,6 +25,26 @@ class Sharks : public Entity
         CVECTOR pos;
         uint32_t color;
         float u, v;
+    };
+
+    struct FishVertex
+    {
+        CVECTOR pos;
+        uint32_t color;
+    };
+
+    struct SeaFish
+    {
+        CVECTOR pos = CVECTOR(0.f);
+        CVECTOR vel = CVECTOR(0.f);
+        float yaw = 0.f;
+        float pitch = 0.f;
+        float speed = 4.f;
+        float length = 1.f;
+        float depthOffset = -6.f;
+        float phase = 0.f;
+        uint8_t school = 0;
+        bool isRay = false;
     };
 
     class Shark : public AnimationEventListener
@@ -118,7 +139,12 @@ class Sharks : public Entity
 
   private:
     VDX9RENDER *rs;
-    Shark shark[6];
+    static constexpr int32_t kMaxSharks = 8;
+    static constexpr int32_t kFishCount = 76;
+    Shark shark[kMaxSharks];
+    std::array<SeaFish, kFishCount> fish{};
+    bool fishInitialized = false;
+    float wildlifeTime = 0.f;
     int32_t numShakes;
     Periscope periscope;
     float waitPTime;
@@ -126,6 +152,6 @@ class Sharks : public Entity
     entid_t sea;
     entid_t island;
     int32_t trackTx;
-    uint16_t indeces[7 * 10 * 3];
-    Vertex vrt[7 * 10];
+    uint16_t indeces[kMaxSharks * 10 * 3];
+    Vertex vrt[kMaxSharks * 10];
 };

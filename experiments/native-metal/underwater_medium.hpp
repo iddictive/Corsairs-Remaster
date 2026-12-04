@@ -29,21 +29,27 @@ fragment float4 underwater_fs(V in [[stage_in]], texture2d<float, access::read> 
     float4 p = u.inverseProjection * float4(uv * float2(2.f,-2.f) + float2(-1.f,1.f), safeDepth, 1.f);
     float signedW = abs(p.w) > 1.e-6f ? p.w : (p.w < 0.f ? -1.e-6f : 1.e-6f);
     float3 view = p.xyz / signedW;
-    float distance = empty ? 180.f : min(length(view),180.f);
+    float distance = empty ? 240.f : min(length(view), 240.f);
     float3 direction = normalize((u.inverseView * float4(normalize(view),0.f)).xyz);
     float waterDepth = max(u.parameters.x, 0.f);
     float waterDistance = direction.y > .001f ? min(distance, waterDepth / direction.y) : distance;
-    float fade = smoothstep(0.f, .06f, waterDepth);
-    // Clear tropical diving optics so submerged hulls, seabed, and forts remain readable at chase range.
-    float3 extinction = float3(.036f, .014f, .0065f);
+    float fade = smoothstep(0.f, .05f, waterDepth);
+    // Depth-graded water clarity: bright, readable tropical visibility in shallows/chase range,
+    // gradually deepening toward blue abyssal tones as waterDepth grows.
+    float depthFactor = saturate(waterDepth / 65.f);
+    float3 shallowExtinction = float3(.011f, .0042f, .0022f);
+    float3 deepExtinction = float3(.021f, .0092f, .0048f);
+    float3 extinction = mix(shallowExtinction, deepExtinction, depthFactor);
     float3 transmission = exp(-max(waterDistance, 0.f) * extinction);
-    float3 depthAtten = exp(-extinction * (min(waterDepth, 45.f) * .28f + max(-direction.y, 0.f) * waterDistance * .10f));
-    float3 envLight = max(u.ambientColor.rgb, float3(.34f));
+    float3 depthAtten = mix(float3(1.f), float3(.48f, .52f, .62f), depthFactor) *
+        exp(-extinction * (max(-direction.y, 0.f) * waterDistance * .05f));
+    float3 envLight = max(u.ambientColor.rgb, float3(.44f));
     float3 sunDir = length(u.lightDirection.xyz) > 1.e-4f ? normalize(u.lightDirection.xyz) : float3(0.f, 1.f, 0.f);
     float cosSun = saturate(dot(direction, sunDir));
     float sunCone = pow(cosSun, 5.f) * u.lightDirection.w * smoothstep(-.15f, .45f, direction.y);
-    float3 scatter = (float3(.022f, .095f, .155f) * envLight + float3(.045f, .165f, .225f) * sunCone) * depthAtten;
+    float3 scatter = (float3(.028f, .135f, .205f) * envLight + float3(.055f, .195f, .255f) * sunCone) * depthAtten;
     float3 linearOrig = pow(max(original.rgb, float3(0.f)), float3(2.2f));
+    linearOrig *= mix(float3(1.f), float3(.86f, 1.08f, 1.16f), fade * .45f);
     float3 linearColor = mix(linearOrig, linearOrig * transmission + scatter * (1.f - transmission), fade);
     if (empty && direction.y <= .02f) {
         float horizonFill = 1.f - smoothstep(-.01f, .02f, direction.y);
