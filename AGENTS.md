@@ -36,24 +36,24 @@ python3 tools/sync_metal_gameplay.py apply --path PROGRAM/store/initGoods.c  # s
 ```
 Never run `run.sh --stage-only` or overwrite `/Applications/Corsairs Iddictive Remaster.app` while `metal-engine` is running (`pgrep -fl "metal-engine|Corsairs"` first).
 
-## Ballistic missiles submodule & ordnance verification
+## Apogee submodule & ordnance verification
 
-Pure missile flight profiles, procedural 3D geometry, warheads, evasion, air-intercept, reentry heating, guidance, and trail-timing headers are owned by the `third_party/ballistic-missiles` submodule (`iddictive/ballistic-missiles`).
-Forwarding headers in `experiments/native-metal/engine/src/libs/ship/src/` (`phonk_missile_profiles.hpp`, `phonk_evasion_threats.hpp`, `phonk_air_intercept.hpp`, `phonk_air_intercept_batch.hpp`) and `experiments/native-metal/missile_trail_timing.hpp` must stay thin `#include <ballistic_missiles/...>` shims; make changes in `ballistic-missiles` and pull the submodule instead of duplicating code here.
+Pure missile flight profiles, procedural 3D geometry, warheads, evasion, air-intercept, reentry heating, guidance, and trail-timing headers are owned by the `third_party/apogee` submodule (`iddictive/Apogee`).
+Forwarding headers in `experiments/native-metal/engine/src/libs/ship/src/` (`phonk_missile_profiles.hpp`, `phonk_evasion_threats.hpp`, `phonk_air_intercept.hpp`, `phonk_air_intercept_batch.hpp`) and `experiments/native-metal/missile_trail_timing.hpp` must stay thin `#include <apogee/...>` shims; make changes in `ballistic-missiles` and pull the submodule instead of duplicating code here.
 
 Before compiling or installing `engine-1` after any trajectory, warhead, cluster-release, or air-intercept edit:
-1. Run `third_party/ballistic-missiles/tests/test_missiles.cpp` covering all 5 strike types × short/mid/long/max range (checking actual unguided landing miss, monotonic terminal dive, and negative cases).
+1. Run `third_party/apogee/tests/test_missiles.cpp` covering all 5 strike types × short/mid/long/max range (checking actual unguided landing miss, monotonic terminal dive, and negative cases).
 2. Audit the runtime caller (`phonk_ordnance.hpp` / `phonk_ordnance.cpp`) for legacy overrides, asymmetric entity-update-order checks, and duplicated gameplay defaults across `src/gameplay/PROGRAM/scripts/sea_phonk.c` and `src/gameplay/PROGRAM/interface/debuger.c`.
 3. For air-intercept or solver edits, verify numerical convergence across the full target speed matrix (`640–3800 m/s`), never fixed-point iteration by eye.
 
-## Ballistic explosions submodule
+## Shockwave submodule
 
-Blast wave physics, detonation phasing, focused-contact presets, and volumetric Metal explosion shaders are owned by the `third_party/ballistic-explosions` submodule (`iddictive/ballistic-explosions`).
-Forwarding headers in `experiments/native-metal/` (`phonk_ordnance_render.hpp`, `phonk_ordnance_shaders.hpp`, `phonk_nuclear_smoke_data.hpp`, `cluster_impact_render.hpp`, `cluster_impact_preload.hpp`, `cluster_impact_smoke_flow_data.hpp`), `experiments/native-metal/engine/src/libs/shared_headers/include/shared/` (`sea_nuclear_wave.hpp`, `sea_ai/phonk_warhead.hpp`, `sea_ai/focused_contact_art.hpp`), and `experiments/native-metal/engine/src/libs/sea/src/sea_impact_wave.hpp` must stay thin `#include <ballistic_explosions/...>` shims; make changes in `ballistic-explosions` and pull the submodule instead of duplicating code here.
+Blast wave physics, detonation phasing, focused-contact presets, and volumetric Metal explosion shaders are owned by the `third_party/shockwave` submodule (`iddictive/Shockwave`).
+Forwarding headers in `experiments/native-metal/` (`phonk_ordnance_render.hpp`, `phonk_ordnance_shaders.hpp`, `phonk_nuclear_smoke_data.hpp`, `cluster_impact_render.hpp`, `cluster_impact_preload.hpp`, `cluster_impact_smoke_flow_data.hpp`), `experiments/native-metal/engine/src/libs/shared_headers/include/shared/` (`sea_nuclear_wave.hpp`, `sea_ai/phonk_warhead.hpp`, `sea_ai/focused_contact_art.hpp`), and `experiments/native-metal/engine/src/libs/sea/src/sea_impact_wave.hpp` must stay thin `#include <shockwave/...>` shims; make changes in `ballistic-explosions` and pull the submodule instead of duplicating code here.
 
 After any explosion wave or shader edit in `ballistic-explosions`:
-1. Run `third_party/ballistic-explosions/tests/test_explosions.cpp` (CPU physics/wave verification).
-2. Run `third_party/ballistic-explosions/tests/test_metal_shaders.mm` against Metal/AppKit before rebuilding `engine-1`.
+1. Run `third_party/shockwave/tests/test_explosions.cpp` (CPU physics/wave verification).
+2. Run `third_party/shockwave/tests/test_metal_shaders.mm` against Metal/AppKit before rebuilding `engine-1`.
 
 ## Evidence and cache
 

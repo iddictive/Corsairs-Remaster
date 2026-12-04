@@ -1,2 +1,2 @@
 #pragma once
-#include <ballistic_explosions/sea_nuclear_wave.hpp>
+#include <shockwave/sea_nuclear_wave.hpp>
