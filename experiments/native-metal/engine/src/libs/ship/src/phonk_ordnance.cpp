@@ -1619,7 +1619,9 @@ AirInterceptSolution solveAirIntercept(missile::Type ourType, const CVECTOR &our
     out.dist = std::sqrt(~rel);
     if (!std::isfinite(out.dist) || out.dist < 1.f) return out;
     const CVECTOR tVel = nuclearVelocity(tm, targetAge);
-    const bool scriptedPath = !tm.manualFlight && !tm.continueVelocity && tm.duration > 0.f;
+    // Patriot uses full trajectory prediction; Pantsir fires into a kinematic linear-lead zone
+    // with no mid-flight guidance, so fast curving/evading missiles naturally defeat it more often.
+    const bool scriptedPath = ourType == missile::Type::Patriot && !tm.manualFlight && !tm.continueVelocity && tm.duration > 0.f;
     const float targetRem = scriptedPath
         ? std::max(0.f, tm.duration - targetAge)
         : std::clamp(tm.duration - targetAge, 0.f, 12.f);
@@ -2716,9 +2718,8 @@ void SHIP::ExecutePhonkMissilesForOwner(SHIP *sourceShip, entid_t fortModel, uin
                 }
             }
             const CVECTOR prevTarget = missile.target;
-            if (missile::isAirDefense(missile.type) && !steer &&
+            if (missile.type == missile::Type::Patriot && !steer &&
                 !missile.continueVelocity && !missile.intercepted) {
-                const bool isPatriot = missile.type == missile::Type::Patriot;
                 const float stepDt = seconds / float(steps);
                 const NuclearMissile *lockedAir = nullptr;
                 const auto findLocked = [&](const std::vector<NuclearMissile> &list) {
@@ -2752,9 +2753,7 @@ void SHIP::ExecutePhonkMissilesForOwner(SHIP *sourceShip, entid_t fortModel, uin
                     : (missile.age < .04f && (~baseAim) > 1.f
                         ? (!baseAim) * (missile::variedCruise(missile.type, missile.flightVariation) * missile::variedInitial(missile.type, missile.flightVariation))
                         : nuclearVelocity(missile, missile.age));
-                // Patriot has an active radar seeker that can passively auto-acquire in its forward cone;
-                // Pantsir is radio-command guided and tracks only its launch-locked target.
-                if (isPatriot && !lockedAir && (~vel) > 1.f) {
+                if (!lockedAir && (~vel) > 1.f) {
                     const CVECTOR fwd = !vel;
                     float bestDist = 3500.f;
                     const auto acquireAir = [&](const std::vector<NuclearMissile> &list) {
@@ -2789,21 +2788,19 @@ void SHIP::ExecutePhonkMissilesForOwner(SHIP *sourceShip, entid_t fortModel, uin
                 // Only switch into proportional air-intercept flight when a target is actually locked
                 // (or already in guided air flight); unguided sky shots stay on their exact launch->target line.
                 if (lockedAir || missile.manualFlight) {
-                    const float maxAirLife = isPatriot ? 9.0f : 4.8f;
-                    const float turnG = isPatriot ? 95.f : 75.f;
-                    const float solveRange = isPatriot ? 9000.f : 4800.f;
+                    constexpr float maxPatriotLife = 9.0f;
                     float spd = std::sqrt(~vel);
                     const float cruise = missile::variedCruise(missile.type, missile.flightVariation);
                     const float accel = cruise * (1.f - missile::variedInitial(missile.type, missile.flightVariation)) /
                         missile::variedRamp(missile.type, missile.flightVariation);
                     spd = std::min(cruise, spd + std::max(0.f, accel) * stepDt);
                     if (lockedAir) {
-                        const float leadSpeed = std::max(spd, cruise * (isPatriot ? .75f : .85f));
+                        const float leadSpeed = std::max(spd, cruise * .75f);
                         const auto sol = solveAirIntercept(missile.type, before, leadSpeed,
-                            true, solveRange, pSea, *lockedAir, lockedAir->age, missile.flightVariation);
+                            true, 9000.f, pSea, *lockedAir, lockedAir->age, missile.flightVariation);
                         const CVECTOR aimVec = sol.leadPos - before;
                         if ((~aimVec) > 1.f && spd > 1.f) {
-                            vel = turnMissileToward(vel, aimVec, turnG * 9.81f / spd * stepDt);
+                            vel = turnMissileToward(vel, aimVec, 95.f * 9.81f / spd * stepDt);
                         }
                     }
                     if ((~vel) > .001f) vel = !vel * spd;
@@ -2811,7 +2808,7 @@ void SHIP::ExecutePhonkMissilesForOwner(SHIP *sourceShip, entid_t fortModel, uin
                     missile.launch = before;
                     missile.age = 0.f;
                     missile.guidanceCurveAge += stepDt;
-                    const float remLife = std::max(0.f, maxAirLife - missile.guidanceCurveAge);
+                    const float remLife = std::max(0.f, maxPatriotLife - missile.guidanceCurveAge);
                     missile.duration = std::max(stepDt * .5f, remLife);
                     missile.target = before + vel * missile.duration;
                     missile.manualFlight = true;
@@ -5929,7 +5926,10 @@ void SHIP::ExecutePhonkOrdnance(uint32_t deltaTime)
                 };
                 struct AirAimCandidate {
                     CVECTOR aim;
+                    float dist;
                     float leadDist;
+                    float leadTime;
+                    float targetSpeed;
                     float screenDist;
                     float leadScreenDist;
                     float score;
@@ -5953,7 +5953,8 @@ void SHIP::ExecutePhonkOrdnance(uint32_t deltaTime)
                         const CVECTOR rel = sol.targetPos - shotLaunch;
                         const float align = sol.dist > 1.f ? ((rel | camDir) / sol.dist) : 1.f;
                         const float score = (1.5f + align) / (1.f + sol.dist * .00025f);
-                        airTargets.push_back({sol.leadPos, sol.leadDist, bestScr, leadScr, score, tm.shotId, tm.owner, tm.owner == int32_t(owner)});
+                        const float tSpeed = std::sqrt(~nuclearVelocity(tm, tm.age));
+                        airTargets.push_back({sol.leadPos, sol.dist, sol.leadDist, sol.leadTime, tSpeed, bestScr, leadScr, score, tm.shotId, tm.owner, tm.owner == int32_t(owner)});
                     }
                 };
                 for (const auto sid : core.GetEntityIds("ship")) {
@@ -5966,6 +5967,10 @@ void SHIP::ExecutePhonkOrdnance(uint32_t deltaTime)
                         if (auto *fstate = fort ? fort->GetPhonkOrdnance() : nullptr) scanAir(fstate->missiles);
                     }
                 }
+                const auto pantsirZoneScatter = [&](const AirAimCandidate &c, float scale) {
+                    return interceptorAimError(shotLaunch, c.aim, c.dist, c.leadTime,
+                        serial, owner, missile::profile(missile::Type::Pantsir).speed, c.targetSpeed) * scale;
+                };
                 if (!automatic) {
                     // Default manual aim: exact surface point or virtual sky point along the camera ray.
                     missile.target = state.target;
@@ -5977,12 +5982,13 @@ void SHIP::ExecutePhonkOrdnance(uint32_t deltaTime)
                             bestInZone = &c;
                     }
                     if (bestInZone) {
-                        if (missile.type == missile::Type::Patriot || state.homing) {
+                        if (missile.type == missile::Type::Patriot) {
                             missile.target = bestInZone->aim;
                             missile.guidedAirShotId = bestInZone->shotId;
                             missile.guidedAirOwner = bestInZone->owner;
-                        } else if (bestInZone->leadScreenDist <= leadSnapPx) {
-                            missile.target = bestInZone->aim;
+                        } else if (state.homing && bestInZone->leadScreenDist <= leadSnapPx) {
+                            // Pantsir fires unguided on a fixed straight trajectory into the predicted zone.
+                            missile.target = bestInZone->aim + pantsirZoneScatter(*bestInZone, .75f);
                         } else {
                             // Compensate camera-to-deck parallax at the target's range along the aim ray.
                             const float depth = std::clamp(bestInZone->leadDist, 250.f, aaRange);
@@ -5994,15 +6000,19 @@ void SHIP::ExecutePhonkOrdnance(uint32_t deltaTime)
                     std::sort(airTargets.begin(), airTargets.end(),
                               [](const AirAimCandidate &a, const AirAimCandidate &b) { return a.score > b.score; });
                     const auto &pick = airTargets[size_t(shot) % airTargets.size()];
-                    missile.target = pick.aim;
-                    missile.guidedAirShotId = pick.shotId;
-                    missile.guidedAirOwner = pick.owner;
+                    if (missile.type == missile::Type::Patriot) {
+                        missile.target = pick.aim;
+                        missile.guidedAirShotId = pick.shotId;
+                        missile.guidedAirOwner = pick.owner;
+                    } else {
+                        missile.target = pick.aim + pantsirZoneScatter(pick, 1.f);
+                    }
                 }
                 missile.duration = missile::duration(missile.type,
                     {shotLaunch.x, shotLaunch.y, shotLaunch.z},
                     {missile.target.x, missile.target.y, missile.target.z},
                     missile.flightVariation);
-                if (missile::isAirDefense(missile.type) && missile.guidedAirShotId) {
+                if (missile.type == missile::Type::Patriot && missile.guidedAirShotId) {
                     missile.hasGuidanceClock = false;
                     missile.guidanceCurveAge = 0.f;
                 }
