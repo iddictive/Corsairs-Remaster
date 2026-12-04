@@ -31,6 +31,7 @@ target_compile_options(storm_metal PRIVATE -fobjc-arc)
 target_include_directories(storm_metal PUBLIC
   "${CMAKE_CURRENT_SOURCE_DIR}"
   "${METAL_PROJECT_ROOT}/third_party/ballistic-missiles/include"
+  "${METAL_PROJECT_ROOT}/third_party/ballistic-explosions/include"
   "${PLATFORM_TYPES_SOURCE}")
 target_include_directories(storm_metal PRIVATE "${STORM_SOURCE}/src/libs/shared_headers/include")
 target_link_libraries(storm_metal PUBLIC SDL2::SDL2 cloud_noise_assets
@@ -42,6 +43,7 @@ add_compile_definitions(FMT_CONSTEVAL= STORM_METAL_AIM_VOLUME_BRIDGE=1 STORM_MET
 add_compile_definitions(STORM_METAL_SHIP_HULL_DAMAGE=1)
 include(roundhouse_jolt.cmake)
 include_directories("${METAL_PROJECT_ROOT}/third_party/ballistic-missiles/include")
+include_directories("${METAL_PROJECT_ROOT}/third_party/ballistic-explosions/include")
 add_subdirectory(engine native-engine)
 target_link_libraries(location PRIVATE roundhouse_ragdoll)
 target_link_libraries(ship PRIVATE roundhouse_ragdoll)
@@ -56,7 +58,8 @@ target_include_directories(sea_ai PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}")
 target_include_directories(model PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}")
 target_include_directories(ship PRIVATE
   "${CMAKE_CURRENT_SOURCE_DIR}"
-  "${METAL_PROJECT_ROOT}/third_party/ballistic-missiles/include")
+  "${METAL_PROJECT_ROOT}/third_party/ballistic-missiles/include"
+  "${METAL_PROJECT_ROOT}/third_party/ballistic-explosions/include")
 target_include_directories(sailors PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}")
 target_compile_definitions(ship PRIVATE STORM_METAL_SHIP_FIRE=1)
 target_include_directories(rigging PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}")

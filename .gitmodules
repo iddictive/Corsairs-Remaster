@@ -1,3 +1,6 @@
 [submodule "third_party/ballistic-missiles"]
 	path = third_party/ballistic-missiles
 	url = https://github.com/iddictive/ballistic-missiles.git
+[submodule "third_party/ballistic-explosions"]
+	path = third_party/ballistic-explosions
+	url = https://github.com/iddictive/ballistic-explosions.git

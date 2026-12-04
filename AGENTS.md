@@ -46,6 +46,15 @@ Before compiling or installing `engine-1` after any trajectory, warhead, cluster
 2. Audit the runtime caller (`phonk_ordnance.hpp` / `phonk_ordnance.cpp`) for legacy overrides, asymmetric entity-update-order checks, and duplicated gameplay defaults across `src/gameplay/PROGRAM/scripts/sea_phonk.c` and `src/gameplay/PROGRAM/interface/debuger.c`.
 3. For air-intercept or solver edits, verify numerical convergence across the full target speed matrix (`640–3800 m/s`), never fixed-point iteration by eye.
 
+## Ballistic explosions submodule
+
+Blast wave physics, detonation phasing, focused-contact presets, and volumetric Metal explosion shaders are owned by the `third_party/ballistic-explosions` submodule (`iddictive/ballistic-explosions`).
+Forwarding headers in `experiments/native-metal/` (`phonk_ordnance_render.hpp`, `phonk_ordnance_shaders.hpp`, `phonk_nuclear_smoke_data.hpp`, `cluster_impact_render.hpp`, `cluster_impact_preload.hpp`, `cluster_impact_smoke_flow_data.hpp`), `experiments/native-metal/engine/src/libs/shared_headers/include/shared/` (`sea_nuclear_wave.hpp`, `sea_ai/phonk_warhead.hpp`, `sea_ai/focused_contact_art.hpp`), and `experiments/native-metal/engine/src/libs/sea/src/sea_impact_wave.hpp` must stay thin `#include <ballistic_explosions/...>` shims; make changes in `ballistic-explosions` and pull the submodule instead of duplicating code here.
+
+After any explosion wave or shader edit in `ballistic-explosions`:
+1. Run `third_party/ballistic-explosions/tests/test_explosions.cpp` (CPU physics/wave verification).
+2. Run `third_party/ballistic-explosions/tests/test_metal_shaders.mm` against Metal/AppKit before rebuilding `engine-1`.
+
 ## Evidence and cache
 
 `experiments/native-metal/.cache/` is disposable generated output — never commit it.
