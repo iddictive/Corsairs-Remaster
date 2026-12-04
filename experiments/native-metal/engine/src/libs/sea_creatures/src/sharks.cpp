@@ -9,6 +9,7 @@
 //============================================================================================
 
 #include "sharks.h"
+#include "ocean_floor.hpp"
 #include "entity.h"
 #include "core.h"
 #include "geometry.h"
@@ -16,6 +17,8 @@
 #include "shared/messages.h"
 
 #include <SDL_timer.h>
+#include <algorithm>
+#include <cmath>
 
 CREATE_CLASS(Sharks)
 
@@ -30,7 +33,7 @@ CREATE_CLASS(Sharks)
 #define SHARK_PULL_DIST 100.0f // Pull distance
 #define SHARK_REPPUL_DIST 10.0f // Repulsion distance
 #define SHARK_MAX_Y 0.01f // Upper swimming limit
-#define SHARK_MIN_Y -20.0f // Lower swimming limit
+#define SHARK_MIN_Y -55.0f // Lower swimming limit
 #define SHARK_MAX_TURN 0.2f // Maximum turn speed
 #define SHARK_KROW_TURN 2.0f // Tilt factor when turning max = turn * SHARK_MAX_TURN
 #define SHARK_IMSPD_ACC 0.1f // Dive acceleration
@@ -158,17 +161,64 @@ inline void Sharks::Shark::Repulsion(Shark &shr)
     }
 }
 
-inline void Sharks::Shark::ShipApply(float x, float z, float r2)
+inline void Sharks::Shark::ShipApply(const CMatrix &shipMtx, const CVECTOR &boxSize, const CVECTOR &shipVel, float dltTime)
 {
-    const auto dx = x - spos.x;
-    const auto dz = z - spos.z;
-    const auto d = dx * dx + dz * dz;
-    auto fy = 0.0f;
-    if (d < r2)
+    const CVECTOR rel = spos - shipMtx.Pos();
+    const float dx = -rel.x;
+    const float dz = -rel.z;
+    const float d = dx * dx + dz * dz;
+    const float r2 = (boxSize.x * boxSize.x + boxSize.z * boxSize.z) * 3.0f;
+
+    const float lx = rel | shipMtx.Vx();
+    const float ly = rel | shipMtx.Vy();
+    const float lz = rel | shipMtx.Vz();
+    const float hx = std::max(boxSize.x * 0.5f, 1.5f) + 1.8f;
+    const float hy = std::max(boxSize.y * 0.5f, 1.5f) + 1.4f;
+    const float hz = std::max(boxSize.z * 0.5f, 2.5f) + 2.2f;
+
+    if (std::abs(lx) < hx && std::abs(ly) < hy && std::abs(lz) < hz)
     {
-        const auto k = sqrtf(d / r2);
-        fy = -(1.0f - k) * 100.0f;
-        shipY = SHARK_MIN_Y + (SHARK_MAX_Y - SHARK_MIN_Y) * k;
+        const float px = hx - std::abs(lx);
+        const float py = hy - std::abs(ly);
+        const float pz = hz - std::abs(lz);
+        CVECTOR outN(0.f);
+        float pen = px;
+        if (px <= py && px <= pz)
+        {
+            outN = shipMtx.Vx() * (lx >= 0.f ? 1.f : -1.f);
+            pen = px;
+        }
+        else if (pz <= py)
+        {
+            outN = shipMtx.Vz() * (lz >= 0.f ? 1.f : -1.f);
+            pen = pz;
+        }
+        else
+        {
+            outN = shipMtx.Vy() * (ly >= 0.f ? 1.f : -1.f);
+            pen = py;
+        }
+        const float shipSpd = std::sqrt(~shipVel);
+        const float kickMag = std::clamp(11.0f + shipSpd * 1.45f, 11.0f, 38.0f);
+        const CVECTOR kick = outN * kickMag + shipVel * 0.75f;
+        spos += outN * (pen + 0.35f);
+        pos += outN * (pen + 3.0f);
+        vel += kick * 0.45f;
+        fforce += kick * 6.0f;
+        force += kick * 3.0f;
+        impactVel = kick;
+        turn = std::clamp(turn + ((outN.x * cosf(angs.y) - outN.z * sinf(angs.y)) >= 0.f ? SHARK_MAX_TURN : -SHARK_MAX_TURN),
+            -SHARK_MAX_TURN, SHARK_MAX_TURN);
+        (void)dltTime;
+        return;
+    }
+
+    auto fy = 0.0f;
+    if (d < r2 && std::abs(ly) < hy + 10.0f)
+    {
+        const auto k = sqrtf(d / std::max(1.0f, r2));
+        fy = -(1.0f - k) * 65.0f;
+        shipY = std::min(shipY, SHARK_MIN_Y + (SHARK_MAX_Y - SHARK_MIN_Y) * k);
     }
     if (dx * vel.x + dz * vel.z < 0.0f)
         fy *= 0.5f;
@@ -235,10 +285,13 @@ inline void Sharks::Shark::Coordination(float cam_x, float cam_z, float dltTime,
         vel *= SHARK_MAX_RSPEED / sqrtf(l);
     // Position
     pos += vel * dltTime;
+    const float posFloorY = storm_metal::oceanFloorHeight(pos.x, pos.z) + 2.5f;
     if (pos.y > 0.1f)
         pos.y = 0.1f;
-    if (pos.y < -20.0f)
-        pos.y = -20.0f;
+    if (pos.y < SHARK_MIN_Y)
+        pos.y = SHARK_MIN_Y;
+    if (pos.y < posFloorY)
+        pos.y = posFloorY;
     // Swimming altitude trend
     dirTime -= dltTime;
     if (dirTime <= 0.0f)
@@ -326,6 +379,18 @@ inline void Sharks::Shark::Coordination(float cam_x, float cam_z, float dltTime,
     spos.x += speed * sinf(angs.y) * dltTime;
     spos.y += imspd * dltTime;
     spos.z += speed * cosf(angs.y) * dltTime;
+    if ((~impactVel) > 0.01f)
+    {
+        spos += impactVel * dltTime;
+        impactVel *= std::exp(-3.5f * std::max(0.f, dltTime));
+    }
+    const float floorY = storm_metal::oceanFloorHeight(spos.x, spos.z) + 2.0f;
+    if (spos.y < floorY)
+    {
+        spos.y = floorY;
+        if (imspd < 0.f) imspd = 0.f;
+        if (impactVel.y < 0.f) impactVel.y = 0.f;
+    }
     auto rpos = spos;
     if (sb)
     {
@@ -336,6 +401,7 @@ inline void Sharks::Shark::Coordination(float cam_x, float cam_z, float dltTime,
     }
     if (rpos.y > shipY)
         rpos.y = shipY;
+    rpos.y = std::max(rpos.y, floorY);
     // Tilt limit by depth
     if (rpos.y > -3.0f)
     {
@@ -614,14 +680,15 @@ void Sharks::Execute(uint32_t delta_time)
         auto *ship = static_cast<VAI_OBJBASE *>(core.GetEntityPointer(ent));
         if (!ship)
             break;
-        // Ship position
-        const auto shipPos = ship->GetMatrix()->Pos();
-        // Ship size
+        auto *shipMtx = ship->GetMatrix();
+        if (!shipMtx)
+            continue;
+        auto *sbShip = dynamic_cast<SHIP_BASE *>(ship);
+        const CVECTOR shipVel = sbShip ? sbShip->State.vSpeed : CVECTOR(0.f);
         const auto s = ship->GetBoxsize();
-        const auto rd2 = (s.x * s.x + s.z * s.z) * 3.0f;
-        // Tell sharks about ships
+        // Tell sharks about ships (and physically kick them on submarine/hull impact)
         for (int32_t i = 0; i < num; i++)
-            shark[i].ShipApply(shipPos.x, shipPos.z, rd2);
+            shark[i].ShipApply(*shipMtx, s, shipVel, dltTime);
     }
     // The sea
     auto *sb = static_cast<SEA_BASE *>(core.GetEntityPointer(sea));

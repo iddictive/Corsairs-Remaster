@@ -38,7 +38,7 @@ class Sharks : public Entity
 
         void Reset(float cam_x, float cam_z);
         void Repulsion(Shark &shr);
-        void ShipApply(float x, float z, float r2);
+        void ShipApply(const CMatrix &shipMtx, const CVECTOR &boxSize, const CVECTOR &shipVel, float dltTime);
         void Coordination(float cam_x, float cam_z, float dltTime, SEA_BASE *sb, ISLAND_BASE *ib);
         void IslandCollision(ISLAND_BASE *ib, int32_t numPnt, float rad, float frc);
         void Event(Animation *animation, int32_t index, int32_t eventID, AnimationEvent event) override;
@@ -56,6 +56,7 @@ class Sharks : public Entity
         // Shark
         CVECTOR fforce; // Directional force
         CVECTOR spos;   // Model position
+        CVECTOR impactVel = CVECTOR(0.f); // Physical hull/submarine kick velocity
         CVECTOR angs;   // Model angles
         float turn;     // Angle change rate
         float imspd;    // Dive speed

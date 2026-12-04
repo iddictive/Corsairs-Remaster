@@ -3364,10 +3364,17 @@ extern "C" void StormMetalPublishSeaCamera(void*pointer,float depth){
      break;
     }
     const float elapsed=std::chrono::duration<float>(std::chrono::steady_clock::now()-d->oceanFloorEpoch).count();
+    id<MTLTexture> coastTex=d->oceanFloor.syncCoastTexture(d->metal);
+    const auto &coast=storm_metal::oceanCoastState();
+    const float coastInvSpan=1.f/(float(storm_metal::OceanCoastState::kSize)*storm_metal::OceanCoastState::kStep);
+    const simd_float4 coastSpec=coast.valid
+     ?simd_make_float4(coast.originX,coast.originZ,coastInvSpan,1.f)
+     :simd_make_float4(0.f,0.f,0.f,0.f);
     storm_metal::OceanFloorUniforms u{
      simd_mul(projection,view),
      simd_make_float4(d->landShadow.worldOrigin,elapsed),
      simd_make_float4(snapX,snapZ,step,float(storm_metal::OceanFloorRenderer::kGridCells)),
+     coastSpec,
      simd_make_float4(sunDir,sunEnergy),
      simd_make_float4(sunCol,1.f),
      d->underwaterUniforms.ambientColor
@@ -3377,6 +3384,8 @@ extern "C" void StormMetalPublishSeaCamera(void*pointer,float depth){
     d->bindCull(MTLCullModeNone);
     d->bindDepthBias(0.f,0.f);
     d->bindViewport(MTLViewport{double(d->vp.X),double(d->vp.Y),double(d->vp.Width),double(d->vp.Height),d->vp.MinZ,d->vp.MaxZ});
+    if(coastTex)[d->encoder setVertexTexture:coastTex atIndex:0];
+    if(auto samp=d->oceanFloor.coastSampler())[d->encoder setVertexSamplerState:samp atIndex:0];
     [d->encoder setVertexBytes:&u length:sizeof(u) atIndex:1];
     [d->encoder setFragmentBytes:&u length:sizeof(u) atIndex:1];
     const uint32_t vCount=storm_metal::OceanFloorRenderer::kGridCells*storm_metal::OceanFloorRenderer::kGridCells*6u;

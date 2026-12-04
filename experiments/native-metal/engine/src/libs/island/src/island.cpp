@@ -5,6 +5,7 @@
 #ifdef STORM_METAL_SHIP_HULL_DAMAGE
 #include "seabed_collision.hpp"
 #endif
+#include "ocean_floor.hpp"
 
 #include "core.h"
 #include "foam.h"
@@ -508,6 +509,7 @@ void ISLAND::Realize(uint32_t Delta_Time)
     CVECTOR vCamPos, vCamAng;
     float fPerspective;
     pRS->GetCamera(vCamPos, vCamAng, fPerspective);
+    storm_metal::updateOceanCoast(this, vCamPos.x, vCamPos.z, uint64_t(GetId()));
 #ifndef STORM_METAL_RENDERER_CONSUMERS
     float fOldNear, fOldFar;
     pRS->GetNearFarPlane(fOldNear, fOldFar);

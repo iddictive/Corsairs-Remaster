@@ -46,6 +46,9 @@ struct NuclearMissile
     bool sonicBoomPlayed = false;
     bool ignitionPlayed = false;
     bool launchedUnderwater = false;
+    bool underwaterBreached = false;
+    bool waterPlunging = false;
+    float waterEntryDepth = 0.f;
     bool intercepted = false;
     bool interceptionFragment = false;
     CVECTOR interceptedVelocity = CVECTOR(0.f);
@@ -444,6 +447,13 @@ inline float missileRenderAge(const NuclearMissile &missile, float remainderMs)
 
 inline CVECTOR nuclearPosition(const NuclearMissile &missile, float age)
 {
+    if (missile.waterPlunging) {
+        constexpr float kWaterDrag = 7.5f;
+        const float elapsed = std::clamp(age, 0.f, missile.duration);
+        const float travel = dragTravelTime(kWaterDrag, elapsed);
+        return missile.launch + missile.initialVelocity * travel +
+            CVECTOR(0.f, -9.81f * (elapsed - travel) / kWaterDrag, 0.f);
+    }
     if (missile.kinzhalReplanned && age >= missile.kinzhalReplanAge &&
         !missile.manualFlight && !missile.coasting && !missile.continueVelocity)
         return evasionDisplacement(missile, age);
@@ -536,6 +546,13 @@ inline CVECTOR nuclearPosition(const NuclearMissile &missile, float age)
 }
 inline CVECTOR nuclearVelocity(const NuclearMissile &missile, float age)
 {
+    if (missile.waterPlunging) {
+        constexpr float kWaterDrag = 7.5f;
+        const float elapsed = std::clamp(age, 0.f, missile.duration);
+        const float decay = std::exp(-kWaterDrag * elapsed);
+        return missile.initialVelocity * decay +
+            CVECTOR(0.f, -9.81f * (1.f - decay) / kWaterDrag, 0.f);
+    }
     const float t = std::clamp(age / missile.duration, 0.f, 1.f);
     const CVECTOR delta = missile.target - missile.launch;
     if (missile.manualFlight) return missile.manualVelocity;

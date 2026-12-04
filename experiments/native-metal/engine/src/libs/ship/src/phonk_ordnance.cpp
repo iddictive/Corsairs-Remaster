@@ -1,4 +1,5 @@
 #include "ship.h"
+#include "ocean_floor.hpp"
 #include "phonk_ordnance.hpp"
 #include "missile_trail_timing.hpp"
 #include "flyby_audio_geometry.hpp"
@@ -3024,11 +3025,13 @@ void SHIP::ExecutePhonkMissilesForOwner(SHIP *sourceShip, entid_t fortModel, uin
                 }
             }
             const float substepStartAge = missile.age;
-            const float dt = seconds / float(steps);
-            if (!missile.intercepted && !missile.manualFlight && !missile.continueVelocity)
+            const float hydroScale = (!planning && missile.launchedUnderwater && !missile.underwaterBreached &&
+                !missile.waterPlunging && pSea && before.y < pSea->WaveXZ(before.x, before.z)) ? .55f : 1.f;
+            const float dt = (seconds / float(steps)) * hydroScale;
+            if (!missile.intercepted && !missile.manualFlight && !missile.continueVelocity && !missile.waterPlunging)
                 advanceEvasion(missile, dt);
             if (!missile.intercepted && !missile.manualFlight && !missile.continueVelocity &&
-                !missile.coasting && !missile.kinzhalReplanned &&
+                !missile.waterPlunging && !missile.coasting && !missile.kinzhalReplanned &&
                 (missile.hasGuidanceClock || (missile.seeker && missile.guidanceUpdates > 0 && missile.guidedShip))) {
                 if (!missile.hasGuidanceClock) {
                     missile.hasGuidanceClock = true;
@@ -3117,14 +3120,39 @@ void SHIP::ExecutePhonkMissilesForOwner(SHIP *sourceShip, entid_t fortModel, uin
                     if (!sourceLive()) return;
                 }
             }
-            if (missile.launchedUnderwater && pSea && before.y > pSea->WaveXZ(before.x, before.z) + 1.f)
-                missile.launchedUnderwater = false;
+            if (missile.launchedUnderwater && pSea) {
+                const float waveAfter = pSea->WaveXZ(after.x, after.z);
+                if (!missile.underwaterBreached && after.y >= waveAfter) {
+                    missile.underwaterBreached = true;
+                    if (!planning) {
+                        const float u = std::clamp((waveAfter - before.y) / std::max(.001f, after.y - before.y), 0.f, 1.f);
+                        const CVECTOR breachPos = before + (after - before) * u;
+                        if (simulationSea) {
+                            simulationSea->StartImpactWave(breachPos.x, breachPos.z,
+                                std::clamp(missile::outerRadius(missile.type) * 14.f, 4.f, 11.f));
+                        }
+                        missileSound("phonk_missile_water_splash", breachPos);
+                        if (!sourceLive()) return;
+                        core.Event("SeaPhonk_ClusterFlame", "fffl", breachPos.x, breachPos.y, breachPos.z, 2);
+                        if (!sourceLive()) return;
+                    }
+                }
+                if (before.y > waveAfter + 1.f) missile.launchedUnderwater = false;
+            }
             const bool climbingUnderwaterExit = missile.launchedUnderwater && after.y >= before.y;
             ImpactSurface surface = ImpactSurface::Other;
             entid_t fragmentHitShip = 0;
             const entid_t selfIgnore = (sourceShip && missile.flightElapsed < .35f) ? sourceId : 0;
             float hit = missile.intercepted ? 2.f : firstSurface(pSea, pIsland, collisionShips, before, after, selfIgnore, &surface, true,
-                missile.interceptionFragment ? &fragmentHitShip : nullptr, climbingUnderwaterExit);
+                missile.interceptionFragment ? &fragmentHitShip : nullptr, climbingUnderwaterExit || missile.waterPlunging);
+            if (missile.waterPlunging && hit > 1.f) {
+                const float floorY = storm_metal::oceanFloorHeight(after.x, after.z);
+                if (after.y <= floorY) {
+                    const float dy = after.y - before.y;
+                    hit = std::clamp(dy < -.001f ? (floorY - before.y) / dy : 1.f, 0.f, 1.f);
+                    surface = ImpactSurface::Land;
+                }
+            }
             if (zirconSkimCruise && hit >= 0.f && hit <= 1.f && surface == ImpactSurface::Water) {
                 missile.terrainLift = std::min(48.f, missile.terrainLift + 6.f);
                 hit = 2.f;
@@ -3409,7 +3437,10 @@ void SHIP::ExecutePhonkMissilesForOwner(SHIP *sourceShip, entid_t fortModel, uin
                 const float offset = (missile.continueVelocity && missile.cluster ? 2.f :
                     missile.type == storm::ship::phonk::missile::Type::Kalibr ? 4.f : missile.type == missile::Type::Shtorm ? 6.f : 5.f)*modelScale;
                 const auto tailBefore=before-axisBefore*offset, tailAfter=visualEnd-axisAfter*offset;
-                StormMetalMissileVfxObservedSegment(pRS->GetNativeDevice(), &tailBefore.x, &tailAfter.x, trailSpan.duration, trailSpan.endLag, kalibrEject ? 8u : missileVfxType(missile.type));
+                const bool underwaterBubbles = missile.waterPlunging ||
+                    (missile.launchedUnderwater && !missile.underwaterBreached);
+                StormMetalMissileVfxObservedSegment(pRS->GetNativeDevice(), &tailBefore.x, &tailAfter.x,
+                    trailSpan.duration, trailSpan.endLag, (kalibrEject || underwaterBubbles) ? 8u : missileVfxType(missile.type));
                 if (kalibr && !planning && visualFraction > 0.f) {
                     const bool launchTurn = !missile.manualFlight && visualAge >= missile::kalibrPivotStart(missile.flightVariation) &&
                                             visualAge < missile::kalibrLaunchDuration(missile.flightVariation);
@@ -3739,12 +3770,12 @@ void SHIP::ExecutePhonkMissilesForOwner(SHIP *sourceShip, entid_t fortModel, uin
             const bool submunitionStalled = isBallisticSubmunition(missile) && missile.manualCluster && !missile.intercepted &&
                 hit > 1.f && missile.age >= 2.0f && ~nuclearVelocity(missile, missile.age) < stallSq;
             if (hit > 1.f && missile.age < missile.duration && !submunitionStalled) continue;
-            if (hit > 1.f && isBallisticSubmunition(missile) && !missile.intercepted) {
-                // Self-detonate in midair on timeout or aerodynamic stall instead of silently vanishing.
+            if (hit > 1.f && (isBallisticSubmunition(missile) || missile.waterPlunging) && !missile.intercepted) {
+                // Self-detonate when water plunge fuse expires or ballistic submunition times out.
                 hit = 1.f;
-                surface = ImpactSurface::Air;
+                surface = missile.waterPlunging ? ImpactSurface::Water : ImpactSurface::Air;
             }
-            if (hit > 1.f && !missile.intercepted && !missile.coasting) {
+            if (hit > 1.f && !missile.intercepted && !missile.coasting && !missile.waterPlunging) {
                 const auto velocity = missile.manualFlight ? missile.manualVelocity : nuclearVelocity(missile, missile.age);
                 missile.launch = after;
                 missile.initialVelocity = velocity;
@@ -3764,6 +3795,69 @@ void SHIP::ExecutePhonkMissilesForOwner(SHIP *sourceShip, entid_t fortModel, uin
                 break;
             }
             auto impact = hit <= 1.f ? before + (after - before) * hit : missile.target;
+            if (!planning && !missile.intercepted && !missile.interceptionFragment &&
+                !missile.waterPlunging && !missile::isAirDefense(missile.type) &&
+                hit <= 1.f && surface == ImpactSurface::Water) {
+                const float impAge = substepStartAge + (missile.age - substepStartAge) * std::clamp(hit, 0.f, 1.f);
+                const CVECTOR entryVel = missile.manualFlight ? missile.manualVelocity : nuclearVelocity(missile, impAge);
+                const float entrySpd = std::sqrt(~entryVel);
+                const bool heavyPenetrator = !missile.conventional ||
+                    missile.warhead == PHONK_WARHEAD_TANDEM ||
+                    missile.warhead == PHONK_WARHEAD_THERMOBARIC ||
+                    missile.type == missile::Type::Kinzhal ||
+                    missile.type == missile::Type::Zircon ||
+                    missile.type == missile::Type::Oreshnik;
+                const float steepRatio = entrySpd > 1.f ? -entryVel.y / entrySpd : 0.f;
+                const float plungeRoll = shotVariation(missile.shotId, uint32_t(missile.submunitionVariant) + 1u, 0x3a91c7d5u);
+                const bool shouldPlunge = steepRatio > .04f && (heavyPenetrator ? (steepRatio > .12f || plungeRoll < .65f) : plungeRoll < .62f);
+                if (shouldPlunge) {
+                    const float radiusHint = missile.conventional
+                        ? conventionalMissileRadius(missile.type, isBallisticSubmunition(missile), missile.warhead) * missile.blastScale
+                        : missile.yield.radius;
+                    const float depthVar = shotVariation(missile.shotId, uint32_t(missile.submunitionVariant) + 3u, 0x71e49a21u);
+                    const float plungeFuse = heavyPenetrator ? (.16f + .16f * depthVar) : (.09f + .12f * depthVar);
+                    const float speedDamp = heavyPenetrator ? .44f : .34f;
+                    const CVECTOR plungeVel(entryVel.x * (speedDamp * .75f),
+                                            std::min(entryVel.y * speedDamp, heavyPenetrator ? -18.f : -12.f),
+                                            entryVel.z * (speedDamp * .75f));
+                    const float entryFloor = storm_metal::oceanFloorHeight(impact.x, impact.z);
+                    if (impact.y > entryFloor + 1.5f) {
+                        missile.waterPlunging = true;
+                        missile.launchedUnderwater = false;
+                        missile.waterEntryDepth = impact.y;
+                        missile.launch = impact;
+                        missile.initialVelocity = plungeVel;
+                        missile.manualFlight = false;
+                        missile.coasting = false;
+                        missile.continueVelocity = false;
+                        missile.kinzhalReplanned = false;
+                        missile.hasGuidanceClock = false;
+                        missile.seeker = false;
+                        missile.guidedShip = 0;
+                        missile.split = false;
+                        missile.age = 0.f;
+                        missile.duration = plungeFuse;
+                        missile.visualHeat = std::min(missile.visualHeat, .20f);
+                        const CVECTOR plungeDir = (~plungeVel) > .01f ? !plungeVel : CVECTOR(0.f, -1.f, 0.f);
+                        missile.target = impact + plungeDir * 12.f;
+                        stopMotorAudio(missile.audioMotorToken, 35);
+                        if (simulationSea) {
+                            simulationSea->StartImpactWave(impact.x, impact.z, std::max(3.f, radiusHint * .38f));
+                        }
+                        missileSound("phonk_missile_water_splash", impact);
+                        if (!sourceLive()) return;
+                        core.Event("SeaPhonk_ClusterFlame", "fffl", impact.x, impact.y, impact.z, 2);
+                        if (!sourceLive()) return;
+                        continue;
+                    }
+                }
+            }
+            const bool fromWaterPlunge = missile.waterPlunging;
+            const float waveAtImpact = simulationSea ? simulationSea->WaveXZ(impact.x, impact.z) : 0.f;
+            const float subDepth = (fromWaterPlunge || surface == ImpactSurface::Water)
+                ? std::max(0.f, waveAtImpact - impact.y)
+                : 0.f;
+            const bool underwaterBlast = fromWaterPlunge && subDepth > .35f;
             missile.active = false;
             stopMotorAudio(missile.audioMotorToken, 35);
             if (missile.shotId == state.cameraShot) {
@@ -3773,7 +3867,14 @@ void SHIP::ExecutePhonkMissilesForOwner(SHIP *sourceShip, entid_t fortModel, uin
             }
             // Register the audible contact at the same point as the visible
             // hit, before synchronous damage/VFX callbacks can retire its owner.
-            if (surface == ImpactSurface::Water) {
+            if (underwaterBlast) {
+                missileSound("phonk_water_payload_impact", impact, .95f);
+                if (!sourceLive()) return;
+                if (!isBallisticSubmunition(missile) && !missile.interceptionFragment) {
+                    const auto waterCue = std::string("water_") + missileImpactSound(missile.type);
+                    missileSound(waterCue.c_str(), impact, .55f);
+                }
+            } else if (surface == ImpactSurface::Water) {
                 if (isBallisticSubmunition(missile) || missile.interceptionFragment)
                     missileSound("phonk_water_payload_impact", impact);
                 else {
@@ -3790,8 +3891,12 @@ void SHIP::ExecutePhonkMissilesForOwner(SHIP *sourceShip, entid_t fortModel, uin
                 const bool unsplitClusterHE = missile.cluster && !submunition && !missile.intercepted;
                 const float radius = conventionalMissileRadius(missile.type, submunition,
                     unsplitClusterHE ? 1u : missile.warhead) * missile.blastScale;
-                if (!missile.intercepted && surface == ImpactSurface::Water)
-                    simulationSea->StartImpactWave(impact.x, impact.z, radius);
+                if (!missile.intercepted && (surface == ImpactSurface::Water || underwaterBlast)) {
+                    const float waveRadius = underwaterBlast
+                        ? radius * std::clamp(1.30f + subDepth * .045f, 1.30f, 1.65f)
+                        : radius;
+                    simulationSea->StartImpactWave(impact.x, impact.z, waveRadius);
+                }
                 // GOOD_BOMBS is the unscaled ammo value. A close-range 48 lb
                 // cannon bomb uses 12 times that value; keep missile hits at
                 // roughly 4x/6x that reference, before armour and perks.
@@ -3864,6 +3969,9 @@ void SHIP::ExecutePhonkMissilesForOwner(SHIP *sourceShip, entid_t fortModel, uin
                             ? (missile.warhead == PHONK_WARHEAD_TANDEM ? std::clamp(radius * .85f, 28.f, 44.f) : std::clamp(radius * .32f, 36.f, 60.f))
                             : std::clamp(radius * .58f, 10.f, 32.f);
                         visualRadius *= sizeVar;
+                        if (underwaterBlast) {
+                            visualRadius *= std::clamp(1.f - subDepth * .038f, .38f, .82f);
+                        }
                         if (surface == ImpactSurface::Ship) {
                             if (missile.warhead == PHONK_WARHEAD_TANDEM) {
                                 visualImpact -= direction * std::min(1.5f, radius * .08f);
@@ -3879,8 +3987,19 @@ void SHIP::ExecutePhonkMissilesForOwner(SHIP *sourceShip, entid_t fortModel, uin
                         const unsigned visualSurface = missile.intercepted ? unsigned(ImpactSurface::Air) : unsigned(surface);
                         rendered = StormMetalClusterImpact(pRS->GetNativeDevice(), &visualImpact.x, &direction.x,
                                                            visualSurface, visualRadius, visualWarhead);
+                        if (underwaterBlast) {
+                            const CVECTOR plumeOrigin(visualImpact.x, waveAtImpact, visualImpact.z);
+                            const CVECTOR plumeUp(0.f, 1.f, 0.f);
+                            const float plumeRadius = std::clamp(radius * (.72f + .18f * std::min(subDepth / 6.f, 1.f)), 8.f, 36.f);
+                            StormMetalClusterImpact(pRS->GetNativeDevice(), &plumeOrigin.x, &plumeUp.x,
+                                                    unsigned(ImpactSurface::Water), plumeRadius, 1u);
+                        }
                     }
 #endif
+                    if (underwaterBlast) {
+                        core.Event("SeaPhonk_ClusterFlame", "fffl", visualImpact.x, waveAtImpact, visualImpact.z, 2);
+                        if (!sourceLive()) return;
+                    }
                     if (!rendered) {
                         const bool surfaceEffect = surface == ImpactSurface::Water || (!missile.intercepted && ((missile.cluster && !unsplitClusterHE) || missile.warhead == 4));
                         core.Event(surfaceEffect ? "SeaPhonk_ClusterFlame" : "Ball_BombExplosion", "fffl",
@@ -3902,7 +4021,7 @@ void SHIP::ExecutePhonkMissilesForOwner(SHIP *sourceShip, entid_t fortModel, uin
             // +/-10% natural yield scatter per nuclear detonation so simultaneous salvos don't clone identically.
             const float yieldVar = .90f + .20f * shotVariation(missile.shotId, state.blastSerial, 0x5c3d9a1fu);
             blast->yield.radius *= yieldVar;
-            blast->yield.visibleRadius *= yieldVar;
+            blast->yield.visibleRadius *= yieldVar * (underwaterBlast ? std::clamp(1.f - subDepth * .025f, .62f, 1.f) : 1.f);
             const float seaY = simulationSea ? simulationSea->WaveXZ(impact.x, impact.z) : 0.f;
             const float waterClearance = impact.y - seaY;
             float terrainBelowHit = 2.f;
@@ -3929,6 +4048,10 @@ void SHIP::ExecutePhonkMissilesForOwner(SHIP *sourceShip, entid_t fortModel, uin
                 blast->smokeSurface = BlastSmokeSurface::Unconfirmed;
                 blast->stemFloor = 0.f;
             }
+            if (underwaterBlast) {
+                core.Event("SeaPhonk_ClusterFlame", "fffl", impact.x, seaY, impact.z, 2);
+                if (!sourceLive()) return;
+            }
             const float seed = blast->seed;
             if (!sourceShip) return; // Fort ordnance is conventional.
             sourceShip->ApplyPhonkNuclearImpact(impact, blast->yield.radius, missile.owner, *blast);
@@ -3938,7 +4061,7 @@ void SHIP::ExecutePhonkMissilesForOwner(SHIP *sourceShip, entid_t fortModel, uin
             // The validated pointer belongs to this exact sea entity/frame.
             simulationSea->StartNuclearWave(impact.x, impact.z, unsigned(state.blastSerial % 4),
                 std::abs(waterClearance) <= blast->yield.radius,
-                std::cbrt(float(std::max(1u, blast->yield.tier))) * yieldVar);
+                std::cbrt(float(std::max(1u, blast->yield.tier))) * yieldVar * (underwaterBlast ? 1.35f : 1.f));
         }
         if (!planning)
             updateMissileMotor(missile, listener,

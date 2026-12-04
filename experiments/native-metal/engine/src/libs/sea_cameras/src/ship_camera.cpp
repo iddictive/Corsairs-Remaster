@@ -3,6 +3,7 @@
 #include "ship_camera.h"
 #include "ship_base.h"
 #include "camera_borrower.h"
+#include "ocean_floor.hpp"
 
 #include "math_inlines.h"
 
@@ -154,9 +155,10 @@ void SHIP_CAMERA::Move(float fDeltaTime)
     boxSize.y += hullY - framingReference;
     boxSize *= CVECTOR(SCMR_BOXSCALE_X * 0.5f, SCMR_BOXSCALE_Y * 0.5f, SCMR_BOXSCALE_Z * 0.5f);
     boxSize.y = boxSize.y + (std::min(boxSize.y, 4.5f) - boxSize.y) * submergedBlend;
-    // Project real height (with masts); smoothly blend mast projection underwater so chase camera stays close.
+    // Project real height (with masts); smoothly blend mast projection underwater while preserving wide X zoom-out.
     const auto realBoxSize = GetAIObj()->GetRealBoxsize();
-    const float mastProj = realBoxSize.y + (std::min(realBoxSize.y, 12.f) - realBoxSize.y) * submergedBlend;
+    const float subMast = std::clamp(realBoxSize.y * .72f, 24.f, 44.f);
+    const float mastProj = realBoxSize.y + (subMast - realBoxSize.y) * submergedBlend;
     boxSize.x += mastProj;
     boxSize.z += mastProj;
 
@@ -167,12 +169,11 @@ void SHIP_CAMERA::Move(float fDeltaTime)
     const float extension = outer * outer;
     const float extraRadius = stockFar * .25f * extension;
     // Semi-axes of the ellipsoid along which the camera moves.
-    const float subScale = 1.f + (.68f - 1.f) * submergedBlend;
-    a = (boxSize.x * 1.2f + fDistance * (stockFar - boxSize.x * 1.2f) + extraRadius) * subScale;
+    a = boxSize.x * 1.2f + fDistance * (stockFar - boxSize.x * 1.2f) + extraRadius;
     const float normalB = boxSize.y * 1.5f + fDistance * (70.0f - boxSize.y * 1.5f) + 12.f * extension;
-    const float subB = 10.0f + fDistance * 16.0f;
+    const float subB = 14.0f + fDistance * 42.0f;
     b = normalB + (subB - normalB) * submergedBlend;
-    c = (boxSize.z * 1.2f + fDistance * (stockFar - boxSize.z * 1.2f) + extraRadius) * subScale;
+    c = boxSize.z * 1.2f + fDistance * (stockFar - boxSize.z * 1.2f) + extraRadius;
     // Find the position of the camera on the ellipsoid
     vCenter.y += (0.5f * boxSize.y) + (2.0f - 0.5f * boxSize.y) * submergedBlend;
     CVECTOR vPos;
@@ -197,6 +198,7 @@ void SHIP_CAMERA::Move(float fDeltaTime)
         vCenter.y += realBoxSize.y * vAng.x * 6.0f;
     // Limit the height from the bottom on ordinary ships; submarine mode freely dives underwater.
     const auto fWaveY = pSea->WaveXZ(vPos.x, vPos.z);
+    const float floorClampY = storm_metal::oceanFloorHeight(vPos.x, vPos.z) + 2.8f;
     if (!subCamera)
     {
         if (vPos.y - fWaveY < fMinHeightOnSea)
@@ -204,7 +206,7 @@ void SHIP_CAMERA::Move(float fDeltaTime)
     }
     else
     {
-        vPos.y = std::max(vPos.y, fWaveY - 175.f);
+        vPos.y = std::max(vPos.y, floorClampY);
         if (shipSurfaceY < fWaveY - 2.0f && std::abs(vPos.y - fWaveY) < .35f)
             vPos.y = fWaveY + (vPos.y >= fWaveY ? .35f : -.35f);
     }
@@ -217,6 +219,10 @@ void SHIP_CAMERA::Move(float fDeltaTime)
         ShipsCollision(vPos);
         IslandCollision(vPos);
     }
+    if (subCamera)
+    {
+        vPos.y = std::max(vPos.y, storm_metal::oceanFloorHeight(vPos.x, vPos.z) + 2.8f);
+    }
     // Smooth camera height relative to the ship hull so wave chop never shakes the camera,
     // while takeoff, diving, and flight track vertical ship motion with zero step jump or lag.
     (void)oldPosY;
@@ -227,7 +233,7 @@ void SHIP_CAMERA::Move(float fDeltaTime)
     } else {
         const float rate = relPosY > smoothedPosY ? 14.f : 8.f;
         smoothedPosY += (relPosY - smoothedPosY) * (1.f - std::exp(-rate * std::min(fDeltaTime, .1f)));
-        vPos.y = subCamera ? std::max(hullY + smoothedPosY, fWaveY - 175.f) :
+        vPos.y = subCamera ? std::max(hullY + smoothedPosY, storm_metal::oceanFloorHeight(vPos.x, vPos.z) + 2.8f) :
             std::max(hullY + smoothedPosY, fWaveY + fMinHeightOnSea * 0.5f);
     }
     // Set new camera

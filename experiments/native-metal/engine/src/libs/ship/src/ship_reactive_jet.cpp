@@ -314,7 +314,8 @@ const char *SHIP::PreparePhonkJetWorld()
     const auto position = GetPos();
     const float bodyRadius = .5f * std::sqrt(~State.vBoxSize);
     const float margin = bodyRadius + std::sqrt(~WorldSpeed(State)) * .25f + 32.f;
-    if (stamp != phonkJet.terrainStamp ||
+    const uint64_t terrainVersionStamp = HashWord(stamp, storm_metal::oceanCoastState().version);
+    if (terrainVersionStamp != phonkJet.terrainStamp ||
         std::sqrt(~(position - phonkJet.terrainCenter)) + margin > phonkJet.terrainRadius)
     {
         const float radius = std::max(600.f, margin * 2.f);
