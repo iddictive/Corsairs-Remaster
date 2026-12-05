@@ -5,6 +5,75 @@
 #include <algorithm>
 #include <cmath>
 
+bool SHIP::RetainedHullRootBox(CVECTOR &boxCenter, CVECTOR &boxSize) const
+{
+    auto *model = bMounted ? const_cast<SHIP *>(this)->GetModel() : nullptr;
+    auto *root = model ? model->GetNode(0) : nullptr;
+    if (!root || !root->geo) return false;
+    GEOS::INFO info{};
+    root->geo->GetInfo(info);
+    boxCenter = CVECTOR(info.boxcenter.x, info.boxcenter.y, info.boxcenter.z);
+    boxSize = CVECTOR(info.boxsize.x, info.boxsize.y, info.boxsize.z);
+    storm_ship_laser::Bounds retained{};
+    if (root->geo->HullMaterialBounds(retained) &&
+        retained.hi.x > retained.lo.x && retained.hi.y > retained.lo.y && retained.hi.z > retained.lo.z)
+    {
+        boxCenter = CVECTOR((retained.lo.x + retained.hi.x) * .5f,
+                            (retained.lo.y + retained.hi.y) * .5f,
+                            (retained.lo.z + retained.hi.z) * .5f);
+        boxSize = CVECTOR(retained.hi.x - retained.lo.x,
+                          retained.hi.y - retained.lo.y,
+                          retained.hi.z - retained.lo.z);
+    }
+    return std::isfinite(boxSize.x) && std::isfinite(boxSize.y) && std::isfinite(boxSize.z) &&
+           boxSize.x > 0.f && boxSize.y > 0.f && boxSize.z > 0.f;
+}
+
+bool SHIP::ApplyBlastHullCleavage(const CVECTOR &center, float strength, int32_t owner,
+                                  ATTRIBUTES *attacker, const CVECTOR *fragmentImpulse, bool multiSplit)
+{
+    if (!bMounted || !(strength > 0.f) || !std::isfinite(strength)) return false;
+    auto *model = GetModel();
+    auto *root = model ? model->GetNode(0) : nullptr;
+    if (!root || !root->geo) return false;
+    CVECTOR boxCenter(0.f), boxSize(0.f);
+    if (!RetainedHullRootBox(boxCenter, boxSize)) return false;
+    // Keep at least a visible sinking stump rather than slicing micro-slivers away.
+    if (std::max(boxSize.x, boxSize.z) < 3.f || std::min(boxSize.x, std::max(boxSize.y, boxSize.z)) < 1.f)
+        return false;
+    const auto hullCenter = root->glob_mtx * boxCenter;
+    CVECTOR direction = center - hullCenter;
+    if ((~direction) < .001f) direction = CVECTOR(1.f, 0.f, 0.f);
+    direction = !direction;
+    const float reach = .5f * (std::abs(direction | root->glob_mtx.Vx()) * boxSize.x +
+                               std::abs(direction | root->glob_mtx.Vy()) * boxSize.y +
+                               std::abs(direction | root->glob_mtx.Vz()) * boxSize.z);
+    if (!(reach > .5f)) return false;
+    const auto queuePlane = [&](const CVECTOR &worldNormalDir, const CVECTOR &worldCutPoint) {
+        storm::ship::phonk::LaserPlane plane;
+        model->mtx.MulToInvNorm(worldNormalDir, plane.normal);
+        if ((~plane.normal) < 1.e-6f) return false;
+        plane.normal = !plane.normal;
+        CVECTOR localPoint;
+        model->mtx.MulToInv(worldCutPoint, localPoint);
+        plane.distance = plane.normal | localPoint;
+        return ApplyPhonkLaserCut(plane, false, owner, attacker, false,
+                                  fragmentImpulse ? *fragmentImpulse : CVECTOR(0.f));
+    };
+    const float clampedStrength = std::clamp(strength, .15f, 1.f);
+    const CVECTOR primaryPoint = hullCenter + direction * (reach * std::clamp(1.f - clampedStrength, -.18f, .82f));
+    const bool accepted = queuePlane(direction, primaryPoint);
+    if (accepted && multiSplit && clampedStrength >= .74f && std::max(boxSize.x, boxSize.z) > 12.f)
+    {
+        auto side = CVECTOR(0.f, 1.f, 0.f) ^ direction;
+        if ((~side) < .01f) side = CVECTOR(1.f, 0.f, 0.f) ^ direction;
+        side = !side;
+        const CVECTOR secondaryPoint = hullCenter - direction * (reach * .25f);
+        queuePlane(side, secondaryPoint);
+    }
+    return accepted;
+}
+
 void SHIP::ApplyPhonkNuclearImpact(const CVECTOR &center, float radius, int32_t owner,
                                  storm::ship::phonk::NuclearBlast &blast)
 {
@@ -55,7 +124,8 @@ void SHIP::ApplyPhonkNuclearImpact(const CVECTOR &center, float radius, int32_t 
         auto *model = ship->GetModel();
         auto *root = model ? model->GetNode(0) : nullptr;
         if (!root || !root->geo) continue;
-        GEOS::INFO info{}; root->geo->GetInfo(info);
+        CVECTOR boxCenter(0.f), boxSize(0.f);
+        if (!ship->RetainedHullRootBox(boxCenter, boxSize)) continue;
         const auto position = ship->GetPos();
         storm::ship::phonk::NuclearPressureContact contact;
         contact.ship = id;
@@ -65,24 +135,13 @@ void SHIP::ApplyPhonkNuclearImpact(const CVECTOR &center, float radius, int32_t 
         const bool wasDead = ship->isDead();
         const bool canFloat = !wasDead && ship->CanFloatPhonkNuclearWreck();
         CVECTOR local; root->glob_mtx.MulToInv(center, local);
-        const CVECTOR closest(std::clamp(local.x, info.boxcenter.x - info.boxsize.x * .5f, info.boxcenter.x + info.boxsize.x * .5f),
-                              std::clamp(local.y, info.boxcenter.y - info.boxsize.y * .5f, info.boxcenter.y + info.boxsize.y * .5f),
-                              std::clamp(local.z, info.boxcenter.z - info.boxsize.z * .5f, info.boxcenter.z + info.boxsize.z * .5f));
+        const CVECTOR closest(std::clamp(local.x, boxCenter.x - boxSize.x * .5f, boxCenter.x + boxSize.x * .5f),
+                              std::clamp(local.y, boxCenter.y - boxSize.y * .5f, boxCenter.y + boxSize.y * .5f),
+                              std::clamp(local.z, boxCenter.z - boxSize.z * .5f, boxCenter.z + boxSize.z * .5f));
         const float distance = std::sqrt(~(root->glob_mtx * closest - center));
         if (!std::isfinite(distance) || distance >= radius) continue;
         blast.contacts.back().directDamage = true;
         const float strength = 1.f - distance / radius;
-        const auto hullCenter = root->glob_mtx * CVECTOR(info.boxcenter.x, info.boxcenter.y, info.boxcenter.z);
-        CVECTOR direction = center - hullCenter;
-        if ((~direction) < .001f) direction = CVECTOR(1.f, 0.f, 0.f);
-        direction = !direction;
-        const float reach = .5f * (std::abs(direction | root->glob_mtx.Vx()) * info.boxsize.x +
-            std::abs(direction | root->glob_mtx.Vy()) * info.boxsize.y +
-            std::abs(direction | root->glob_mtx.Vz()) * info.boxsize.z);
-        storm::ship::phonk::LaserPlane plane;
-        model->mtx.MulToInvNorm(direction, plane.normal); plane.normal = !plane.normal;
-        CVECTOR cutPoint; model->mtx.MulToInv(hullCenter + direction * (reach * (1.f - strength)), cutPoint);
-        plane.distance = plane.normal | cutPoint;
         // Geometry owns breakup/flooding; the blast below pays partial HP once.
         if (auto sailors = core.GetEntityId("sailors"))
             core.Send_Message(sailors, "laffffff", MSG_PEOPLES_ON_SHIP_HULLHIT, character,
@@ -91,7 +150,7 @@ void SHIP::ApplyPhonkNuclearImpact(const CVECTOR &center, float radius, int32_t 
         ship = static_cast<SHIP *>(core.GetEntityPointer(id));
         if (!ship || !ATTRIBUTES::IsLive(ship->GetACharacter())) continue;
         auto *attacker = GetACharacter();
-        ship->ApplyPhonkLaserCut(plane, false, owner, ATTRIBUTES::IsLive(attacker) ? attacker : nullptr, false);
+        ship->ApplyBlastHullCleavage(center, strength, owner, ATTRIBUTES::IsLive(attacker) ? attacker : nullptr, nullptr, true);
         if (!sourceLive()) return;
         ship = static_cast<SHIP *>(core.GetEntityPointer(id));
         character = ship ? ship->GetACharacter() : nullptr;

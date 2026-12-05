@@ -2499,7 +2499,7 @@ bool SHIP::ApplyPhonkBlastSplash(const storm::ship::phonk::BlastSplashParams &pa
         auto *character = ship ? ship->GetACharacter() : nullptr;
         auto *model = ship ? ship->GetModel() : nullptr;
         auto *root = model ? model->GetNode(0) : nullptr;
-        if (!ship || !ship->bMounted || ship->isDead() || !ATTRIBUTES::IsLive(character) || !root || !root->geo) continue;
+        if (!ship || !ship->bMounted || !ATTRIBUTES::IsLive(character) || !root || !root->geo) continue;
         const auto characterIndex = character->GetAttributeAsDword("index", uint32_t(-1));
         auto *admitted = core.Event(params.interceptedEvent ? "SeaPhonk_InterceptNuclearWave" : "SeaPhonk_NuclearWave",
                                     "alf", character, params.owner, 0.f);
@@ -2509,16 +2509,16 @@ bool SHIP::ApplyPhonkBlastSplash(const storm::ship::phonk::BlastSplashParams &pa
         character = ship ? ship->GetACharacter() : nullptr;
         model = ship ? ship->GetModel() : nullptr;
         root = model ? model->GetNode(0) : nullptr;
+        CVECTOR boxCenter(0.f), boxSize(0.f);
         if (!ship || !ship->bMounted || !ATTRIBUTES::IsLive(character) ||
-            character->GetAttributeAsDword("index", uint32_t(-1)) != characterIndex || !root || !root->geo) continue;
-        GEOS::INFO info{};
-        root->geo->GetInfo(info);
+            character->GetAttributeAsDword("index", uint32_t(-1)) != characterIndex ||
+            !root || !root->geo || !ship->RetainedHullRootBox(boxCenter, boxSize)) continue;
         CVECTOR local;
         root->glob_mtx.MulToInv(params.impact, local);
         const CVECTOR closest(
-            std::clamp(local.x, info.boxcenter.x - info.boxsize.x * .5f, info.boxcenter.x + info.boxsize.x * .5f),
-            std::clamp(local.y, info.boxcenter.y - info.boxsize.y * .5f, info.boxcenter.y + info.boxsize.y * .5f),
-            std::clamp(local.z, info.boxcenter.z - info.boxsize.z * .5f, info.boxcenter.z + info.boxsize.z * .5f));
+            std::clamp(local.x, boxCenter.x - boxSize.x * .5f, boxCenter.x + boxSize.x * .5f),
+            std::clamp(local.y, boxCenter.y - boxSize.y * .5f, boxCenter.y + boxSize.y * .5f),
+            std::clamp(local.z, boxCenter.z - boxSize.z * .5f, boxCenter.z + boxSize.z * .5f));
         auto hitPoint = root->glob_mtx * closest;
         auto direction = hitPoint - params.impact;
         float distance = std::sqrt(~direction);
@@ -2556,22 +2556,41 @@ bool SHIP::ApplyPhonkBlastSplash(const storm::ship::phonk::BlastSplashParams &pa
             // (especially the directly struck hull) must not swallow splash to nearby ships.
             if (pIsland && firstSurface(nullptr, pIsland, {}, params.impact + direction * .05f, hitPoint, id, nullptr, true) < .99f) continue;
         } else direction = CVECTOR(0.f, 1.f, 0.f);
+        const bool wasDead = ship->isDead();
         auto *before = character->GetAttributeClass("Ship");
         const bool hadHP = before && before->GetAttribute("HP");
         const float hp = hadHP ? before->GetAttributeAsFloat("HP") : 0.f;
-        core.Event(params.interceptedEvent ? "SeaPhonk_InterceptConventionalDamage" : "SeaPhonk_ConventionalDamage",
-                   "alffll", character, params.owner, power, params.bombMultiplier, int32_t(params.damageWarhead), params.surrenderEpoch);
-        if (!sourceLive()) return false;
-        ship = static_cast<SHIP *>(core.GetEntityPointer(id));
-        if (!ship || ship->GetACharacter() != character || !ATTRIBUTES::IsLive(character)) continue;
-        auto *after = character->GetAttributeClass("Ship");
-        const bool hasHP = after && after->GetAttribute("HP");
-        const float damage = storm_hull_damage::admittedDamage(hadHP, hp, hasHP,
-            hasHP ? after->GetAttributeAsFloat("HP") : 0.f);
-        if (damage > 0.f) {
+        const float shipMaxHP = ship->GetAShip() ? ship->GetAShip()->GetAttributeAsFloat("HP") : hp;
+        float damage = 0.f;
+        if (!wasDead) {
+            core.Event(params.interceptedEvent ? "SeaPhonk_InterceptConventionalDamage" : "SeaPhonk_ConventionalDamage",
+                       "alffll", character, params.owner, power, params.bombMultiplier, int32_t(params.damageWarhead), params.surrenderEpoch);
+            if (!sourceLive()) return false;
+            ship = static_cast<SHIP *>(core.GetEntityPointer(id));
+            if (!ship || ship->GetACharacter() != character || !ATTRIBUTES::IsLive(character)) continue;
+            auto *after = character->GetAttributeClass("Ship");
+            const bool hasHP = after && after->GetAttribute("HP");
+            damage = storm_hull_damage::admittedDamage(hadHP, hp, hasHP,
+                hasHP ? after->GetAttributeAsFloat("HP") : 0.f);
+        }
+        const float blastWork = params.bombMultiplier * power * 19.5f *
+            (params.cumulative ? 1.30f : params.thermobaric ? 1.05f : params.damageWarhead == 4u ? .85f : 1.f);
+        if (damage > 0.f || (wasDead && blastWork > 0.f)) {
             const CVECTOR boreDir = params.cumulative && (~params.incomingStepAxis) > .001f ? !params.incomingStepAxis : direction;
+            const float craterEnergy = damage > 0.f ? 0.f : blastWork * 1.6e4f;
             ship->ApplyHullProjectileImpact(hitPoint, -direction, boreDir, damage,
-                params.owner, (params.cumulative && jetFocus > .5f) ? HullProjectileProfile::CumulativeJet : HullProjectileProfile::Bomb, 0.f);
+                params.owner, (params.cumulative && jetFocus > .5f) ? HullProjectileProfile::CumulativeJet : HullProjectileProfile::Bomb,
+                craterEnergy);
+            if (!params.cumulative && shipMaxHP > 0.f) {
+                const float cleaveRatio = blastWork / std::max(400.f, shipMaxHP);
+                if (cleaveRatio >= .45f) {
+                    const float cleaveStrength = std::clamp((cleaveRatio - .30f) * .42f, .24f, .78f);
+                    auto *attackerAttr = sourceShip && ATTRIBUTES::IsLive(sourceShip->GetACharacter())
+                        ? sourceShip->GetACharacter() : nullptr;
+                    ship->ApplyBlastHullCleavage(params.impact, cleaveStrength, params.owner, attackerAttr,
+                                                 nullptr, cleaveRatio >= 1.45f);
+                }
+            }
             if (params.thermobaric) {
                 const float shove = std::clamp(power * (params.oreshnikShove ? 16.f : 9.f), 2.f, 20.f);
                 CVECTOR pushDir = ship->GetPos() - params.impact;
@@ -2584,7 +2603,7 @@ bool SHIP::ApplyPhonkBlastSplash(const storm::ship::phonk::BlastSplashParams &pa
         }
         if (!sourceLive()) return false;
         ship = static_cast<SHIP *>(core.GetEntityPointer(id));
-        if (params.allowIgnite && damage > 0.f && ship && ship->bMounted &&
+        if (params.allowIgnite && (damage > 0.f || (wasDead && blastWork > 0.f)) && ship && ship->bMounted &&
             ship->GetACharacter() == character && ATTRIBUTES::IsLive(character) &&
             ignited < (params.damageWarhead == 4u ? 3u : 2u)) {
             const float fireStrength = (params.damageWarhead == 4u ? std::min(1.6f, 1.45f * power) :

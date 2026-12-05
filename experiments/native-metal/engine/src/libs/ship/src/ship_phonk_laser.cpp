@@ -324,6 +324,33 @@ float contourArea(const std::vector<CVECTOR> &contour)
     }
     return float(std::abs(area) * .5);
 }
+bool clipHullWaterline(const std::vector<CVECTOR> &source, const storm_ship_laser::Plane &field,
+                       bool materialReady, std::vector<CVECTOR> &out)
+{
+    out.clear();
+    std::vector<storm_ship_laser::Vec3> waterline;
+    waterline.reserve(source.size());
+    for (const auto &point : source) waterline.push_back({point.x, point.y, point.z});
+    const auto clipped = storm_ship_laser::clipContour(waterline, field);
+    if (!clipped.valid) {
+        if (!materialReady) return false;
+        out = source;
+        return true;
+    }
+    float bestArea = -1.f;
+    for (const auto &loop : clipped.loops) {
+        std::vector<CVECTOR> candidate;
+        candidate.reserve(loop.size());
+        for (const auto &point : loop) candidate.emplace_back(point.x, point.y, point.z);
+        const float area = contourArea(candidate);
+        if (area > bestArea) {
+            bestArea = area;
+            out = std::move(candidate);
+        }
+    }
+    if (out.size() < 3) out.clear();
+    return true;
+}
 CMatrix fragmentPose(const LaserFragment &piece, float seconds)
 {
     CMatrix rotation, basis = piece.world;
@@ -726,13 +753,9 @@ bool SHIP::StartPhonkLaserWork() try
         work.originalArea = contourArea(work.originalContour);
         if (bKeelContour) work.originalKeel.assign(std::begin(vKeelContour), std::end(vKeelContour));
     }
-    std::vector<storm_ship_laser::Vec3> waterline;
-    for (const auto &point : work.originalContour) waterline.push_back({point.x, point.y, point.z});
-    // The finite material snapshot owns holes and detached sections. Its
-    // conservative waterplane must not reject a valid multi-loop cut.
     if(work.request.releaseOnly||!plane.beams.empty())work.contour=work.originalContour;
-    else{const auto clipped=storm_ship_laser::clipContour(waterline,cutField(plane));if(!clipped.valid||clipped.loops.size()>1)return false;
-        if(!clipped.loops.empty())for(const auto&point:clipped.loops.front())work.contour.emplace_back(point.x,point.y,point.z);}
+    else if (!clipHullWaterline(work.originalContour, cutField(plane), phonkLaser.materialReady, work.contour))
+        return false;
     if (work.contour.size() < 3) work.contour.clear();
     unsigned nodes = 0;
     std::vector<NODE*> affected, supportReceivers;
@@ -1126,15 +1149,8 @@ bool SHIP::ApplyPhonkLaserCutNow(const storm::ship::phonk::LaserPlane &plane, bo
     std::vector<CVECTOR> contour;
     if (prepared) contour = std::move(prepared->contour);
     else if(!plane.beams.empty())contour=phonkLaser.contour;
-    else
-    {
-        std::vector<storm_ship_laser::Vec3> waterline;
-        for (const auto &point : phonkLaser.contour) waterline.push_back({point.x, point.y, point.z});
-        const auto clipped = storm_ship_laser::clipContour(waterline, cutField(plane));
-        if (!clipped.valid || clipped.loops.size() > 1) return false;
-        if (!clipped.loops.empty()) for (const auto &point : clipped.loops.front()) contour.emplace_back(point.x, point.y, point.z);
-        if (contour.size() < 3) contour.clear();
-    }
+    else if (!clipHullWaterline(phonkLaser.contour, cutField(plane), phonkLaser.materialReady, contour))
+        return false;
     const CVECTOR worldNormal = modelWorld * plane.normal - modelWorld.Pos();
     const uint64_t owner = uint64_t(blots_id);
     const auto cut = [&](int index, NODE *node, storm_ship_laser::Result &result, const storm_ship_laser::SupportSpan *support = nullptr) {

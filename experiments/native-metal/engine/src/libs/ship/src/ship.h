@@ -273,6 +273,10 @@ class SHIP : public SHIP_BASE
     void DrawPhonkOrdnance();
     void ApplyPhonkNuclearImpact(const CVECTOR &center, float radius, int32_t owner,
                                 storm::ship::phonk::NuclearBlast &blast);
+    bool RetainedHullRootBox(CVECTOR &boxCenter, CVECTOR &boxSize) const;
+    bool ApplyBlastHullCleavage(const CVECTOR &center, float strength, int32_t owner,
+                                ATTRIBUTES *attacker, const CVECTOR *fragmentImpulse = nullptr,
+                                bool multiSplit = false);
     void AdvancePhonkNuclearPressure(storm::ship::phonk::NuclearBlast &blast,
                                     const std::vector<entid_t> &receivers);
     bool CanFloatPhonkNuclearWreck() const;
