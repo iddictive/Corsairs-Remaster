@@ -3799,29 +3799,26 @@ void SHIP::ExecutePhonkMissilesForOwner(SHIP *sourceShip, entid_t fortModel, uin
             }
             auto impact = hit <= 1.f ? before + (after - before) * hit : missile.target;
             if (!planning && !missile.intercepted && !missile.interceptionFragment &&
-                !missile.waterPlunging && !missile::isAirDefense(missile.type) &&
-                hit <= 1.f && surface == ImpactSurface::Water) {
+                !missile.waterPlunging && hit <= 1.f && surface == ImpactSurface::Water) {
                 const float impAge = substepStartAge + (missile.age - substepStartAge) * std::clamp(hit, 0.f, 1.f);
                 const CVECTOR entryVel = missile.manualFlight ? missile.manualVelocity : nuclearVelocity(missile, impAge);
-                const float entrySpd = std::sqrt(~entryVel);
                 const bool heavyPenetrator = !missile.conventional ||
                     missile.warhead == PHONK_WARHEAD_TANDEM ||
                     missile.warhead == PHONK_WARHEAD_THERMOBARIC ||
                     missile.type == missile::Type::Kinzhal ||
                     missile.type == missile::Type::Zircon ||
                     missile.type == missile::Type::Oreshnik;
-                const float steepRatio = entrySpd > 1.f ? -entryVel.y / entrySpd : 0.f;
                 const float plungeRoll = shotVariation(missile.shotId, uint32_t(missile.submunitionVariant) + 1u, 0x3a91c7d5u);
-                const bool shouldPlunge = steepRatio > .04f && (heavyPenetrator ? (plungeRoll < .72f) : (plungeRoll < .60f));
+                const bool shouldPlunge = heavyPenetrator ? (plungeRoll < .70f) : (plungeRoll < .58f);
                 if (shouldPlunge) {
                     const float radiusHint = missile.conventional
                         ? conventionalMissileRadius(missile.type, isBallisticSubmunition(missile), missile.warhead) * missile.blastScale
                         : missile.yield.radius;
                     const float depthVar = shotVariation(missile.shotId, uint32_t(missile.submunitionVariant) + 3u, 0x71e49a21u);
-                    const float plungeFuse = heavyPenetrator ? (.07f + .31f * depthVar) : (.06f + .18f * depthVar);
-                    const float speedDamp = heavyPenetrator ? .44f : .34f;
+                    const float plungeFuse = heavyPenetrator ? (.12f + .38f * depthVar) : (.09f + .28f * depthVar);
+                    const float speedDamp = heavyPenetrator ? .56f : .44f;
                     const CVECTOR plungeVel(entryVel.x * (speedDamp * .75f),
-                                            std::min(entryVel.y * speedDamp, heavyPenetrator ? -18.f : -12.f),
+                                            std::min(entryVel.y * speedDamp, heavyPenetrator ? -20.f : -14.f),
                                             entryVel.z * (speedDamp * .75f));
                     const float entryFloor = storm_metal::oceanFloorHeight(impact.x, impact.z);
                     if (impact.y > entryFloor + 1.5f) {
@@ -3845,8 +3842,14 @@ void SHIP::ExecutePhonkMissilesForOwner(SHIP *sourceShip, entid_t fortModel, uin
                         missile.target = impact + plungeDir * 12.f;
                         stopMotorAudio(missile.audioMotorToken, 35);
                         if (simulationSea) {
-                            simulationSea->StartImpactWave(impact.x, impact.z, std::max(3.f, radiusHint * .38f));
+                            simulationSea->StartImpactWave(impact.x, impact.z, std::clamp(radiusHint * .45f, 4.f, 16.f));
                         }
+#ifdef STORM_METAL_SCENE_HUD_BOUNDARY
+                        const CVECTOR entryUp(0.f, 1.f, 0.f);
+                        const float entryPlumeRadius = std::clamp(radiusHint * .48f, 6.f, 20.f);
+                        StormMetalClusterImpact(pRS->GetNativeDevice(), &impact.x, &entryUp.x,
+                                                unsigned(ImpactSurface::Water), entryPlumeRadius, 1u);
+#endif
                         missileSound("phonk_missile_water_splash", impact);
                         if (!sourceLive()) return;
                         core.Event("SeaPhonk_ClusterFlame", "fffl", impact.x, impact.y, impact.z, 2);
@@ -4052,6 +4055,15 @@ void SHIP::ExecutePhonkMissilesForOwner(SHIP *sourceShip, entid_t fortModel, uin
                 blast->stemFloor = 0.f;
             }
             if (underwaterBlast) {
+#ifdef STORM_METAL_SCENE_HUD_BOUNDARY
+                const CVECTOR plumeOrigin(impact.x, seaY, impact.z);
+                const CVECTOR plumeUp(0.f, 1.f, 0.f);
+                const float plumeRadius = std::clamp(blast->yield.radius * .35f, 16.f, 44.f);
+                StormMetalClusterImpact(pRS->GetNativeDevice(), &plumeOrigin.x, &plumeUp.x,
+                                        unsigned(ImpactSurface::Water), plumeRadius, 1u);
+#endif
+                if (simulationSea)
+                    simulationSea->StartImpactWave(impact.x, impact.z, std::clamp(blast->yield.radius * .28f, 10.f, 28.f));
                 core.Event("SeaPhonk_ClusterFlame", "fffl", impact.x, seaY, impact.z, 2);
                 if (!sourceLive()) return;
             }

@@ -207,14 +207,14 @@ inline float oceanFloorHeightFromCoast(float x, float z, float distToCoast, floa
     // Open-ocean relief: trenches down to ~-124 m, seamounts/ridges rising to ~-36 m.
     const float openSea = -80.0f + 43.0f * std::tanh(hDelta / 36.0f);
 
-    // Coastal shelf transition: shallow -12..-20m near shore, sloping to deep ocean past ~1700m.
-    const float shelf = smoothstepLocal(30.f, 1750.f, distToCoast);
-    const float nearShore = -13.5f + 5.5f * (0.45f * macro + 0.35f * ridge1 + 0.20f * banks);
+    // Steep coastal drop-off: immediate -20..-30m diving depth ~40m off shore, reaching full ocean depth by ~360m.
+    const float shelf = smoothstepLocal(15.f, 360.f, distToCoast);
+    const float nearShore = -25.0f + 5.5f * (0.45f * macro + 0.35f * ridge1 + 0.20f * banks);
     float depth = nearShore + (openSea - nearShore) * shelf;
 
-    // Solid rocky pedestal beneath island shorelines/interiors so hollow single-sided island shells
-    // cannot be entered or seen through from underneath.
-    const float edgeCap = 1.f - smoothstepLocal(0.f, 75.f, distToCoast);
+    // Tight rocky foundation under island shorelines/interiors so hollow single-sided island shells
+    // remain sealed from underneath without creating wide shallow shelves.
+    const float edgeCap = 1.f - smoothstepLocal(0.f, 38.f, distToCoast);
     const float pedestal = -4.2f + 3.0f * smoothstepLocal(0.05f, 0.55f, interiorMask);
     const float foundationBlend = std::max(edgeCap * 0.92f, smoothstepLocal(0.0f, 0.35f, interiorMask));
     depth = std::max(depth, depth + (pedestal - depth) * foundationBlend);
@@ -346,11 +346,11 @@ static inline float oceanFloorHeightFromCoast(float x, float z, float distToCoas
     float hDelta = 22.0f * macro + 13.0f * ridge1 + 7.5f * ridge2 + 4.2f * banks + 1.3f * micro;
     float openSea = -80.0f + 43.0f * tanh(hDelta / 36.0f);
 
-    float shelf = smoothstep(30.0f, 1750.0f, distToCoast);
-    float nearShore = -13.5f + 5.5f * (0.45f * macro + 0.35f * ridge1 + 0.20f * banks);
+    float shelf = smoothstep(15.0f, 360.0f, distToCoast);
+    float nearShore = -25.0f + 5.5f * (0.45f * macro + 0.35f * ridge1 + 0.20f * banks);
     float depth = mix(nearShore, openSea, shelf);
 
-    float edgeCap = 1.0f - smoothstep(0.0f, 75.0f, distToCoast);
+    float edgeCap = 1.0f - smoothstep(0.0f, 38.0f, distToCoast);
     float pedestal = -4.2f + 3.0f * smoothstep(0.05f, 0.55f, interiorMask);
     float foundationBlend = max(edgeCap * 0.92f, smoothstep(0.0f, 0.35f, interiorMask));
     return max(depth, mix(depth, pedestal, foundationBlend));
@@ -433,7 +433,7 @@ fragment float4 ocean_floor_fs(OceanV in [[stage_in]], constant OceanU &u [[buff
 
     float bankMask = smoothstep(-52.0f, -16.0f, world.y + macroPatch * 6.0f);
     float trenchMask = smoothstep(-56.0f, -108.0f, world.y - macroPatch * 5.0f);
-    float coastWallMask = saturate((1.0f - smoothstep(10.0f, 95.0f, in.coastDist)) + in.interiorMask);
+    float coastWallMask = saturate((1.0f - smoothstep(6.0f, 55.0f, in.coastDist)) + in.interiorMask);
     float rockPatchMask = smoothstep(0.18f, 0.58f, macroPatch * 0.6f + medPatch * 0.4f);
     float slopeMask = saturate(smoothstep(0.91f, 0.72f, n.y) + coastWallMask * 0.75f + rockPatchMask * 0.45f);
 

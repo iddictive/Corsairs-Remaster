@@ -448,7 +448,7 @@ inline float missileRenderAge(const NuclearMissile &missile, float remainderMs)
 inline CVECTOR nuclearPosition(const NuclearMissile &missile, float age)
 {
     if (missile.waterPlunging) {
-        constexpr float kWaterDrag = 7.5f;
+        constexpr float kWaterDrag = 4.2f;
         const float elapsed = std::clamp(age, 0.f, missile.duration);
         const float travel = dragTravelTime(kWaterDrag, elapsed);
         return missile.launch + missile.initialVelocity * travel +
@@ -547,7 +547,7 @@ inline CVECTOR nuclearPosition(const NuclearMissile &missile, float age)
 inline CVECTOR nuclearVelocity(const NuclearMissile &missile, float age)
 {
     if (missile.waterPlunging) {
-        constexpr float kWaterDrag = 7.5f;
+        constexpr float kWaterDrag = 4.2f;
         const float elapsed = std::clamp(age, 0.f, missile.duration);
         const float decay = std::exp(-kWaterDrag * elapsed);
         return missile.initialVelocity * decay +
