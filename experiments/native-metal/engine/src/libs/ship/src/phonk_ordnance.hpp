@@ -620,6 +620,7 @@ extern "C" void StormMetalDrawPhonkNuclearBlast(void *device, const float *cente
 extern "C" void StormMetalMissileVfxTick(void *device, uint64_t sea, float dt);
 extern "C" void StormMetalMissileVfxBurst(void *device, const float *position, unsigned type);
 extern "C" void StormMetalMissileVfxContactFlash(void *device, const float *position, unsigned type);
+extern "C" void StormMetalMissileWaterSplash(void *device, const float *position, const float *direction, float scale);
 extern "C" void StormMetalMissileVfxObservedSegment(void *device, const float *from, const float *to, float dt, float endLag, unsigned type);
 extern "C" void StormMetalMissileVfxSegment(void *device, const float *from, const float *to, float dt, unsigned type);
 extern "C" bool StormMetalMissileVfxCapture(void *device);

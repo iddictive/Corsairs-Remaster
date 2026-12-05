@@ -613,7 +613,7 @@ void SeaPhonk_ClusterFlame()
     // the ordinary surface cue if the native cloud could not be presented.
     if (surface == 2)
     {
-        Ball_RenderWaterSplash(-1, x, y, z);
+        Ball_CreateNavalEffect("splash_big", x, y, z, 0.0, 0.0, 0.0, 5, 2);
         return;
     }
     Ball_CreateNavalEffect("blast_inv", x, y, z, 0.0, 0.0, 0.0, 0, 10);

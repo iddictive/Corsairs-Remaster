@@ -12,7 +12,7 @@
 #include "frame_arena.hpp"
 
 namespace storm_metal {
-enum class MissileVfxType { Kinzhal, Kalibr, Interceptor, Shtorm, Fragment, OreshnikCarrier, OreshnikReentry, Patriot = 7, KalibrEject = 8, ShockCone = 9 };
+enum class MissileVfxType { Kinzhal, Kalibr, Interceptor, Shtorm, Fragment, OreshnikCarrier, OreshnikReentry, Patriot = 7, KalibrEject = 8, ShockCone = 9, WaterSplash = 10 };
 
 // Matched by the Metal shader; all positions are absolute world coordinates.
 struct MissileVfxSprite { simd_float4 positionSize, axisLength, params, color, bend{}; };
@@ -255,6 +255,7 @@ class MissileTrailVfx {
             case MissileVfxType::KalibrEject:
             case MissileVfxType::Fragment:
             case MissileVfxType::Interceptor: return 1.8f;
+            case MissileVfxType::WaterSplash: return 2.2f;
             case MissileVfxType::Kalibr:
             case MissileVfxType::Patriot: return 2.6f;
             default: return 3.8f;
@@ -364,6 +365,70 @@ public:
             p.drift={std::cos(a)*speed,1.f+random()*3.f,std::sin(a)*speed}; p.birth=clock;
             p.life=type==MissileVfxType::Interceptor?1.4f:2.8f; p.size=(type==MissileVfxType::Interceptor?1.1f:type==MissileVfxType::Kinzhal?3.5f:type==MissileVfxType::Kalibr?1.25f:2.2f)*(0.8f+random()*.4f);
             p.seed=random()*6.2831853f; p.type=type; store(p);
+        }
+    }
+    void waterSplash(simd_float3 position, simd_float3 entryDirection, float scale) {
+        if(!finite(position)||!std::isfinite(scale)||scale<=0.f) return;
+        const float s=std::clamp(scale,.45f,3.6f);
+        lastEmission=clock;
+        // Reflected splash-crown tilt slightly opposite horizontal entry momentum.
+        simd_float3 tilt={0,1,0};
+        if(finite(entryDirection)) {
+            simd_float3 horiz={-entryDirection.x,0.f,-entryDirection.z};
+            float hLen=simd_length(horiz);
+            if(std::isfinite(hLen)&&hLen>1e-3f) tilt=simd_normalize(simd_make_float3(0,1,0)+(horiz/hLen)*.30f);
+        }
+        // Central vertical geyser spray column.
+        const int columnCount=5;
+        for(int i=0;i<columnCount;++i) {
+            const float f=float(i)/float(columnCount-1);
+            const float a=random()*6.2831853f;
+            const float radial=(.3f+1.2f*(1.f-f))*s;
+            Puff p{};
+            p.origin=position+simd_make_float3(std::cos(a)*radial,.2f+f*2.2f*s,std::sin(a)*radial);
+            const float up=(9.5f+11.5f*f+random()*3.5f)*std::sqrt(s);
+            p.drift=tilt*up+simd_make_float3(std::cos(a)*1.8f,0.f,std::sin(a)*1.8f);
+            p.axis=tilt*(1.55f+.35f*f);
+            p.birth=clock+double(i)*.014;
+            p.life=(1.45f+.75f*f+.3f*random())*std::clamp(std::sqrt(s),.8f,1.45f);
+            p.size=(1.35f+1.3f*(1.f-f*.35f))*s*(.85f+.3f*random());
+            p.seed=random()*6.2831853f;
+            p.density=1.18f;
+            p.type=MissileVfxType::WaterSplash;
+            store(p);
+        }
+        // Outward angled splash crown jets + frothy sea-surface mist collar.
+        const int crownCount=10;
+        for(int i=0;i<crownCount;++i) {
+            const float a=(float(i)/float(crownCount))*6.2831853f+(random()-.5f)*.35f;
+            const simd_float3 outDir={std::cos(a),0.f,std::sin(a)};
+            const float horizSpeed=(4.5f+6.5f*random())*std::sqrt(s);
+            const float vertSpeed=(5.2f+5.5f*random())*std::sqrt(s);
+            Puff p{};
+            p.origin=position+outDir*((1.1f+1.6f*random())*s)+simd_make_float3(0,.35f,0);
+            p.drift=outDir*horizSpeed+simd_make_float3(0,vertSpeed,0)+simd_make_float3(tilt.x,0,tilt.z)*2.5f;
+            p.axis=simd_normalize(outDir*.75f+simd_make_float3(0,.85f,0))*1.45f;
+            p.birth=clock+double(i%3)*.018;
+            p.life=(1.25f+.65f*random())*std::clamp(std::sqrt(s),.8f,1.4f);
+            p.size=(1.45f+.9f*random())*s;
+            p.seed=random()*6.2831853f;
+            p.density=1.10f;
+            p.type=MissileVfxType::WaterSplash;
+            store(p);
+        }
+        for(int i=0;i<4;++i) {
+            const float a=float(i)*1.5707963f+random()*.7f;
+            const simd_float3 outDir={std::cos(a),0.f,std::sin(a)};
+            Puff p{};
+            p.origin=position+outDir*(1.8f*s)+simd_make_float3(0,.35f,0);
+            p.drift=outDir*(3.2f+2.4f*random())*std::sqrt(s)+simd_make_float3(0,1.2f+random()*1.2f,0);
+            p.birth=clock+.03;
+            p.life=(1.7f+.5f*random())*std::clamp(std::sqrt(s),.85f,1.45f);
+            p.size=(2.5f+1.2f*random())*s;
+            p.seed=random()*6.2831853f;
+            p.density=.95f;
+            p.type=MissileVfxType::WaterSplash;
+            store(p);
         }
     }
     // Actual segment observed this frame, including guided turns. At most 24 newest
@@ -575,9 +640,10 @@ public:
         sprites.clear();
         sprites.reserve(count+retireCount+headCount+flashCount);
         auto appendPuff=[&](const Puff &p,size_t slot,float retirementFade) { float age=clock-p.birth; if(age<0||age>=p.life||retirementFade<=0) return;
+            const bool isSplash=p.type==MissileVfxType::WaterSplash;
             float turbulence=std::sin(age*1.4f+p.seed)*age*.22f;
-            auto pos=p.origin+worldOrigin+p.drift*age+simd_make_float3(turbulence,0,std::cos(age*1.1f+p.seed)*age*.18f);
-            float size=p.size*(1.f+age*(p.type==MissileVfxType::KalibrEject?.12f:.18f)); float dist=simd_length(pos-eye); if(dist>=10000.f) return;
+            auto pos=p.origin+worldOrigin+p.drift*age+simd_make_float3(turbulence,isSplash?(-4.905f*age*age):0.f,std::cos(age*1.1f+p.seed)*age*.18f);
+            float size=p.size*(1.f+age*(p.type==MissileVfxType::KalibrEject?.12f:isSplash?.32f:.18f)); float dist=simd_length(pos-eye); if(dist>=10000.f) return;
             // Stable pool-slot selection keeps one quarter of the far plume.
             // Mix slot bits to avoid selecting the same emitter in a repeating
             // multi-missile emission order. Fade other slots before dropping them.
@@ -588,9 +654,10 @@ public:
                 float t=std::clamp((dist-3000.f)/1200.f,0.f,1.f);
                 visibility=1.f-t*t*(3.f-2.f*t);
             }
-            float baseAlpha=(p.type==MissileVfxType::KalibrEject?.30f:p.type==MissileVfxType::Interceptor?.12f:.17f);
+            float baseAlpha=(p.type==MissileVfxType::KalibrEject?.30f:p.type==MissileVfxType::Interceptor?.12f:isSplash?.34f:.17f);
             float opacity=std::min(.86f,retirementFade*visibility*baseAlpha*std::clamp(p.density,1.f,2.3f));
-            const simd_float3 tint=p.type==MissileVfxType::KalibrEject?simd_make_float3(.19f,.18f,.17f):p.type==MissileVfxType::Kalibr?simd_make_float3(.56f,.59f,.60f):
+            const simd_float3 tint=isSplash?simd_make_float3(.90f,.96f,1.f):
+                p.type==MissileVfxType::KalibrEject?simd_make_float3(.19f,.18f,.17f):p.type==MissileVfxType::Kalibr?simd_make_float3(.56f,.59f,.60f):
                 (p.type==MissileVfxType::Interceptor||p.type==MissileVfxType::Patriot)?simd_make_float3(.93f,.93f,.90f):
                 p.type==MissileVfxType::Shtorm?simd_make_float3(.72f,.74f,.76f):
                 p.type==MissileVfxType::Fragment?simd_make_float3(.16f,.15f,.14f):simd_make_float3(.91f,.88f,.82f);

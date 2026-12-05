@@ -941,18 +941,17 @@ struct SeaCubeSample {
     float3 p;
     float r;
 };
-inline SeaCubeSample seaEvalCubeSample(float3 origin0,float3 ray,float t,float r0,uint originFace,
+inline SeaCubeSample seaEvalCubeSample(float3 origin0,float3 ray,float t,
                                        uint mask,constant SeaU&u,float3 viewToEye) {
     SeaCubeSample out;
     float3 dir0=origin0+ray*t;
     uint f=seaCubeFace(dir0);
-    if(f==originFace){out.face=f;out.valid=(mask&(1u<<f))!=0u;out.p=dir0;out.r=r0;return out;}
-    if(!(mask&(1u<<f))||u.reflectionFaceOffsets[f].w<=0.f){out.face=f;out.valid=false;out.p=dir0;out.r=r0;return out;}
-    float3 pF=(u.reflectionFaceOffsets[f].xyz-viewToEye)+ray*t;
+    if(!(mask&(1u<<f))){out.face=f;out.valid=false;out.p=dir0;out.r=length(dir0);return out;}
+    float3 pF=(u.reflectionFaceOffsets[f].w>0.f)?((u.reflectionFaceOffsets[f].xyz-viewToEye)+ray*t):dir0;
     uint f2=seaCubeFace(pF);
     if(f2==f){out.face=f;out.valid=true;out.p=pF;out.r=length(pF);return out;}
-    if(!(mask&(1u<<f2))||u.reflectionFaceOffsets[f2].w<=0.f){out.face=f2;out.valid=false;out.p=pF;out.r=r0;return out;}
-    float3 pF2=(u.reflectionFaceOffsets[f2].xyz-viewToEye)+ray*t;
+    if(!(mask&(1u<<f2))){out.face=f2;out.valid=false;out.p=pF;out.r=length(pF);return out;}
+    float3 pF2=(u.reflectionFaceOffsets[f2].w>0.f)?((u.reflectionFaceOffsets[f2].xyz-viewToEye)+ray*t):pF;
     out.face=f2;out.valid=(seaCubeFace(pF2)==f2);out.p=pF2;out.r=length(pF2);
     return out;
 }
@@ -960,7 +959,58 @@ float3 modernSeaCubeReflection(SeaO o,constant SeaU&u,float3 ray,float fresnel,f
                              texturecube<float> color,texturecube<float> radialDepth,
                              texturecube<float> background,texturecube<float> radialDepthCoarse,sampler state) {
     uint mask=uint(u.reflectionCameraOffset.w);
-    return color.sample(state,seaClampMissingLowerCubeRay(ray,mask,color)).rgb;
+    float3 infRay=seaClampMissingLowerCubeRay(ray,mask,color);
+    if(!mask||!u.reflectionGeometryMask) {
+        return (mask?background:color).sample(state,infRay).rgb;
+    }
+    constexpr sampler depthSampler(coord::normalized,address::clamp_to_edge,filter::nearest);
+    float3 origin0=u.reflectionCameraOffset.xyz-o.viewToEye;
+    float r0=length(origin0);
+    // Trace reflected ray P(t) = W + ray*t in capture space using radialDepth and 4x4 coarse bounds,
+    // rejecting nearby occluders behind W (which otherwise stretch player/foreground masts across open water).
+    constexpr uint kSteps=12u;
+    const float ts[kSteps]={0.8f,2.5f,6.f,12.f,22.f,36.f,58.f,92.f,145.f,230.f,365.f,580.f};
+    float prevT=0.f;
+    for(uint i=0u;i<kSteps;++i) {
+        float t=ts[i];
+        float dt=t-prevT;
+        SeaCubeSample s=seaEvalCubeSample(origin0,ray,t,mask,u,o.viewToEye);
+        if(s.valid&&(u.reflectionGeometryMask&(1u<<s.face))) {
+            float2 c=radialDepthCoarse.sample(depthSampler,s.p).rg;
+            if(c.y>0.f) {
+                float margin=max(3.5f,dt*.48f+s.r*.06f);
+                if(s.r>=c.r-margin&&s.r<=c.y+margin) {
+                    float3 bestDir=s.p;
+                    float bestDiff=1.e30f;
+                    float dExact=radialDepth.sample(depthSampler,s.p).r;
+                    if(dExact>0.f)bestDiff=abs(dExact-s.r);
+                    if(dt>3.f) {
+                        float tMid=.5f*(prevT+t);
+                        SeaCubeSample sm=seaEvalCubeSample(origin0,ray,tMid,mask,u,o.viewToEye);
+                        if(sm.valid) {
+                            float dm=radialDepth.sample(depthSampler,sm.p).r;
+                            if(dm>0.f&&abs(dm-sm.r)<bestDiff) {
+                                bestDiff=abs(dm-sm.r);bestDir=sm.p;
+                            }
+                        }
+                    }
+                    float acceptTol=max(4.f,dt*.52f+s.r*.07f);
+                    if(bestDiff<=acceptTol||(dExact<=0.f&&s.r>=c.r-margin*.6f&&s.r<=c.y+margin*.6f)) {
+                        return color.sample(state,seaClampMissingLowerCubeRay(bestDir,mask,color)).rgb;
+                    }
+                }
+            }
+        }
+        prevT=t;
+    }
+    uint infFace=seaCubeFace(infRay);
+    if((mask&(1u<<infFace))&&(u.reflectionGeometryMask&(1u<<infFace))) {
+        float2 cInf=radialDepthCoarse.sample(depthSampler,infRay).rg;
+        if(cInf.y>max(540.f,r0*.92f)) {
+            return color.sample(state,infRay).rgb;
+        }
+    }
+    return background.sample(state,infRay).rgb;
 }
 float4 sea2ModernColor(SeaO o,constant SeaU& u,array<texture2d<float>,8> t,texture3d<float> bump,texturecube<float> reflection,array<sampler,8> s,texture2d<float> scene,depth2d<float> sceneDepth,texturecube<float> reflectionDepth,texturecube<float> reflectionBackground,texturecube<float> reflectionDepthCoarse,float4 localTransport=float4(0,0,0,1)) {
     float cell,returnLight;float3 n=modernSeaCubeNormal(o,u,t[0],bump,s[0],cell,returnLight);

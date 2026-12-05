@@ -3814,8 +3814,19 @@ void SHIP::ExecutePhonkMissilesForOwner(SHIP *sourceShip, entid_t fortModel, uin
                     const float radiusHint = missile.conventional
                         ? conventionalMissileRadius(missile.type, isBallisticSubmunition(missile), missile.warhead) * missile.blastScale
                         : missile.yield.radius;
+                    const float tntKg = !missile.conventional
+                        ? 8000.f * float(std::max(1u, missile.yield.tier))
+                        : missile::isAirDefense(missile.type)
+                            ? 28.f
+                            : (missilePayloadScale(missile.type) * warheadBaseTntKg(missile.warhead, isBallisticSubmunition(missile)) * missile.blastScale);
+                    const float chargeNorm = std::clamp(
+                        (std::log2(std::max(15.f, tntKg)) - std::log2(18.f)) / (std::log2(8000.f) - std::log2(18.f)),
+                        0.f, 1.f);
                     const float depthVar = shotVariation(missile.shotId, uint32_t(missile.submunitionVariant) + 3u, 0x71e49a21u);
-                    const float plungeFuse = heavyPenetrator ? (.12f + .38f * depthVar) : (.09f + .28f * depthVar);
+                    // Random underwater plunge delay scales with explosive charge: ~3-35 ms for small submunitions up to ~35-200 ms for heavy/nuclear.
+                    const float minFuse = .003f + .032f * chargeNorm;
+                    const float maxFuse = .035f + .165f * chargeNorm;
+                    const float plungeFuse = minFuse + (maxFuse - minFuse) * depthVar;
                     const float speedDamp = heavyPenetrator ? .56f : .44f;
                     const CVECTOR plungeVel(entryVel.x * (speedDamp * .75f),
                                             std::min(entryVel.y * speedDamp, heavyPenetrator ? -20.f : -14.f),
@@ -3845,10 +3856,8 @@ void SHIP::ExecutePhonkMissilesForOwner(SHIP *sourceShip, entid_t fortModel, uin
                             simulationSea->StartImpactWave(impact.x, impact.z, std::clamp(radiusHint * .45f, 4.f, 16.f));
                         }
 #ifdef STORM_METAL_SCENE_HUD_BOUNDARY
-                        const CVECTOR entryUp(0.f, 1.f, 0.f);
-                        const float entryPlumeRadius = std::clamp(radiusHint * .48f, 6.f, 20.f);
-                        StormMetalClusterImpact(pRS->GetNativeDevice(), &impact.x, &entryUp.x,
-                                                unsigned(ImpactSurface::Water), entryPlumeRadius, 1u);
+                        const float entrySplashScale = std::clamp(radiusHint / 20.f, .75f, 2.2f);
+                        StormMetalMissileWaterSplash(pRS->GetNativeDevice(), &impact.x, &plungeDir.x, entrySplashScale);
 #endif
                         missileSound("phonk_missile_water_splash", impact);
                         if (!sourceLive()) return;
@@ -3891,6 +3900,49 @@ void SHIP::ExecutePhonkMissilesForOwner(SHIP *sourceShip, entid_t fortModel, uin
                 }
             } else missileSound(missileImpactSound(missile.type), impact);
             if (!sourceLive()) return;
+            const auto annihilateMissilesInBlast = [&](const CVECTOR &blastCenter, float killRadius, const NuclearMissile *originMissile) {
+                if (planning || !std::isfinite(killRadius) || killRadius <= 0.f) return;
+                const float killRadiusSq = killRadius * killRadius;
+                const uint32_t originShot = originMissile ? originMissile->shotId : 0u;
+                const int32_t originOwner = originMissile ? originMissile->owner : -1;
+                const bool originFromCluster = originMissile && (isBallisticSubmunition(*originMissile) || originMissile->tandemChild);
+                auto strikeList = [&](std::vector<NuclearMissile> &list) {
+                    for (auto &other : list) {
+                        if (&other == originMissile || !other.active || other.intercepted || other.interceptionFragment) continue;
+                        if (originFromCluster && other.shotId == originShot && other.owner == originOwner &&
+                            (isBallisticSubmunition(other) || other.tandemChild))
+                            continue;
+                        const CVECTOR otherPos = nuclearPosition(other, other.age);
+                        const float dx = otherPos.x - blastCenter.x;
+                        const float dy = otherPos.y - blastCenter.y;
+                        const float dz = otherPos.z - blastCenter.z;
+                        if (dx * dx + dy * dy + dz * dz > killRadiusSq) continue;
+                        const CVECTOR otherVel = other.manualFlight ? other.manualVelocity : nuclearVelocity(other, other.age);
+                        other.interceptedVelocity = otherVel;
+                        other.target = otherPos;
+                        other.intercepted = true;
+                        other.waterPlunging = false;
+                        other.guidedShip = 0;
+                        other.guidanceVelocity = CVECTOR(0.f);
+                        stopMotorAudio(other.audioMotorToken, 35);
+                        if (!other.cluster) other.split = false;
+#ifdef STORM_METAL_SCENE_HUD_BOUNDARY
+                        StormMetalMissileVfxContactFlash(pRS->GetNativeDevice(), &otherPos.x, 2);
+#endif
+                    }
+                };
+                for (const auto id : shipPool) {
+                    auto *ship = static_cast<SHIP *>(core.GetEntityPointer(id));
+                    if (ship && ship->bMounted) strikeList(ship->phonkOrdnance.missiles);
+                }
+                if (AIFort::pAIFort) {
+                    for (unsigned n = 0; n < AIFort::pAIFort->GetNumForts(); ++n) {
+                        auto *otherFort = AIFort::pAIFort->GetFort(n);
+                        if (auto *otherState = otherFort ? otherFort->GetPhonkOrdnance() : nullptr)
+                            strikeList(otherState->missiles);
+                    }
+                }
+            };
             if (missile.conventional)
             {
                 const bool submunition = isBallisticSubmunition(missile);
@@ -3909,6 +3961,7 @@ void SHIP::ExecutePhonkMissilesForOwner(SHIP *sourceShip, entid_t fortModel, uin
                 // Player-fired AA missiles share the unified interceptor splash (24.f, >=14m).
                 const bool airDefWarhead = missile::isAirDefense(missile.type);
                 const float blastRadius = airDefWarhead ? std::max(14.f, radius) : radius;
+                annihilateMissilesInBlast(impact, blastRadius * (1.f - 0.70710678f), &missile);
                 const float bombMultiplier = airDefWarhead ? 24.f * missile.damageScale : conventionalMissileMultiplier(missile);
                 {
                     if (pIsland) pIsland->BlastWorldWeapon(impact, blastRadius, missile.owner);
@@ -3993,12 +4046,11 @@ void SHIP::ExecutePhonkMissilesForOwner(SHIP *sourceShip, entid_t fortModel, uin
                         const unsigned visualSurface = missile.intercepted ? unsigned(ImpactSurface::Air) : unsigned(surface);
                         rendered = StormMetalClusterImpact(pRS->GetNativeDevice(), &visualImpact.x, &direction.x,
                                                            visualSurface, visualRadius, visualWarhead);
-                        if (underwaterBlast) {
+                        if (underwaterBlast || (!missile.intercepted && surface == ImpactSurface::Water)) {
                             const CVECTOR plumeOrigin(visualImpact.x, waveAtImpact, visualImpact.z);
                             const CVECTOR plumeUp(0.f, 1.f, 0.f);
-                            const float plumeRadius = std::clamp(radius * (.72f + .18f * std::min(subDepth / 6.f, 1.f)), 8.f, 36.f);
-                            StormMetalClusterImpact(pRS->GetNativeDevice(), &plumeOrigin.x, &plumeUp.x,
-                                                    unsigned(ImpactSurface::Water), plumeRadius, 1u);
+                            const float splashScale = std::clamp(radius / 18.f * (underwaterBlast ? (1.15f + .08f * std::min(subDepth, 6.f)) : .95f), .75f, 2.6f);
+                            StormMetalMissileWaterSplash(pRS->GetNativeDevice(), &plumeOrigin.x, &plumeUp.x, splashScale);
                         }
                     }
 #endif
@@ -4028,6 +4080,12 @@ void SHIP::ExecutePhonkMissilesForOwner(SHIP *sourceShip, entid_t fortModel, uin
             const float yieldVar = .90f + .20f * shotVariation(missile.shotId, state.blastSerial, 0x5c3d9a1fu);
             blast->yield.radius *= yieldVar;
             blast->yield.visibleRadius *= yieldVar * (underwaterBlast ? std::clamp(1.f - subDepth * .025f, .62f, 1.f) : 1.f);
+            float nuclearKillRadius = .50f * blast->yield.radius;
+            const float pScale = .12f * float(blast->yield.tier);
+            if (pScale >= .50f)
+                nuclearKillRadius = std::max(nuclearKillRadius,
+                    blast->yield.radius + (blast->yield.effectRadius - blast->yield.radius) * (1.f - .50f / pScale));
+            annihilateMissilesInBlast(impact, nuclearKillRadius, &missile);
             const float seaY = simulationSea ? simulationSea->WaveXZ(impact.x, impact.z) : 0.f;
             const float waterClearance = impact.y - seaY;
             float terrainBelowHit = 2.f;
@@ -4058,9 +4116,8 @@ void SHIP::ExecutePhonkMissilesForOwner(SHIP *sourceShip, entid_t fortModel, uin
 #ifdef STORM_METAL_SCENE_HUD_BOUNDARY
                 const CVECTOR plumeOrigin(impact.x, seaY, impact.z);
                 const CVECTOR plumeUp(0.f, 1.f, 0.f);
-                const float plumeRadius = std::clamp(blast->yield.radius * .35f, 16.f, 44.f);
-                StormMetalClusterImpact(pRS->GetNativeDevice(), &plumeOrigin.x, &plumeUp.x,
-                                        unsigned(ImpactSurface::Water), plumeRadius, 1u);
+                const float plumeScale = std::clamp(blast->yield.radius * .014f, 1.8f, 3.6f);
+                StormMetalMissileWaterSplash(pRS->GetNativeDevice(), &plumeOrigin.x, &plumeUp.x, plumeScale);
 #endif
                 if (simulationSea)
                     simulationSea->StartImpactWave(impact.x, impact.z, std::clamp(blast->yield.radius * .28f, 10.f, 28.f));
