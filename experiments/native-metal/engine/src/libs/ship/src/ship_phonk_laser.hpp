@@ -206,6 +206,10 @@ struct LaserState
     bool wetCut = false;
     bool restored = false;
     bool structuralFailure = false, failureReported = false;
+    static constexpr size_t HullStressZones = 6;
+    std::array<float, HullStressZones> zoneStress{};
+    std::array<double, HullStressZones> zoneLastCleavedAt{};
+    uint32_t fractureCount = 0;
 };
 constexpr float laserReload = .20f, laserSampleTime = .035f, laserBurnTime = .08f;
 constexpr float laserBeamLife = .10f;

@@ -4050,9 +4050,11 @@ float SHIP::Cannon_Trace(int32_t iBallOwner, const CVECTOR &vSrc, const CVECTOR 
         const bool hpAfterPresent=shipAfter && shipAfter->GetAttribute("HP");
         const float hpAfter=hpAfterPresent ? shipAfter->GetAttributeAsFloat("HP") : 0.f;
         const float admitted=storm_hull_damage::admittedDamage(hpBeforePresent,hpBefore,hpAfterPresent,hpAfter);
-        if (!structural || !ApplyHullProjectileImpact(vTemp,hitNormal,vDir,admitted,iBallOwner,profile,kineticEnergy)) {
+        if (structural && profile != HullProjectileProfile::Grape && (admitted > 0.f || (wreckBefore && kineticEnergy > 1.f)))
+            AccumulateHullZoneStress(vTemp, admitted, kineticEnergy, iBallOwner, nullptr,
+                                     profile == HullProjectileProfile::Bomb, 0.f);
+        if (!structural || !ApplyHullProjectileImpact(vTemp,hitNormal,vDir,admitted,iBallOwner,profile,kineticEnergy))
             core.Send_Message(blots_id, "lffffff", MSG_BLOTS_HIT, vTemp.x, vTemp.y, vTemp.z, vDir.x, vDir.y, vDir.z);
-        }
     }
     return fRes;
 }

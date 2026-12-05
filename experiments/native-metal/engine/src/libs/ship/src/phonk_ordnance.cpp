@@ -2581,15 +2581,27 @@ bool SHIP::ApplyPhonkBlastSplash(const storm::ship::phonk::BlastSplashParams &pa
             ship->ApplyHullProjectileImpact(hitPoint, -direction, boreDir, damage,
                 params.owner, (params.cumulative && jetFocus > .5f) ? HullProjectileProfile::CumulativeJet : HullProjectileProfile::Bomb,
                 craterEnergy);
+            auto *attackerAttr = sourceShip && ATTRIBUTES::IsLive(sourceShip->GetACharacter())
+                ? sourceShip->GetACharacter() : nullptr;
+            bool cleaved = false;
             if (!params.cumulative && shipMaxHP > 0.f) {
                 const float cleaveRatio = blastWork / std::max(400.f, shipMaxHP);
-                if (cleaveRatio >= .45f) {
-                    const float cleaveStrength = std::clamp((cleaveRatio - .30f) * .42f, .24f, .78f);
-                    auto *attackerAttr = sourceShip && ATTRIBUTES::IsLive(sourceShip->GetACharacter())
-                        ? sourceShip->GetACharacter() : nullptr;
-                    ship->ApplyBlastHullCleavage(params.impact, cleaveStrength, params.owner, attackerAttr,
-                                                 nullptr, cleaveRatio >= 1.45f);
+                if (cleaveRatio >= .42f) {
+                    const float cleaveProb = std::clamp((cleaveRatio - .36f) * 1.15f + (wasDead ? .20f : 0.f), .25f, .96f);
+                    if (float(std::rand()) / float(RAND_MAX) <= cleaveProb) {
+                        const float cleaveStrength = std::clamp((cleaveRatio - .28f) * .50f, .28f, .92f);
+                        const CVECTOR cleavePush = direction * std::clamp(4.f + cleaveStrength * 14.f, 4.f, 20.f) +
+                                                   CVECTOR(0.f, 1.5f + cleaveStrength * 5.f, 0.f);
+                        cleaved = ship->ApplyBlastHullCleavage(params.impact, cleaveStrength, params.owner, attackerAttr,
+                                                               &cleavePush, cleaveRatio >= 1.35f);
+                    }
                 }
+            }
+            if (!cleaved) {
+                const float blastRatio = shipMaxHP > 0.f ? (blastWork / std::max(400.f, shipMaxHP)) : .25f;
+                ship->AccumulateHullZoneStress(hitPoint, blastWork, std::max(craterEnergy, blastWork * 1.2e4f),
+                                               params.owner, attackerAttr, true,
+                                               std::clamp(blastRatio * .85f, .05f, .55f));
             }
             if (params.thermobaric) {
                 const float shove = std::clamp(power * (params.oreshnikShove ? 16.f : 9.f), 2.f, 20.f);

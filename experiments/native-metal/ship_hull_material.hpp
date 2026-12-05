@@ -148,7 +148,9 @@ inline bool clipCells(Surface&surface,const Plane&field){
                     const double upper=double(n.x)*x+double(n.y)*y+double(n.z)*z-double(field.distance);
                     if(upper < -(0.0001+1.e-6*magnitude))continue;
                 }}
-            const auto&solid=materialCell(*next,id);if(solid.empty())continue;auto divided=split(solid,field,nullptr,true);if(!divided.complete)return false;next->changed[id]=std::make_shared<const Mesh>(std::move(divided.kept));}
+            const auto&solid=materialCell(*next,id);if(solid.empty())continue;auto divided=split(solid,field,nullptr,true);
+            if(!divided.complete){divided=split(solid,field,nullptr,false);if(!divided.complete)continue;}
+            next->changed[id]=std::make_shared<const Mesh>(std::move(divided.kept));}
     }else for(const auto&beam:field.beams){std::vector<uint32_t>ids;next->source->index.queryBounds(beamBounds(beam),ids);const auto planes=beamPlanes(beam);
         for(auto id:ids){storm_geometry_work::checkpoint();const auto&solid=materialCell(*next,id);if(solid.empty())continue;Mesh kept;if(!clipCell(solid,planes,kept))return false;
             next->changed[id]=std::make_shared<const Mesh>(std::move(kept));}}
@@ -262,7 +264,7 @@ inline Plane workField(const Input&input){Plane field=input.plane;double whole=i
 }
 inline bool prepareExact(const Input&input,Projection&output,bool resolved=false){
     if(!input.physicalContact){Projection unchanged;unchanged.generation=input.generation;unchanged.revision=input.revision;unchanged.materialRevision=input.materialRevision;unchanged.plane=input.plane;output=std::move(unchanged);return true;}
-    if(!input.surface)return false;Input adjusted=input;if(!resolved)adjusted.plane=workField(input);adjusted.structuralFragmentsOnly=true;Projection next;
+    if(!input.surface)return false;Input adjusted=input;if(!resolved)adjusted.plane=workField(input);adjusted.structuralFragmentsOnly=true;if(input.fingerprint)adjusted.closedVolume=0.;Projection next;
     if(!storm_ship_laser::prepare(adjusted,next))return false;
     next.materialRevision=input.materialRevision;
     next.plane.releaseEnclosed=input.enclosedFragments;

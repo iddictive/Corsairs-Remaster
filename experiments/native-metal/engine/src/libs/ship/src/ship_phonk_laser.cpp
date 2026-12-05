@@ -603,6 +603,7 @@ bool SHIP::EnsureHullMaterial()
         if(!ready)return false;
         phonkLaser.cuts.clear();phonkLaser.cutSequence=phonkLaser.cutHistoryBase=0;phonkLaser.breaches.clear();phonkLaser.breachIndex.clear();phonkLaser.edges.clear();phonkLaser.contour.clear();phonkLaser.originalKeel.clear();
         phonkLaser.originalWaterplaneArea=0;phonkLaser.remaining=1;phonkLaser.flooded=phonkLaser.floodCapacity=0;phonkLaser.structuralFailure=phonkLaser.failureReported=false;
+        phonkLaser.zoneStress.fill(0.f);phonkLaser.zoneLastCleavedAt.fill(0.);phonkLaser.fractureCount=0;
         phonkLaser.materialRepairPercent=0.;phonkLaser.materialRepairPending=false;phonkLaser.materialResetPending=false;
         for(auto&binding:phonkLaser.bindings){binding.savedGeometry=binding.savedCollision=0;binding.materialRestorePayload.clear();}
         SaveHullMaterial();return true;
