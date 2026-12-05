@@ -344,6 +344,8 @@ bool SHIP::PhonkMotionAllowed()
     if ((stopped && stopped->GetAttributeAsDword() != 0) ||
         character->GetAttributeClass("SeaSurrender") || IsShipSailingFloorBlocked(character))
         return false;
+    if (phonkJet.active || phonkJet.submarine || PhonkSubmarineActive())
+        return true;
     const int count = std::min(iNumMasts, static_cast<int32_t>(pMasts.size()));
     for (int i = 0; i < count; ++i)
         if (pMasts[i].iMastNum > 0 && pMasts[i].iMastNum < TOPMAST_BEGIN && !pMasts[i].bBroken)

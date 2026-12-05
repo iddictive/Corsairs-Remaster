@@ -693,14 +693,13 @@ float4 modernSeaDepthComposite(SeaO o,constant SeaU&u,float3 normal,float3 env,f
                 clamp(float2(viewDeflG.x,-viewDeflG.y)*.10f,float2(-.035f),float2(.035f)),
                 clamp(float2(viewDeflB.x,-viewDeflB.y)*.10f,float2(-.035f),float2(.035f))
             };
-            float3 centerScene=modernSeaLinear(scene.sample(sceneSampler,uv,level(0.f)).rgb);
             for(uint c=0u;c<3u;++c) {
                 if(optics.trans[c]<=0.f)continue;
                 float2 uvC=clamp(uv+shifts[c],float2(.001f),float2(.999f));
                 float dC=depth.sample(depthSampler,uvC);
                 if(!seaSceneClearDepth(dC,u)) {
                     bool behindC=u.sceneReverseZ?dC<=o.position.z:dC>=o.position.z;
-                    sceneCol[c]=behindC?modernSeaLinear(scene.sample(sceneSampler,uvC,level(0.f)).rgb)[c]:centerScene[c];
+                    sceneCol[c]=behindC?modernSeaLinear(scene.sample(sceneSampler,uvC,level(0.f)).rgb)[c]:(refractedSky[c]/max(optics.trans[c],1.e-5f));
                 } else {
                     sceneCol[c]=refractedSky[c]/max(optics.trans[c],1.e-5f);
                 }

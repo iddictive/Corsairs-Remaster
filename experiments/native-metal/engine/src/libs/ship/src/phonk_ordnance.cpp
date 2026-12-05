@@ -1065,7 +1065,7 @@ bool pickTarget(SEA_BASE *sea, ISLAND_BASE *island, const std::vector<entid_t> &
     if (a > 1.e-8f) reach = std::min(reach, (-b + std::sqrt(std::max(0.f, discriminant))) / a);
     const auto end = camera + direction * reach;
     ImpactSurface surface = ImpactSurface::Other;
-    const bool lookingOutOfWater = camera.y < sea->WaveXZ(camera.x, camera.z) && direction.y > 0.f;
+    const bool lookingOutOfWater = camera.y < sea->WaveXZ(camera.x, camera.z) && direction.y > -0.25f;
     const float hit = firstSurface(sea, island, ships, camera, end, 0, &surface, hullOnly, nullptr, lookingOutOfWater);
     if (hit <= 1.f) target = camera + (end - camera) * hit;
     else
@@ -1819,7 +1819,10 @@ bool clearTrajectory(SEA_BASE *sea, ISLAND_BASE *island, const std::vector<entid
         const float age = missile.duration * float(n) / float(steps);
         const auto after = nuclearPosition(missile, age);
         ImpactSurface surface = ImpactSurface::Other;
-        const float hit = firstSurface(sea, island, ships, before, after, movingTarget, &surface, true);
+        const bool emergingWater = sea && age <= std::min(2.5f, missile.duration * 0.55f) &&
+            (before.y < sea->WaveXZ(before.x, before.z) + 0.35f ||
+             missile.launch.y < sea->WaveXZ(missile.launch.x, missile.launch.z) + 0.35f);
+        const float hit = firstSurface(sea, island, ships, before, after, movingTarget, &surface, true, nullptr, emergingWater);
         if (hit >= 0.f && hit <= 1.f)
         {
             const auto impact = before + (after - before) * hit;

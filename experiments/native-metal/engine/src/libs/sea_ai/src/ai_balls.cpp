@@ -1136,8 +1136,8 @@ void AIBalls::Execute(uint32_t Delta_Time)
             bool underwaterFloorHit = false;
             if (pBall->launchedUnderwater || pBall->waterEntered)
             {
-                const float dragRate = pBall->waterEntered ? 5.8f : 1.5f;
-                const float gravScale = pBall->waterEntered ? 0.50f : 0.30f;
+                const float dragRate = pBall->waterEntered ? 5.8f : 1.15f;
+                const float gravScale = pBall->waterEntered ? 0.50f : 0.22f;
                 const CVECTOR prevVel = pBall->waterVel;
                 const float damp = stepDt > 0.f ? std::exp(-dragRate * stepDt) : 1.f;
                 pBall->waterVel *= damp;
@@ -1186,8 +1186,8 @@ void AIBalls::Execute(uint32_t Delta_Time)
                         const float bubbleLen = std::sqrt(bubbleSq);
                         const CVECTOR dir = bubbleStep * (1.f / bubbleLen);
                         tracerRibbons.push_back(
-                            {pBall->vPos, pBall->vPos - dir * std::min(3.5f, bubbleLen * 1.4f + 0.35f),
-                             isBombsType ? 0.11f : 0.06f, 0.7f, 0x3888cceeu, 0x88e6f8ffu});
+                            {pBall->vPos, pBall->vPos - dir * std::min(4.8f, bubbleLen * 1.6f + 0.55f),
+                             isBombsType ? 0.14f : 0.085f, 0.9f, 0x55a8e4ffu, 0xc8ffffffu});
                     }
                 }
             }

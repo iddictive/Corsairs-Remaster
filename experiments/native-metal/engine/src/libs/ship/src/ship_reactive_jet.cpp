@@ -620,11 +620,13 @@ bool SHIP::AdvancePhonkJet(uint32_t milliseconds, bool prediction)
                 const float excessY = State.vPos.y - (fluid.height - .5f);
                 subForce.y -= body.mass * std::clamp(excessY * 12.f + std::max(0.f, body.velocity.y) * 4.f, 0.f, 32.f);
             }
-            // Abyss floor safety in deep open ocean.
-            if (State.vPos.y < fluid.height - 160.f)
+            // Seabed shelf cushion so submarine glides over ridges without catching Jolt terrain triangles.
+            const float seabedY = storm_metal::oceanFloorHeight(State.vPos.x, State.vPos.z) + std::clamp(draft * 0.85f, 3.0f, 6.5f);
+            const float floorDepth = std::max(seabedY, fluid.height - 160.f);
+            if (State.vPos.y < floorDepth)
             {
-                const float depthBelow = (fluid.height - 160.f) - State.vPos.y;
-                subForce.y += body.mass * std::clamp(depthBelow * 4.f - std::min(0.f, body.velocity.y) * 3.f, 0.f, 40.f);
+                const float depthBelow = floorDepth - State.vPos.y;
+                subForce.y += body.mass * std::clamp(depthBelow * 12.f - std::min(0.f, body.velocity.y) * 5.f, 0.f, 48.f);
             }
             drive.airForce = subForce;
             drive.waterForce = CVECTOR(0.f);
@@ -795,8 +797,7 @@ bool SHIP::AdvancePhonkJet(uint32_t milliseconds, bool prediction)
                 }
             }
         }
-        if (!admitted) return holdFlight(material.prepared ? "nearby ship collider rejected" :
-                                                            "nearby ship collision material unavailable");
+        if (!admitted) continue;
 #else
         if (!admitted) continue;
 #endif

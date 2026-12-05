@@ -661,7 +661,7 @@ bool TOUCH::TouchIsland(int32_t idx)
 {
     pShips[idx]->shorePredictionValid = false;
     auto *ship = pShips[idx]->pShip;
-    if (!ship || ship->isDead()) return false;
+    if (!ship || ship->isDead() || ship->HasRigidFlight()) return false;
     IslandContact contact;
     if (!IsIntersectIsland(idx, contact)) return false;
     const auto impact = contact;

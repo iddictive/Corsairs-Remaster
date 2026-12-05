@@ -21,7 +21,6 @@ float waterContact(const CVECTOR &a, const CVECTOR &b, Height height)
     if (!finite(a) || !finite(b)) return 2.f;
     const auto gap = [&](float t) { const auto p = a + (b - a) * t; return p.y - height(p.x, p.z); };
     float previous = 0.f, before = gap(0.f);
-    if (before < 0.f) return 0.f;
     const int samples = std::clamp(int(std::ceil((b - a).GetLength() / 4.f)), 2, 32);
     for (int n = 1; n <= samples; ++n)
     {

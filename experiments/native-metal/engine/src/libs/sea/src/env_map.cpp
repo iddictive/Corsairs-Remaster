@@ -147,10 +147,22 @@ bool SEA::EnvMap_Render2()
                 core.Send_Message(ent_id, "ll", MSG_SEA_REFLECTION_DRAW, static_cast<int32_t>(bSimpleSea));
             }
         }
+        if (!bUnderSea)
         {
             auto &&entities = core.GetEntityIds(SEA_REFLECTION2);
             for (auto ent_id : entities)
             {
+                core.Send_Message(ent_id, "ll", MSG_SEA_REFLECTION_DRAW, static_cast<int32_t>(bSimpleSea));
+            }
+        }
+        else
+        {
+            // When submerged, avoid mirroring player/submerged hulls onto the water surface ahead of camera.
+            auto &&entities = core.GetEntityIds(SEA_REFLECTION2);
+            for (auto ent_id : entities)
+            {
+                const auto hash = core.GetClassCode(ent_id);
+                if (hash == dwShipCode || hash == dwSailCode) continue;
                 core.Send_Message(ent_id, "ll", MSG_SEA_REFLECTION_DRAW, static_cast<int32_t>(bSimpleSea));
             }
         }
@@ -228,7 +240,7 @@ bool SEA::SunRoad_Render()
 
 bool SEA::EnvMap_Render()
 {
-    const float captureOrigin[] = {vCamPos.x, -vCamPos.y, vCamPos.z};
+    const float captureOrigin[] = {vCamPos.x, bUnderSea ? std::max(1.5f, WaveXZ(vCamPos.x, vCamPos.z) + 1.5f) : -vCamPos.y, vCamPos.z};
     const CVECTOR currentOrigin(captureOrigin[0], captureOrigin[1], captureOrigin[2]);
     const uint32_t expectedMask = 0x37u;
 
@@ -344,6 +356,11 @@ bool SEA::EnvMap_Render()
         auto &&entities = core.GetEntityIds(SEA_REFLECTION2);
         for (auto ent_id : entities)
         {
+            if (bUnderSea)
+            {
+                const auto hash = core.GetClassCode(ent_id);
+                if (hash == dwShipCode || hash == dwSailCode) continue;
+            }
             core.Send_Message(ent_id, "ll", MSG_SEA_REFLECTION_DRAW, static_cast<int32_t>(bSimpleSea));
         }
 #ifdef STORM_METAL_DYNAMIC_SKY_BRIDGE

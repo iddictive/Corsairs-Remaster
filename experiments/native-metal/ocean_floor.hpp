@@ -160,25 +160,56 @@ inline float smoothstepLocal(float edge0, float edge1, float x) {
     return t * t * (3.f - 2.f * t);
 }
 
+inline float floorHash2D(int ix, int iz) {
+    uint32_t h = uint32_t(ix) * 374761393u + uint32_t(iz) * 668265263u;
+    h = (h ^ (h >> 13)) * 1274126177u;
+    h ^= (h >> 16);
+    return float(h & 0x00ffffffu) * (1.0f / 16777216.0f);
+}
+
+inline float floorNoise2D(float x, float z) {
+    const float fx = std::floor(x);
+    const float fz = std::floor(z);
+    const int ix = int(fx);
+    const int iz = int(fz);
+    const float ux = x - fx;
+    const float uz = z - fz;
+    const float sx = ux * ux * (3.f - 2.f * ux);
+    const float sz = uz * uz * (3.f - 2.f * uz);
+    const float a = floorHash2D(ix, iz);
+    const float b = floorHash2D(ix + 1, iz);
+    const float c = floorHash2D(ix, iz + 1);
+    const float d = floorHash2D(ix + 1, iz + 1);
+    const float ab = a + (b - a) * sx;
+    const float cd = c + (d - c) * sx;
+    return (ab + (cd - ab) * sz) * 2.f - 1.f;
+}
+
 // Single source of truth for seabed elevation across Metal rendering, Jolt collisions, and camera clamp.
 inline float oceanFloorHeightFromCoast(float x, float z, float distToCoast, float interiorMask) {
-    const float wx = x + 68.f * std::sin(z * 0.0023f + 0.7f) + 34.f * std::cos(x * 0.0041f - 1.1f);
-    const float wz = z + 68.f * std::cos(x * 0.0021f - 0.5f) + 34.f * std::sin(z * 0.0039f + 1.4f);
+    const float warpX = floorNoise2D(x * 0.0021f + 3.7f, z * 0.0021f - 1.9f);
+    const float warpZ = floorNoise2D(x * 0.0021f - 8.3f, z * 0.0021f + 5.1f);
+    const float wx = x + 135.f * warpX;
+    const float wz = z + 135.f * warpZ;
 
-    const float b1 = std::sin(wx * 0.0048f + wz * 0.0029f);
-    const float b2 = std::cos(wx * 0.0026f - wz * 0.0054f + 1.2f);
-    const float ridge1 = 1.f - 2.f * std::abs(std::sin(wx * 0.0073f + wz * 0.0061f + 0.4f));
-    const float ridge2 = 1.f - 2.f * std::abs(std::cos(wx * 0.0115f - wz * 0.0092f + 2.1f));
-    const float dunes = std::sin(wx * 0.031f + wz * 0.018f) * std::cos(wx * 0.022f - wz * 0.027f);
-    const float micro = std::sin(x * 0.095f + z * 0.072f) * std::cos(z * 0.088f - x * 0.064f);
+    // Non-periodic multi-scale relief: broad basins, rotated underwater ridges, canyons & sandbars.
+    const float macro = floorNoise2D(wx * 0.0024f, wz * 0.0024f);
+    const float rx1 = wx * 0.80f - wz * 0.60f;
+    const float rz1 = wx * 0.60f + wz * 0.80f;
+    const float ridge1 = 1.f - 2.f * std::abs(floorNoise2D(rx1 * 0.0053f + 4.1f, rz1 * 0.0053f - 2.7f));
+    const float rx2 = wx * 0.48f + wz * 0.877f;
+    const float rz2 = -wx * 0.877f + wz * 0.48f;
+    const float ridge2 = 1.f - 2.f * std::abs(floorNoise2D(rx2 * 0.0115f - 6.3f, rz2 * 0.0115f + 9.2f));
+    const float banks = floorNoise2D(wx * 0.024f + 1.5f, wz * 0.024f - 3.4f);
+    const float micro = floorNoise2D(x * 0.068f - 2.2f, z * 0.068f + 7.1f);
 
-    const float hDelta = 15.0f * b1 + 11.0f * b2 + 9.0f * ridge1 + 5.0f * ridge2 + 2.6f * dunes + 0.5f * micro;
-    // Open-ocean relief: trenches down to ~-124 m, banks/ridges rising to ~-38 m.
-    const float openSea = -82.0f + 41.0f * std::tanh(hDelta / 38.0f);
+    const float hDelta = 22.0f * macro + 13.0f * ridge1 + 7.5f * ridge2 + 4.2f * banks + 1.3f * micro;
+    // Open-ocean relief: trenches down to ~-124 m, seamounts/ridges rising to ~-36 m.
+    const float openSea = -80.0f + 43.0f * std::tanh(hDelta / 36.0f);
 
     // Coastal shelf transition: shallow -12..-20m near shore, sloping to deep ocean past ~1700m.
     const float shelf = smoothstepLocal(30.f, 1750.f, distToCoast);
-    const float nearShore = -13.5f + 5.0f * (0.4f * b1 + 0.4f * ridge1 + 0.2f * dunes);
+    const float nearShore = -13.5f + 5.5f * (0.45f * macro + 0.35f * ridge1 + 0.20f * banks);
     float depth = nearShore + (openSea - nearShore) * shelf;
 
     // Solid rocky pedestal beneath island shorelines/interiors so hollow single-sided island shells
@@ -271,22 +302,52 @@ static inline float2 sampleCoastInfo(float x, float z, constant OceanU &u, textu
     return coastTex.sample(s, uv, level(0.0f)).rg;
 }
 
+static inline float floorHash2D(int ix, int iz) {
+    uint h = uint(ix) * 374761393u + uint(iz) * 668265263u;
+    h = (h ^ (h >> 13)) * 1274126177u;
+    h ^= (h >> 16);
+    return float(h & 0x00ffffffu) * (1.0f / 16777216.0f);
+}
+
+static inline float floorNoise2D(float x, float z) {
+    float fx = floor(x);
+    float fz = floor(z);
+    int ix = int(fx);
+    int iz = int(fz);
+    float ux = x - fx;
+    float uz = z - fz;
+    float sx = ux * ux * (3.0f - 2.0f * ux);
+    float sz = uz * uz * (3.0f - 2.0f * uz);
+    float a = floorHash2D(ix, iz);
+    float b = floorHash2D(ix + 1, iz);
+    float c = floorHash2D(ix, iz + 1);
+    float d = floorHash2D(ix + 1, iz + 1);
+    float ab = mix(a, b, sx);
+    float cd = mix(c, d, sx);
+    return mix(ab, cd, sz) * 2.0f - 1.0f;
+}
+
 static inline float oceanFloorHeightFromCoast(float x, float z, float distToCoast, float interiorMask) {
-    float wx = x + 68.f * sin(z * 0.0023f + 0.7f) + 34.f * cos(x * 0.0041f - 1.1f);
-    float wz = z + 68.f * cos(x * 0.0021f - 0.5f) + 34.f * sin(z * 0.0039f + 1.4f);
+    float warpX = floorNoise2D(x * 0.0021f + 3.7f, z * 0.0021f - 1.9f);
+    float warpZ = floorNoise2D(x * 0.0021f - 8.3f, z * 0.0021f + 5.1f);
+    float wx = x + 135.f * warpX;
+    float wz = z + 135.f * warpZ;
 
-    float b1 = sin(wx * 0.0048f + wz * 0.0029f);
-    float b2 = cos(wx * 0.0026f - wz * 0.0054f + 1.2f);
-    float ridge1 = 1.f - 2.f * abs(sin(wx * 0.0073f + wz * 0.0061f + 0.4f));
-    float ridge2 = 1.f - 2.f * abs(cos(wx * 0.0115f - wz * 0.0092f + 2.1f));
-    float dunes  = sin(wx * 0.031f + wz * 0.018f) * cos(wx * 0.022f - wz * 0.027f);
-    float micro  = sin(x * 0.095f + z * 0.072f) * cos(z * 0.088f - x * 0.064f);
+    float macro = floorNoise2D(wx * 0.0024f, wz * 0.0024f);
+    float rx1 = wx * 0.80f - wz * 0.60f;
+    float rz1 = wx * 0.60f + wz * 0.80f;
+    float ridge1 = 1.f - 2.f * abs(floorNoise2D(rx1 * 0.0053f + 4.1f, rz1 * 0.0053f - 2.7f));
+    float rx2 = wx * 0.48f + wz * 0.877f;
+    float rz2 = -wx * 0.877f + wz * 0.48f;
+    float ridge2 = 1.f - 2.f * abs(floorNoise2D(rx2 * 0.0115f - 6.3f, rz2 * 0.0115f + 9.2f));
+    float banks = floorNoise2D(wx * 0.024f + 1.5f, wz * 0.024f - 3.4f);
+    float micro = floorNoise2D(x * 0.068f - 2.2f, z * 0.068f + 7.1f);
 
-    float hDelta = 15.0f * b1 + 11.0f * b2 + 9.0f * ridge1 + 5.0f * ridge2 + 2.6f * dunes + 0.5f * micro;
-    float openSea = -82.0f + 41.0f * tanh(hDelta / 38.0f);
+    float hDelta = 22.0f * macro + 13.0f * ridge1 + 7.5f * ridge2 + 4.2f * banks + 1.3f * micro;
+    float openSea = -80.0f + 43.0f * tanh(hDelta / 36.0f);
 
     float shelf = smoothstep(30.0f, 1750.0f, distToCoast);
-    float nearShore = -13.5f + 5.0f * (0.4f * b1 + 0.4f * ridge1 + 0.2f * dunes);
+    float nearShore = -13.5f + 5.5f * (0.45f * macro + 0.35f * ridge1 + 0.20f * banks);
     float depth = mix(nearShore, openSea, shelf);
 
     float edgeCap = 1.0f - smoothstep(0.0f, 75.0f, distToCoast);
@@ -358,37 +419,50 @@ fragment float4 ocean_floor_fs(OceanV in [[stage_in]], constant OceanU &u [[buff
     float3 n = normalize(in.normal);
     float time = u.worldOrigin.w;
 
-    float ripplePhase = world.x * 1.65f + world.z * 0.85f + 1.8f * sin(world.z * 0.11f - world.x * 0.08f);
-    float rippleSlope = cos(ripplePhase);
-    float rockNoise = sin(world.x * 0.42f + world.z * 0.31f) * cos(world.z * 0.48f - world.x * 0.27f);
+    // Multi-scale non-repeating seabed materials: organic silt/sand patches, warped sand ripples,
+    // fractured basalt outcrops, and sparse mineral speckle.
+    float macroPatch = floorNoise2D(world.x * 0.018f + 5.2f, world.z * 0.018f - 3.1f);
+    float medPatch = floorNoise2D(world.x * 0.065f - 1.7f, world.z * 0.065f + 8.4f);
+    float rockVar = 0.55f * floorNoise2D(world.x * 0.28f + 4.0f, world.z * 0.28f - 6.2f)
+                  + 0.45f * floorNoise2D(world.x * 0.74f - 9.1f, world.z * 0.74f + 2.3f);
+    float fineGrain = floorNoise2D(world.x * 2.15f + 1.1f, world.z * 2.15f - 4.7f);
 
-    float bankMask = smoothstep(-50.0f, -18.0f, world.y);
-    float trenchMask = smoothstep(-58.0f, -108.0f, world.y);
+    float flowWarp = floorNoise2D(world.x * 0.041f, world.z * 0.041f);
+    float rippleCoord = world.x * 0.95f + world.z * 0.62f + 4.5f * flowWarp + 2.2f * medPatch;
+    float rippleSlope = cos(rippleCoord) * (0.65f + 0.35f * floorNoise2D(world.x * 0.14f, world.z * 0.14f));
+
+    float bankMask = smoothstep(-52.0f, -16.0f, world.y + macroPatch * 6.0f);
+    float trenchMask = smoothstep(-56.0f, -108.0f, world.y - macroPatch * 5.0f);
     float coastWallMask = saturate((1.0f - smoothstep(10.0f, 95.0f, in.coastDist)) + in.interiorMask);
-    float slopeMask = saturate(smoothstep(0.91f, 0.72f, n.y) + coastWallMask * 0.75f);
+    float rockPatchMask = smoothstep(0.18f, 0.58f, macroPatch * 0.6f + medPatch * 0.4f);
+    float slopeMask = saturate(smoothstep(0.91f, 0.72f, n.y) + coastWallMask * 0.75f + rockPatchMask * 0.45f);
 
-    float3 sandLight = float3(0.68f, 0.61f, 0.44f);
-    float3 sandMid   = float3(0.40f, 0.44f, 0.35f);
-    float3 rockColor = float3(0.22f, 0.24f, 0.23f);
-    float3 siltColor = float3(0.11f, 0.16f, 0.19f);
+    float3 sandLight = float3(0.56f, 0.50f, 0.37f);
+    float3 sandMid   = float3(0.32f, 0.36f, 0.29f);
+    float3 rockDark  = float3(0.14f, 0.16f, 0.17f);
+    float3 rockMid   = float3(0.24f, 0.25f, 0.22f);
+    float3 siltColor = float3(0.09f, 0.13f, 0.16f);
 
-    float3 albedo = mix(sandMid, sandLight, bankMask);
-    albedo = mix(albedo, siltColor, trenchMask);
-    albedo = mix(albedo, rockColor, saturate(slopeMask * 0.88f + max(0.0f, rockNoise) * 0.18f));
+    float3 sandTone = mix(sandMid, sandLight, saturate(bankMask + medPatch * 0.18f));
+    sandTone *= (0.90f + 0.12f * fineGrain);
+    float3 rockTone = mix(rockDark, rockMid, saturate(0.5f + rockVar * 0.6f));
+    float3 albedo = mix(sandTone, siltColor, trenchMask);
+    albedo = mix(albedo, rockTone, saturate(slopeMask * 0.88f + max(0.0f, rockVar) * 0.22f));
 
-    float sandWeight = (1.0f - slopeMask) * (1.0f - 0.5f * trenchMask);
-    float3 microN = normalize(n + float3(rippleSlope * 0.15f, 0.0f, rippleSlope * 0.08f) * sandWeight
-                                + float3(rockNoise * 0.22f, 0.0f, -rockNoise * 0.18f) * slopeMask);
+    float sandWeight = (1.0f - slopeMask) * (1.0f - 0.45f * trenchMask);
+    float3 microN = normalize(n + float3(rippleSlope * 0.12f, 0.0f, rippleSlope * 0.09f) * sandWeight
+                                + float3(rockVar * 0.26f, 0.0f, fineGrain * 0.14f) * slopeMask);
 
     float3 sunDir = normalize(u.sunDirection.xyz);
     float ndotl = max(dot(microN, sunDir), 0.0f);
-    float depthLight = exp(-max(-world.y, 0.0f) * 0.011f);
-    float causticStrength = seaCaustics(world.xz, time) * exp(-max(-world.y - 8.0f, 0.0f) * 0.032f);
-    float3 causticGlow = float3(0.40f, 0.76f, 0.80f) * (causticStrength * (0.35f + 0.65f * ndotl) * u.sunDirection.w);
+    float depthLight = exp(-max(-world.y, 0.0f) * 0.015f);
+    float causticStrength = seaCaustics(world.xz + float2(flowWarp * 2.5f, medPatch * 2.5f), time)
+                          * exp(-max(-world.y - 6.0f, 0.0f) * 0.036f);
+    float3 causticGlow = float3(0.30f, 0.62f, 0.68f) * (causticStrength * (0.35f + 0.65f * ndotl) * u.sunDirection.w);
 
-    float3 lit = albedo * (max(u.ambientColor.rgb, float3(0.28f)) * (0.72f + 0.28f * microN.y)
-                         + u.sunColor.rgb * (ndotl * depthLight * 0.88f))
-               + causticGlow * (0.55f + 0.45f * bankMask);
+    float3 lit = albedo * (max(u.ambientColor.rgb, float3(0.22f)) * (0.72f + 0.28f * microN.y)
+                         + u.sunColor.rgb * (ndotl * depthLight * 0.84f))
+               + causticGlow * (0.50f + 0.50f * bankMask);
     return float4(saturate(lit), 1.0f);
 }
 )MSL";

@@ -674,9 +674,12 @@ bool AIShipCannonController::isCanFire(const CVECTOR &vCamDir) const
             CVECTOR v2 = !(CVECTOR(v1.x, sinf(GetBortHeightAngle(bort)), v1.z));
             const float fSub = v2.y - v1.y;
             const float fAng = acosf(Clamp(v1 | v2));
-            if (fSub > 0.0f && fAng > fabsf(bort.fFireAngMin))
+            const bool subMode = pOurAIShip->GetShipBasePointer() && pOurAIShip->GetShipBasePointer()->HasSubmarineMode();
+            const float minLim = subMode ? std::max(fabsf(bort.fFireAngMin), 0.55f) : fabsf(bort.fFireAngMin);
+            const float maxLim = subMode ? std::max(fabsf(GetBortMaxFireAngle(bort)), 0.78f) : fabsf(GetBortMaxFireAngle(bort));
+            if (fSub > 0.0f && fAng > minLim)
                 continue;
-            if (fSub < 0.0f && fAng > fabsf(GetBortMaxFireAngle(bort)))
+            if (fSub < 0.0f && fAng > maxLim)
                 continue;
 
             return true;
@@ -1449,7 +1452,10 @@ bool AIShipCannonController::ManualGunCanReach(const AICannon &gun,const AISHIP_
     if(!std::isfinite(rawFireAngle)&&!manual_aim::reachable(muzzle,solverTarget,speed,AIHelper::fGravity))return false;
     const float elevation=std::isfinite(rawFireAngle)?rawFireAngle:gun.CalcHeightFireAngle(speed,muzzle,target,fixedFrame,heightScale);
     const float relative=elevation-GetBortHeightAngle(bort);
-    return std::isfinite(elevation) && relative>=bort.fFireAngMin-1e-4f && relative<=GetBortMaxFireAngle(bort)+1e-4f;
+    const bool subMode=GetAIShip()->GetShipBasePointer()&&GetAIShip()->GetShipBasePointer()->HasSubmarineMode();
+    const float minAng=subMode?std::min(bort.fFireAngMin,-0.55f):bort.fFireAngMin;
+    const float maxAng=subMode?std::max(GetBortMaxFireAngle(bort),0.78f):GetBortMaxFireAngle(bort);
+    return std::isfinite(elevation) && relative>=minAng-1e-4f && relative<=maxAng+1e-4f;
 }
 
 void AIShipCannonController::DistributeRakeTargets(MANUAL_AIM_SOLUTION &solution,AIShip *targetShip,
@@ -1708,7 +1714,9 @@ bool AIShipCannonController::BuildManualAimSolution(const CVECTOR &camera,const 
             if(manual_aim::finite(center)&&std::isfinite(depth)&&depth>.01f)targetDepth=depth;
         }
     }
+    const bool subCamera = world.sea && camera.y < world.sea->WaveXZ(camera.x, camera.z);
     if(rangePicked)solution.target=manual_aim::centerRangeTarget(camera,forward,targetDepth);
+    else if(subCamera)solution.target=camera+forward*std::min(commonFar,pickLength);
     else solution.target=CVECTOR(camera.x,0.f,camera.z)+flat*commonFar;
     if(!rangePicked)
     {
@@ -1761,7 +1769,7 @@ bool AIShipCannonController::BuildManualAimSolution(const CVECTOR &camera,const 
              return d.GetLength()>disk.second+.001f;});
         if(beyondEveryRange)
         {
-            solution.target=CVECTOR(camera.x,0.f,camera.z)+flat*commonFar;
+            solution.target=subCamera?camera+forward*std::min(commonFar,pickLength):CVECTOR(camera.x,0.f,camera.z)+flat*commonFar;
             solution.character=nullptr;rangeCharacter=nullptr;
             targetShip=nullptr;
             prepareGuns();

@@ -246,7 +246,9 @@ bool AICannon::CanFireTo(const CVECTOR &_vFirePos, bool horizontalOnly) const
 
     auto vFireDir = _vFirePos - vPosTemp;
     auto vDirTemp = mRot * vDir;
-    if (horizontalOnly || UsesFixedBallisticFrame(pAHolder->GetACharacter()))
+    auto *shipBase = dynamic_cast<SHIP_BASE *>(pAIObj);
+    const bool subMode = shipBase && shipBase->HasSubmarineMode();
+    if (horizontalOnly || subMode || UsesFixedBallisticFrame(pAHolder->GetACharacter()))
     {
         vFireDir.y = vDirTemp.y = 0.f;
         if (~vFireDir < 1e-8f) return false;

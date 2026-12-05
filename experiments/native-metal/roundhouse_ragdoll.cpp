@@ -519,6 +519,8 @@ struct ReactiveWorld::Impl
         settings.mMassPropertiesOverride.mInertia(3, 3) = 1.f;
         settings.mMotionQuality = JPH::EMotionQuality::LinearCast;
         settings.mLinearDamping = settings.mAngularDamping = 0.f;
+        settings.mFriction = 0.04f;
+        settings.mRestitution = 0.f;
         settings.mMaxLinearVelocity = 10000.f;
         settings.mMaxAngularVelocity = 100.f;
         if (planar)
@@ -791,6 +793,8 @@ bool ReactiveWorld::SetStaticTriangles(const std::vector<CVECTOR> &triangles)
     auto &bodies = impl_->physics.GetBodyInterface();
     JPH::BodyCreationSettings settings(result.Get(), JPH::RVec3::sZero(),
         JPH::Quat::sIdentity(), JPH::EMotionType::Static, StaticLayer);
+    settings.mFriction = 0.04f;
+    settings.mRestitution = 0.f;
     const auto next = bodies.CreateAndAddBody(settings, JPH::EActivation::DontActivate);
     if (next.IsInvalid()) return false;
     impl_->Remove(impl_->terrain);
