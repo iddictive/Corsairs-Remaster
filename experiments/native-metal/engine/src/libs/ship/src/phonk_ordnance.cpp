@@ -3809,13 +3809,13 @@ void SHIP::ExecutePhonkMissilesForOwner(SHIP *sourceShip, entid_t fortModel, uin
                     missile.type == missile::Type::Oreshnik;
                 const float steepRatio = entrySpd > 1.f ? -entryVel.y / entrySpd : 0.f;
                 const float plungeRoll = shotVariation(missile.shotId, uint32_t(missile.submunitionVariant) + 1u, 0x3a91c7d5u);
-                const bool shouldPlunge = steepRatio > .04f && (heavyPenetrator ? (steepRatio > .12f || plungeRoll < .65f) : plungeRoll < .62f);
+                const bool shouldPlunge = steepRatio > .04f && (heavyPenetrator ? (plungeRoll < .72f) : (plungeRoll < .60f));
                 if (shouldPlunge) {
                     const float radiusHint = missile.conventional
                         ? conventionalMissileRadius(missile.type, isBallisticSubmunition(missile), missile.warhead) * missile.blastScale
                         : missile.yield.radius;
                     const float depthVar = shotVariation(missile.shotId, uint32_t(missile.submunitionVariant) + 3u, 0x71e49a21u);
-                    const float plungeFuse = heavyPenetrator ? (.16f + .16f * depthVar) : (.09f + .12f * depthVar);
+                    const float plungeFuse = heavyPenetrator ? (.07f + .31f * depthVar) : (.06f + .18f * depthVar);
                     const float speedDamp = heavyPenetrator ? .44f : .34f;
                     const CVECTOR plungeVel(entryVel.x * (speedDamp * .75f),
                                             std::min(entryVel.y * speedDamp, heavyPenetrator ? -18.f : -12.f),

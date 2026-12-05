@@ -1161,7 +1161,8 @@ AimPath AimMarch(const Trajectory &curve,const AimWorld &world)
     AimPath path;path.curve=curve;
     // The real warped parabola determines lifetime, including overshooting
     // dispersion. Nominal target time is not a collision or a stopping plane.
-    const float limit=curve.timeToHeight(-world.waveBound-1.f);
+    const float bottomFloor = std::min(-world.waveBound - 1.f, curve.origin.y - 12.f);
+    const float limit=curve.timeToHeight(bottomFloor);
     if(!std::isfinite(limit)||limit<=0.f)return path;
     const int steps=std::clamp(int(std::ceil(limit*curve.velocity.GetLength()/12.f)),24,128);
     // Reject unrelated models once for the complete parabola. The old segment
@@ -1915,7 +1916,8 @@ void AIShipCannonController::DrawManualAimOverlay(const CVECTOR &direction,const
             const auto curve=manual_aim::trajectory(muzzle,aim,speed+spread.speed*nodes[v],
                 angle+spread.elevation*nodes[elevation],spread.azimuth*nodes[yaw],height,AIHelper::fGravity,fixedFrame);
             const double weight=weights[yaw]*weights[v]*weights[elevation];
-            const float limit=curve.timeToHeight(-world.waveBound-1.f);
+            const float bottomFloor = std::min(-world.waveBound - 1.f, curve.origin.y - 12.f);
+    const float limit=curve.timeToHeight(bottomFloor);
             densitySamples.push_back({curve,weight,limit,{curve,axis,limit}});
             float waterTime=curve.timeToHeight(0.f);
             // Reproject each sample to the current wave, not the y=0 plane.

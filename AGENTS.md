@@ -61,8 +61,9 @@ After any explosion wave or shader edit in `ballistic-explosions`:
 `experiments/native-metal/inputs/` is frozen build input — never modify it.
 `docs/evidence/` is retained investigation evidence — read-only unless extending.
 
-## Visual verification & Metal coordinate invariants
+## Visual verification, Metal invariants & frame-time budget
 
-- **Real-frame capture before shipping shader/water/wake edits:** when modifying Metal shaders, reflections, underwater optics, or ship wakes, capture a live GPU frame directly from `back->gpu` via `STORM_METAL_CAPTURE_PNG=/abs/path.png` (for example with `tools/benchmark_sea_frame_pacing.py --scenario calm --duration 4 --sample-sec 0`) and visually inspect before/after instead of guessing from code or relying on background `screencapture`.
+- **Real-frame & stressed frame-pacing capture before shipping shader/water/terrain/physics edits:** when modifying Metal shaders, ocean floor, physics, reflections, or ship wakes, capture a live GPU frame directly from `back->gpu` via `STORM_METAL_CAPTURE_PNG=/abs/path.png` paired with `python3 tools/benchmark_sea_frame_pacing.py --scenario both --duration 5 --sample-sec 3 --installed` (never rely on background `screencapture` or close on an unsampled `--sample-sec 0` idle run when CPU frame time lags). Visually inspect the capture and compare `avg_fps` / `frame_ms` against the prior baseline; inspect `.sample.txt` whenever `frame_ms` regresses or exceeds `gpu_cmd_time_ms` by more than 5 ms.
+- **Ocean coast cache & per-frame trace invariants:** `storm_metal::updateOceanCoast` runs only on root `ISLAND::Realize` outside `bDrawReflections` (`IslandRegion` skips it; `ISLAND::~ISLAND()` owns cleanup via `clearOceanCoastIfTag`). Never call per-entity/per-sailor `MODEL::Trace` in hot per-frame loops without an O(1) bounding-box / heightfield pre-check (`oceanFloorHeight` / hull OBB).
 - **Rebased `TransformView` invariant:** `DX9RENDER::SetCamera` and `SetTransform(TransformView)` always zero out `TransformView` translation and store `-worldCameraPos` in `landShadow.worldOrigin` via `StormMetalSetWorldOrigin`. Any world-space camera math in `backend.mm` must compute `inverseViewForDraw(viewMatrix).columns[3].xyz - landShadow.worldOrigin`.
 

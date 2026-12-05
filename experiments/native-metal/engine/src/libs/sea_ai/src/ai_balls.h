@@ -36,6 +36,10 @@ struct BALL_PARAMS
     int32_t dartTargetIndex = -1;
     bool dartViewLaunch = false;
     bool closestPassReported = false;
+    bool launchedUnderwater = false;
+    bool waterEntered = false;
+    float waterPlungeRemaining = -1.f;
+    CVECTOR waterVel = CVECTOR(0.f);
 };
 
 // ============================================================================

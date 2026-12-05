@@ -39,12 +39,21 @@ class Sharks : public Entity
         CVECTOR vel = CVECTOR(0.f);
         float yaw = 0.f;
         float pitch = 0.f;
-        float speed = 4.f;
+        float speed = 3.5f;
         float length = 1.f;
-        float depthOffset = -6.f;
+        float depthOffset = -10.f;
         float phase = 0.f;
+        float spawnFade = 0.f;
         uint8_t school = 0;
         bool isRay = false;
+    };
+
+    struct FishSchool
+    {
+        CVECTOR center = CVECTOR(0.f);
+        float heading = 0.f;
+        float turnTimer = 0.f;
+        float baseDepth = -8.f;
     };
 
     class Shark : public AnimationEventListener
@@ -140,8 +149,10 @@ class Sharks : public Entity
   private:
     VDX9RENDER *rs;
     static constexpr int32_t kMaxSharks = 8;
-    static constexpr int32_t kFishCount = 76;
+    static constexpr int32_t kSchoolCount = 3;
+    static constexpr int32_t kFishCount = 27;
     Shark shark[kMaxSharks];
+    std::array<FishSchool, kSchoolCount> schools{};
     std::array<SeaFish, kFishCount> fish{};
     bool fishInitialized = false;
     float wildlifeTime = 0.f;

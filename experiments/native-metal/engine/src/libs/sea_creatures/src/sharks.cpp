@@ -28,10 +28,10 @@ CREATE_CLASS(Sharks)
 
 #define SHARK_PI 3.14159265f
 #define SHARK_REPULSION 80.0f // Coefficient of shark repulsion
-#define SHARK_REPULSION_DIST 28.0f // Distance of shark repulsion
+#define SHARK_REPULSION_DIST 72.0f // Distance of shark repulsion
 #define SHARK_MAX_RSPEED 8.1f // Maximum speed of movement of the follow point
-#define SHARK_PULL_DIST 55.0f // Pull distance around player/camera
-#define SHARK_REPPUL_DIST 8.0f // Repulsion distance
+#define SHARK_PULL_DIST 105.0f // Pull distance around player/camera
+#define SHARK_REPPUL_DIST 12.0f // Repulsion distance
 #define SHARK_MAX_Y 0.01f // Upper swimming limit
 #define SHARK_MIN_Y -55.0f // Lower swimming limit
 #define SHARK_MAX_TURN 0.2f // Maximum turn speed
@@ -570,7 +570,7 @@ Sharks::Sharks() : sea(0), island(0), indeces{}, vrt{}
 {
     rs = nullptr;
     camPos = 0.0f;
-    numShakes = 6 + (SDL_GetTicks() % 3);
+    numShakes = 4 + (SDL_GetTicks() % 3);
     if (numShakes > kMaxSharks) numShakes = kMaxSharks;
     trackTx = -1;
     periscope.time = -1.0;
@@ -685,18 +685,18 @@ void Sharks::Execute(uint32_t delta_time)
         }
     }
 
-    // Keep sharks centered around the active ship/camera across teleports and open sea.
+    // Keep sharks roaming wide open waters; only relocate silently in outer fog ring beyond 320m.
     for (int32_t i = 0; i < num; i++)
     {
         const float dx = shark[i].spos.x - anchorPos.x;
         const float dz = shark[i].spos.z - anchorPos.z;
-        if (dx * dx + dz * dz > 200.f * 200.f)
+        if (dx * dx + dz * dz > 320.f * 320.f)
         {
-            const float r = 24.f + 48.f * (rand() * 1.f / RAND_MAX);
+            const float r = 165.f + 65.f * (rand() * 1.f / RAND_MAX);
             const float ang = SHARK_PI * 2.f * (rand() * 1.f / RAND_MAX);
             shark[i].spos.x = anchorPos.x + cosf(ang) * r;
             shark[i].spos.z = anchorPos.z + sinf(ang) * r;
-            shark[i].spos.y = std::clamp(anchorPos.y - 3.f - 18.f * (rand() * 1.f / RAND_MAX),
+            shark[i].spos.y = std::clamp(anchorPos.y - 4.f - 18.f * (rand() * 1.f / RAND_MAX),
                 storm_metal::oceanFloorHeight(shark[i].spos.x, shark[i].spos.z) + 2.5f, -2.f);
             shark[i].pos = shark[i].spos;
             shark[i].impactVel = CVECTOR(0.f);
@@ -728,23 +728,79 @@ void Sharks::Execute(uint32_t delta_time)
     for (int32_t i = 0; i < num; i++)
         shark[i].Coordination(anchorPos.x, anchorPos.z, dltTime, sb, ib);
 
-    // Update schooling reef fish & cruising manta rays around player/camera.
+    // Update sparse, independently roaming fish shoals & deep manta rays (never hugging the ship).
+    const int32_t kRayStart = kFishCount - 3;
     if (!fishInitialized)
     {
         fishInitialized = true;
+        for (int32_t s = 0; s < kSchoolCount; ++s)
+        {
+            const float ang = float(s) * (SHARK_PI * 2.f / float(kSchoolCount)) + 0.55f;
+            const float dist = 80.f + float(s) * 32.f;
+            schools[s].center = CVECTOR(anchorPos.x + cosf(ang) * dist, -6.f - float(s) * 4.5f, anchorPos.z + sinf(ang) * dist);
+            schools[s].heading = ang + 1.45f;
+            schools[s].turnTimer = 6.f + float(s) * 4.f;
+            schools[s].baseDepth = -5.5f - float(s) * 5.0f;
+        }
         for (int32_t i = 0; i < kFishCount; ++i)
         {
             auto &f = fish[i];
-            f.isRay = i >= (kFishCount - 4);
-            f.school = uint8_t(i % 4);
-            const float ang = (float(i) / float(kFishCount)) * (SHARK_PI * 2.f) + f.school * 0.7f;
-            const float dist = f.isRay ? (25.f + float(i % 4) * 14.f) : (16.f + float(i % 15) * 3.8f);
-            f.pos = CVECTOR(anchorPos.x + cosf(ang) * dist, -6.f - float(i % 6) * 2.8f, anchorPos.z + sinf(ang) * dist);
-            f.yaw = ang + 1.57f;
-            f.speed = f.isRay ? 5.2f : (3.8f + float(i % 5) * 0.65f);
-            f.length = f.isRay ? 2.8f : (0.55f + float(i % 4) * 0.18f);
-            f.depthOffset = f.isRay ? (-16.f - float(i % 3) * 7.f) : (-3.5f - float(f.school) * 4.5f - float(i % 5) * 1.3f);
-            f.phase = float(i) * 0.85f;
+            f.isRay = i >= kRayStart;
+            f.school = uint8_t(f.isRay ? (i - kRayStart) : (i / 8) % kSchoolCount);
+            if (f.isRay)
+            {
+                const float ang = float(i - kRayStart) * (SHARK_PI * 2.f / 3.f) + 1.1f;
+                const float dist = 105.f + float(i - kRayStart) * 28.f;
+                const float fx = anchorPos.x + cosf(ang) * dist;
+                const float fz = anchorPos.z + sinf(ang) * dist;
+                f.pos = CVECTOR(fx, storm_metal::oceanFloorHeight(fx, fz) + 4.0f, fz);
+                f.yaw = ang + 1.57f;
+                f.speed = 4.6f;
+                f.length = 2.9f;
+                f.depthOffset = -18.f - float(i - kRayStart) * 5.f;
+            }
+            else
+            {
+                const auto &sc = schools[f.school];
+                const float spreadAng = float(i % 8) * (SHARK_PI * 2.f / 8.f);
+                const float spreadR = 6.f + float((i * 5) % 9) * 1.4f;
+                f.pos = CVECTOR(sc.center.x + cosf(spreadAng) * spreadR,
+                                sc.baseDepth - float(i % 4) * 1.4f,
+                                sc.center.z + sinf(spreadAng) * spreadR);
+                f.yaw = sc.heading;
+                f.speed = 3.2f + float(i % 4) * 0.45f;
+                f.length = 0.55f + float(i % 4) * 0.16f;
+                f.depthOffset = sc.baseDepth - float(i % 5) * 1.2f;
+            }
+            f.phase = float(i) * 1.15f;
+            f.spawnFade = 1.f;
+        }
+    }
+    for (int32_t s = 0; s < kSchoolCount; ++s)
+    {
+        auto &sc = schools[s];
+        sc.turnTimer -= dltTime;
+        if (sc.turnTimer <= 0.f)
+        {
+            sc.turnTimer = 9.f + float((s * 37 + SDL_GetTicks()) % 11);
+            sc.heading += ((SDL_GetTicks() + s * 17) & 1 ? 0.65f : -0.65f);
+        }
+        const float stepX = sinf(sc.heading) * 2.6f * dltTime;
+        const float stepZ = cosf(sc.heading) * 2.6f * dltTime;
+        sc.center.x += stepX;
+        sc.center.z += stepZ;
+        // Turn gently away from shallow coastline shelves
+        if (storm_metal::oceanFloorHeight(sc.center.x, sc.center.z) > -5.5f)
+            sc.heading += 1.6f * dltTime;
+        const float sdx = sc.center.x - anchorPos.x;
+        const float sdz = sc.center.z - anchorPos.z;
+        if (sdx * sdx + sdz * sdz > 235.f * 235.f)
+        {
+            const float ang = SHARK_PI * 2.f * (float((s * 97 + SDL_GetTicks() / 13) % 360) / 360.f);
+            const float r = 175.f + 35.f * float((s * 29 + SDL_GetTicks()) % 100) * 0.01f;
+            sc.center.x = anchorPos.x + cosf(ang) * r;
+            sc.center.z = anchorPos.z + sinf(ang) * r;
+            sc.heading = atan2f(anchorPos.x - sc.center.x, anchorPos.z - sc.center.z) + 0.85f;
         }
     }
     for (int32_t i = 0; i < kFishCount; ++i)
@@ -752,19 +808,60 @@ void Sharks::Execute(uint32_t delta_time)
         auto &f = fish[i];
         const float dxA = f.pos.x - anchorPos.x;
         const float dzA = f.pos.z - anchorPos.z;
-        if (dxA * dxA + dzA * dzA > 135.f * 135.f)
+        if (dxA * dxA + dzA * dzA > 245.f * 245.f)
         {
-            const float ang = SHARK_PI * 2.f * (float((i * 73 + SDL_GetTicks()) % 360) / 360.f);
-            const float dist = 18.f + float(i % 12) * 5.2f;
-            f.pos.x = anchorPos.x + cosf(ang) * dist;
-            f.pos.z = anchorPos.z + sinf(ang) * dist;
+            if (!f.isRay)
+            {
+                const auto &sc = schools[f.school];
+                const float sdx = sc.center.x - anchorPos.x;
+                const float sdz = sc.center.z - anchorPos.z;
+                const float sd2 = sdx * sdx + sdz * sdz;
+                const float spreadAng = float(i % 8) * (SHARK_PI * 2.f / 8.f);
+                const float spreadR = 7.f + float(i % 6) * 1.8f;
+                if (sd2 >= 165.f * 165.f && sd2 <= 225.f * 225.f)
+                {
+                    f.pos.x = sc.center.x + cosf(spreadAng) * spreadR;
+                    f.pos.z = sc.center.z + sinf(spreadAng) * spreadR;
+                }
+                else
+                {
+                    const float ang = SHARK_PI * 2.f * (float((i * 73 + SDL_GetTicks() / 17) % 360) / 360.f);
+                    const float r = 180.f + float(i % 8) * 4.5f;
+                    f.pos.x = anchorPos.x + cosf(ang) * r;
+                    f.pos.z = anchorPos.z + sinf(ang) * r;
+                }
+            }
+            else
+            {
+                const float ang = SHARK_PI * 2.f * (float((i * 113 + SDL_GetTicks() / 19) % 360) / 360.f);
+                const float r = 185.f + float(i - kRayStart) * 10.f;
+                f.pos.x = anchorPos.x + cosf(ang) * r;
+                f.pos.z = anchorPos.z + sinf(ang) * r;
+            }
+            f.pos.y = std::clamp(f.depthOffset, storm_metal::oceanFloorHeight(f.pos.x, f.pos.z) + 1.8f, -2.f);
+            f.spawnFade = 0.f;
         }
-        const float schoolAng = wildlifeTime * (f.isRay ? 0.11f : 0.24f) + float(f.school) * 1.57f;
-        const float orbitR = f.isRay ? 36.f : 22.f;
-        const CVECTOR goal(
-            anchorPos.x + cosf(schoolAng) * orbitR + cosf(f.phase + wildlifeTime * 0.4f) * (f.isRay ? 8.f : 5.f),
-            std::max(storm_metal::oceanFloorHeight(f.pos.x, f.pos.z) + (f.isRay ? 2.2f : 1.5f), f.depthOffset),
-            anchorPos.z + sinf(schoolAng) * orbitR + sinf(f.phase + wildlifeTime * 0.4f) * (f.isRay ? 8.f : 5.f));
+        f.spawnFade = std::min(1.f, f.spawnFade + dltTime * 0.25f);
+        CVECTOR goal;
+        if (f.isRay)
+        {
+            const float loopAng = wildlifeTime * 0.055f + float(i - kRayStart) * 2.094f;
+            const float orbitR = 120.f + float(i - kRayStart) * 22.f;
+            goal = CVECTOR(
+                anchorPos.x + cosf(loopAng) * orbitR + cosf(f.phase + wildlifeTime * 0.18f) * 18.f,
+                storm_metal::oceanFloorHeight(f.pos.x, f.pos.z) + 3.5f + float(i - kRayStart) * 1.4f,
+                anchorPos.z + sinf(loopAng) * orbitR + sinf(f.phase + wildlifeTime * 0.18f) * 18.f);
+        }
+        else
+        {
+            const auto &sc = schools[f.school];
+            const float swirlAng = float(i % 8) * (SHARK_PI * 2.f / 8.f) + wildlifeTime * 0.22f + f.phase * 0.2f;
+            const float spreadR = 7.5f + sinf(wildlifeTime * 0.35f + f.phase) * 4.5f;
+            goal = CVECTOR(
+                sc.center.x + cosf(swirlAng) * spreadR,
+                std::max(storm_metal::oceanFloorHeight(f.pos.x, f.pos.z) + 1.6f, f.depthOffset + sinf(wildlifeTime * 0.4f + f.phase) * 1.4f),
+                sc.center.z + sinf(swirlAng) * spreadR);
+        }
         CVECTOR steer = goal - f.pos;
         const float sLen = std::sqrt(~steer);
         if (sLen > 1.f) steer *= 1.f / sLen;
@@ -776,7 +873,7 @@ void Sharks::Execute(uint32_t delta_time)
             const CVECTOR sp = ship->GetMatrix()->Pos();
             const CVECTOR away = f.pos - sp;
             const float d2 = ~away;
-            const float clearR = std::max(ship->GetBoxsize().z * .7f, 14.f);
+            const float clearR = std::max(ship->GetBoxsize().z * .75f, 16.f);
             if (d2 < clearR * clearR && d2 > .01f)
             {
                 const float inv = 1.f / std::sqrt(d2);
@@ -785,12 +882,12 @@ void Sharks::Execute(uint32_t delta_time)
         }
         const float steerYaw = atan2f(steer.x, steer.z);
         const float yawDiff = std::remainder(steerYaw - f.yaw, 6.2831853f);
-        f.yaw += yawDiff * std::min(1.f, dltTime * (f.isRay ? 1.4f : 3.2f));
-        const float swimSpd = f.speed * ((~steer > 4.f) ? 1.65f : 1.f);
-        f.vel = CVECTOR(sinf(f.yaw) * swimSpd, std::clamp(steer.y * 2.2f, -3.f, 3.f), cosf(f.yaw) * swimSpd);
+        f.yaw += yawDiff * std::min(1.f, dltTime * (f.isRay ? 1.1f : 2.6f));
+        const float swimSpd = f.speed * ((~steer > 4.f) ? 1.55f : 1.f);
+        f.vel = CVECTOR(sinf(f.yaw) * swimSpd, std::clamp(steer.y * 2.0f, -2.5f, 2.5f), cosf(f.yaw) * swimSpd);
         f.pos += f.vel * dltTime;
-        const float waveCeil = sb->WaveXZ(f.pos.x, f.pos.z) - (f.isRay ? 2.5f : 1.1f);
-        const float floorMin = storm_metal::oceanFloorHeight(f.pos.x, f.pos.z) + (f.isRay ? 1.8f : 1.2f);
+        const float waveCeil = sb->WaveXZ(f.pos.x, f.pos.z) - (f.isRay ? 2.8f : 1.3f);
+        const float floorMin = storm_metal::oceanFloorHeight(f.pos.x, f.pos.z) + (f.isRay ? 2.0f : 1.3f);
         f.pos.y = std::clamp(f.pos.y, floorMin, std::max(floorMin, waveCeil));
         f.pitch = std::clamp(-f.vel.y * 0.14f, -0.45f, 0.45f);
     }
@@ -919,6 +1016,7 @@ void Sharks::Realize(uint32_t delta_time)
                 break;
             }
         }
+        uint32_t activeAlpha = 0xff000000u;
         const auto shadeTri = [&](const CVECTOR &p0, const CVECTOR &p1, const CVECTOR &p2, uint32_t baseCol, bool doubleSided = false) {
             CVECTOR n = (p1 - p0) ^ (p2 - p0);
             const float nLen = std::sqrt(~n);
@@ -934,7 +1032,7 @@ void Sharks::Realize(uint32_t delta_time)
             const uint32_t r = std::min(255u, uint32_t(((baseCol >> 16) & 0xff) * lr));
             const uint32_t g = std::min(255u, uint32_t(((baseCol >> 8) & 0xff) * lg));
             const uint32_t b = std::min(255u, uint32_t((baseCol & 0xff) * lb));
-            const uint32_t col = 0xff000000u | (r << 16) | (g << 8) | b;
+            const uint32_t col = activeAlpha | (r << 16) | (g << 8) | b;
             fishVerts.push_back({p0, col});
             fishVerts.push_back({p1, col});
             fishVerts.push_back({p2, col});
@@ -945,6 +1043,17 @@ void Sharks::Realize(uint32_t delta_time)
         for (int32_t i = 0; i < kFishCount; ++i)
         {
             const auto &f = fish[i];
+            const float camDx = f.pos.x - camPos.x;
+            const float camDz = f.pos.z - camPos.z;
+            const float distSq = camDx * camDx + camDz * camDz;
+            if (distSq > 195.f * 195.f || f.spawnFade <= 0.02f)
+                continue;
+            const float dist = std::sqrt(distSq);
+            const float distFade = std::clamp((195.f - dist) / 35.f, 0.f, 1.f);
+            const float fade = f.spawnFade * distFade;
+            if (fade <= 0.02f)
+                continue;
+            activeAlpha = uint32_t(fade * 255.f) << 24;
             const float L = f.length;
             const float cp = cosf(f.pitch), sp = sinf(f.pitch);
             const float cy = cosf(f.yaw), sy = sinf(f.yaw);
@@ -995,7 +1104,9 @@ void Sharks::Realize(uint32_t delta_time)
             State states[] = {
                 {storm_render::RenderLighting, 0, 0},
                 {storm_render::RenderAlphaTest, 0, 0},
-                {storm_render::RenderBlend, 0, 0},
+                {storm_render::RenderBlend, 1, 0},
+                {storm_render::RenderSourceBlend, storm_render::BlendSourceAlpha, 0},
+                {storm_render::RenderDestinationBlend, storm_render::BlendInverseSourceAlpha, 0},
                 {storm_render::RenderCullMode, storm_render::CullNone, 0},
                 {storm_render::RenderDepthTest, storm_render::DepthEnabled, 0},
                 {storm_render::RenderDepthCompare, storm_render::CompareLessEqual, 0},

@@ -1,5 +1,6 @@
 #include "shared/sea_observer_listener.hpp"
 #include "ai_balls.h"
+#include "ocean_floor.hpp"
 #include "sea_atlas.hpp"
 #include "ai_fort.h"
 #include "math_inlines.h"
@@ -100,6 +101,32 @@ CVECTOR BallWorldVelocity(const BALL_PARAMS &ball, float time, float timeRate)
     CVECTOR velocity(0.0f, projectedX * s + projectedY * c, projectedX * c - projectedY * s);
     RotateAroundY(velocity.x, velocity.z, ball.fDirX, ball.fDirZ);
     return velocity * timeRate;
+}
+
+CVECTOR BallCurrentVelocity(const BALL_PARAMS &ball, float timeRate)
+{
+    if (ball.waterEntered || ball.launchedUnderwater) return ball.waterVel * timeRate;
+    return BallWorldVelocity(ball, ball.fTime, timeRate);
+}
+
+uint32_t HashBallEntry(const BALL_PARAMS &ball)
+{
+    uint32_t h = 2166136261u;
+    const auto mix = [&](uint32_t v) {
+        h ^= v;
+        h *= 16777619u;
+    };
+    const auto bits = [](float f) {
+        uint32_t u = 0;
+        std::memcpy(&u, &f, sizeof(u));
+        return u;
+    };
+    mix(bits(ball.vFirstPos.x));
+    mix(bits(ball.vFirstPos.z));
+    mix(bits(ball.fSpeedV0));
+    mix(bits(ball.fDirX));
+    mix(ball.dwCannonType);
+    return h ^ (h >> 16);
 }
 
 CVECTOR BallWorldAcceleration(const BALL_PARAMS &ball, float timeRate)
@@ -904,6 +931,16 @@ void AIBalls::AddBall(ATTRIBUTES *pABall)
     pBall->fDirZ = sinf(fDir);
     pBall->fRawAng = pABall->GetAttributeAsFloat("RawAng");
     pBall->pParticle = nullptr;
+    if (!pSea)
+    {
+        if (const auto seaId = core.GetEntityId("sea"))
+            pSea = static_cast<CANNON_TRACE_BASE *>(core.GetEntityPointer(seaId));
+    }
+    pBall->launchedUnderwater = pSea &&
+        pBall->vFirstPos.y < static_cast<SEA_BASE *>(pSea)->WaveXZ(pBall->vFirstPos.x, pBall->vFirstPos.z);
+    pBall->waterEntered = false;
+    pBall->waterPlungeRemaining = 0.0f;
+    pBall->waterVel = BallWorldVelocity(*pBall, 0.0f, 1.0f);
 
     pBall->sBallEvent = to_string(pABall->GetAttribute("Event"));
     pBall->dartGood = TaggedGood(*pBall, "@dart:");
@@ -1085,33 +1122,96 @@ void AIBalls::Execute(uint32_t Delta_Time)
                 if (includeEnergy)
                 {
                     const auto velocity =
-                        BallWorldVelocity(*pBall, pBall->fTime, fDeltaTimeMultiplier * pBall->fTimeSpeedMultiply);
+                        BallCurrentVelocity(*pBall, fDeltaTimeMultiplier * pBall->fTimeSpeedMultiply);
                     const float energy = .5f * BallShotMass(*pBall) * (~velocity);
                     ballAttributeCodes->Set(*AttributesPointer, BallAttributeCodes::Energy,
                                             std::isfinite(energy) && energy > 0.f ? energy : 0.f);
                 }
             };
 
+            const float timeRate = fDeltaTimeMultiplier * pBall->fTimeSpeedMultiply;
+            const float stepDt = fDeltaTime * timeRate;
             // update ball time
-            pBall->fTime += fDeltaTime * fDeltaTimeMultiplier * pBall->fTimeSpeedMultiply;
-            // update positions
-            float fsX = pBall->fSpeedV0 * pBall->fTime * pBall->fCosAngle;
-            float fsY =
-                (pBall->fSpeedV0 * pBall->fTime * pBall->fSinAngle - AIHelper::fGravity * SQR(pBall->fTime) / 2.0f);
+            pBall->fTime += stepDt;
+            bool underwaterFloorHit = false;
+            if (pBall->launchedUnderwater || pBall->waterEntered)
+            {
+                const float dragRate = pBall->waterEntered ? 5.8f : 1.5f;
+                const float gravScale = pBall->waterEntered ? 0.50f : 0.30f;
+                const CVECTOR prevVel = pBall->waterVel;
+                const float damp = stepDt > 0.f ? std::exp(-dragRate * stepDt) : 1.f;
+                pBall->waterVel *= damp;
+                pBall->waterVel.y -= AIHelper::fGravity * gravScale * stepDt;
+                pBall->vPos = vSrc + (prevVel + pBall->waterVel) * (0.5f * stepDt);
+                if (pBall->waterEntered && isBombsType)
+                    pBall->waterPlungeRemaining -= stepDt;
+                const float floorY = storm_metal::oceanFloorHeight(pBall->vPos.x, pBall->vPos.z) + 0.12f;
+                if (pBall->vPos.y <= floorY)
+                {
+                    pBall->vPos.y = floorY;
+                    underwaterFloorHit = true;
+                }
+                if (pSea && !pBall->waterEntered &&
+                    pBall->vPos.y >= static_cast<SEA_BASE *>(pSea)->WaveXZ(pBall->vPos.x, pBall->vPos.z) &&
+                    pBall->waterVel.y > 0.5f)
+                {
+                    const float spd = std::sqrt(~pBall->waterVel);
+                    const float horiz = std::hypot(pBall->waterVel.x, pBall->waterVel.z);
+                    pBall->launchedUnderwater = false;
+                    pBall->vFirstPos = pBall->vPos;
+                    pBall->fTime = 0.0f;
+                    pBall->fRawAng = 0.0f;
+                    pBall->fHeightMultiply = 1.0f;
+                    pBall->fSpeedV0 = spd;
+                    if (spd > 1e-4f)
+                    {
+                        pBall->fSinAngle = pBall->waterVel.y / spd;
+                        pBall->fCosAngle = horiz / spd;
+                    }
+                    if (horiz > 1e-4f)
+                    {
+                        pBall->fDirX = pBall->waterVel.z / horiz;
+                        pBall->fDirZ = pBall->waterVel.x / horiz;
+                    }
+                    const float waveY = static_cast<SEA_BASE *>(pSea)->WaveXZ(pBall->vPos.x, pBall->vPos.z);
+                    core.Event(BALL_WATER_HIT, "lfff", pBall->iBallOwner, pBall->vPos.x, waveY, pBall->vPos.z);
+                    static_cast<SEA_BASE *>(pSea)->StartImpactWave(pBall->vPos.x, pBall->vPos.z, 3.2f);
+                }
+                if (!fragment && !isGrapesType)
+                {
+                    const CVECTOR bubbleStep = pBall->vPos - vSrc;
+                    const float bubbleSq = ~bubbleStep;
+                    if (bubbleSq > 1e-6f)
+                    {
+                        const float bubbleLen = std::sqrt(bubbleSq);
+                        const CVECTOR dir = bubbleStep * (1.f / bubbleLen);
+                        tracerRibbons.push_back(
+                            {pBall->vPos, pBall->vPos - dir * std::min(3.5f, bubbleLen * 1.4f + 0.35f),
+                             isBombsType ? 0.11f : 0.06f, 0.7f, 0x3888cceeu, 0x88e6f8ffu});
+                    }
+                }
+            }
+            else
+            {
+                // update positions
+                float fsX = pBall->fSpeedV0 * pBall->fTime * pBall->fCosAngle;
+                float fsY =
+                    (pBall->fSpeedV0 * pBall->fTime * pBall->fSinAngle - AIHelper::fGravity * SQR(pBall->fTime) / 2.0f);
 
-            // HeightMultiply
-            float fCosRaw = cosf(pBall->fRawAng);
-            float fSinRaw = sinf(pBall->fRawAng);
-            float fProjX = fsX * fCosRaw + fsY * fSinRaw;
-            float fProjY = -fsX * fSinRaw + fsY * fCosRaw;
-            fProjY *= pBall->fHeightMultiply;
-            float fX = fProjX * fCosRaw - fProjY * fSinRaw;
-            float fY = fProjX * fSinRaw + fProjY * fCosRaw;
+                // HeightMultiply
+                float fCosRaw = cosf(pBall->fRawAng);
+                float fSinRaw = sinf(pBall->fRawAng);
+                float fProjX = fsX * fCosRaw + fsY * fSinRaw;
+                float fProjY = -fsX * fSinRaw + fsY * fCosRaw;
+                fProjY *= pBall->fHeightMultiply;
+                float fX = fProjX * fCosRaw - fProjY * fSinRaw;
+                float fY = fProjX * fSinRaw + fProjY * fCosRaw;
 
-            pBall->vPos = CVECTOR(0.0f, fY, fX);
-            RotateAroundY(pBall->vPos.x, pBall->vPos.z, pBall->fDirX, pBall->fDirZ);
+                pBall->vPos = CVECTOR(0.0f, fY, fX);
+                RotateAroundY(pBall->vPos.x, pBall->vPos.z, pBall->fDirX, pBall->fDirZ);
 
-            pBall->vPos += pBall->vFirstPos;
+                pBall->vPos += pBall->vFirstPos;
+            }
 
             vDst = pBall->vPos;
 
@@ -1176,7 +1276,8 @@ void AIBalls::Execute(uint32_t Delta_Time)
                     surface(fortContact.fraction, FortSurface);
                 }
                 if (pIsland) surface(pIsland->Trace(vSrc, traceDst), IslandSurface);
-                surface(BombWaterTrace(pSea, vSrc, traceDst), WaterSurface);
+                if (!pBall->launchedUnderwater && !pBall->waterEntered)
+                    surface(BombWaterTrace(pSea, vSrc, traceDst), WaterSurface);
             }
             // Keep the existing ship/rigging pass, but never let it reach
             // beyond the nearest environmental receiver.
@@ -1193,7 +1294,9 @@ void AIBalls::Execute(uint32_t Delta_Time)
                 const float land = pIsland ? pIsland->Trace(vSrc, traceDst) : 2.0f;
                 if (land >= 0.0f && land < environmentContact)
                     environmentContact = land, environment = IslandEnvironment;
-                const float water = pSea ? static_cast<SEA_BASE *>(pSea)->QueryCannonContact(vSrc, traceDst) : 2.0f;
+                const float water = (!pBall->launchedUnderwater && !pBall->waterEntered && pSea)
+                                        ? static_cast<SEA_BASE *>(pSea)->QueryCannonContact(vSrc, traceDst)
+                                        : 2.0f;
                 if (water >= 0.0f && water < environmentContact)
                     environmentContact = water, environment = WaterEnvironment;
             }
@@ -1291,17 +1394,43 @@ void AIBalls::Execute(uint32_t Delta_Time)
                 else if (environment == IslandEnvironment)
                     fRes = pIsland->Cannon_Trace(pBall->iBallOwner, vSrc, traceDst);
                 else if (environment == WaterEnvironment)
+                {
                     fRes = pSea->Cannon_Trace(pBall->iBallOwner, vSrc, traceDst);
+                    if (fRes <= 1.0f && !isGrapesType && !pBall->waterEntered && !pBall->launchedUnderwater && !debrisHit &&
+                        (HashBallEntry(*pBall) % 10u) < 8u)
+                    {
+                        pBall->waterEntered = true;
+                        pBall->vPos = vSrc + (traceDst - vSrc) * fRes;
+                        pBall->waterVel = BallWorldVelocity(*pBall, pBall->fTime, 1.0f) * 0.52f;
+                        fRes = 2.0f;
+                    }
+                }
             }
 
             bool bombTouchedWater = false;
+            bool underwaterDelayedBlast = false;
             // Resolve the water cue only once the fuze decision is known.
             if (ordinaryBomb && !fragment && fRes > 1.0f && pSea &&
                 bombSurface == WaterSurface && bombContact <= 1.0f)
             {
-                ensureBallAttrs(true);
-                fRes = bombContact;
-                bombTouchedWater = true;
+                const uint32_t entryHash = HashBallEntry(*pBall);
+                if (!pBall->waterEntered && !pBall->launchedUnderwater && !debrisHit && (entryHash % 100u) >= 35u)
+                {
+                    const CVECTOR entryPt = vSrc + (traceDst - vSrc) * bombContact;
+                    core.Event("Ball_BombWaterContact", "lfffl", pBall->iBallOwner,
+                               entryPt.x, entryPt.y, entryPt.z, int32_t(0));
+                    static_cast<SEA_BASE *>(pSea)->StartImpactWave(entryPt.x, entryPt.z, 3.8f);
+                    pBall->waterEntered = true;
+                    pBall->waterPlungeRemaining = 0.08f + 0.22f * float(entryHash % 101u) * 0.01f;
+                    pBall->vPos = entryPt;
+                    pBall->waterVel = BallWorldVelocity(*pBall, pBall->fTime, 1.0f) * 0.44f;
+                }
+                else
+                {
+                    ensureBallAttrs(true);
+                    fRes = bombContact;
+                    bombTouchedWater = true;
+                }
             }
 
             // fort trace
@@ -1326,12 +1455,35 @@ void AIBalls::Execute(uint32_t Delta_Time)
                     fRes *= debrisHit.fraction; // back to the original segment's parameter
                 else
                 {
-                    const float timeRate = fDeltaTimeMultiplier * pBall->fTimeSpeedMultiply;
-                    const float hitTime = pBall->fTime - fDeltaTime * timeRate * (1.0f - debrisHit.fraction);
-                    storm::ship::debris::Impact(debrisHit, BallWorldVelocity(*pBall, hitTime, timeRate),
-                                               BallShotMass(*pBall), pBall->iBallOwner);
+                    const float hitTimeRate = fDeltaTimeMultiplier * pBall->fTimeSpeedMultiply;
+                    const float hitTime = pBall->fTime - fDeltaTime * hitTimeRate * (1.0f - debrisHit.fraction);
+                    const CVECTOR hitVel = (pBall->waterEntered || pBall->launchedUnderwater)
+                                               ? pBall->waterVel * hitTimeRate
+                                               : BallWorldVelocity(*pBall, hitTime, hitTimeRate);
+                    storm::ship::debris::Impact(debrisHit, hitVel, BallShotMass(*pBall), pBall->iBallOwner);
                     fRes = debrisHit.fraction;
                 }
+            }
+
+            const bool plungeBombStop =
+                ordinaryBomb && !fragment && fRes > 1.0f &&
+                ((pBall->waterEntered && pBall->waterPlungeRemaining <= 0.0f) ||
+                 ((pBall->waterEntered || pBall->launchedUnderwater) &&
+                  (underwaterFloorHit || (~pBall->waterVel < 36.0f))));
+            const bool underwaterDissipate =
+                !ordinaryBomb && !fragment && fRes > 1.0f &&
+                (pBall->waterEntered || pBall->launchedUnderwater) &&
+                (underwaterFloorHit || (~pBall->waterVel < 49.0f));
+            if (plungeBombStop)
+            {
+                ensureBallAttrs(true);
+                fRes = 1.0f;
+                underwaterDelayedBlast = true;
+            }
+            else if (underwaterDissipate)
+            {
+                ensureBallAttrs(true);
+                fRes = 1.0f;
             }
 
             if (!fragment && !burst && !pBall->closestPassReported)
@@ -1356,8 +1508,8 @@ void AIBalls::Execute(uint32_t Delta_Time)
             if (fRes <= 1.0f)
             {
                 if (!fragment) ensureBallAttrs(true);
-                if (!fragment && pBall->iBallOwner == playerIndex && pBall->dartViewLaunch) ++dartHits;
-                const bool bombDetonated = ordinaryBomb && BombContactDetonates(bombLiveHit);
+                if (!fragment && !underwaterDissipate && pBall->iBallOwner == playerIndex && pBall->dartViewLaunch) ++dartHits;
+                const bool bombDetonated = ordinaryBomb && BombContactDetonates(bombLiveHit || underwaterDelayedBlast);
                 const CVECTOR contactPoint = vSrc + (vDst-vSrc)*fRes;
                 if (bombTouchedWater)
                     core.Event("Ball_BombWaterContact", "lfffl", pBall->iBallOwner,
@@ -1367,9 +1519,17 @@ void AIBalls::Execute(uint32_t Delta_Time)
                     CVECTOR impact = contactPoint;
                     if (~(vDst-vSrc) > 1e-8f) impact -= !(vDst-vSrc)*0.01f;
                     // Ship contact and water already own their audio.
-                    const int effectSurface = bombLiveHit || bombTouchedWater ? 0 : 1;
+                    const int effectSurface = bombLiveHit || bombTouchedWater || underwaterDelayedBlast ? 0 : 1;
                     AddBlastWave(impact, false);
                     core.Event("Ball_BombExplosion", "fffl", impact.x, impact.y, impact.z, effectSurface);
+                    if (underwaterDelayedBlast && pSea)
+                    {
+                        auto *seaBase = static_cast<SEA_BASE *>(pSea);
+                        seaBase->StartImpactWave(impact.x, impact.z, 9.5f);
+                        const float waveY = seaBase->WaveXZ(impact.x, impact.z);
+                        if (impact.y > waveY - 8.0f)
+                            core.Event(BALL_WATER_HIT, "lfff", pBall->iBallOwner, impact.x, waveY, impact.z);
+                    }
                     BombBlast(*pBall, impact, directShip);
                 }
                 if (!pBall->sBallEvent.empty() && airburstGood < 0 && !fragment && !heated && !dart)
@@ -1442,7 +1602,7 @@ void AIBalls::Execute(uint32_t Delta_Time)
     dartView->SetAttributeUseDword("hits", dartHits);
     if (viewBall)
     {
-        const auto velocity = BallWorldVelocity(*viewBall, viewBall->fTime, fDeltaTimeMultiplier*viewBall->fTimeSpeedMultiply);
+        const auto velocity = BallCurrentVelocity(*viewBall, fDeltaTimeMultiplier*viewBall->fTimeSpeedMultiply);
         dartView->SetAttributeUseDword("target", viewBall->dartTargetIndex);
         dartView->SetAttributeUseFloat("targetX", viewBall->dartTarget.x);
         dartView->SetAttributeUseFloat("targetY", viewBall->dartTarget.y);
