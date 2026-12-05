@@ -295,7 +295,7 @@ class MissileTrailVfx {
                     const float mergeRadius=(existing.size+p.size)*0.45f;
                     const simd_float3 d=p.origin-existing.origin;
                     if(simd_dot(d,d)<=mergeRadius*mergeRadius) {
-                        const float maxSize=std::min(p.size*1.55f,7.5f);
+                        const float maxSize = (p.type == MissileVfxType::WaterSplash) ? (p.size * 1.55f) : std::min(p.size*1.55f,7.5f);
                         if(existing.size<maxSize) existing.size+=(maxSize-existing.size)*0.15f;
                         existing.density=std::min(1.85f,existing.density+(1.85f-existing.density)*0.22f);
                         existing.origin=existing.origin*0.86f+p.origin*0.14f;
@@ -369,7 +369,7 @@ public:
     }
     void waterSplash(simd_float3 position, simd_float3 entryDirection, float scale) {
         if(!finite(position)||!std::isfinite(scale)||scale<=0.f) return;
-        const float s=std::clamp(scale,.45f,3.6f);
+        const float s=std::clamp(scale,.45f,16.0f);
         lastEmission=clock;
         // dir.y > 0.25 => upward underwater/surface blast blowout; dir.y <= 0.25 => kinetic water entry along entryDirection.
         simd_float3 dir={0.f,1.f,0.f};
@@ -385,26 +385,27 @@ public:
         const float sinTheta=blastPlume ? 1.f : std::clamp(-dir.y,.02f,1.f);
         const float steep=blastPlume ? 1.f : std::clamp((sinTheta-.08f)/.64f,0.f,1.f);
         const float steepSmooth=steep*steep*(3.f-2.f*steep);
-        const float alphaScale=blastPlume ? .26f : .28f;
-        // Underwater blasts throw an upward geyser; grazing entries (1-15 deg) suppress tall vertical geysers
-        // and project a forward rooster-tail spray fan along +fwd instead.
+        // Scale plume velocity & life smoothly from ~20 m (s=1) up to ~250 m+ nuclear columns (s=12..16).
+        const float velScale = std::pow(s, .62f);
+        const float lifeScale = std::clamp(std::pow(s, .35f), .85f, 2.3f);
+        const float alphaScale = blastPlume ? .26f : .28f;
         if(blastPlume || steepSmooth > .18f) {
             const float colScale = blastPlume ? 1.f : (.25f + .75f * steepSmooth);
             const simd_float3 colAxis = blastPlume ? simd_make_float3(0,1,0)
                 : simd_normalize(simd_make_float3(0,1,0) + fwd * ((1.f - steepSmooth) * .55f));
-            const int columnCount = blastPlume ? 5 : 4;
+            const int columnCount = blastPlume ? std::clamp(int(5.f + s * .55f), 5, 11) : std::clamp(int(4.f + s * .4f), 4, 8);
             for(int i=0;i<columnCount;++i) {
                 const float f=float(i)/float(columnCount-1);
                 const float a=random()*6.2831853f;
-                const float radial=(.3f+1.1f*(1.f-f))*s;
+                const float radial=(.3f+1.25f*(1.f-f))*s;
                 Puff p{};
-                p.origin=position+simd_make_float3(std::cos(a)*radial,.2f+f*2.0f*s*colScale,std::sin(a)*radial);
-                const float up=(8.5f+10.5f*f+random()*3.f)*std::sqrt(s)*colScale;
-                p.drift=colAxis*up+simd_make_float3(std::cos(a)*1.6f,0.f,std::sin(a)*1.6f);
-                p.axis=colAxis*(1.45f+.35f*f);
+                p.origin=position+simd_make_float3(std::cos(a)*radial,.25f+f*2.4f*s*colScale,std::sin(a)*radial);
+                const float up=(9.0f+12.5f*f+random()*3.5f)*velScale*colScale;
+                p.drift=colAxis*up+simd_make_float3(std::cos(a)*1.8f*velScale,0.f,std::sin(a)*1.8f*velScale);
+                p.axis=colAxis*(1.5f+.4f*f);
                 p.birth=clock+double(i)*.014;
-                p.life=(1.2f+.65f*f+.25f*random())*std::clamp(std::sqrt(s),.8f,1.35f)*(.55f+.45f*colScale);
-                p.size=(1.25f+1.15f*(1.f-f*.35f))*s*(.85f+.3f*random());
+                p.life=(1.25f+.70f*f+.25f*random())*lifeScale*(.55f+.45f*colScale);
+                p.size=(1.3f+1.25f*(1.f-f*.35f))*s*(.85f+.3f*random());
                 p.seed=random()*6.2831853f;
                 p.density=blastPlume ? .92f : 1.05f;
                 p.type=MissileVfxType::WaterSplash;
@@ -414,18 +415,18 @@ public:
         if(!blastPlume && steepSmooth < .85f) {
             // Shallow grazing impact: elongated forward rooster-tail & lateral spray wings along flight track.
             const float shallow = 1.f - steepSmooth;
-            const int wakeCount = 7;
+            const int wakeCount = std::clamp(int(6.f + s * .4f), 6, 10);
             for(int i=0;i<wakeCount;++i) {
                 const float f=float(i)/float(wakeCount-1);
                 const float fan=((random()-.5f)*.75f) * shallow;
                 const simd_float3 sprayDir=simd_normalize(fwd*(.82f+.25f*shallow)+side*fan+simd_make_float3(0.f,.28f+.24f*steepSmooth+.15f*random(),0.f));
-                const float spd=(9.f+12.f*f+random()*4.f)*std::sqrt(s)*(.75f+.45f*shallow);
+                const float spd=(9.5f+12.5f*f+random()*4.f)*velScale*(.75f+.45f*shallow);
                 Puff p{};
                 p.origin=position+fwd*(f*4.5f*s*shallow)+side*(fan*1.5f*s)+simd_make_float3(0.f,.25f,0.f);
                 p.drift=sprayDir*spd;
                 p.axis=sprayDir*(1.55f+.35f*f);
                 p.birth=clock+double(i)*.012;
-                p.life=(1.0f+.55f*random())*std::clamp(std::sqrt(s),.8f,1.3f);
+                p.life=(1.0f+.55f*random())*lifeScale;
                 p.size=(1.15f+.95f*f)*s;
                 p.seed=random()*6.2831853f;
                 p.density=1.02f;
@@ -433,21 +434,21 @@ public:
                 store(p);
             }
         }
-        // Splash crown / sea-surface mist collar.
-        const int crownCount = blastPlume ? 8 : int(5 + 4 * steepSmooth);
+        // Splash crown / sea-surface mist & base surge ring.
+        const int crownCount = blastPlume ? std::clamp(int(7.f + s * .7f), 7, 15) : std::clamp(int(5.f + 4.f * steepSmooth), 5, 10);
         for(int i=0;i<crownCount;++i) {
             const float a=(float(i)/float(crownCount))*6.2831853f+(random()-.5f)*.35f;
             const simd_float3 outDir={std::cos(a),0.f,std::sin(a)};
             const float fwdBias = blastPlume ? 0.f : (1.f - steepSmooth) * 4.5f;
-            const float horizSpeed=(4.2f+5.8f*random())*std::sqrt(s);
-            const float vertSpeed=(4.2f+4.5f*random())*std::sqrt(s)*(.45f+.55f*steepSmooth);
+            const float horizSpeed=(4.5f+6.5f*random())*velScale;
+            const float vertSpeed=(4.2f+4.8f*random())*velScale*(.45f+.55f*steepSmooth);
             Puff p{};
-            p.origin=position+outDir*((1.0f+1.4f*random())*s)+simd_make_float3(0,.3f,0);
-            p.drift=outDir*horizSpeed+fwd*fwdBias*std::sqrt(s)+simd_make_float3(0,vertSpeed,0);
+            p.origin=position+outDir*((1.1f+1.6f*random())*s)+simd_make_float3(0,.35f,0);
+            p.drift=outDir*horizSpeed+fwd*fwdBias*velScale+simd_make_float3(0,vertSpeed,0);
             p.axis=simd_normalize(outDir*.75f+fwd*(fwdBias*.12f)+simd_make_float3(0,.75f,0))*1.35f;
             p.birth=clock+double(i%3)*.016;
-            p.life=(1.05f+.50f*random())*std::clamp(std::sqrt(s),.8f,1.3f);
-            p.size=(1.3f+.8f*random())*s;
+            p.life=(1.1f+.55f*random())*lifeScale;
+            p.size=(1.35f+.9f*random())*s;
             p.seed=random()*6.2831853f;
             p.density=alphaScale/.28f;
             p.type=MissileVfxType::WaterSplash;

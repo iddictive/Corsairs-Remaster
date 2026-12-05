@@ -659,7 +659,7 @@ bool SEA::isVisibleBBox(const CVECTOR &vCenter, const CVECTOR &v1, const CVECTOR
 
 inline float SEA::CalcLod(const float &x, const float &y, const float &z)
 {
-    return Sqr(x - vCamPos.x) + /*Sqr((y - vCamPos.y)) + */ Sqr(z - vCamPos.z);
+    return Sqr(x - vCamPos.x) + Sqr(y - vCamPos.y) + Sqr(z - vCamPos.z);
 }
 
 void SEA::CalculateLOD(const CVECTOR &v1, const CVECTOR &v2, int32_t &iMaxLOD, int32_t &iMinLOD)
@@ -1151,7 +1151,7 @@ void SEA::SSE_WaveXZBlock(SeaBlock &pB)
 
             vTmp[iCurrentV] = &pVSea[dwVIndex];
             float renderX = cx, renderZ = cz;
-            SeaMorphGrid(renderX, renderZ, vCamPos.x, vCamPos.z,
+            SeaMorphGrid(renderX, renderZ, vCamPos.x, vCamPos.y - vSeaCenterPos.y, vCamPos.z,
                          pB.iLOD, fGridStep, fLodScale);
             vTmp[iCurrentV]->vPos.x = renderX;
             vTmp[iCurrentV]->vPos.z = renderZ;

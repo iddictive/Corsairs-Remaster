@@ -461,9 +461,10 @@ float4 seaFoamModernColor(SeaO o,constant SeaU& u,array<texture2d<float>,8> t,ar
     if(broken) {
         // Crest's black-point approach: image luminance controls the area of
         // aerated cells instead of tinting the whole ridge grey. Differentiated
-        // threshold keeps subpixel cells stable; use the same authored sample.
+        // threshold keeps subpixel cells stable; widen feather when viewed from altitude.
         float amount=saturate(alpha),edge=mix(.82f,.19f,amount);
-        float feather=max(.09f,fwidth(foam.r));
+        float footprint=max(length(dfdx(o.worldXZ)),length(dfdy(o.worldXZ)));
+        float feather=max(.09f,max(fwidth(foam.r),smoothstep(.20f,1.60f,footprint)*.35f));
         float cells=smoothstep(edge-feather,edge+feather,foam.r);
         alpha=amount*(.13f+.87f*cells);
         pigment=mix(float3(.70f),float3(1.f),saturate(foam.r));
@@ -514,9 +515,8 @@ float modernSeaRippleEnvelope(SeaO o,constant SeaU& u) {
     // In calm water the small slopes should not turn each distant texture
     // repeat into a distinct reflected pinprick. Fade only the added ripple,
     // leaving the geometric surface, rain and authored reflection untouched.
-    const float breeze=smoothstep(.4f,3.2f,o.t4.x);
-    const float resolved=1.f-smoothstep(.20f,.85f,footprint);
-    return base*mix(.78f*resolved,1.f,breeze);
+    const float resolved=1.f-smoothstep(.18f,1.15f,footprint);
+    return base*resolved;
 }
 float3 modernSeaNormal(SeaO o,float3 coarse,float3 detail,float envelope) {
     float3 n=seaNormalize(o.surfaceNormal);
@@ -843,12 +843,14 @@ float3 seaCubeFacetNormal(SeaO o,float3 broad,float3 fine,float envelope){
     // Fade *extra* ripple contrast once a pixel covers the waves. Do not put
     // a flashing unfiltered normal lattice or a fixed LOD ring on the horizon.
     float footprint=max(length(dfdx(o.worldXZ)),length(dfdy(o.worldXZ)));
-    grad*=(1.f-smoothstep(.16f,1.15f,footprint))*envelope;
+    grad*=(1.f-smoothstep(.14f,.72f,footprint))*envelope;
     return seaNormalize(float3(n.x+grad.x*n.y,max(n.y,.08f),n.z+grad.y*n.y));
 }
 float3 modernSeaCubeNormal(SeaO o,constant SeaU& u,texture2d<float> flat,texture3d<float> bump,sampler sampleState,thread float &cell,thread float &returnLight) {
     SeaBumpSamples samples=modernSeaBumps(o,u,flat,bump,sampleState);
-    cell=.58f*samples.coarse.a+.42f*samples.fine.a; // height already present in the two normal reads
+    float footprint=max(length(dfdx(o.worldXZ)),length(dfdy(o.worldXZ)));
+    float detailFade=1.f-smoothstep(.14f,.68f,footprint);
+    cell=mix(.5f,.58f*samples.coarse.a+.42f*samples.fine.a,detailFade); // avoid 4-mip subpixel shimmer from altitude
     // BuildVolumeTexture writes ARGB(blue, green, red): restore world XYZ order.
     const float envelope=modernSeaRippleEnvelope(o,u);
     float3 n=seaCubeFacetNormal(o,samples.coarse.bgr*2.f-1.f,samples.fine.bgr*2.f-1.f,envelope);
@@ -1007,7 +1009,14 @@ float3 modernSeaCubeReflection(SeaO o,constant SeaU&u,float3 ray,float fresnel,f
     if((mask&(1u<<infFace))&&(u.reflectionGeometryMask&(1u<<infFace))) {
         float2 cInf=radialDepthCoarse.sample(depthSampler,infRay).rg;
         if(cInf.y>max(540.f,r0*.92f)) {
-            return color.sample(state,infRay).rgb;
+            // Check exact full-resolution depth so 4x4 coarse blocks don't leave blocky silhouettes at distance.
+            float dInf=radialDepth.sample(depthSampler,infRay).r;
+            if(dInf>max(540.f,r0*.92f)) return color.sample(state,infRay).rgb;
+            if(dInf<=0.f) {
+                float3 bg=background.sample(state,infRay).rgb;
+                float3 col=color.sample(state,infRay).rgb;
+                return mix(bg,col,.35f);
+            }
         }
     }
     return background.sample(state,infRay).rgb;
@@ -1058,7 +1067,11 @@ float4 sea2ModernColor(SeaO o,constant SeaU& u,array<texture2d<float>,8> t,textu
         const float3 halfVec=seaNormalize(eye+lightDir);
         const float ndh=saturate(dot(n,halfVec));
         const float ndl=saturate(dot(n,lightDir));
-        const float lobe=pow(ndh,240.f)*.32f+pow(ndh,64.f)*.020f;
+        const float footprint=max(length(dfdx(o.worldXZ)),length(dfdy(o.worldXZ)));
+        const float roughSpec=smoothstep(.05f,.70f,footprint);
+        const float expHigh=mix(240.f,24.f,roughSpec);
+        const float expLow=mix(64.f,12.f,roughSpec);
+        const float lobe=(pow(ndh,expHigh)*.32f+pow(ndh,expLow)*.020f)*mix(1.f,.32f,roughSpec);
         const float weatherCeil=u.weatherWater.w>0.f?saturate(u.weatherWater.w):1.f;
         const float3 specTint=u.solarSpectrum.w>0.f?u.solarSpectrum.rgb:float3(1.f);
         sheen=modernSeaDisplay(specTint*(lobe*ndl*daylight*weatherCeil*mix(.28f,1.f,fresnel)));

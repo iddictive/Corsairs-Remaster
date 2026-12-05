@@ -540,12 +540,12 @@ bool SEA_CAMERAS::RealizeMissileView()
     CVECTOR focus = flight ? projectile : target;
     const float azimuth = missileOrbitOffset.y;
     const float elevation = missileOrbitOffset.x;
-    float baseRadius = flight && !cluster ? 220.f : 500.f;
+    float baseRadius = cluster ? 500.f : 220.f;
     float targetPerspective = .9f;
     if (viewMode == 1) {
-        baseRadius = flight && !cluster ? 35.f : 70.f;
+        baseRadius = cluster ? 70.f : 35.f;
     } else if (viewMode == 2) {
-        baseRadius = flight && !cluster ? 600.f : 1200.f;
+        baseRadius = cluster ? 1200.f : 600.f;
         targetPerspective = .25f;
     }
     // The shot owner publishes the impact footprint, not the mutable menu selection.
