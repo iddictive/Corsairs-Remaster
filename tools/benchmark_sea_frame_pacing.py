@@ -192,7 +192,7 @@ def patch_engine_ini(run_dir: Path, runtime_root: Path, args: argparse.Namespace
     settings.apply_engine(run_dir)
 
 
-def create_salvo_program_overlay(run_dir: Path, runtime_program: Path) -> None:
+def create_salvo_program_overlay(run_dir: Path, runtime_program: Path, enable_phonk: bool = False) -> None:
     overlay_prog = run_dir / "PROGRAM"
     overlay_prog.mkdir(parents=True, exist_ok=True)
     for entry in runtime_program.iterdir():
@@ -208,6 +208,27 @@ def create_salvo_program_overlay(run_dir: Path, runtime_program: Path) -> None:
     injected_call = b"SaveStartGameParam();\r\n\tSalvoBench_OnLoad();"
     patched = seadogs_bytes.replace(marker, injected_call, 1)
 
+    phonk_setup = """
+\t\tif (!SeaPhonk_IsActive())
+\t\t{
+\t\t\tSeaPhonk_Toggle();
+\t\t}
+\t\tSeaPhonk_SetActive(true);
+\t\tpchar.SeaPhonk.Active = true;
+""" if enable_phonk else """
+\t\tif (SeaPhonk_IsActive())
+\t\t{
+\t\t\tSeaPhonk_Toggle();
+\t\t}
+\t\tif (CheckAttribute(&Sea, "Phonk.Active") && sti(Sea.Phonk.Active) != 0)
+\t\t{
+\t\t\tSeaPhonk_SetActive(false);
+\t\t}
+\t\tif (IsEntity(pchar))
+\t\t{
+\t\t\tpchar.SeaPhonk.Active = false;
+\t\t}
+"""
     salvo_code = """
 int iSalvoBenchInit = 0;
 int iSalvoBenchFrame = 0;
@@ -272,18 +293,7 @@ void SalvoBench_Frame()
 \tif (iSalvoBenchInit == 0)
 \t{
 \t\tiSalvoBenchInit = 1;
-\t\tif (SeaPhonk_IsActive())
-\t\t{
-\t\t\tSeaPhonk_Toggle();
-\t\t}
-\t\tif (CheckAttribute(&Sea, "Phonk.Active") && sti(Sea.Phonk.Active) != 0)
-\t\t{
-\t\t\tSeaPhonk_SetActive(false);
-\t\t}
-\t\tif (IsEntity(pchar))
-\t\t{
-\t\t\tpchar.SeaPhonk.Active = false;
-\t\t}
+__PHONK_SETUP__
 \t\tpchar.DebugCheats.InstantCannonReload = 1;
 \t\tpchar.DebugCheats.UnlimitedAmmo = 1;
 \t\tLAi_SetImmortal(pchar, false);
@@ -365,6 +375,7 @@ void SalvoBench_Frame()
 \t}
 }
 """
+    salvo_code = salvo_code.replace("__PHONK_SETUP__", phonk_setup)
     salvo_bytes = salvo_code.replace("\n", "\r\n").encode("ascii")
     (overlay_prog / "seadogs.c").write_bytes(patched + salvo_bytes)
 
@@ -701,8 +712,8 @@ def run_scenario(scenario: str, args: argparse.Namespace) -> dict:
         (run_dir / "RESOURCE").symlink_to(runtime_root / "RESOURCE", target_is_directory=True)
         if scenario == "calm":
             (run_dir / "PROGRAM").symlink_to(runtime_root / "PROGRAM", target_is_directory=True)
-        elif scenario == "salvo":
-            create_salvo_program_overlay(run_dir, runtime_root / "PROGRAM")
+        elif scenario in ("salvo", "phonk"):
+            create_salvo_program_overlay(run_dir, runtime_root / "PROGRAM", enable_phonk=(scenario == "phonk"))
         else:
             raise ValueError(f"unsupported scenario: {scenario}")
 
@@ -737,6 +748,8 @@ def run_scenario(scenario: str, args: argparse.Namespace) -> dict:
         env["STORM_METAL_ISLAND_GEOMETRY"] = "0"
         env["STORM_METAL_ROCKK2"] = "0"
         env["STORM_PERF_AUTOCAPTURE"] = str(args.duration)
+        if scenario == "phonk":
+            env["STORM_PERF_STRESS"] = "1"
         env["STORM_PERF_EXIT"] = "1"
         perf_md = run_dir / "perf-capture.md"
         perf_csv = run_dir / "perf-frames.csv"
@@ -920,7 +933,7 @@ def render_markdown_summary(report: dict) -> str:
 
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--scenario", choices=("calm", "salvo", "both"), default="both")
+    parser.add_argument("--scenario", choices=("calm", "salvo", "phonk", "both", "all"), default="both")
     parser.add_argument("--output-dir", type=Path, help="Optional directory to write baseline.json, README.md, and copies of artifacts")
     parser.add_argument("--player-dir", type=Path, default=DEFAULT_PLAYER_DIR)
     parser.add_argument("--save-path", type=Path)
@@ -942,7 +955,7 @@ def main() -> int:
     parser.add_argument("--dynamic-sky", type=int, default=0, choices=(0, 1))
     args = parser.parse_args()
 
-    scenarios = ["calm", "salvo"] if args.scenario == "both" else [args.scenario]
+    scenarios = ["calm", "salvo"] if args.scenario == "both" else ["calm", "salvo", "phonk"] if args.scenario == "all" else [args.scenario]
     results = {}
     for scenario in scenarios:
         results[scenario] = run_scenario(scenario, args)

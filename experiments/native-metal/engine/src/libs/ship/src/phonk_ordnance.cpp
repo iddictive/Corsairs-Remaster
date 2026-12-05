@@ -39,6 +39,84 @@ bool isPayloadCarrier(const NuclearMissile &m)
 constexpr float clusterFollowSeconds = 2.5f;
 constexpr float clusterPayloadMaxLife = 18.0f;
 
+void updatePhonkCameraTrack(OrdnanceState &state, float remainder, float advanceSeconds,
+                            bool allowClose, bool &flightOut, bool &clusterOut, float &flightAgeOut)
+{
+    flightOut = false;
+    clusterOut = false;
+    flightAgeOut = 0.f;
+    if (!state.cameraShot || state.cameraFlightClosed) {
+        if (allowClose && advanceSeconds > 0.f)
+            state.cameraAfterImpact = std::max(0.f, state.cameraAfterImpact - advanceSeconds);
+        return;
+    }
+    CVECTOR carrierPos(0.f), carrierDir(0.f), groupPosSum(0.f), groupVelSum(0.f);
+    bool hasCarrier = false;
+    unsigned groupCount = 0;
+    for (const auto &missile : state.missiles) {
+        if (!missile.active || missile.interceptionFragment || missile.waterPlunging ||
+            missile.shotId != state.cameraShot ||
+            (isClusterSubmunition(missile) && missile.age >= clusterFollowSeconds))
+            continue;
+        flightOut = true;
+        const float renderAge = missileRenderAge(missile, remainder);
+        const CVECTOR pos = nuclearPosition(missile, renderAge);
+        const CVECTOR vel = missile.manualFlight ? missile.manualVelocity : nuclearVelocity(missile, renderAge);
+        if (isClusterSubmunition(missile) || (missile.tandemChild && missile.manualCluster)) {
+            clusterOut = true;
+            groupPosSum += pos;
+            groupVelSum += vel;
+            ++groupCount;
+        } else {
+            hasCarrier = true;
+            flightAgeOut = missile.age;
+            carrierPos = pos;
+            if ((~vel) > .001f) carrierDir = vel;
+        }
+    }
+    if (hasCarrier && !groupCount) {
+        state.cameraPosition = carrierPos;
+        if ((~carrierDir) > .001f) state.cameraTarget = carrierPos + carrierDir;
+    } else if (groupCount > 0) {
+        const CVECTOR center = groupPosSum * (1.f / float(groupCount));
+        const CVECTOR avgVel = groupVelSum * (1.f / float(groupCount));
+        const float rate = advanceSeconds > 0.f ? std::clamp(advanceSeconds * 12.f, .08f, 1.f) : .25f;
+        state.cameraPosition += (center - state.cameraPosition) * rate;
+        state.cameraTarget = center + ((~avgVel) > 1.f ? avgVel * .08f : CVECTOR(0.f));
+    }
+    if (flightOut) {
+        state.cameraAfterImpact = 1.5f;
+    } else if (allowClose) {
+        // Once flight ends for a shot (split timed out or all submunitions plunged/detonated),
+        // never let a late water plunge re-arm flight camera and yank view back from ship.
+        state.cameraFlightClosed = true;
+        if (advanceSeconds > 0.f)
+            state.cameraAfterImpact = std::max(0.f, state.cameraAfterImpact - advanceSeconds);
+    }
+}
+
+void writePhonkCameraViewAttributes(ATTRIBUTES *view, const OrdnanceState &state, bool flight, bool cluster, float flightAge)
+{
+    if (!view) return;
+    view->SetAttributeUseDword("sequence", state.cameraShot);
+    view->SetAttributeUseDword("active", state.cameraShot && (flight || state.cameraAfterImpact > 0.f));
+    view->SetAttributeUseDword("flight", flight);
+    view->SetAttributeUseDword("cluster", cluster);
+    view->SetAttributeUseFloat("flightAge", flightAge);
+    view->SetAttributeUseFloat("impactRadius", state.cameraImpactRadius);
+    const auto setExactFloat = [&](const char *name, float value) {
+        char buf[32];
+        std::snprintf(buf, sizeof(buf), "%.9g", value);
+        view->SetAttribute(name, buf);
+    };
+    setExactFloat("x", state.cameraPosition.x);
+    setExactFloat("y", state.cameraPosition.y);
+    setExactFloat("z", state.cameraPosition.z);
+    setExactFloat("targetX", state.cameraTarget.x);
+    setExactFloat("targetY", state.cameraTarget.y);
+    setExactFloat("targetZ", state.cameraTarget.z);
+}
+
 CVECTOR fortAaShellPosition(const FortAaShell &shell, float age)
 {
     return shell.launch + shell.velocity * age + CVECTOR(0.f, -4.905f * age * age, 0.f);
@@ -3856,8 +3934,11 @@ void SHIP::ExecutePhonkMissilesForOwner(SHIP *sourceShip, entid_t fortModel, uin
                             simulationSea->StartImpactWave(impact.x, impact.z, std::clamp(radiusHint * .45f, 4.f, 16.f));
                         }
 #ifdef STORM_METAL_SCENE_HUD_BOUNDARY
-                        const float entrySplashScale = std::clamp(radiusHint / 20.f, .75f, 2.2f);
-                        StormMetalMissileWaterSplash(pRS->GetNativeDevice(), &impact.x, &plungeDir.x, entrySplashScale);
+                        const float entrySpeedSq = ~entryVel;
+                        const CVECTOR entryDir = entrySpeedSq > 1.f ? !entryVel : plungeDir;
+                        const float entrySpeed = std::sqrt(std::max(0.f, entrySpeedSq));
+                        const float entrySplashScale = std::clamp((radiusHint / 20.f) * std::clamp(std::sqrt(entrySpeed / 600.f), .75f, 1.55f), .75f, 2.5f);
+                        StormMetalMissileWaterSplash(pRS->GetNativeDevice(), &impact.x, &entryDir.x, entrySplashScale);
 #endif
                         missileSound("phonk_missile_water_splash", impact);
                         if (!sourceLive()) return;
@@ -3875,10 +3956,8 @@ void SHIP::ExecutePhonkMissilesForOwner(SHIP *sourceShip, entid_t fortModel, uin
             const bool underwaterBlast = fromWaterPlunge && subDepth > .35f;
             missile.active = false;
             stopMotorAudio(missile.audioMotorToken, 35);
-            if (missile.shotId == state.cameraShot) {
-                if (!isClusterSubmunition(missile) ||
-                    ((missile.manualCluster || missile.intercepted) && missile.age < clusterFollowSeconds))
-                    state.cameraTarget = impact;
+            if (missile.shotId == state.cameraShot && !isClusterSubmunition(missile) && !state.cameraFlightClosed) {
+                state.cameraTarget = impact;
             }
             // Register the audible contact at the same point as the visible
             // hit, before synchronous damage/VFX callbacks can retire its owner.
@@ -4169,47 +4248,9 @@ void SHIP::FinishPhonkMissilesLate()
     if (auto *mode = PhonkActive() ? pSea->AttributesPointer->GetAttributeClass("Phonk") : nullptr) {
         if (auto *view = mode->GetAttributeClass("MissileView")) {
             bool flight = false, cluster = false;
-            CVECTOR manualClusterCenter(0.f);
-            unsigned manualClusterCount = 0;
             float flightAge = 0.f;
-            for (const auto &missile : state.missiles) {
-                if (!missile.active || missile.interceptionFragment || missile.shotId != state.cameraShot ||
-                    (isClusterSubmunition(missile) && missile.age >= clusterFollowSeconds)) continue;
-                flight = true;
-                cluster |= isBallisticSubmunition(missile);
-                const float renderAge = missileRenderAge(missile, core.GetScaledDeltaRemainder());
-                state.cameraPosition = nuclearPosition(missile, renderAge);
-                if (isClusterSubmunition(missile) || (missile.tandemChild && missile.manualCluster)) {
-                    manualClusterCenter += state.cameraPosition;
-                    ++manualClusterCount;
-                }
-                if (!isBallisticSubmunition(missile)) {
-                    flightAge = missile.age;
-                    const auto direction = nuclearVelocity(missile, renderAge);
-                    if ((~direction) > .001f) state.cameraTarget = state.cameraPosition + direction;
-                }
-            }
-            if (manualClusterCount) {
-                const CVECTOR center = manualClusterCenter * (1.f / float(manualClusterCount));
-                state.cameraPosition += (center - state.cameraPosition) * .35f;
-            }
-            if (flight) state.cameraAfterImpact = 1.5f;
-            view->SetAttributeUseDword("active", state.cameraShot && (flight || state.cameraAfterImpact > 0.f));
-            view->SetAttributeUseDword("flight", flight);
-            view->SetAttributeUseDword("cluster", cluster);
-            view->SetAttributeUseFloat("flightAge", flightAge);
-            view->SetAttributeUseFloat("impactRadius", state.cameraImpactRadius);
-            const auto setExactFloat = [&](const char *name, float value) {
-                char buf[32];
-                std::snprintf(buf, sizeof(buf), "%.9g", value);
-                view->SetAttribute(name, buf);
-            };
-            setExactFloat("x", state.cameraPosition.x);
-            setExactFloat("y", state.cameraPosition.y);
-            setExactFloat("z", state.cameraPosition.z);
-            setExactFloat("targetX", state.cameraTarget.x);
-            setExactFloat("targetY", state.cameraTarget.y);
-            setExactFloat("targetZ", state.cameraTarget.z);
+            updatePhonkCameraTrack(state, core.GetScaledDeltaRemainder(), 0.f, false, flight, cluster, flightAge);
+            writePhonkCameraViewAttributes(view, state, flight, cluster, flightAge);
         }
     }
 }
@@ -5828,32 +5869,8 @@ void SHIP::ExecutePhonkOrdnance(uint32_t deltaTime)
     state.blasts.erase(std::remove_if(state.blasts.begin(), state.blasts.end(),
         [](const auto &blast) { return !blast.active; }), state.blasts.end());
     bool cameraFlight = false, cameraCluster = false;
-    CVECTOR manualClusterCenter(0.f);
-    unsigned manualClusterCount = 0;
     float cameraFlightAge = 0.f;
-    for (const auto &missile : state.missiles) {
-        if (!missile.active || missile.interceptionFragment || missile.shotId != state.cameraShot ||
-            (isClusterSubmunition(missile) && missile.age >= clusterFollowSeconds)) continue;
-        cameraFlight = true;
-        cameraCluster |= isBallisticSubmunition(missile);
-        if (!isBallisticSubmunition(missile)) cameraFlightAge = missile.age;
-        const float renderAge = missileRenderAge(missile, core.GetScaledDeltaRemainder());
-        state.cameraPosition = nuclearPosition(missile, renderAge);
-        if (isClusterSubmunition(missile) || (missile.tandemChild && missile.manualCluster)) {
-            manualClusterCenter += state.cameraPosition;
-            ++manualClusterCount;
-        }
-        if (!isBallisticSubmunition(missile)) {
-            const auto direction = nuclearVelocity(missile, renderAge);
-            if ((~direction) > .001f) state.cameraTarget = state.cameraPosition + direction;
-        }
-    }
-    if (manualClusterCount) {
-        const CVECTOR center = manualClusterCenter * (1.f / float(manualClusterCount));
-        state.cameraPosition += (center - state.cameraPosition) * std::min(1.f, std::max(.1f, seconds * 14.f));
-    }
-    if (cameraFlight) state.cameraAfterImpact = 1.5f;
-    else state.cameraAfterImpact = std::max(0.f, state.cameraAfterImpact - seconds);
+    updatePhonkCameraTrack(state, core.GetScaledDeltaRemainder(), seconds, true, cameraFlight, cameraCluster, cameraFlightAge);
     if (!active)
     {
         state.triggerHeld = false;
@@ -5869,23 +5886,7 @@ void SHIP::ExecutePhonkOrdnance(uint32_t deltaTime)
     const float firingRange = missileRange(attributes->GetAttributeAsFloat("MissileRange", nuclearRange));
     auto *cameraView = attributes->VerifyAttributeClass("MissileView");
     auto *cameraControl = cameraView->GetAttributeClass("Control");
-    cameraView->SetAttributeUseDword("sequence", state.cameraShot);
-    cameraView->SetAttributeUseDword("active", state.cameraShot && (cameraFlight || state.cameraAfterImpact > 0.f));
-    cameraView->SetAttributeUseDword("flight", cameraFlight);
-    cameraView->SetAttributeUseDword("cluster", cameraCluster);
-    cameraView->SetAttributeUseFloat("flightAge", cameraFlightAge);
-    cameraView->SetAttributeUseFloat("impactRadius", state.cameraImpactRadius);
-    const auto setExactCameraFloat = [&](const char *name, float value) {
-        char buf[32];
-        std::snprintf(buf, sizeof(buf), "%.9g", value);
-        cameraView->SetAttribute(name, buf);
-    };
-    setExactCameraFloat("x", state.cameraPosition.x);
-    setExactCameraFloat("y", state.cameraPosition.y);
-    setExactCameraFloat("z", state.cameraPosition.z);
-    setExactCameraFloat("targetX", state.cameraTarget.x);
-    setExactCameraFloat("targetY", state.cameraTarget.y);
-    setExactCameraFloat("targetZ", state.cameraTarget.z);
+    writePhonkCameraViewAttributes(cameraView, state, cameraFlight, cameraCluster, cameraFlightAge);
     attributes->SetAttributeUseDword("Weapon", state.weapon);
     CMatrix view;
     pRS->GetTransform(storm_render::TransformView, view);
@@ -6388,6 +6389,7 @@ void SHIP::ExecutePhonkOrdnance(uint32_t deltaTime)
             missile.blastScale *= configuredRadius;
             state.cameraPosition = shotLaunch;
             state.cameraTarget = missile.target;
+            state.cameraFlightClosed = false;
             state.cameraImpactRadius = missile.type == missile::Type::Oreshnik ?
                 std::max(1000.f, missileCoverageRadius(missile.type, state.warhead, missile.blastScale,
                                                        nuclearYieldForTier(state.powerLimit).radius)) : 0.f;

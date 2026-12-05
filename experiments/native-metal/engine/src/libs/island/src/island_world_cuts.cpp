@@ -689,12 +689,23 @@ bool ISLAND::CutWorldBeam(entid_t model, const std::vector<storm_hull_damage::Be
 #endif
 }
 
+bool ISLAND::HasWorldCuts() const
+{
+#ifdef STORM_METAL_SHIP_HULL_DAMAGE
+    if (!worldCuts.empty()) return true;
+    for (const auto id : residentRegions)
+        if (auto *region = Region(id))
+            if (region->HasWorldCuts()) return true;
+#endif
+    return false;
+}
+
 bool ISLAND::IsWorldPositionRetained(entid_t model, const CVECTOR &point)
 {
     for (const auto id : residentRegions) if (auto *region = Region(id))
         if (region->OwnsModel(model)) return region->IsWorldPositionRetained(model, point);
 #ifdef STORM_METAL_SHIP_HULL_DAMAGE
-    if(!worldCutsReady)return true;
+    if(!worldCutsReady||worldBindings.empty())return true;
     auto*receiver=dynamic_cast<MODEL*>(core.GetEntityPointer(model));if(!receiver)return true;
     for(int n=0;auto*node=receiver->GetNode(n);++n)if(node->geo){CVECTOR local;
         const auto binding=std::find_if(worldBindings.begin(),worldBindings.end(),[&](const auto&b){return b.model==model&&b.node==n&&b.generation==node->geo->GeometryGeneration()&&b.valid;});

@@ -140,12 +140,16 @@ struct IslandForestState
         else revealAge=std::min(1.2f,revealAge+std::min(float(delta)*.001f,.1f));
         CVECTOR camera,angles;float perspective;renderer->GetCamera(camera,angles,perspective);PLANE*planes=renderer->GetPlanes();
         candidates.clear();
+        const bool checkWorldCuts = island.HasWorldCuts();
         for(unsigned i=0;i<placement.roots.size();i++){
             const auto&r=placement.roots[i];CVECTOR world=model->mtx*CVECTOR(r.root[0],r.root[1],r.root[2]);
             const float dx=world.x-camera.x,dz=world.z-camera.z,distance=sqrtf(dx*dx+dz*dz);if(distance>VisibleRange+r.scale)continue;
             bool visible=true;for(unsigned j=0;j<4;j++)if(world.x*planes[j].Nx+(world.y+r.scale*.5f)*planes[j].Ny+world.z*planes[j].Nz<planes[j].D-r.scale){visible=false;break;}
-            const CVECTOR support=primary->authored*CVECTOR(r.root[0],r.root[1],r.root[2]);
-            if(!visible||!island.IsWorldPositionRetained(current,support))continue;
+            if(!visible)continue;
+            if(checkWorldCuts){
+                const CVECTOR support=primary->authored*CVECTOR(r.root[0],r.root[1],r.root[2]);
+                if(!island.IsWorldPositionRetained(current,support))continue;
+            }
             candidates.push_back({distance,i});
         }
         auto nearer=[](const Visible&a,const Visible&b){return a.distance<b.distance||(a.distance==b.distance&&a.index<b.index);};
@@ -1096,11 +1100,12 @@ inline void Grass::RenderBlock(GRSMiniMapElement &mme, float kLod, float visibil
     }
     // Cycle through Blades
     float alpha;
+    const bool checkWorldCuts = island && island->HasWorldCuts();
     for (int32_t i = 0; i < num; i++)
     {
         // The authored root shares the committed island cutter; canopy overlap
         // alone must not remove a tree whose ground remains intact.
-        if (island && !island->IsWorldPositionRetained(island->GetModelEID(),
+        if (checkWorldCuts && !island->IsWorldPositionRetained(island->GetModelEID(),
             CVECTOR(b[i].x * m_fDataScale, b[i].y * m_fDataScale, b[i].z * m_fDataScale)))
             continue;
         // Alpha

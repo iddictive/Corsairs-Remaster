@@ -402,9 +402,11 @@ bool SEA_CAMERAS::QueryMissileView(MissileViewContext &ctx) const
     ctx.flight = ctx.view->GetAttributeAsDword("flight", 0) != 0;
     ctx.cluster = ctx.view->GetAttributeAsDword("cluster", 0) != 0;
     ctx.now = std::chrono::steady_clock::now();
-    if (!ctx.flight && (missileExpiredSequence == ctx.sequence ||
-                        (missileLastFlight != std::chrono::steady_clock::time_point{} &&
-                         std::chrono::duration<float>(ctx.now - missileLastFlight).count() >= 1.5f))) {
+    if (missileExpiredSequence == ctx.sequence) {
+        return false;
+    }
+    if (!ctx.flight && (missileLastFlight != std::chrono::steady_clock::time_point{} &&
+                        std::chrono::duration<float>(ctx.now - missileLastFlight).count() >= 1.5f)) {
         ctx.timedOut = true;
         return false;
     }
@@ -423,6 +425,7 @@ bool SEA_CAMERAS::RealizeMissileView()
     MissileViewContext ctx{};
     if (!QueryMissileView(ctx)) {
         if (ctx.timedOut) missileExpiredSequence = ctx.sequence;
+        else if (!ctx.viewMode && missileViewSequence) missileExpiredSequence = missileViewSequence;
         ClearMissileControl();
         return false;
     }
