@@ -231,18 +231,21 @@ launch_helpers = {
     "public_launcher.py": (root / "public_launcher.py", {
         "89aa9a965743798983d0b06e69f585edab0961c9a5fdbff265861b32e94e32f8",
         "fdeca54d99f34062f7bc858e7ab60066743183df266fd076e90e29a215e761fd",
-    }),
+    }, False),
     "metal_graphics_settings.py": (repo / "tools/metal_graphics_settings.py", {
         "3474827dcd0a911e4efbee8ce3b9db4f4ab8f51b8bb4e503d49aa25fdb16f4ea",
-    }),
+    }, False),
+    "update-corsairs.sh": (root / "update-corsairs.sh", set(), True),
 }
-for relative, (source, known) in launch_helpers.items():
+for relative, (source, known, allow_create) in launch_helpers.items():
     target = app / "Contents/Resources" / relative
-    for path in (source, target):
-        if path.is_symlink() or not path.is_file():
-            raise RuntimeError(f"Missing or linked launch helper: {path}")
-    before, after = target.read_bytes(), source.read_bytes()
-    state.admit(relative, before, after, known)
+    if source.is_symlink() or not source.is_file() or target.is_symlink():
+        raise RuntimeError(f"Missing or linked launch helper: {source if not source.is_file() else target}")
+    if not target.is_file() and not allow_create:
+        raise RuntimeError(f"Missing or linked launch helper: {target}")
+    before = target.read_bytes() if target.is_file() else None
+    after = source.read_bytes()
+    state.admit(relative, before, after, known, create=allow_create)
     state.track(relative, after, source=source.relative_to(repo).as_posix())
     changes[source] = (after, after)
     if before != after:

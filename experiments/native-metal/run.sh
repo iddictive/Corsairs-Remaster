@@ -111,6 +111,8 @@ if [[ -f "$dependency_root/Corsairs.icns" ]]; then
 fi
 /bin/cp "$root/launch-app.sh" "$bundle/Contents/MacOS/launch"
 chmod +x "$bundle/Contents/MacOS/launch"
+/bin/cp "$root/update-corsairs.sh" "$bundle/Contents/Resources/update-corsairs.sh"
+chmod +x "$bundle/Contents/Resources/update-corsairs.sh"
 python3 "$root/../../tools/patch_metal_portobello_ground.py" --apply-runtime "$runtime"
 python3 "$root/../../tools/patch_metal_portobello_shore.py" --apply-runtime "$runtime"
 python3 "$root/dynamic_town_shadow_probe.py"

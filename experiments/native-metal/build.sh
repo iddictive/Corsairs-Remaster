@@ -32,10 +32,15 @@ for required in "$dependency_root/sse2neon.h" "$dependency_root/stb_image.h" \
  "$dependency_root/d3d9/sdl2-fixed/lib/libSDL2-2.0.0.dylib"; do
  test -f "$required" || { echo "Missing baseline dependency: $required" >&2; exit 1; }
 done
+git_commit=$(git -C "$root/../.." rev-parse HEAD 2>/dev/null || echo "")
+if [[ ! "$git_commit" =~ ^[0-9a-f]{40}$ ]]; then
+ git_commit=""
+fi
 cmake -S "$root" -B "$root/.cache/build" -G Ninja \
  -DCMAKE_BUILD_TYPE=Release -DCMAKE_OSX_DEPLOYMENT_TARGET=15.0 -DSTORM_ENABLE_AUDIO=ON \
  -DSTORM_SOURCE="$root/engine" -DMETAL_DEPENDENCIES="$dependency_root" -DCONAN_DATA="$conan_data" \
  -DSDL2_DIR="$dependency_root/d3d9/sdl2-fixed/lib/cmake/SDL2" \
+ -DCORSAIRS_GIT_COMMIT="$git_commit" \
  > "$root/.cache/configure.log" 2>&1 || {
  tail -50 "$root/.cache/configure.log" >&2
  exit 1

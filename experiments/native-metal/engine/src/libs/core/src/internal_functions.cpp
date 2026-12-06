@@ -10,6 +10,7 @@ extern "C" int _NSGetExecutablePath(char *buffer, uint32_t *size);
 #include "compiler.h"
 #include "core_impl.h"
 #include "debug-trap.h"
+#include "game_updater.h"
 
 #include <execution>
 #include <SDL2/SDL.h>
@@ -163,6 +164,9 @@ enum FUNCTION_CODE
     FUNC_SORT,
     FUNC_OPEN_EXTERNAL_URL,
     FUNC_GET_INSTALLED_BUILD_ID,
+    FUNC_GET_INSTALLED_GIT_COMMIT,
+    FUNC_GAME_UPDATE_STATUS,
+    FUNC_LAUNCH_GAME_UPDATER,
 };
 
 INTFUNCDESC IntFuncTable[] = {
@@ -195,7 +199,8 @@ INTFUNCDESC IntFuncTable[] = {
     VAR_INTEGER, 1, "FindEntityNext", VAR_INTEGER, 2, "GetSymbol", VAR_STRING, 2, "IsDigit", VAR_INTEGER, 2,
     "SaveVariable", VAR_INTEGER, 2, "LoadVariable", VAR_INTEGER, 2, "SetControlTreshold", TVOID, 2, "LockControl",
     TVOID, 1, "TestRef", VAR_INTEGER, 1, "SetTimeScale", TVOID, 1, "CheckFunction", VAR_INTEGER, 0, "GetEngineVersion",
-    VAR_INTEGER, 1, "sort", TVOID, 1, "OpenExternalURL", VAR_INTEGER, 0, "GetInstalledBuildId", VAR_STRING};
+    VAR_INTEGER, 1, "sort", TVOID, 1, "OpenExternalURL", VAR_INTEGER, 0, "GetInstalledBuildId", VAR_STRING, 0,
+    "GetInstalledGitCommit", VAR_STRING, 1, "GameUpdateStatus", VAR_STRING, 0, "LaunchGameUpdater", VAR_INTEGER};
 
 /*
 char * FuncNameTable[]=
@@ -2657,6 +2662,38 @@ DATA *COMPILER::BC_CallIntFunction(uint32_t func_code, DATA *&pVResult, uint32_t
     case FUNC_GET_INSTALLED_BUILD_ID:
         pV = SStack.Push();
         pV->Set(InstalledBuildId().c_str());
+        pVResult = pV;
+        return pV;
+    case FUNC_GET_INSTALLED_GIT_COMMIT:
+        pV = SStack.Push();
+        pV->Set(storm::game_updater::InstalledGitCommit());
+        pVResult = pV;
+        return pV;
+    case FUNC_GAME_UPDATE_STATUS:
+    {
+        pV = SStack.Pop();
+        if (!pV)
+        {
+            SetError(INVALID_FA);
+            break;
+        }
+        pV = pV->GetVarPointer();
+        if (!pV)
+        {
+            SetError(INVALID_FA);
+            break;
+        }
+        int32_t forceRefresh = 0;
+        pV->Get(forceRefresh);
+        const std::string status = storm::game_updater::CheckStatus(forceRefresh != 0);
+        pV = SStack.Push();
+        pV->Set(status.c_str());
+        pVResult = pV;
+        return pV;
+    }
+    case FUNC_LAUNCH_GAME_UPDATER:
+        pV = SStack.Push();
+        pV->Set(storm::game_updater::LaunchUpdater() ? int32_t{1} : int32_t{0});
         pVResult = pV;
         return pV;
     }

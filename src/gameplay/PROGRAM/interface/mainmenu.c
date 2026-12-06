@@ -1,5 +1,9 @@
 int iCanMoveChanges = 1;
 float volume = 0.333;
+bool bUpdateCheckPendingClick = false;
+bool bUpdateManualCheck = false;
+bool bUpdateConfirmedCurrent = false;
+bool bUpdatePollActive = false;
 
 void InitInterface(string iniName)
 {
@@ -15,11 +19,18 @@ void InitInterface(string iniName)
 
     SendMessage(&GameInterface,"ls",MSG_INTERFACE_INIT,iniName);
 	
+	string gitCommit = GetInstalledGitCommit();
 	string buildId = GetInstalledBuildId();
 	string versionLabel = "Iddictive Remaster";
-	if (buildId != "") versionLabel = versionLabel + " · " + buildId;
+	if (strlen(gitCommit) >= 7) versionLabel = versionLabel + " · " + strcut(gitCommit, 0, 6);
+	else if (buildId != "") versionLabel = versionLabel + " · " + buildId;
 	SetFormatedText("VERSION", versionLabel);
 	
+	bUpdateCheckPendingClick = false;
+	bUpdateManualCheck = false;
+	bUpdateConfirmedCurrent = false;
+	bUpdatePollActive = false;
+	SendMessage(&GameInterface, "lsls", MSG_INTERFACE_MSG_TO_NODE, "BTN_UPDATE", 0, "#Обновить игру");
 	SendMessage(&GameInterface, "lsls", MSG_INTERFACE_MSG_TO_NODE, "BTN_WEBSITE", 0, "#iddictive.us");
 	
 	SetEventHandler("NewGamePress","NewGamePress",0);
@@ -30,8 +41,13 @@ void InitInterface(string iniName)
 	
 	SetEventHandler("ShowChangesWindow","ShowChangesWindow",0);
 	SetEventHandler("HideChangesWindow","HideChangesWindow",0);
+	SetEventHandler("UpdateGamePress","UpdateGamePress",0);
+	SetEventHandler("PollGameUpdateStatus","PollGameUpdateStatus",0);
 	SetEventHandler("OpenPortfolioURL","OpenPortfolioURL",0);
 	SetEventHandler("VolumeFader","VolumeFadeIn",0);
+	
+	// Start a single non-blocking GitHub freshness check when entering the main menu.
+	ApplyGameUpdateStatus(GameUpdateStatus(0));
 
 	// evganat - двигаем
 	SetEventHandler("MoveFinished","MoveFinished",0);
@@ -131,8 +147,11 @@ void IDoExit(int exitCode, bool bClear)
 	
 	DelEventHandler("ShowChangesWindow","ShowChangesWindow");
 	DelEventHandler("HideChangesWindow","HideChangesWindow");
+	DelEventHandler("UpdateGamePress","UpdateGamePress");
+	DelEventHandler("PollGameUpdateStatus","PollGameUpdateStatus");
 	DelEventHandler("OpenPortfolioURL","OpenPortfolioURL");
 	DelEventHandler("VolumeFader","VolumeFadeIn");
+	bUpdatePollActive = false;
 
 	// evganat - двигаем
 	DelEventHandler("MoveFinished","MoveFinished");
@@ -202,6 +221,118 @@ void MoveFinished()
 void OpenPortfolioURL()
 {
 	OpenExternalURL("https://iddictive.us/");
+}
+
+void StartGameUpdateInstall()
+{
+	SendMessage(&GameInterface, "lsls", MSG_INTERFACE_MSG_TO_NODE, "BTN_UPDATE", 0, "#Обновляем...");
+	if (LaunchGameUpdater() == 1)
+	{
+		EngineLayersOffOn(false);
+		IDoExit(-1, false);
+		ExitProgram();
+		return;
+	}
+	SendMessage(&GameInterface, "lsls", MSG_INTERFACE_MSG_TO_NODE, "BTN_UPDATE", 0, "#Ошибка запуска");
+}
+
+void ApplyGameUpdateStatus(string status)
+{
+	if (status == "checking")
+	{
+		if (bUpdateManualCheck || bUpdateCheckPendingClick)
+		{
+			SendMessage(&GameInterface, "lsls", MSG_INTERFACE_MSG_TO_NODE, "BTN_UPDATE", 0, "#Проверка...");
+		}
+		if (!bUpdatePollActive)
+		{
+			bUpdatePollActive = true;
+			PostEvent("PollGameUpdateStatus", 250);
+		}
+		return;
+	}
+
+	bUpdatePollActive = false;
+	if (findSubStr(status, "available:", 0) == 0)
+	{
+		bUpdateConfirmedCurrent = false;
+		if (bUpdateCheckPendingClick)
+		{
+			bUpdateCheckPendingClick = false;
+			bUpdateManualCheck = false;
+			StartGameUpdateInstall();
+			return;
+		}
+		bUpdateManualCheck = false;
+		SendMessage(&GameInterface, "lsls", MSG_INTERFACE_MSG_TO_NODE, "BTN_UPDATE", 0, "#Есть обновление");
+		return;
+	}
+
+	if (status == "up_to_date")
+	{
+		bool wasManual = bUpdateManualCheck || bUpdateCheckPendingClick;
+		bUpdateCheckPendingClick = false;
+		bUpdateManualCheck = false;
+		if (wasManual)
+		{
+			bUpdateConfirmedCurrent = true;
+			SendMessage(&GameInterface, "lsls", MSG_INTERFACE_MSG_TO_NODE, "BTN_UPDATE", 0, "#Версия актуальна");
+		}
+		else
+		{
+			SendMessage(&GameInterface, "lsls", MSG_INTERFACE_MSG_TO_NODE, "BTN_UPDATE", 0, "#Обновить игру");
+		}
+		return;
+	}
+
+	// Network or GitHub check failed.
+	bool showErr = bUpdateManualCheck || bUpdateCheckPendingClick;
+	bUpdateCheckPendingClick = false;
+	bUpdateManualCheck = false;
+	bUpdateConfirmedCurrent = false;
+	if (showErr)
+	{
+		SendMessage(&GameInterface, "lsls", MSG_INTERFACE_MSG_TO_NODE, "BTN_UPDATE", 0, "#Нет сети / GitHub");
+	}
+	else
+	{
+		SendMessage(&GameInterface, "lsls", MSG_INTERFACE_MSG_TO_NODE, "BTN_UPDATE", 0, "#Обновить игру");
+	}
+}
+
+void PollGameUpdateStatus()
+{
+	bUpdatePollActive = false;
+	ApplyGameUpdateStatus(GameUpdateStatus(0));
+}
+
+void UpdateGamePress()
+{
+	string status = GameUpdateStatus(0);
+	if (findSubStr(status, "available:", 0) == 0)
+	{
+		StartGameUpdateInstall();
+		return;
+	}
+	if (status == "checking")
+	{
+		bUpdateCheckPendingClick = true;
+		bUpdateManualCheck = true;
+		ApplyGameUpdateStatus(status);
+		return;
+	}
+	if (status == "up_to_date" && bUpdateConfirmedCurrent)
+	{
+		// Second click after confirming up-to-date lets the player force-run the updater.
+		bUpdateConfirmedCurrent = false;
+		StartGameUpdateInstall();
+		return;
+	}
+	// Trigger a fresh GitHub check; if a new commit is found, launch the updater immediately.
+	bUpdateConfirmedCurrent = false;
+	bUpdateCheckPendingClick = true;
+	bUpdateManualCheck = true;
+	ApplyGameUpdateStatus(GameUpdateStatus(1));
 }
 
 int iChar;

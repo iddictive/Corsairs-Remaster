@@ -5,6 +5,7 @@ set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_OBJCXX_STANDARD 20)
 set(NATIVE_ROOT "${CMAKE_CURRENT_SOURCE_DIR}/../native-storm")
 set(METAL_DEPENDENCIES "${NATIVE_ROOT}/.cache" CACHE PATH "Dependency payload")
+set(CORSAIRS_GIT_COMMIT "" CACHE STRING "Git commit SHA baked into engine metadata")
 get_filename_component(METAL_PROJECT_ROOT "${CMAKE_CURRENT_SOURCE_DIR}/../.." ABSOLUTE)
 # Public artifacts keep useful relative diagnostics without the builder's paths.
 add_compile_options("-ffile-prefix-map=${METAL_PROJECT_ROOT}=.")
@@ -45,6 +46,10 @@ include(roundhouse_jolt.cmake)
 include_directories("${METAL_PROJECT_ROOT}/third_party/apogee/include")
 include_directories("${METAL_PROJECT_ROOT}/third_party/shockwave/include")
 add_subdirectory(engine native-engine)
+set_source_files_properties(
+  "${STORM_SOURCE}/src/libs/core/src/build_commit.cpp"
+  TARGET_DIRECTORY core
+  PROPERTIES COMPILE_DEFINITIONS "CORSAIRS_GIT_COMMIT=\"${CORSAIRS_GIT_COMMIT}\"")
 target_link_libraries(location PRIVATE roundhouse_ragdoll)
 target_link_libraries(ship PRIVATE roundhouse_ragdoll)
 target_sources(xinterface PRIVATE "${STORM_SOURCE}/src/libs/xinterface/src/aviplayer/native_video.mm")

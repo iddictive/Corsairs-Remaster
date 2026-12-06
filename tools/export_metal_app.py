@@ -240,6 +240,10 @@ def validate_inputs(repo_root: Path) -> dict[str, Any]:
     if not launcher_script.is_file():
         sys.exit(f"Error: Missing public launcher coordinator: {launcher_script}")
 
+    updater_script = repo_root / "experiments/native-metal/update-corsairs.sh"
+    if not updater_script.is_file():
+        sys.exit(f"Error: Missing game updater script: {updater_script}")
+
     py_framework = find_python_framework()
 
     return {
@@ -255,6 +259,7 @@ def validate_inputs(repo_root: Path) -> dict[str, Any]:
         "shared_headers": shared_headers,
         "graphics_script": graphics_script,
         "launcher_script": launcher_script,
+        "updater_script": updater_script,
         "py_framework": py_framework,
         "gameplay_content": gameplay_content,
         "gameplay_origins": gameplay_origins,
@@ -471,9 +476,10 @@ def package_resources(
     if inputs["shared_headers"].is_dir():
         copy_or_clone(inputs["shared_headers"], resources_dir / "resource/shared")
 
-    # Settings and launcher coordinator scripts
+    # Settings, launcher coordinator, and updater scripts
     shutil.copy2(inputs["graphics_script"], resources_dir / "metal_graphics_settings.py")
     shutil.copy2(inputs["launcher_script"], resources_dir / "public_launcher.py")
+    shutil.copy2(inputs["updater_script"], resources_dir / "update-corsairs.sh")
 
 
 def write_plist_and_launcher(contents_dir: Path, minos_version: str = "15.0") -> None:
