@@ -11,8 +11,10 @@ from __future__ import annotations
 
 import argparse
 import fcntl
+import json
 import os
 import shutil
+import subprocess
 import sys
 from pathlib import Path
 
@@ -147,6 +149,54 @@ def parse_args() -> tuple[argparse.Namespace, list[str]]:
     return parser.parse_known_args()
 
 
+def check_active_updater(user_dir: Path) -> str | None:
+    """Return active updater stage if update-corsairs.sh is currently running; clean stale state."""
+    state_file = user_dir / ".updater-state.json"
+    if not state_file.is_file():
+        return None
+    try:
+        data = json.loads(state_file.read_text(encoding="utf-8"))
+        pid = int(data.get("pid", 0))
+        stage = str(data.get("stage", "")).strip() or "Установка обновления"
+    except (OSError, ValueError, TypeError):
+        state_file.unlink(missing_ok=True)
+        return None
+    if pid <= 0:
+        state_file.unlink(missing_ok=True)
+        return None
+    try:
+        os.kill(pid, 0)
+    except OSError:
+        state_file.unlink(missing_ok=True)
+        return None
+    proc = subprocess.run(
+        ["/bin/ps", "-p", str(pid), "-o", "command="],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    if proc.returncode != 0 or "update-corsairs" not in proc.stdout:
+        state_file.unlink(missing_ok=True)
+        return None
+    return stage
+
+
+def notify_update_in_progress(stage: str) -> None:
+    """Show a native macOS alert so the player never wonders why the game didn't open."""
+    safe_stage = stage.replace("\\", "\\\\").replace('"', '\\"')
+    script = (
+        f'set resp to display alert "Идёт обновление Corsairs Iddictive Remaster" '
+        f'message "Сейчас устанавливается обновление с GitHub ({safe_stage}).\\n\\n'
+        f'Не запускайте игру вручную — она откроется автоматически сразу после завершения." '
+        f'buttons {{"Понятно", "Показать окно обновления"}} '
+        f'default button "Показать окно обновления"\n'
+        f'if button returned of resp is "Показать окно обновления" then\n'
+        f'  do shell script "/usr/bin/open -a Terminal"\n'
+        f'end if'
+    )
+    subprocess.run(["/usr/bin/osascript", "-e", script], check=False)
+
+
 def main() -> int:
     args, unknown = parse_args()
 
@@ -159,6 +209,12 @@ def main() -> int:
 
     user_dir = resolve_user_dir(args.user_dir)
     user_dir.mkdir(parents=True, exist_ok=True)
+
+    if not args.stage_only and not args.dry_run:
+        active_stage = check_active_updater(user_dir)
+        if active_stage is not None:
+            notify_update_in_progress(active_stage)
+            return 0
 
     # Serialize same user's launch / staging with nonblocking flock
     lock_file = user_dir / ".launch.lock"

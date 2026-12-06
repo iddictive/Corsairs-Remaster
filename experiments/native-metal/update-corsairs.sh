@@ -1,10 +1,10 @@
 #!/bin/bash
 # Self-contained macOS updater for Corsairs Iddictive Remaster.
-# Runs outside the .app bundle (typically launched in Terminal.app from the main menu),
-# syncs the latest main branch + submodules from GitHub, ensures build inputs exist,
-# builds and installs the updated engine/scripts into /Applications, verifies codesign,
-# and relaunches the game. Player saves in ~/Library/Application Support/Iddictive Corsairs
-# are never touched.
+# Runs outside the .app bundle (launched in Terminal.app from the main menu),
+# tracks live progress (including Ninja build progress) with clear user guidance,
+# blocks accidental manual game launches via .updater-state.json while updating,
+# syncs the latest main branch + submodules from GitHub, builds & signs /Applications,
+# and automatically relaunches the game on completion.
 set -euo pipefail
 
 REPO_URL="https://github.com/iddictive/Corsairs-Remaster.git"
@@ -46,11 +46,51 @@ done
 USER_DIR="$HOME/Library/Application Support/Iddictive Corsairs"
 LOG_DIR="$USER_DIR/logs"
 LOG_FILE="$LOG_DIR/updater.log"
+STATE_FILE="$USER_DIR/.updater-state.json"
 mkdir -p "$LOG_DIR"
 
-if [[ "$DRY_RUN" -eq 0 ]]; then
-    exec > >(tee -a "$LOG_FILE") 2>&1
+IS_TTY=0
+if [[ -t 1 ]]; then
+    IS_TTY=1
 fi
+
+set_title() {
+    if [[ "$IS_TTY" -eq 1 ]]; then
+        printf '\033]0;%s\007' "$1"
+    fi
+}
+
+write_state() {
+    local step_label="$1"
+    if [[ "$DRY_RUN" -eq 1 ]]; then
+        return
+    fi
+    local escaped="${step_label//\"/\\\"}"
+    local tmp="$STATE_FILE.tmp.$$"
+    printf '{"pid": %d, "stage": "%s", "started_at": %d}\n' "$$" "$escaped" "$(date +%s)" > "$tmp"
+    mv -f "$tmp" "$STATE_FILE"
+    set_title "Корсары — обновление: $step_label"
+}
+
+MONITOR_PID=""
+cleanup() {
+    if [[ -n "$MONITOR_PID" ]]; then
+        kill "$MONITOR_PID" 2>/dev/null || true
+        wait "$MONITOR_PID" 2>/dev/null || true
+        MONITOR_PID=""
+    fi
+    if [[ "$DRY_RUN" -eq 0 ]]; then
+        rm -f "$STATE_FILE" "$STATE_FILE.tmp.$$" 2>/dev/null || true
+    fi
+}
+
+notify_macos() {
+    local title="$1"
+    local body="$2"
+    if [[ "$DRY_RUN" -eq 0 ]]; then
+        /usr/bin/osascript -e "display notification \"${body//\"/\\\"}\" with title \"${title//\"/\\\"}\"" >/dev/null 2>&1 || true
+    fi
+}
 
 pause_if_interactive() {
     if [[ -t 0 && "$DRY_RUN" -eq 0 ]]; then
@@ -62,25 +102,57 @@ pause_if_interactive() {
 on_error() {
     local code=$?
     local line=${1:-?}
+    cleanup
+    set_title "Корсары — ошибка обновления"
     echo ""
     echo "================================================================"
-    echo "ОШИБКА обновления (код $code, строка $line)."
-    echo "Лог сохранён: $LOG_FILE"
-    echo "Ваши сохранения не затронуты."
+    echo "  ОШИБКА обновления (код $code, строка $line)."
+    echo "  Ваши сохранения не затронуты."
+    echo "  Подробный лог: $LOG_FILE"
     echo "================================================================"
+    if [[ -f "$LOG_FILE" ]]; then
+        echo ""
+        echo "Последние строки лога:"
+        tail -n 20 "$LOG_FILE" | sed 's/^/  | /'
+    fi
+    notify_macos "Корсары: ошибка обновления" "Подробности в окне Терминала и в updater.log"
     pause_if_interactive
     exit "$code"
 }
+
+trap cleanup EXIT
 trap 'on_error $LINENO' ERR
+
+log_msg() {
+    echo "$*"
+    if [[ "$DRY_RUN" -eq 0 ]]; then
+        printf '[%s] %s\n' "$(date '+%H:%M:%S')" "$*" >> "$LOG_FILE"
+    fi
+}
+
+if [[ "$DRY_RUN" -eq 0 ]]; then
+    {
+        echo ""
+        echo "=== Updater started $(date '+%Y-%m-%d %H:%M:%S') (pid=$$) ==="
+    } >> "$LOG_FILE"
+fi
 
 echo "================================================================"
 echo "  Корсары: Iddictive Remaster — автообновление с GitHub"
-echo "  $(date '+%Y-%m-%d %H:%M:%S')"
+echo "================================================================"
+echo ""
+echo "  ВАЖНО:"
+echo "  • НЕ закрывайте это окно до завершения обновления."
+echo "  • НЕ запускайте игру вручную — она откроется сама."
+echo "  • Ваши сохранения и настройки в безопасности."
+echo ""
 echo "================================================================"
 echo ""
 
+write_state "1/6 Проверка системы"
+
 # 1. System checks and waiting for game exit
-echo "[1/6] Проверка системы и закрытия игры..."
+log_msg "[1/6] Проверка системы и закрытия игры..."
 
 if [[ "$(uname -m)" != "arm64" ]]; then
     echo "Поддерживается только Apple Silicon (arm64)." >&2
@@ -107,7 +179,7 @@ if [[ "$DRY_RUN" -eq 0 ]]; then
             break
         fi
         if [[ "$(date +%s)" -ge "$wait_deadline" ]]; then
-            echo "Игра всё ещё работает. Пожалуйста, закройте её (Cmd + Q) и нажмите Enter."
+            echo "  Игра всё ещё работает. Закройте её (Cmd + Q) и нажмите Enter."
             if [[ -t 0 ]]; then
                 read -r _ || true
                 wait_deadline=$(( $(date +%s) + 30 ))
@@ -122,7 +194,7 @@ if [[ "$DRY_RUN" -eq 0 ]]; then
 fi
 
 if [[ "$APP_PATH" != "$DEFAULT_APP" ]]; then
-    echo "Внимание: установщик обновляет стандартный путь: $DEFAULT_APP"
+    log_msg "  Установщик обновляет стандартный путь: $DEFAULT_APP"
     if [[ ! -d "$DEFAULT_APP" ]]; then
         echo "Переместите «Corsairs Iddictive Remaster.app» в папку /Applications и повторите обновление." >&2
         exit 1
@@ -148,11 +220,12 @@ if [[ -z "$free_kb" || "$free_kb" -lt "$MIN_FREE_KB" ]]; then
     echo "Недостаточно свободного места на диске: доступно ~${free_gb} ГБ, нужно минимум 12 ГБ." >&2
     exit 1
 fi
-echo "OK: Apple Silicon, macOS $(sw_vers -productVersion), приложение найдено."
+log_msg "  OK: Apple Silicon, macOS $(sw_vers -productVersion), приложение найдено."
 
 # 2. Xcode Command Line Tools check
 echo ""
-echo "[2/6] Проверка инструментов сборки (Xcode Command Line Tools)..."
+write_state "2/6 Проверка Xcode Command Line Tools"
+log_msg "[2/6] Проверка инструментов сборки (Xcode Command Line Tools)..."
 
 has_clt() {
     xcode-select -p >/dev/null 2>&1 \
@@ -166,15 +239,15 @@ if ! has_clt; then
         echo "MISSING: Xcode Command Line Tools (запустите: xcode-select --install)" >&2
         exit 1
     fi
-    echo "Не установлены Xcode Command Line Tools (нужны один раз для сборки движка; полный Xcode не требуется)."
-    echo "Запускаю установщик Apple — нажмите «Установить» во всплывающем окне..."
+    echo "  Нужны Xcode Command Line Tools (ставятся один раз; полный Xcode не нужен)."
+    echo "  Открываю окно установки Apple — нажмите «Установить» и дождитесь окончания..."
     xcode-select --install 2>/dev/null || true
     while ! has_clt; do
-        printf 'После завершения установки Apple Command Line Tools нажмите Enter для продолжения...'
+        printf '  После завершения установки Apple Command Line Tools нажмите Enter...'
         read -r _ || exit 1
     done
 fi
-echo "OK: $(xcode-select -p)"
+log_msg "  OK: $(xcode-select -p)"
 
 # Choose repository workspace (avoid spaces in CMake/Ninja build paths).
 REPO_DIR="$HOME/.cache/corsairs-remaster-updater/repo"
@@ -194,12 +267,13 @@ fi
 
 # 3. Clone or fast-forward repository + submodules
 echo ""
-echo "[3/6] Получение свежих исходников с GitHub ($REPO_DIR)..."
+write_state "3/6 Скачивание обновлений с GitHub"
+log_msg "[3/6] Получение свежего кода с GitHub..."
 
 if [[ ! -d "$REPO_DIR/.git" ]]; then
     mkdir -p "$(dirname "$REPO_DIR")"
     rm -rf "$REPO_DIR"
-    git clone --depth 1 --recurse-submodules "$REPO_URL" "$REPO_DIR"
+    git clone --depth 1 --recurse-submodules --progress "$REPO_URL" "$REPO_DIR" 2>&1 | tee -a "$LOG_FILE"
 else
     cd "$REPO_DIR"
     if [[ -n "$(git status --porcelain)" ]]; then
@@ -208,31 +282,32 @@ else
         exit 1
     fi
     if [[ "$MANAGED_REPO" -eq 1 ]]; then
-        git fetch --depth 1 origin main
-        git checkout -B main FETCH_HEAD
+        git fetch --depth 1 origin main 2>&1 | tee -a "$LOG_FILE"
+        git checkout -B main FETCH_HEAD 2>&1 | tee -a "$LOG_FILE"
     else
-        git fetch origin main
+        git fetch origin main 2>&1 | tee -a "$LOG_FILE"
         if ! git merge-base --is-ancestor HEAD FETCH_HEAD 2>/dev/null; then
             echo "Локальная ветка в $REPO_DIR разошлась с origin/main; автоматический fast-forward остановлен." >&2
             exit 1
         fi
-        git merge --ff-only FETCH_HEAD
+        git merge --ff-only FETCH_HEAD 2>&1 | tee -a "$LOG_FILE"
     fi
-    git submodule update --init --recursive
+    git submodule update --init --recursive 2>&1 | tee -a "$LOG_FILE"
 fi
 
 cd "$REPO_DIR"
 target_rev=$(git rev-parse --short HEAD)
-echo "OK: исходники на коммите $target_rev"
+log_msg "  OK: код обновлён до коммита $target_rev."
 
 # 4. Ensure pinned build inputs exist and verify integrity
 echo ""
-echo "[4/6] Проверка зависимостей сборки (Corsairs-Metal-build-inputs.tar.gz)..."
+write_state "4/6 Проверка зависимостей сборки"
+log_msg "[4/6] Проверка зависимостей сборки..."
 
 if [[ ! -f "$REPO_DIR/experiments/native-metal/inputs/manifest.json" ]]; then
     tmp_tar="$REPO_DIR/.build-inputs.tar.gz.part"
     rm -f "$tmp_tar"
-    echo "Скачиваю архив зависимостей (~238 МБ, скачивается один раз)..."
+    log_msg "  Скачиваю архив зависимостей (~238 МБ, скачивается один раз)..."
     curl -fL --progress-bar -o "$tmp_tar" "$INPUTS_URL"
     actual_sha=$(shasum -a 256 "$tmp_tar" | awk '{print $1}')
     if [[ "$actual_sha" != "$INPUTS_SHA256" ]]; then
@@ -240,32 +315,122 @@ if [[ ! -f "$REPO_DIR/experiments/native-metal/inputs/manifest.json" ]]; then
         echo "Ошибка контрольной суммы build-inputs.tar.gz: получено $actual_sha, ожидалось $INPUTS_SHA256." >&2
         exit 1
     fi
-    echo "Распаковываю зависимости..."
+    log_msg "  Распаковываю зависимости..."
     tar -xzf "$tmp_tar" -C "$REPO_DIR/experiments/native-metal"
     rm -f "$tmp_tar"
 fi
 
-python3 "$REPO_DIR/tools/prepare_metal_inputs.py" --check
+python3 "$REPO_DIR/tools/prepare_metal_inputs.py" --check >> "$LOG_FILE" 2>&1
+log_msg "  OK: зависимости проверены."
 
-# 5. Build engine, stage resources, and update /Applications bundle transactionally
+# 5. Build engine, stage resources, and update /Applications bundle with live progress
 echo ""
-echo "[5/6] Сборка движка и установка обновления в /Applications..."
-echo "(При первой сборке может занять 2–5 минут; следующие обновления — 15–30 секунд.)"
+write_state "5/6 Сборка движка и установка обновления"
+log_msg "[5/6] Сборка движка и установка обновления в /Applications..."
+echo "  (При первой сборке обычно 2–5 минут, следующие обновления — 15–30 секунд.)"
+echo "  (Не закрывайте окно и не открывайте игру вручную — она запустится сама.)"
 
-"$REPO_DIR/experiments/native-metal/run.sh" --stage-only
+STAGE_OUT="$REPO_DIR/experiments/native-metal/.cache/.updater-stage.log"
+BUILD_LOG="$REPO_DIR/experiments/native-metal/.cache/build.log"
+CONF_LOG="$REPO_DIR/experiments/native-metal/.cache/configure.log"
+mkdir -p "$(dirname "$STAGE_OUT")"
+: > "$STAGE_OUT"
+step_start=$(date +%s)
+
+# Live progress monitor: parses Ninja [done/total] from build.log and stage milestones
+(
+    render_bar() {
+        local pct=$1
+        local filled=$(( pct * 20 / 100 ))
+        local empty=$(( 20 - filled ))
+        local bar=""
+        local i
+        for (( i=0; i<filled; i++ )); do bar+="█"; done
+        for (( i=0; i<empty; i++ )); do bar+="░"; done
+        printf '%s' "$bar"
+    }
+
+    last_printed=""
+    while true; do
+        elapsed=$(( $(date +%s) - step_start ))
+        mins=$(( elapsed / 60 ))
+        secs=$(( elapsed % 60 ))
+        timer=$(printf '%02d:%02d' "$mins" "$secs")
+
+        status="Подготовка..."
+        if grep -q "Engine resource delivery completed\|Played app engine:" "$STAGE_OUT" 2>/dev/null; then
+            status="Завершение установки и подпись приложения..."
+        elif grep -q "Applied to native-metal" "$STAGE_OUT" 2>/dev/null; then
+            status="Установка движка и подпись приложения..."
+        elif grep -q "Mach-O 64-bit executable" "$STAGE_OUT" 2>/dev/null; then
+            status="Обновление игровых скриптов и ресурсов..."
+        elif [[ -f "$BUILD_LOG" ]] && [[ "$(stat -f %m "$BUILD_LOG" 2>/dev/null || echo 0)" -ge "$step_start" ]]; then
+            progress=$(awk '/^\[[0-9]+\/[0-9]+\]/ { line=$1 } END { print line }' "$BUILD_LOG" 2>/dev/null || true)
+            if [[ "$progress" =~ ^\[([0-9]+)/([0-9]+)\]$ ]]; then
+                done_n="${BASH_REMATCH[1]}"
+                total_n="${BASH_REMATCH[2]}"
+                if [[ "$total_n" -gt 0 ]]; then
+                    pct=$(( done_n * 100 / total_n ))
+                    (( pct > 100 )) && pct=100
+                    bar=$(render_bar "$pct")
+                    status="Сборка движка: [$bar] ${pct}% (${done_n}/${total_n})"
+                fi
+            else
+                status="Компиляция движка..."
+            fi
+        elif [[ -f "$CONF_LOG" ]] && [[ "$(stat -f %m "$CONF_LOG" 2>/dev/null || echo 0)" -ge "$step_start" ]]; then
+            status="Настройка сборки (CMake)..."
+        fi
+
+        line_text="  ${status} · прошло ${timer}"
+        if [[ "$IS_TTY" -eq 1 ]]; then
+            printf '\r\033[K%s' "$line_text"
+            printf '\033]0;Корсары — %s (%s)\007' "$status" "$timer"
+        elif [[ "$status" != "$last_printed" ]]; then
+            echo "$line_text"
+            last_printed="$status"
+        fi
+        sleep 1
+    done
+) &
+MONITOR_PID=$!
+
+stage_rc=0
+"$REPO_DIR/experiments/native-metal/run.sh" --stage-only > "$STAGE_OUT" 2>&1 || stage_rc=$?
+
+kill "$MONITOR_PID" 2>/dev/null || true
+wait "$MONITOR_PID" 2>/dev/null || true
+MONITOR_PID=""
+cat "$STAGE_OUT" >> "$LOG_FILE"
+
+if [[ "$IS_TTY" -eq 1 ]]; then
+    printf '\r\033[K'
+fi
+
+if [[ "$stage_rc" -ne 0 ]]; then
+    echo "  Сборка/установка завершилась с ошибкой (код $stage_rc)." >&2
+    exit "$stage_rc"
+fi
+log_msg "  OK: движок собран и установлен в /Applications."
 
 # 6. Verify delivery, signature, clear quarantine, and relaunch
 echo ""
-echo "[6/6] Проверка целостности и запуск игры..."
+write_state "6/6 Проверка и запуск игры"
+log_msg "[6/6] Проверка целостности и запуск игры..."
 
-python3 "$REPO_DIR/tools/sync_metal_gameplay.py" check
-codesign --verify --deep --strict "$APP_PATH"
+python3 "$REPO_DIR/tools/sync_metal_gameplay.py" check >> "$LOG_FILE" 2>&1
+codesign --verify --deep --strict "$APP_PATH" >> "$LOG_FILE" 2>&1
 xattr -cr "$APP_PATH" 2>/dev/null || true
+
+cleanup
+set_title "Корсары — обновление завершено ($target_rev)"
+notify_macos "Корсары обновлены ($target_rev)" "Запускаю игру..."
 
 echo ""
 echo "================================================================"
 echo "  Готово! Установлено обновление (коммит $target_rev)."
 echo "  Запускаю Corsairs Iddictive Remaster..."
+echo "  Это окно можно закрыть."
 echo "================================================================"
 
 open -a "$APP_PATH"

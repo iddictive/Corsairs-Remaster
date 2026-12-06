@@ -64,13 +64,6 @@ def prepare(source_root: Path, output_root: Path = CACHE / "native-movies", ffmp
     if not output_root.is_relative_to(CACHE.resolve()) or output_root.is_relative_to(source_root):
         raise RuntimeError("Prepared movies must stay in the separate native-metal cache")
     manifest = movie_manifest()
-    # Admit every original before creating any new output. Unknown/missing media
-    # are not silently replaced, skipped, downloaded or taken from another game.
-    for name, row in manifest["files"].items():
-        source = source_root / name
-        if not source.is_file() or digest(source) != row["source_sha256"]:
-            raise RuntimeError(f"Movie original is missing or changed: {name}")
-
     output_root.mkdir(parents=True, exist_ok=True)
     receipt_path = output_root / "manifest.json"
     receipt = json.loads(receipt_path.read_text()) if receipt_path.exists() else {}
@@ -80,6 +73,13 @@ def prepare(source_root: Path, output_root: Path = CACHE / "native-movies", ffmp
         outputs = {name: output_root / name for name in expected_paths}
         if all(path.is_file() and digest(path) == receipt["files"][name]["sha256"] for name, path in outputs.items()):
             return outputs
+
+    # Cache is absent or stale: admit every original before decoding with ffmpeg.
+    # Unknown/missing media are not silently replaced, skipped, or downloaded.
+    for name, row in manifest["files"].items():
+        source = source_root / name
+        if not source.is_file() or digest(source) != row["source_sha256"]:
+            raise RuntimeError(f"Movie original is missing or changed: {name}")
 
     binary = shutil.which(ffmpeg)
     if not binary:

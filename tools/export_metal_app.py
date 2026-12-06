@@ -56,6 +56,11 @@ def parse_args() -> argparse.Namespace:
         action="store_true",
         help="Validate inputs and packaging prerequisites without exporting.",
     )
+    parser.add_argument(
+        "--no-optimize",
+        action="store_true",
+        help="Skip RESOURCE/ optimization (junk removal, DXT1/DXT5 texture compression, deduplication).",
+    )
     return parser.parse_args()
 
 
@@ -583,7 +588,7 @@ def estimate_app_bytes(inputs: dict[str, Any]) -> int:
             + tree_bytes(inputs["py_framework"], follow_symlinks=True) + 64 * 1024 * 1024)
 
 
-def export_bundle(dest_app: Path, repo_root: Path) -> None:
+def export_bundle(dest_app: Path, repo_root: Path, *, optimize: bool = True) -> dict[str, Any] | None:
     check_active_game(repo_root)
     validate_destination(dest_app, repo_root)
     inputs = validate_inputs(repo_root)
@@ -600,6 +605,7 @@ def export_bundle(dest_app: Path, repo_root: Path) -> None:
     resources_dir = contents_dir / "Resources"
     frameworks_dir = contents_dir / "Frameworks"
 
+    optimization_summary: dict[str, Any] | None = None
     with owned_output(dest_app, "directory"):
         macos_dir.mkdir(parents=True, exist_ok=False)
         resources_dir.mkdir(parents=True, exist_ok=False)
@@ -608,6 +614,15 @@ def export_bundle(dest_app: Path, repo_root: Path) -> None:
         package_python_framework(inputs["py_framework"], frameworks_dir)
         package_engine_and_sdl(inputs, macos_dir, frameworks_dir, repo_root)
         package_resources(inputs, resources_dir)
+        if optimize:
+            from optimize_metal_assets import optimize_resources
+            optimization_summary = optimize_resources(resources_dir)
+            gb = lambda b: b / (1024 ** 3)
+            print(
+                f"Optimized RESOURCE/: {gb(optimization_summary['before_bytes']):.2f} GiB -> "
+                f"{gb(optimization_summary['after_bytes']):.2f} GiB "
+                f"(saved {gb(optimization_summary['saved_bytes']):.2f} GiB)"
+            )
         write_plist_and_launcher(contents_dir, minos_version=minos_str)
         # Fresh output only: Finder metadata and host bytecode are not release inputs.
         for directory, _, files in os.walk(dest_app):
@@ -617,6 +632,7 @@ def export_bundle(dest_app: Path, repo_root: Path) -> None:
         sign_application(dest_app, inputs['gameplay_content'], inputs['gameplay_origins'])
         verify_dependencies(dest_app)
     print("Standalone application bundle export completed successfully.")
+    return optimization_summary
 
 
 def main() -> None:
@@ -635,7 +651,7 @@ def main() -> None:
     elif not dest.is_absolute():
         dest = (Path.cwd() / dest).resolve()
 
-    export_bundle(dest, repo_root)
+    export_bundle(dest, repo_root, optimize=not args.no_optimize)
 
 
 if __name__ == "__main__":
