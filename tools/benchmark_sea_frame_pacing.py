@@ -38,12 +38,22 @@ HOTSPOT_PATTERNS = {
     "CoreImpl::ProcessRealize": re.compile(r"\bCoreImpl::ProcessRealize\("),
     "SEA::EnvMap_Render": re.compile(r"\bSEA::EnvMap_Render\("),
     "SEA::Realize": re.compile(r"\bSEA::Realize\("),
+    "SEA::Execute": re.compile(r"\bSEA::Execute\("),
+    "RAIN::Realize": re.compile(r"\bRAIN::Realize\("),
+    "RAIN::Execute": re.compile(r"\bRAIN::Execute\("),
+    "SKY::Realize": re.compile(r"\bSKY::Realize\("),
+    "LIGHTNING::Realize": re.compile(r"\bLIGHTNING::Realize\("),
+    "PARTICLES::Execute": re.compile(r"\bPARTICLES::Execute\("),
+    "PARTICLES::Realize": re.compile(r"\bPARTICLES::Realize\("),
     "TOUCH::TouchIsland": re.compile(r"\bTOUCH::TouchIsland\("),
     "ISLAND::IsIntersectIsland": re.compile(r"\b(?:ISLAND|TOUCH)::[A-Za-z0-9_]*IsIntersectIsland"),
     "Sailors::Realize": re.compile(r"\bSailors::Realize\("),
     "Sailors::Execute": re.compile(r"\bSailors::Execute\("),
     "SHIP::Realize": re.compile(r"\bSHIP::Realize\("),
     "SHIP::Execute": re.compile(r"\bSHIP::Execute\("),
+    "SHIP::DrawPhonkLaser": re.compile(r"\bSHIP::DrawPhonkLaser\("),
+    "SHIP_CUT_FRAGMENTS": re.compile(r"\bSHIP_CUT_FRAGMENTS::"),
+    "PhonkOrdnance": re.compile(r"UpdatePhonkOrdnance|DrawPhonkOrdnance"),
     "SAIL::Realize": re.compile(r"\bSAIL::Realize\("),
     "SAIL::Execute": re.compile(r"\bSAIL::Execute\("),
     "ISLAND::Realize": re.compile(r"\bISLAND::Realize\("),
@@ -51,17 +61,20 @@ HOTSPOT_PATTERNS = {
     "ShipTrack::Execute": re.compile(r"\bShipTracks::ShipTrack::Execute\("),
     "ShipTracks::Realize": re.compile(r"\bShipTracks::Realize\("),
     "storm_metal::Draw": re.compile(r"\(anonymous namespace\)::Device::Draw"),
-    "storm_metal::residentBuffer": re.compile(r"\(anonymous namespace\)::Device::residentBuffer\("),
     "storm_metal::Present": re.compile(r"\(anonymous namespace\)::Device::Present\("),
+    "storm_metal::flushOrdnanceVfx": re.compile(r"flushOrdnanceVfx"),
     "AIBalls::Execute": re.compile(r"\bAIBalls::Execute\("),
     "SHIP::ApplyHullProjectileImpact": re.compile(r"\bSHIP::ApplyHullProjectileImpact\("),
+    "SHIP::PollPhonkLaserWork": re.compile(r"\bSHIP::PollPhonkLaserWork\("),
     "GEOM::Draw": re.compile(r"\bGEOM::Draw\("),
 }
 
 WORKER_PATTERNS = {
     "GEOM::PollHullRebuild": re.compile(r"GEOM::PollHullRebuild"),
+    "GEOM::CutByLaser": re.compile(r"GEOM::CutByLaser"),
     "SHIP::StartPhonkLaserWork": re.compile(r"SHIP::StartPhonkLaserWork"),
     "storm_geom_hull::prepare": re.compile(r"storm_geom_hull::prepare"),
+    "storm_ship_laser::timberSectionCaps": re.compile(r"timberSectionCaps"),
     "convex::prepare": re.compile(r"storm::ship::material::convex::prepare"),
     "convex::reconnect": re.compile(r"storm::ship::material::convex::reconnect"),
     "convex::touching": re.compile(r"storm::ship::material::convex::touching"),
@@ -192,7 +205,14 @@ def patch_engine_ini(run_dir: Path, runtime_root: Path, args: argparse.Namespace
     settings.apply_engine(run_dir)
 
 
-def create_salvo_program_overlay(run_dir: Path, runtime_program: Path, enable_phonk: bool = False) -> None:
+def create_salvo_program_overlay(
+    run_dir: Path,
+    runtime_program: Path,
+    enable_phonk: bool = False,
+    enable_storm_mayhem: bool = False,
+    hour: int | None = None,
+    time_only: bool = False,
+) -> None:
     overlay_prog = run_dir / "PROGRAM"
     overlay_prog.mkdir(parents=True, exist_ok=True)
     for entry in runtime_program.iterdir():
@@ -215,7 +235,7 @@ def create_salvo_program_overlay(run_dir: Path, runtime_program: Path, enable_ph
 \t\t}
 \t\tSeaPhonk_SetActive(true);
 \t\tpchar.SeaPhonk.Active = true;
-""" if enable_phonk else """
+""" if (enable_phonk or enable_storm_mayhem) else """
 \t\tif (SeaPhonk_IsActive())
 \t\t{
 \t\t\tSeaPhonk_Toggle();
@@ -229,6 +249,114 @@ def create_salvo_program_overlay(run_dir: Path, runtime_program: Path, enable_ph
 \t\t\tpchar.SeaPhonk.Active = false;
 \t\t}
 """
+    storm_init = """
+\t\tWhr_RequestWeather(1.0, 1.0, 30.0, -1.0, true, true);
+\t\tSetNextWeather("Storm02");
+\t\tWeatherParams.Storm = true;
+\t\tWeatherParams.Tornado = true;
+\t\tWeatherParams.Rain = true;
+\t\tWhr_UpdateWeather();
+\t\tWhr_RequestWeather(1.0, 1.0, 30.0, -1.0, true, true);
+\t\tSea.MaxSeaHeight = 200.0;
+\t\tSea.isDone = "";
+\t\tSea.Phonk.Weapon = 7;
+\t\tSea.Phonk.PerfBenchFire = 1;
+\t\tSea.Phonk.MissileType = 3;
+\t\tSea.Phonk.MissileWarhead = 0;
+\t\tSea.Phonk.MissileHoming = 1;
+\t\tSea.Phonk.NuclearWarheads = 4;
+\t\tSea.Phonk.NuclearPowerLimit = 5;
+\t\tSea.Phonk.NuclearInterval = 0.25;
+""" if enable_storm_mayhem else ""
+
+    enemy_phonk_reg = """
+\t\t\tif (IsCompanion(ch))
+\t\t\t{
+\t\t\t\tch.PhonkTestOwner = 1;
+\t\t\t\tch.PhonkTest.Custom = 1;
+\t\t\t\tch.PhonkTest.Volley = 3;
+\t\t\t\tch.PhonkTest.CooldownMin = 1.5;
+\t\t\t\tch.PhonkTest.CooldownMax = 2.8;
+\t\t\t\tch.PhonkTest.MissileType = 3;
+\t\t\t\tch.PhonkTest.Warhead = 5;
+\t\t\t\tch.PhonkTest.DefenseEnabled = 1;
+\t\t\t\tch.PhonkTest.AirDefenseType = 2;
+\t\t\t\tch.PhonkTest.DefenseMax = 6;
+\t\t\t\tch.PhonkTest.DefensePerTarget = 3;
+\t\t\t\tsBenchKey = "c" + cIdx;
+\t\t\t\tSea.Phonk.TestAllies.(sBenchKey) = 1;
+\t\t\t}
+\t\t\telse
+\t\t\t{
+\t\t\t\tch.PhonkTestOwner = 1;
+\t\t\t\tch.PhonkTest.Custom = 1;
+\t\t\t\tch.PhonkTest.Volley = 5;
+\t\t\t\tch.PhonkTest.CooldownMin = 1.0;
+\t\t\t\tch.PhonkTest.CooldownMax = 2.0;
+\t\t\t\tch.PhonkTest.MissileType = 3;
+\t\t\t\tch.PhonkTest.Warhead = 5;
+\t\t\t\tch.PhonkTest.DefenseEnabled = 1;
+\t\t\t\tch.PhonkTest.AirDefenseType = 2;
+\t\t\t\tch.PhonkTest.DefenseMax = 6;
+\t\t\t\tch.PhonkTest.DefensePerTarget = 3;
+\t\t\t\tsBenchKey = "c" + cIdx;
+\t\t\t\tSea.Phonk.TestEnemies.(sBenchKey) = 1;
+\t\t\t}
+""" if enable_storm_mayhem else ""
+
+    hp_min_ratio = "0.12" if enable_storm_mayhem else "0.60"
+    hp_restore_ratio = "0.42" if enable_storm_mayhem else "1.00"
+    cannon_cadence = "10" if enable_storm_mayhem else "12"
+    warhead_cycle = """
+\tif (iSalvoBenchFrame == 180)
+\t{
+\t\tif (!SeaPhonk_IsSubmarine()) SeaPhonk_ToggleSubmarine();
+\t}
+\tif (iSalvoBenchFrame == 280)
+\t{
+\t\tWhr_LoadNextWeather(1);
+\t}
+\tif (iSalvoBenchFrame == 360)
+\t{
+\t\tif (SeaPhonk_IsSubmarine()) SeaPhonk_ToggleSubmarine();
+\t\tWhr_RequestWeather(1.0, 1.0, 30.0, -1.0, true, true);
+\t\tSetNextWeather("Storm02");
+\t\tWeatherParams.Storm = true;
+\t\tWeatherParams.Tornado = true;
+\t\tWeatherParams.Rain = true;
+\t\tWhr_UpdateWeather();
+\t\tWhr_RequestWeather(1.0, 1.0, 30.0, -1.0, true, true);
+\t\tSea.MaxSeaHeight = 200.0;
+\t\tSea.isDone = "";
+\t}
+\tif (iSalvoBenchFrame % 90 == 0)
+\t{
+\t\tint whPhase = (iSalvoBenchFrame / 90) % 4;
+\t\tif (whPhase == 0) Sea.Phonk.MissileWarhead = 0;
+\t\telse if (whPhase == 1) Sea.Phonk.MissileWarhead = 2;
+\t\telse if (whPhase == 2) Sea.Phonk.MissileWarhead = 4;
+\t\telse Sea.Phonk.MissileWarhead = 5;
+\t}
+\tif (!bWeatherIsStorm && (iSalvoBenchFrame < 280 || iSalvoBenchFrame > 360))
+\t{
+\t\tWhr_RequestWeather(1.0, 1.0, 30.0, -1.0, true, true);
+\t}
+""" if enable_storm_mayhem else ""
+
+    skip_companion_in_reg = "" if enable_storm_mayhem else "\t\t\tif (IsCompanion(ch) || LAi_IsDead(ch)) continue;"
+    if_companion_guard = "\t\t\tif (LAi_IsDead(ch)) continue;\n\t\t\tif (!IsCompanion(ch)) {\n" if enable_storm_mayhem else ""
+    close_companion_guard = "\n\t\t\t}" if enable_storm_mayhem else ""
+
+    hour_setup = "" if hour is None else f"\tSetCurrentTime({hour}, 0);\n\tWhr_UpdateWeather();\n"
+    time_only_guard = (
+        "\tif (iSalvoBenchInit == 0)\n"
+        "\t{\n"
+        "\t\tiSalvoBenchInit = 1;\n"
+        + (f"\t\tSetCurrentTime({hour}, 0);\n\t\tWhr_UpdateWeather();\n" if hour is not None else "")
+        + "\t}\n"
+        "\treturn;\n"
+    ) if time_only else ""
+
     salvo_code = """
 int iSalvoBenchInit = 0;
 int iSalvoBenchFrame = 0;
@@ -239,7 +367,7 @@ void SalvoBench_OnLoad()
 \tiSalvoBenchInit = 0;
 \tiSalvoBenchFrame = 0;
 \tiSalvoBenchSalvos = 0;
-\tSetEventHandler("frame", "SalvoBench_Frame", 0);
+__HOUR_SETUP__\tSetEventHandler("frame", "SalvoBench_Frame", 0);
 }
 
 void SalvoBench_RelocateEnemyGroup(string groupName, float px, float pz, float pay, int slot)
@@ -285,15 +413,17 @@ void SalvoBench_RelocateEnemyGroup(string groupName, float px, float pz, float p
 void SalvoBench_Frame()
 {
 \tif (!bSeaActive || !bSeaLoaded || bSeaReloadStarted || !IsEntity(&Sea) || !IsEntity(&AISea)) return;
-\tint pIdx = GetMainCharacterIndex();
+__TIME_ONLY_GUARD__\tint pIdx = GetMainCharacterIndex();
 \tint i, cIdx;
 \tref ch;
 \tfloat maxHp;
+\tstring sBenchKey;
 
 \tif (iSalvoBenchInit == 0)
 \t{
 \t\tiSalvoBenchInit = 1;
-__PHONK_SETUP__
+__HOUR_FRAME_SETUP____PHONK_SETUP__
+__STORM_INIT__
 \t\tpchar.DebugCheats.InstantCannonReload = 1;
 \t\tpchar.DebugCheats.UnlimitedAmmo = 1;
 \t\tLAi_SetImmortal(pchar, false);
@@ -309,7 +439,9 @@ __PHONK_SETUP__
 \t\t\tcIdx = Ships[i];
 \t\t\tif (cIdx < 0 || cIdx == pIdx) continue;
 \t\t\tch = GetCharacter(cIdx);
-\t\t\tif (IsCompanion(ch) || LAi_IsDead(ch)) continue;
+__SKIP_COMPANION__
+__ENEMY_PHONK_REG__
+__IF_COMPANION_GUARD__
 \t\t\tDeleteAttribute(ch, "AlwaysFriend");
 \t\t\tDeleteAttribute(ch, "Coastal_Captain");
 \t\t\tDeleteAttribute(ch, "ShipEnemyDisable");
@@ -318,7 +450,7 @@ __PHONK_SETUP__
 \t\t\tch.DebugCheats.UnlimitedAmmo = 1;
 \t\t\tLAi_SetImmortal(ch, false);
 \t\t\tmaxHp = GetCharacterShipHP(ch);
-\t\t\tif (maxHp > 0.0) ch.Ship.HP = maxHp;
+\t\t\tif (maxHp > 0.0) ch.Ship.HP = maxHp * __HP_RESTORE__;
 \t\t\tSetCharacterRelationBoth(cIdx, pIdx, RELATION_ENEMY);
 \t\t\tif (CheckAttribute(ch, "SeaAI.Group.Name"))
 \t\t\t{
@@ -327,6 +459,7 @@ __PHONK_SETUP__
 \t\t\tShip_SetTaskAttack(PRIMARY_TASK, cIdx, pIdx);
 \t\t\tShip_SetTaskAttack(SECONDARY_TASK, cIdx, pIdx);
 \t\t\tShip_SetSailState(cIdx, 0.5);
+__CLOSE_COMPANION_GUARD__
 \t\t}
 \t\tif (iFortCommander >= 0)
 \t\t{
@@ -344,11 +477,12 @@ __PHONK_SETUP__
 \t\tch = GetCharacter(cIdx);
 \t\tif (IsCompanion(ch) || LAi_IsDead(ch)) continue;
 \t\tmaxHp = GetCharacterShipHP(ch);
-\t\tif (maxHp > 0.0 && stf(ch.Ship.HP) < maxHp * 0.6) ch.Ship.HP = maxHp;
+\t\tif (maxHp > 0.0 && stf(ch.Ship.HP) < maxHp * __HP_MIN__) ch.Ship.HP = maxHp * __HP_RESTORE__;
 \t}
 
 \tiSalvoBenchFrame++;
-\tif (iSalvoBenchFrame % 12 == 0)
+__WARHEAD_CYCLE__
+\tif (iSalvoBenchFrame % __CANNON_CADENCE__ == 0)
 \t{
 \t\tpchar.DebugCheats.InstantCannonReload = 1;
 \t\tpchar.DebugCheats.UnlimitedAmmo = 1;
@@ -375,7 +509,21 @@ __PHONK_SETUP__
 \t}
 }
 """
-    salvo_code = salvo_code.replace("__PHONK_SETUP__", phonk_setup)
+    salvo_code = (
+        salvo_code.replace("__HOUR_SETUP__", hour_setup)
+        .replace("__HOUR_FRAME_SETUP__", "\t" + hour_setup if hour_setup else "")
+        .replace("__TIME_ONLY_GUARD__", time_only_guard)
+        .replace("__PHONK_SETUP__", phonk_setup)
+        .replace("__STORM_INIT__", storm_init)
+        .replace("__SKIP_COMPANION__", skip_companion_in_reg)
+        .replace("__ENEMY_PHONK_REG__", enemy_phonk_reg)
+        .replace("__IF_COMPANION_GUARD__", if_companion_guard)
+        .replace("__CLOSE_COMPANION_GUARD__", close_companion_guard)
+        .replace("__HP_MIN__", hp_min_ratio)
+        .replace("__HP_RESTORE__", hp_restore_ratio)
+        .replace("__CANNON_CADENCE__", cannon_cadence)
+        .replace("__WARHEAD_CYCLE__", warhead_cycle)
+    )
     salvo_bytes = salvo_code.replace("\n", "\r\n").encode("ascii")
     (overlay_prog / "seadogs.c").write_bytes(patched + salvo_bytes)
 
@@ -710,10 +858,23 @@ def run_scenario(scenario: str, args: argparse.Namespace) -> dict:
 
     with diagnostic_run(run_dir) as (tooltemp, budget):
         (run_dir / "RESOURCE").symlink_to(runtime_root / "RESOURCE", target_is_directory=True)
-        if scenario == "calm":
+        if scenario == "calm" and args.hour is None:
             (run_dir / "PROGRAM").symlink_to(runtime_root / "PROGRAM", target_is_directory=True)
-        elif scenario in ("salvo", "phonk"):
-            create_salvo_program_overlay(run_dir, runtime_root / "PROGRAM", enable_phonk=(scenario == "phonk"))
+        elif scenario == "calm":
+            create_salvo_program_overlay(
+                run_dir,
+                runtime_root / "PROGRAM",
+                hour=args.hour,
+                time_only=True,
+            )
+        elif scenario in ("salvo", "phonk", "storm_mayhem"):
+            create_salvo_program_overlay(
+                run_dir,
+                runtime_root / "PROGRAM",
+                enable_phonk=(scenario == "phonk"),
+                enable_storm_mayhem=(scenario == "storm_mayhem"),
+                hour=args.hour,
+            )
         else:
             raise ValueError(f"unsupported scenario: {scenario}")
 
@@ -755,9 +916,17 @@ def run_scenario(scenario: str, args: argparse.Namespace) -> dict:
         perf_csv = run_dir / "perf-frames.csv"
         trace_csv = run_dir / "renderer-frames.csv"
         sample_txt = run_dir / "cpu.sample.txt"
+        capture_png_path = (
+            Path(args.capture_png).expanduser().resolve()
+            if getattr(args, "capture_png", None)
+            else ((Path(args.output_dir).expanduser().resolve() / f"{scenario}-frame.png") if args.output_dir else (run_dir / f"{scenario}-frame.png"))
+        )
+        capture_png_path.parent.mkdir(parents=True, exist_ok=True)
         env["STORM_PERF_OUTPUT"] = str(perf_md)
         env["STORM_PERF_CSV"] = str(perf_csv)
         env["STORM_METAL_FRAME_TRACE"] = str(trace_csv)
+        env["STORM_METAL_CAPTURE_PNG"] = str(capture_png_path)
+        env["STORM_METAL_CAPTURE_FRAME"] = str(getattr(args, "capture_frame", 320))
         if sdl_lib is not None:
             prev_dyld = env.get("DYLD_LIBRARY_PATH", "")
             env["DYLD_LIBRARY_PATH"] = f"{sdl_lib}:{prev_dyld}" if prev_dyld else str(sdl_lib)
@@ -773,18 +942,22 @@ def run_scenario(scenario: str, args: argparse.Namespace) -> dict:
                 stdout=log_file,
                 stderr=subprocess.STDOUT,
             )
+            early_exit = None
             sample_code = None
             if args.sample_sec > 0:
                 sea_ready_deadline = time.monotonic() + 25.0
                 while time.monotonic() < sea_ready_deadline:
-                    if process.poll() is not None:
+                    early_exit = process.poll()
+                    if early_exit is not None:
                         break
                     log_text = run_log_path.read_text(encoding="utf-8", errors="replace")
                     if "GPU scene color/depth snapshot" in log_text or "GPU ambient occlusion active" in log_text:
                         break
                     time.sleep(0.2)
-                time.sleep(args.sample_delay)
-                if process.poll() is None:
+                if early_exit is None:
+                    time.sleep(args.sample_delay)
+                    early_exit = process.poll()
+                if early_exit is None:
                     with (run_dir / "sample.log").open("w") as sample_log:
                         sampler = budget.start(
                             ["/usr/bin/sample", str(process.pid), str(args.sample_sec), "5", "-file", str(sample_txt)],
@@ -793,7 +966,7 @@ def run_scenario(scenario: str, args: argparse.Namespace) -> dict:
                             stderr=subprocess.STDOUT,
                         )
                         sample_code = budget.wait(sampler, float(args.sample_sec) + 25.0)
-            exit_code = budget.wait(process, timeout_sec)
+            exit_code = early_exit if early_exit is not None else budget.wait(process, timeout_sec)
 
     post_hashes = snapshot_player_hashes(player_dir, save_path)
     if pre_hashes != post_hashes:
@@ -814,7 +987,7 @@ def run_scenario(scenario: str, args: argparse.Namespace) -> dict:
     metal_log_summary = parse_run_log_metal(run_log_path)
     sample_summary = parse_sample_txt(sample_txt)
 
-    if scenario == "salvo" and sample_summary.get("present"):
+    if scenario in ("salvo", "storm_mayhem") and sample_summary.get("present"):
         main_hs = sample_summary.get("main_thread", {}).get("hotspots", {})
         worker_hs = sample_summary.get("worker_hotspots", {})
         if (
@@ -851,6 +1024,7 @@ def run_scenario(scenario: str, args: argparse.Namespace) -> dict:
             "perf_frames_csv": str(perf_csv),
             "renderer_frames_csv": str(trace_csv),
             "cpu_sample_txt": str(sample_txt) if sample_txt.is_file() else None,
+            "capture_png": str(capture_png_path) if capture_png_path.is_file() else None,
             "run_log": str(run_log_path),
         },
     }
@@ -879,11 +1053,13 @@ def render_markdown_summary(report: dict) -> str:
         "",
         "## Scenario Summary",
         "",
-        "| Scenario | Frames | Avg FPS | CPU Mean (ms) | CPU P50 (ms) | CPU P95 (ms) | CPU P99 (ms) | CPU Max (ms) | GPU Cmd Mean (ms) | GPU Cmd P95 (ms) | GPU Cmd P99 (ms) | Draws/f | Upload (MB/f) |",
+        "| Scenario | Frames | Avg FPS | 5% Low FPS | 1% Low FPS | CPU Mean (ms) | CPU P95 (ms) | CPU P99 (ms) | CPU Max (ms) | GPU Cmd Mean (ms) | GPU Cmd P95 (ms) | Draws/f | Upload (MB/f) |",
         "| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |",
     ]
     for name, data in report["scenarios"].items():
         fm = data["cpu_frames"]["frame_ms"]
+        p95_fps = (1000.0 / fm["p95"]) if fm["p95"] > 0 else 0.0
+        p99_fps = (1000.0 / fm["p99"]) if fm["p99"] > 0 else 0.0
         rt = data["renderer_trace"].get("active_sea_frames_capture_window")
         gpu_cmd = data["perf_capture"].get("gpu", {}).get("cmd_time_ms") or {}
         if rt and rt.get("gpu_execution_union_ms"):
@@ -897,12 +1073,24 @@ def render_markdown_summary(report: dict) -> str:
             upload_mb_f = ml.get("avg_upload_mb_per_frame", 0.0)
         lines.append(
             f"| {name} | {fm['count']} | {data['cpu_frames']['avg_fps']:.1f} | "
-            f"{fm['mean']:.2f} | {fm['p50']:.2f} | {fm['p95']:.2f} | {fm['p99']:.2f} | {fm['max']:.2f} | "
-            f"{gu.get('mean', 0.0):.2f} | {gu.get('p95', 0.0):.2f} | {gu.get('p99', 0.0):.2f} | "
+            f"{p95_fps:.1f} | {p99_fps:.1f} | "
+            f"{fm['mean']:.2f} | {fm['p95']:.2f} | {fm['p99']:.2f} | {fm['max']:.2f} | "
+            f"{gu.get('mean', 0.0):.2f} | {gu.get('p95', 0.0):.2f} | "
             f"{draws_f:.1f} | {upload_mb_f:.2f} |"
         )
 
     for name, data in report["scenarios"].items():
+        pc = data.get("perf_capture", {})
+        if pc.get("phases"):
+            lines.extend(["", f"## {name} — Frame Phases", "", "| Phase | Avg (ms) | P95 (ms) | P99 (ms) | Max (ms) | % |", "| --- | ---: | ---: | ---: | ---: | ---: |"])
+            for pname, pval in pc["phases"].items():
+                lines.append(f"| {pname} | {pval['avg_ms']:.2f} | {pval['p95_ms']:.2f} | {pval['p99_ms']:.2f} | {pval['max_ms']:.2f} | {pval['pct_frame']} |")
+        for kind, title in (("execute_top", "Execute Entities Top"), ("realize_top", "Realize Entities Top")):
+            rows = pc.get(kind, [])[:10]
+            if rows:
+                lines.extend(["", f"## {name} — {title}", "", "| Class | Calls/f | Avg (ms) | Max call (ms) | % |", "| --- | ---: | ---: | ---: | ---: |"])
+                for r in rows:
+                    lines.append(f"| `{r['class']}` | {r['calls_per_frame']:.1f} | {r['avg_ms']:.3f} | {r['max_call_ms']:.3f} | {r['pct_frame']} |")
         lines.extend(["", f"## {name} — Main Thread & Worker Hotspots", ""])
         sample = data["cpu_sample"]
         if sample.get("present") and sample["main_thread"].get("found"):
@@ -933,7 +1121,7 @@ def render_markdown_summary(report: dict) -> str:
 
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--scenario", choices=("calm", "salvo", "phonk", "both", "all"), default="both")
+    parser.add_argument("--scenario", choices=("calm", "salvo", "phonk", "storm_mayhem", "max_stress", "both", "all"), default="both")
     parser.add_argument("--output-dir", type=Path, help="Optional directory to write baseline.json, README.md, and copies of artifacts")
     parser.add_argument("--player-dir", type=Path, default=DEFAULT_PLAYER_DIR)
     parser.add_argument("--save-path", type=Path)
@@ -941,6 +1129,8 @@ def main() -> int:
     parser.add_argument("--duration", type=int, default=12, help="STORM_PERF_AUTOCAPTURE seconds (default 12)")
     parser.add_argument("--sample-sec", type=int, default=10, help="/usr/bin/sample duration in seconds (0 disables)")
     parser.add_argument("--sample-delay", type=float, default=2.5, help="Seconds after first sea frame before attaching /usr/bin/sample")
+    parser.add_argument("--capture-png", type=Path, help="Optional explicit path for STORM_METAL_CAPTURE_PNG")
+    parser.add_argument("--capture-frame", type=int, default=320, help="Frame index for STORM_METAL_CAPTURE_PNG (default 320)")
     parser.add_argument("--aa-mode", type=int, default=2, choices=(0, 1, 2, 3), help="0=Off,1=FXAA,2=MSAA4,3=MSAA4FXAA")
     parser.add_argument("--upscaling", type=int, default=0, choices=(0, 1, 2, 3))
     parser.add_argument("--vsync", type=int, default=1, choices=(0, 1))
@@ -953,9 +1143,18 @@ def main() -> int:
     parser.add_argument("--cinematic", type=int, default=1, choices=(0, 1))
     parser.add_argument("--light-shafts", type=int, default=1, choices=(0, 1))
     parser.add_argument("--dynamic-sky", type=int, default=0, choices=(0, 1))
+    parser.add_argument("--hour", type=int, choices=range(24), metavar="0..23", help="Optional time-of-day hour (0-23) to apply at sea load")
     args = parser.parse_args()
 
-    scenarios = ["calm", "salvo"] if args.scenario == "both" else ["calm", "salvo", "phonk"] if args.scenario == "all" else [args.scenario]
+    if args.scenario == "both":
+        scenarios = ["calm", "salvo"]
+    elif args.scenario == "all":
+        scenarios = ["calm", "salvo", "storm_mayhem"]
+    elif args.scenario == "max_stress":
+        scenarios = ["storm_mayhem"]
+    else:
+        scenarios = [args.scenario]
+
     results = {}
     for scenario in scenarios:
         results[scenario] = run_scenario(scenario, args)
@@ -976,11 +1175,16 @@ def main() -> int:
     print(json.dumps({
         k: {
             "avg_fps": round(v["cpu_frames"]["avg_fps"], 2),
+            "p95_fps": round(1000.0 / v["cpu_frames"]["frame_ms"]["p95"], 2) if v["cpu_frames"]["frame_ms"]["p95"] > 0 else 0.0,
+            "p99_fps": round(1000.0 / v["cpu_frames"]["frame_ms"]["p99"], 2) if v["cpu_frames"]["frame_ms"]["p99"] > 0 else 0.0,
             "frame_ms": v["cpu_frames"]["frame_ms"],
             "gpu_cmd_time_ms": v["perf_capture"].get("gpu", {}).get("cmd_time_ms"),
+            "execute_top": v["perf_capture"].get("execute_top", [])[:6],
+            "realize_top": v["perf_capture"].get("realize_top", [])[:6],
             "renderer_trace_flushed": v["renderer_trace"].get("flushed"),
             "metal_log": v.get("metal_log"),
             "worker_hotspots": v["cpu_sample"].get("worker_hotspots"),
+            "capture_png": v["artifacts"].get("capture_png"),
         }
         for k, v in results.items()
     }, indent=2))

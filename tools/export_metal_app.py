@@ -32,6 +32,7 @@ import sys
 from pathlib import Path
 from typing import Any
 
+from cli_progress import ProgressReporter, format_bytes, run_quiet
 from metal_storage import ensure_space, owned_output, tree_bytes
 
 DEFAULT_APP_NAME = "Corsairs Iddictive Remaster.app"
@@ -61,6 +62,7 @@ def parse_args() -> argparse.Namespace:
         action="store_true",
         help="Skip RESOURCE/ optimization (junk removal, DXT1/DXT5 texture compression, deduplication).",
     )
+    parser.add_argument("--verbose", action="store_true", help="Show detailed codesign/install_name_tool output.")
     return parser.parse_args()
 
 
@@ -293,31 +295,31 @@ def copy_or_clone(src: Path, dst: Path) -> None:
             shutil.copy2(src, dst)
 
 
-def strip_external_rpaths(binary_path: Path) -> None:
+def strip_external_rpaths(binary_path: Path, *, verbose: bool = False) -> None:
     """Remove any LC_RPATH starting with Homebrew, local, or user directories."""
     ot_load = subprocess.check_output(["otool", "-l", str(binary_path)], text=True)
     rpath_pattern = re.compile(r"cmd\s+LC_RPATH\s+cmdsize\s+\d+\s+path\s+(.*?)\s+\(offset")
     for match in rpath_pattern.finditer(ot_load):
         rp = match.group(1).strip()
         if any(rp.startswith(pfx) for pfx in FORBIDDEN_PREFIXES):
-            subprocess.check_call(["install_name_tool", "-delete_rpath", rp, str(binary_path)])
+            run_quiet(["install_name_tool", "-delete_rpath", rp, str(binary_path)], label="install_name_tool", verbose=verbose)
 
 
-def package_python_framework(py_src_version_dir: Path, frameworks_dir: Path) -> None:
-    print("Packaging isolated Python 3.14 framework...")
+def package_python_framework(py_src_version_dir: Path, frameworks_dir: Path, *, verbose: bool = False) -> None:
+    rep = ProgressReporter("Package isolated Python 3.14")
     py_dst_version_dir = frameworks_dir / "Python.framework/Versions/3.14"
     py_dst_version_dir.mkdir(parents=True, exist_ok=True)
 
     # 1. Copy Python dylib and strip external rpaths
     py_dst_dylib = py_dst_version_dir / "Python"
     shutil.copy2(py_src_version_dir / "Python", py_dst_dylib)
-    subprocess.check_call([
+    run_quiet([
         "install_name_tool",
         "-id",
         "@rpath/Python.framework/Versions/3.14/Python",
         str(py_dst_dylib),
-    ])
-    strip_external_rpaths(py_dst_dylib)
+    ], label="install_name_tool", verbose=verbose)
+    strip_external_rpaths(py_dst_dylib, verbose=verbose)
 
     # 2. Copy python executable: use real binary from Python.app to avoid stub posix_spawn
     (py_dst_version_dir / "bin").mkdir(parents=True, exist_ok=True)
@@ -333,20 +335,22 @@ def package_python_framework(py_src_version_dir: Path, frameworks_dir: Path) -> 
     for line in otool_out.splitlines()[1:]:
         dep = line.strip().split(" (")[0]
         if "Python.framework" in dep and dep != "@executable_path/../Python":
-            subprocess.check_call([
+            run_quiet([
                 "install_name_tool",
                 "-change",
                 dep,
                 "@executable_path/../Python",
                 str(bin_dst),
-            ])
+            ], label="install_name_tool", verbose=verbose)
 
     # Ensure rpath and strip external rpaths for executable
-    subprocess.run(
+    run_quiet(
         ["install_name_tool", "-add_rpath", "@executable_path/../..", str(bin_dst)],
-        capture_output=True,
+        label="install_name_tool",
+        verbose=verbose,
+        check=False,
     )
-    strip_external_rpaths(bin_dst)
+    strip_external_rpaths(bin_dst, verbose=verbose)
 
     sym_py3 = py_dst_version_dir / "bin/python3"
     if sym_py3.exists() or sym_py3.is_symlink():
@@ -380,7 +384,9 @@ def package_python_framework(py_src_version_dir: Path, frameworks_dir: Path) -> 
     # 4. Clean dynload: classify each .so by binary dependency closure (system-only required)
     dynload_dir = dst_lib / "lib-dynload"
     if dynload_dir.is_dir():
-        for so_file in dynload_dir.glob("*.so"):
+        so_files = list(dynload_dir.glob("*.so"))
+        for idx, so_file in enumerate(so_files, start=1):
+            rep.update(detail=f"signing ext {idx}/{len(so_files)}")
             ot = subprocess.check_output(["otool", "-L", str(so_file)], text=True)
             has_external = False
             for line in ot.splitlines()[1:]:
@@ -391,8 +397,8 @@ def package_python_framework(py_src_version_dir: Path, frameworks_dir: Path) -> 
             if has_external:
                 so_file.unlink()
             else:
-                strip_external_rpaths(so_file)
-                subprocess.check_call(["codesign", "-s", "-", "-f", str(so_file)])
+                strip_external_rpaths(so_file, verbose=verbose)
+                run_quiet(["codesign", "-s", "-", "-f", str(so_file)], label="codesign", verbose=verbose)
 
     # 5. Create framework symlinks
     fw_root = frameworks_dir / "Python.framework"
@@ -405,8 +411,9 @@ def package_python_framework(py_src_version_dir: Path, frameworks_dir: Path) -> 
         link_path.symlink_to(str(link_target))
 
     # 6. Ad-hoc sign binaries
-    subprocess.check_call(["codesign", "-s", "-", "-f", str(py_dst_dylib)])
-    subprocess.check_call(["codesign", "-s", "-", "-f", str(bin_dst)])
+    run_quiet(["codesign", "-s", "-", "-f", str(py_dst_dylib)], label="codesign", verbose=verbose)
+    run_quiet(["codesign", "-s", "-", "-f", str(bin_dst)], label="codesign", verbose=verbose)
+    rep.finish()
 
 
 def package_engine_and_sdl(
@@ -414,20 +421,22 @@ def package_engine_and_sdl(
     macos_dir: Path,
     frameworks_dir: Path,
     repo_root: Path,
+    *,
+    verbose: bool = False,
 ) -> None:
-    print("Packaging native engine and SDL2...")
+    rep = ProgressReporter("Package engine & SDL2")
     engine_dst = macos_dir / "metal-engine"
     shutil.copy2(inputs["engine_bin"], engine_dst)
 
     # Re-wire rpath to bundle Frameworks and sign copied engine binary
-    strip_external_rpaths(engine_dst)
-    subprocess.check_call([
+    strip_external_rpaths(engine_dst, verbose=verbose)
+    run_quiet([
         "install_name_tool",
         "-add_rpath",
         "@executable_path/../Frameworks",
         str(engine_dst),
-    ])
-    subprocess.check_call(["codesign", "-s", "-", "-f", str(engine_dst)])
+    ], label="install_name_tool", verbose=verbose)
+    run_quiet(["codesign", "-s", "-", "-f", str(engine_dst)], label="codesign", verbose=verbose)
 
     # Check for unstripped originating machine paths in copied engine AFTER rpath rewriting
     engine_bytes = engine_dst.read_bytes()
@@ -442,24 +451,27 @@ def package_engine_and_sdl(
     # SDL2 dylib
     sdl_dst = frameworks_dir / "libSDL2-2.0.0.dylib"
     shutil.copy2(inputs["sdl_dylib"], sdl_dst)
-    strip_external_rpaths(sdl_dst)
+    strip_external_rpaths(sdl_dst, verbose=verbose)
     for link_name in ("libSDL2.dylib", "libSDL2-2.0.dylib"):
         link_path = frameworks_dir / link_name
         if link_path.exists() or link_path.is_symlink():
             link_path.unlink()
         link_path.symlink_to("libSDL2-2.0.0.dylib")
 
-    subprocess.check_call(["codesign", "-s", "-", "-f", str(sdl_dst)])
+    run_quiet(["codesign", "-s", "-", "-f", str(sdl_dst)], label="codesign", verbose=verbose)
+    rep.finish()
 
 
 def package_resources(
     inputs: dict[str, Any],
     resources_dir: Path,
 ) -> None:
-    print("Packaging application resources and baseline configs...")
+    rep = ProgressReporter("Stage resources & configs")
     resources_dir.mkdir(parents=True, exist_ok=True)
 
+    rep.update(detail="PROGRAM/")
     copy_or_clone(inputs["program_dir"], resources_dir / "PROGRAM")
+    rep.update(detail="RESOURCE/", force=True)
     copy_or_clone(inputs["resource_dir"], resources_dir / "RESOURCE")
 
     # Baseline engine.ini: ensure msaa=0
@@ -485,10 +497,10 @@ def package_resources(
     shutil.copy2(inputs["graphics_script"], resources_dir / "metal_graphics_settings.py")
     shutil.copy2(inputs["launcher_script"], resources_dir / "public_launcher.py")
     shutil.copy2(inputs["updater_script"], resources_dir / "update-corsairs.sh")
+    rep.finish()
 
 
-def write_plist_and_launcher(contents_dir: Path, minos_version: str = "15.0") -> None:
-    print(f"Writing Info.plist (minos={minos_version}) and launch script...")
+def write_plist_and_launcher(contents_dir: Path, minos_version: str = "15.0", *, verbose: bool = False) -> None:
     plist_data = {
         "CFBundleDevelopmentRegion": "en",
         "CFBundleDisplayName": DISPLAY_NAME,
@@ -506,12 +518,13 @@ def write_plist_and_launcher(contents_dir: Path, minos_version: str = "15.0") ->
     plist_path.write_bytes(plistlib.dumps(plist_data))
 
     source = Path(__file__).resolve().parents[1] / 'experiments/native-metal/public_native_launcher.c'
-    subprocess.check_call(['xcrun', 'clang', '-arch', 'arm64',
-                           '-mmacosx-version-min=' + minos_version,
-                           '-O2', str(source), '-o', str(contents_dir / 'MacOS/launch')])
+    run_quiet(['xcrun', 'clang', '-arch', 'arm64',
+               '-mmacosx-version-min=' + minos_version,
+               '-O2', str(source), '-o', str(contents_dir / 'MacOS/launch')],
+              label="clang launcher", verbose=verbose)
 
 
-def sign_application(bundle_dir: Path, gameplay_content: dict[str, bytes], gameplay_origins: dict[str, str]) -> None:
+def sign_application(bundle_dir: Path, gameplay_content: dict[str, bytes], gameplay_origins: dict[str, str], *, verbose: bool = False) -> None:
     """Seal nested code before the app, avoiding TCC's unsigned-bundle synthesis."""
     framework = bundle_dir / 'Contents/Frameworks/Python.framework'
     version = framework / 'Versions/3.14'
@@ -527,15 +540,15 @@ def sign_application(bundle_dir: Path, gameplay_content: dict[str, bytes], gamep
     for path, identifier in ((version / 'bin/python3.14', 'us.iddictive.corsairs.python-bin'),
                              (framework, 'us.iddictive.corsairs.python'),
                              (bundle_dir / 'Contents/MacOS/metal-engine', BUNDLE_ID + '.engine')):
-        subprocess.check_call(['codesign', '--force', '--sign', '-', '--identifier', identifier, str(path)])
+        run_quiet(['codesign', '--force', '--sign', '-', '--identifier', identifier, str(path)], label="codesign", verbose=verbose)
     from delivery_state import record_export
     record_export(bundle_dir, gameplay_content, gameplay_origins)
-    subprocess.check_call(['codesign', '--force', '--sign', '-', '--identifier', BUNDLE_ID, str(bundle_dir)])
-    subprocess.check_call(['codesign', '--verify', '--deep', '--strict', str(bundle_dir)])
+    run_quiet(['codesign', '--force', '--sign', '-', '--identifier', BUNDLE_ID, str(bundle_dir)], label="codesign bundle", verbose=verbose)
+    run_quiet(['codesign', '--verify', '--deep', '--strict', str(bundle_dir)], label="codesign verify", verbose=verbose)
 
 
 def verify_dependencies(bundle_dir: Path) -> None:
-    print("Verifying binary dependencies via otool...")
+    rep = ProgressReporter("Sign & verify Mach-O binaries")
     count = 0
     macho_magics = (
         bytes([0xcf, 0xfa, 0xed, 0xfe]),
@@ -557,6 +570,7 @@ def verify_dependencies(bundle_dir: Path) -> None:
                 continue
 
             count += 1
+            rep.update(detail=f"checked {count} binaries")
             # Check linked libraries
             ot = subprocess.check_output(["otool", "-L", str(path)], text=True)
             for line in ot.splitlines()[1:]:
@@ -577,7 +591,7 @@ def verify_dependencies(bundle_dir: Path) -> None:
                             "Packaging failed standalone isolation requirements."
                         )
 
-    print(f"Verified {count} Mach-O binaries: system and bundle internal references only.")
+    rep.finish(f"{count} Mach-O binaries verified")
 
 
 def estimate_app_bytes(inputs: dict[str, Any]) -> int:
@@ -588,7 +602,14 @@ def estimate_app_bytes(inputs: dict[str, Any]) -> int:
             + tree_bytes(inputs["py_framework"], follow_symlinks=True) + 64 * 1024 * 1024)
 
 
-def export_bundle(dest_app: Path, repo_root: Path, *, optimize: bool = True) -> dict[str, Any] | None:
+def export_bundle(
+    dest_app: Path,
+    repo_root: Path,
+    *,
+    optimize: bool = True,
+    verbose: bool = False,
+    step: tuple[int, int] | None = None,
+) -> dict[str, Any] | None:
     check_active_game(repo_root)
     validate_destination(dest_app, repo_root)
     inputs = validate_inputs(repo_root)
@@ -599,7 +620,7 @@ def export_bundle(dest_app: Path, repo_root: Path, *, optimize: bool = True) -> 
         minos_val = inputs["minos_info"][0]
         minos_str = f"{minos_val:.1f}"
 
-    print(f"Exporting standalone application bundle to: {dest_app}")
+    export_rep = ProgressReporter(f"Export app bundle ({dest_app.name})", step=step)
     contents_dir = dest_app / "Contents"
     macos_dir = contents_dir / "MacOS"
     resources_dir = contents_dir / "Resources"
@@ -611,27 +632,24 @@ def export_bundle(dest_app: Path, repo_root: Path, *, optimize: bool = True) -> 
         resources_dir.mkdir(parents=True, exist_ok=False)
         frameworks_dir.mkdir(parents=True, exist_ok=False)
 
-        package_python_framework(inputs["py_framework"], frameworks_dir)
-        package_engine_and_sdl(inputs, macos_dir, frameworks_dir, repo_root)
+        package_python_framework(inputs["py_framework"], frameworks_dir, verbose=verbose)
+        package_engine_and_sdl(inputs, macos_dir, frameworks_dir, repo_root, verbose=verbose)
         package_resources(inputs, resources_dir)
         if optimize:
             from optimize_metal_assets import optimize_resources
-            optimization_summary = optimize_resources(resources_dir)
-            gb = lambda b: b / (1024 ** 3)
-            print(
-                f"Optimized RESOURCE/: {gb(optimization_summary['before_bytes']):.2f} GiB -> "
-                f"{gb(optimization_summary['after_bytes']):.2f} GiB "
-                f"(saved {gb(optimization_summary['saved_bytes']):.2f} GiB)"
-            )
-        write_plist_and_launcher(contents_dir, minos_version=minos_str)
+            optimization_summary = optimize_resources(resources_dir, verbose=verbose)
+        write_plist_and_launcher(contents_dir, minos_version=minos_str, verbose=verbose)
         # Fresh output only: Finder metadata and host bytecode are not release inputs.
         for directory, _, files in os.walk(dest_app):
             for name in files:
                 if name == ".DS_Store" or name.endswith(".pyc"):
                     (Path(directory) / name).unlink()
-        sign_application(dest_app, inputs['gameplay_content'], inputs['gameplay_origins'])
+        sign_application(dest_app, inputs['gameplay_content'], inputs['gameplay_origins'], verbose=verbose)
         verify_dependencies(dest_app)
-    print("Standalone application bundle export completed successfully.")
+    tail = (f"optimized {format_bytes(optimization_summary['before_bytes'])} -> "
+            f"{format_bytes(optimization_summary['after_bytes'])}"
+            if optimization_summary else dest_app.name)
+    export_rep.finish(tail)
     return optimization_summary
 
 
@@ -651,7 +669,7 @@ def main() -> None:
     elif not dest.is_absolute():
         dest = (Path.cwd() / dest).resolve()
 
-    export_bundle(dest, repo_root, optimize=not args.no_optimize)
+    export_bundle(dest, repo_root, optimize=not args.no_optimize, verbose=args.verbose)
 
 
 if __name__ == "__main__":

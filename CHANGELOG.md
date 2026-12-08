@@ -1,5 +1,14 @@
 # Changelog
 
+## 2026-12-07 · local Mac patch
+
+- Hull contact foam stays visible along the waterline across waves and the ship wake remains visible in storms.
+- Raindrops now fall continuously instead of hanging in midair.
+- Mountains and ships cast sun shadows onto the water, removing direct sun glare inside shaded lagoons.
+- Removed the bright haze band along the stormy horizon.
+- Evening islands keep natural terrain contrast instead of washing out.
+- Eliminated white anti-aliasing halos around thin rigging and sails.
+
 ## 2026-11-27 · local Mac patch
 
 - Ordinary hits on shore and water now have a brief contact flash, moving flames and a separate rising smoke cloud. They no longer pull the scenery inward.

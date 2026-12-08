@@ -10,6 +10,13 @@ from pathlib import Path
 import shutil
 import subprocess
 
+from cli_progress import (
+    ProgressReporter,
+    copy_file_with_progress,
+    format_bytes,
+    run_hdiutil_with_progress,
+    run_quiet,
+)
 from export_metal_app import (
     DEFAULT_APP_NAME,
     DISPLAY_NAME,
@@ -25,16 +32,32 @@ ROOT = Path(__file__).resolve().parents[1]
 VALID_DMG_FORMATS = ("ULMO", "ULFO", "UDZO")
 
 
-def publish_archive(archive: Path, output: Path, expected_sha256: str) -> None:
+def publish_archive(
+    archive: Path,
+    output: Path,
+    expected_sha256: str,
+    *,
+    step: tuple[int, int] | None = None,
+) -> None:
     """Publish only the verified final DMG to the handoff destination."""
     try:
         os.link(archive, output)
+        reporter = ProgressReporter(f"Publish DMG -> {output.name}", step=step)
+        reporter.finish(f"hardlinked ({format_bytes(output.stat().st_size)})")
     except OSError as error:
         if error.errno != errno.EXDEV:
             raise
         with owned_output(output, "file"):
-            shutil.copyfile(archive, output)
-            if file_digest(output).hex() != expected_sha256:
+            copy_file_with_progress(
+                archive,
+                output,
+                label=f"Publish DMG -> {output.name}",
+                step=step,
+            )
+            digest_reporter = ProgressReporter(f"Verify published SHA-256 ({output.name})")
+            actual = file_digest(output).hex()
+            digest_reporter.finish("verified")
+            if actual != expected_sha256:
                 raise RuntimeError("Cross-volume DMG copy failed SHA-256 verification")
 
 
@@ -45,6 +68,7 @@ def package(
     *,
     dmg_format: str = "ULMO",
     optimize: bool = True,
+    verbose: bool = False,
 ) -> None:
     output = output.absolute()
     dist = ROOT / "dist"
@@ -87,7 +111,14 @@ def package(
             with scratch_output(dist, ".metal-release-") as work:
                 payload = work / "payload"
                 payload.mkdir()
-                opt_summary = export_bundle(payload / DEFAULT_APP_NAME, ROOT, optimize=optimize)
+                total_steps = 6
+                opt_summary = export_bundle(
+                    payload / DEFAULT_APP_NAME,
+                    ROOT,
+                    optimize=optimize,
+                    verbose=verbose,
+                    step=(1, total_steps),
+                )
                 if opt_summary is not None:
                     state["optimization"] = opt_summary
                 os.symlink("/Applications", payload / "Applications")
@@ -96,8 +127,7 @@ def package(
 
                 dmg_path = work / output.name
                 state["phase"] = "hdiutil-create"
-                print(f"Building {dmg_format} DMG image: {dmg_path.name} ...")
-                subprocess.run(
+                run_hdiutil_with_progress(
                     [
                         "/usr/bin/hdiutil", "create",
                         "-volname", DISPLAY_NAME,
@@ -106,26 +136,37 @@ def package(
                         "-format", dmg_format,
                         str(dmg_path),
                     ],
-                    check=True,
+                    label=f"Create {dmg_format} DMG ({dmg_path.name})",
+                    step=(2, total_steps),
+                    verbose=verbose,
                 )
 
                 state["phase"] = "hdiutil-verify"
-                subprocess.run(["/usr/bin/hdiutil", "verify", str(dmg_path)], check=True)
+                run_hdiutil_with_progress(
+                    ["/usr/bin/hdiutil", "verify", str(dmg_path)],
+                    label="Verify DMG checksum",
+                    step=(3, total_steps),
+                    verbose=verbose,
+                )
                 dmg_bytes = dmg_path.stat().st_size
+                hash_rep = ProgressReporter("Compute DMG SHA-256", step=(4, total_steps))
                 dmg_sha256 = file_digest(dmg_path).hex()
+                hash_rep.finish(f"{format_bytes(dmg_bytes)}")
                 state["bytes"] = dmg_bytes
                 state["sha256"] = dmg_sha256
 
                 mount_dir = work / "mounted"
                 mount_dir.mkdir()
                 state["phase"] = "mount-verify"
-                subprocess.run(
+                mount_rep = ProgressReporter("Verify mounted app & stage", total=3.0, step=(5, total_steps))
+                run_quiet(
                     [
                         "/usr/bin/hdiutil", "attach", str(dmg_path),
                         "-mountpoint", str(mount_dir),
                         "-nobrowse", "-readonly", "-quiet",
                     ],
-                    check=True,
+                    label="hdiutil attach",
+                    verbose=verbose,
                 )
                 try:
                     app = mount_dir / DEFAULT_APP_NAME
@@ -134,30 +175,38 @@ def package(
                     app_link = mount_dir / "Applications"
                     if not app_link.is_symlink() or os.readlink(app_link) != "/Applications":
                         raise RuntimeError("Mounted DMG is missing /Applications symlink")
+                    mount_rep.update(1.0, detail="verifying signature")
 
                     state["phase"] = "signature"
-                    subprocess.run(
+                    run_quiet(
                         ["/usr/bin/codesign", "--verify", "--deep", "--strict", str(app)],
-                        check=True,
+                        label="codesign verify",
+                        verbose=verbose,
                     )
+                    mount_rep.update(2.0, detail="testing relocated stage")
 
                     state["phase"] = "relocated-stage"
-                    subprocess.run(
+                    run_quiet(
                         [
                             str(app / "Contents/MacOS/launch"),
                             "--stage-only",
                             "--user-dir", str(work / "isolated-profile"),
                         ],
-                        check=True,
+                        label="launch --stage-only",
+                        verbose=verbose,
                     )
+                    mount_rep.update(3.0, detail="complete")
                 finally:
-                    subprocess.run(
+                    run_quiet(
                         ["/usr/bin/hdiutil", "detach", str(mount_dir), "-quiet"],
+                        label="hdiutil detach",
+                        verbose=verbose,
                         check=False,
                     )
+                mount_rep.finish("signature & stage OK")
 
                 state["phase"] = "publish"
-                publish_archive(dmg_path, output, dmg_sha256)
+                publish_archive(dmg_path, output, dmg_sha256, step=(6, total_steps))
                 state.update(status="complete", phase="complete")
         except BaseException as error:
             state["error_type"] = type(error).__name__
@@ -196,6 +245,7 @@ def main() -> None:
         default=ROOT / "docs/install-ru.txt",
         help="Player installation text (default: docs/install-ru.txt)",
     )
+    parser.add_argument("--verbose", action="store_true", help="Stream detailed subprocess output")
     args = parser.parse_args()
     try:
         package(
@@ -204,6 +254,7 @@ def main() -> None:
             args.installation_text,
             dmg_format=args.dmg_format,
             optimize=not args.no_optimize,
+            verbose=args.verbose,
         )
     except (OSError, RuntimeError, ValueError, AssertionError, subprocess.SubprocessError) as error:
         parser.exit(1, f"Release failed: {type(error).__name__}: {error}; see the output receipt if created.\n")

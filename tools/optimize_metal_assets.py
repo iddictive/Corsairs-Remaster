@@ -136,12 +136,33 @@ def ensure_compressor() -> Path:
     return COMPRESS_BIN
 
 
-def is_junk_file(path: Path, rel_lower: str) -> bool:
+REDUNDANT_LIGHTING_PREFIXES = (
+    "resource/textures/lighting/morning/",
+    "resource/textures/lighting/day1/",
+    "resource/textures/lighting/day2/",
+    "resource/textures/lighting/day3/",
+    "resource/textures/lighting/day4/",
+    "resource/textures/lighting/evening/",
+)
+
+
+def is_junk_file(path: Path, rel_lower: str, resources_dir: Path) -> bool:
     name = path.name.lower()
     if name in JUNK_FILENAMES:
         return True
     if path.suffix.lower() in JUNK_EXTENSIONS:
         return True
+    # Pure dynamic Metal lighting replaces all legacy 3dsMax baked .col files (~2.24 GiB)
+    if path.suffix.lower() == ".col" and rel_lower.startswith("resource/models/"):
+        return True
+    # Pure dynamic 2-cascade PCSS city shadows use the clean overcast lighting/storm/ atlas
+    # instead of 6 duplicate time-of-day baked-shadow atlases (~1.45 GiB)
+    for prefix in REDUNDANT_LIGHTING_PREFIXES:
+        if rel_lower.startswith(prefix):
+            subpath = rel_lower[len(prefix):]
+            storm_dir = resources_dir / "RESOURCE/Textures/lighting/storm"
+            if (storm_dir / subpath).is_file():
+                return True
     if " copy.tga.tx" in name or name.endswith("copy.tga.tx") or "— копия" in name:
         return True
     if rel_lower.startswith("resource/videos/_original_wmv/"):
@@ -214,8 +235,15 @@ def tree_regular_bytes(root: Path) -> int:
     return total
 
 
-def optimize_resources(resources_dir: Path, *, dry_run: bool = False, jobs: int | None = None) -> dict:
+def optimize_resources(
+    resources_dir: Path,
+    *,
+    dry_run: bool = False,
+    jobs: int | None = None,
+    verbose: bool = False,
+) -> dict:
     """Optimize Contents/Resources (containing RESOURCE/) in place. Returns summary stats."""
+    from cli_progress import ProgressReporter, format_bytes
     resource_root = resources_dir / "RESOURCE"
     if not resource_root.is_dir():
         raise RuntimeError(f"Missing RESOURCE directory under {resources_dir}")
@@ -224,6 +252,7 @@ def optimize_resources(resources_dir: Path, *, dry_run: bool = False, jobs: int 
     before_bytes = tree_regular_bytes(resource_root)
 
     # Phase 1: Remove confirmed junk and redundant WMV originals
+    scan_rep = ProgressReporter("Scan junk & textures", step=(1, 3))
     junk_files = 0
     junk_bytes = 0
     for dirpath, _, filenames in os.walk(resource_root, followlinks=False):
@@ -235,7 +264,7 @@ def optimize_resources(resources_dir: Path, *, dry_run: bool = False, jobs: int 
             rel_lower = rel.lower()
             if rel_lower in protected:
                 continue
-            if is_junk_file(p, rel_lower):
+            if is_junk_file(p, rel_lower, resources_dir):
                 sz = p.lstat().st_size
                 junk_files += 1
                 junk_bytes += sz
@@ -267,6 +296,8 @@ def optimize_resources(resources_dir: Path, *, dry_run: bool = False, jobs: int 
                         continue
                     candidates.append((p, dst, kind, dither))
 
+    scan_rep.finish(f"{junk_files} junk removed, {len(candidates)} texture candidates")
+
     tex_in_bytes = 0
     tex_out_bytes = 0
     tex_compressed = 0
@@ -282,7 +313,8 @@ def optimize_resources(resources_dir: Path, *, dry_run: bool = False, jobs: int 
         unique_jobs: dict[tuple[str, bool], tuple[Path, Path]] = {}
         file_plan: list[tuple[Path, Path, str, Path, int]] = []
 
-        for src, dst, kind, dither in candidates:
+        hash_rep = ProgressReporter("Prepare textures", total=float(len(candidates)), step=(2, 3))
+        for idx, (src, dst, kind, dither) in enumerate(candidates, start=1):
             orig_sz = src.lstat().st_size
             key_sha = sha256_file(src)
             cache_path = TEX_CACHE / key_sha[:2] / f"{key_sha}_d{1 if dither else 0}.tx"
@@ -291,11 +323,11 @@ def optimize_resources(resources_dir: Path, *, dry_run: bool = False, jobs: int 
                 unique_jobs.setdefault((key_sha, dither), (src, cache_path))
             else:
                 tex_cache_hits += 1
+            hash_rep.update(float(idx), detail=f"{idx}/{len(candidates)} hashed")
 
         if unique_jobs:
             worker_jobs = jobs or max(1, (os.cpu_count() or 4) * 4 // 5)
-            print(f"Optimizing textures: encoding {len(unique_jobs)} unique textures "
-                  f"({tex_cache_hits} cache hits) on {worker_jobs} threads...")
+            hash_rep.update(detail=f"encoding {len(unique_jobs)} unique on {worker_jobs} threads", force=True)
             with tempfile.NamedTemporaryFile("w", suffix=".tsv", delete=False, encoding="utf-8") as tf:
                 batch_file = Path(tf.name)
                 for (_, dither), (src, cache_path) in unique_jobs.items():
@@ -308,11 +340,10 @@ def optimize_resources(resources_dir: Path, *, dry_run: bool = False, jobs: int 
                     capture_output=True,
                     text=True,
                 )
-                print("Texture encoder:", res.stdout.strip())
+                if verbose and res.stdout.strip():
+                    print("Texture encoder:", res.stdout.strip())
             finally:
                 batch_file.unlink(missing_ok=True)
-        else:
-            print(f"Optimizing textures: all {tex_cache_hits} textures served from cache.")
 
         for src, dst, kind, cache_path, orig_sz in file_plan:
             if not cache_path.is_file():
@@ -330,8 +361,10 @@ def optimize_resources(resources_dir: Path, *, dry_run: bool = False, jobs: int 
             tex_compressed += 1
             tex_in_bytes += orig_sz
             tex_out_bytes += new_sz
+        hash_rep.finish(f"{tex_compressed} compressed ({tex_cache_hits} cached)")
 
     # Phase 3: Deduplicate byte-identical unprotected files >= 64 KiB via relative symlinks
+    dedup_rep = ProgressReporter("Deduplicate identical assets", step=(3, 3))
     by_size: dict[int, list[Path]] = defaultdict(list)
     for dirpath, _, filenames in os.walk(resource_root, followlinks=False):
         for name in filenames:
@@ -347,9 +380,10 @@ def optimize_resources(resources_dir: Path, *, dry_run: bool = False, jobs: int 
 
     dedup_links = 0
     dedup_bytes = 0
-    for sz, paths in by_size.items():
-        if len(paths) < 2:
-            continue
+    dup_candidates = [(sz, paths) for sz, paths in by_size.items() if len(paths) >= 2]
+    dedup_rep.total = float(max(1, len(dup_candidates)))
+    for idx, (sz, paths) in enumerate(dup_candidates, start=1):
+        dedup_rep.update(float(idx), detail=f"{dedup_links} linked")
         by_hash: dict[str, list[Path]] = defaultdict(list)
         for p in sorted(paths):
             by_hash[sha256_file(p)].append(p)
@@ -367,6 +401,7 @@ def optimize_resources(resources_dir: Path, *, dry_run: bool = False, jobs: int 
                     resolved = dup.resolve()
                     if not resolved.is_relative_to(resource_root.resolve()) or resolved != canonical.resolve():
                         raise RuntimeError(f"Invalid dedup symlink: {dup} -> {rel_target}")
+    dedup_rep.finish(f"{dedup_links} symlinks, saved {format_bytes(dedup_bytes)}")
 
     after_bytes = before_bytes if dry_run else tree_regular_bytes(resource_root)
     summary = {
@@ -393,12 +428,20 @@ def main() -> None:
                         help="Path to Contents/Resources (or runtime root containing RESOURCE/)")
     parser.add_argument("--dry-run", action="store_true", help="Report savings without modifying files")
     parser.add_argument("--jobs", type=int, default=None, help="Compressor worker thread count")
+    parser.add_argument("--json", action="store_true", help="Emit JSON summary on stdout")
+    parser.add_argument("--verbose", action="store_true", help="Show detailed compressor output")
     args = parser.parse_args()
-    summary = optimize_resources(args.resources_dir.resolve(), dry_run=args.dry_run, jobs=args.jobs)
+    summary = optimize_resources(
+        args.resources_dir.resolve(),
+        dry_run=args.dry_run,
+        jobs=args.jobs,
+        verbose=args.verbose,
+    )
     gb = lambda b: b / (1024 ** 3)
     mb = lambda b: b / (1024 ** 2)
-    print(json.dumps(summary, indent=2))
-    if not args.dry_run:
+    if args.json or args.verbose:
+        print(json.dumps(summary, indent=2))
+    if not args.dry_run and not args.json:
         print(f"RESOURCE optimized: {gb(summary['before_bytes']):.2f} GiB -> {gb(summary['after_bytes']):.2f} GiB "
               f"(saved {gb(summary['saved_bytes']):.2f} GiB: junk {mb(summary['junk_bytes_removed']):.1f} MiB, "
               f"textures {gb(summary['textures_saved_bytes']):.2f} GiB, "

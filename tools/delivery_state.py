@@ -338,7 +338,10 @@ def record_export(app: Path, content: dict[str, bytes] | None = None, sources=No
     if state.before is not None:
         raise RuntimeError("Export destination already has delivery state.")
     for name in (*NATIVE_RESOURCES, ENGINE):
-        state.track(name, state.path(name).read_bytes())
+        target = state.path(name)
+        if name == CHART_LAND_TEXTURE + ".tx" and not target.exists():
+            continue
+        state.track(name, target.read_bytes())
     for name, incoming in (content or {}).items():
         current = state.path(name).read_bytes()
         if current != incoming:
