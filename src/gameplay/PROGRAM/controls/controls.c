@@ -168,6 +168,8 @@ void ControlsInitFixedShortcuts()
 	CI_CreateAndSetControls("", "BOAL_ControF7", CI_GetKeyCode("VK_F7"), 0, false);
 	CI_CreateAndSetControls("", "BOAL_ControlDebug", CI_GetKeyCode("VK_INSERT"), 0, false);
 	CI_CreateAndSetControls("", "TeleportActive", CI_GetKeyCode("VK_F4"), 0, false);
+	CI_CreateAndSetControls("", "WhrPrevWeather", CI_GetKeyCode("VK_L_BREAKE"), 0, false);
+	CI_CreateAndSetControls("", "WhrNextWeather", CI_GetKeyCode("VK_R_BREAKE"), 0, false);
 }
 
 void RestoreKeysFromOptions(aref arControlsRoot)

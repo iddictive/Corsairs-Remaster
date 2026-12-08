@@ -161,29 +161,29 @@ int Whr_InitEvening(int n)
 	Weathers[n].Sea.SunRoad.Color2 = argb(0,255,200,150);
 	Weathers[n].Sea.SunRoad.Power = 0.2;
 	Weathers[n].Sea2.BumpScale = 0.09;
-	Weathers[n].Sea2.PosShift = 1.75;
+	Weathers[n].Sea2.PosShift = 1.85;
 	
-	Weathers[n].Sea2.WaterColor = argb(0,0,55,95);	
+	Weathers[n].Sea2.WaterColor = argb(0, 12, 44, 68);	
 	Weathers[n].Sea2.SkyColor = argb(0, 255, 255, 255);
 
-	Weathers[n].Sea2.Reflection = 0.5;
-	Weathers[n].Sea2.Transparency = 0.3;
-	Weathers[n].Sea2.Frenel = 0.3;
-	Weathers[n].Sea2.Attenuation = 0.1;
+	Weathers[n].Sea2.Reflection = 0.62;
+	Weathers[n].Sea2.Transparency = 0.24;
+	Weathers[n].Sea2.Frenel = 0.52;
+	Weathers[n].Sea2.Attenuation = 0.22;
 
 	//long waves
 	Weathers[n].Sea2.Amp1 = 6.0;
 	Weathers[n].Sea2.AnimSpeed1 = 2.5;
 	Weathers[n].Sea2.Scale1 = 0.35;
-	Weathers[n].Sea2.MoveSpeed1 = "1.5, 0.5, 1.5";
+	Weathers[n].Sea2.MoveSpeed1 = "1.75, 0.0, 1.20";
 
 	Weathers[n].Sea2.Amp2 = 1.75;
 	Weathers[n].Sea2.AnimSpeed2 = 2.5;
 	Weathers[n].Sea2.Scale2 = 2.0;
-	Weathers[n].Sea2.MoveSpeed2 = "-1.5, 0.0, -1.5";
+	Weathers[n].Sea2.MoveSpeed2 = "-1.05, 0.0, 1.85";
 
-	Weathers[n].Sea2.FoamK = 0.2;
-	Weathers[n].Sea2.FoamV = 3.5;
+	Weathers[n].Sea2.FoamK = 0.24;
+	Weathers[n].Sea2.FoamV = 3.8;
 	Weathers[n].Sea2.FoamUV = 0.5;
 	Weathers[n].Sea2.FoamTexDisturb = 0.7;
 	
@@ -349,29 +349,29 @@ int Whr_InitEvening(int n)
 	Weathers[n].Sea.SunRoad.Color2 = argb(0,255,200,50);
 	Weathers[n].Sea.SunRoad.Power = 0.3;
 	Weathers[n].Sea2.BumpScale = 0.09;
-	Weathers[n].Sea2.PosShift = 1.25;
+	Weathers[n].Sea2.PosShift = 1.65;
 	
-	Weathers[n].Sea2.WaterColor = argb(0,0,55,95);
+	Weathers[n].Sea2.WaterColor = argb(0, 10, 34, 56);
 	Weathers[n].Sea2.SkyColor = argb(0,255,255,255);
 
-	Weathers[n].Sea2.Reflection = 0.5;
-	Weathers[n].Sea2.Transparency = 0.2;
-	Weathers[n].Sea2.Frenel = 0.3;
-	Weathers[n].Sea2.Attenuation = 0.1;
+	Weathers[n].Sea2.Reflection = 0.55;
+	Weathers[n].Sea2.Transparency = 0.18;
+	Weathers[n].Sea2.Frenel = 0.50;
+	Weathers[n].Sea2.Attenuation = 0.20;
 
 	//long waves
 	Weathers[n].Sea2.Amp1 = 6.0;
 	Weathers[n].Sea2.AnimSpeed1 = 2.5;
 	Weathers[n].Sea2.Scale1 = 0.35;
-	Weathers[n].Sea2.MoveSpeed1 = "1.5, 0.5, 1.5";
+	Weathers[n].Sea2.MoveSpeed1 = "1.75, 0.0, 1.20";
 
 	Weathers[n].Sea2.Amp2 = 1.75;
 	Weathers[n].Sea2.AnimSpeed2 = 2.5;
 	Weathers[n].Sea2.Scale2 = 2.0;
-	Weathers[n].Sea2.MoveSpeed2 = "-1.5, 0.0, -1.5";
+	Weathers[n].Sea2.MoveSpeed2 = "-1.05, 0.0, 1.85";
 
-	Weathers[n].Sea2.FoamK = 0.2;
-	Weathers[n].Sea2.FoamV = 3.5;
+	Weathers[n].Sea2.FoamK = 0.18;
+	Weathers[n].Sea2.FoamV = 4.0;
 	Weathers[n].Sea2.FoamUV = 0.5;
 	Weathers[n].Sea2.FoamTexDisturb = 0.7;
 	
@@ -535,29 +535,29 @@ int Whr_InitEvening(int n)
 	Weathers[n].Sea.SunRoad.Color2 = argb(0,255,200,50);
 	Weathers[n].Sea.SunRoad.Power = 0.3;
 	Weathers[n].Sea2.BumpScale = 0.09;
-	Weathers[n].Sea2.PosShift = 1.25;
+	Weathers[n].Sea2.PosShift = 1.55;
 	
-	Weathers[n].Sea2.WaterColor = argb(0,0,55,95);	
+	Weathers[n].Sea2.WaterColor = argb(0, 8, 20, 36);	
 	Weathers[n].Sea2.SkyColor = argb(0,255,255,255);
 
-	Weathers[n].Sea2.Reflection = 0.5;
-	Weathers[n].Sea2.Transparency = 0.2;
-	Weathers[n].Sea2.Frenel = 0.3;
-	Weathers[n].Sea2.Attenuation = 0.1;
+	Weathers[n].Sea2.Reflection = 0.45;
+	Weathers[n].Sea2.Transparency = 0.12;
+	Weathers[n].Sea2.Frenel = 0.45;
+	Weathers[n].Sea2.Attenuation = 0.18;
 
 	//long waves
 	Weathers[n].Sea2.Amp1 = 6.0;
 	Weathers[n].Sea2.AnimSpeed1 = 2.5;
 	Weathers[n].Sea2.Scale1 = 0.35;
-	Weathers[n].Sea2.MoveSpeed1 = "1.5, 0.5, 1.5";
+	Weathers[n].Sea2.MoveSpeed1 = "1.75, 0.0, 1.20";
 
 	Weathers[n].Sea2.Amp2 = 1.75;
 	Weathers[n].Sea2.AnimSpeed2 = 2.5;
 	Weathers[n].Sea2.Scale2 = 2.0;
-	Weathers[n].Sea2.MoveSpeed2 = "-1.5, 0.0, -1.5";
+	Weathers[n].Sea2.MoveSpeed2 = "-1.05, 0.0, 1.85";
 
-	Weathers[n].Sea2.FoamK = 0.2;
-	Weathers[n].Sea2.FoamV = 3.5;
+	Weathers[n].Sea2.FoamK = 0.10;
+	Weathers[n].Sea2.FoamV = 4.2;
 	Weathers[n].Sea2.FoamUV = 0.5;
 	Weathers[n].Sea2.FoamTexDisturb = 0.7;
 	
@@ -724,29 +724,29 @@ int Whr_InitEvening(int n)
 	Weathers[n].Sea.SunRoad.Color2 = argb(0,255,200,50);
 	Weathers[n].Sea.SunRoad.Power = 0.3;
 	Weathers[n].Sea2.BumpScale = 0.09;
-	Weathers[n].Sea2.PosShift = 1.25;
+	Weathers[n].Sea2.PosShift = 1.50;
 	
-	Weathers[n].Sea2.WaterColor = argb(0,0,55,95);
+	Weathers[n].Sea2.WaterColor = argb(0, 6, 14, 28);
 	Weathers[n].Sea2.SkyColor = argb(0,255,255,255);
 
-	Weathers[n].Sea2.Reflection = 0.5;
-	Weathers[n].Sea2.Transparency = 0.1;
-	Weathers[n].Sea2.Frenel = 0.3;
-	Weathers[n].Sea2.Attenuation = 0.1;
+	Weathers[n].Sea2.Reflection = 0.42;
+	Weathers[n].Sea2.Transparency = 0.10;
+	Weathers[n].Sea2.Frenel = 0.45;
+	Weathers[n].Sea2.Attenuation = 0.18;
 
 	//long waves
 	Weathers[n].Sea2.Amp1 = 6.0;
 	Weathers[n].Sea2.AnimSpeed1 = 2.5;
 	Weathers[n].Sea2.Scale1 = 0.35;
-	Weathers[n].Sea2.MoveSpeed1 = "1.5, 0.5, 1.5";
+	Weathers[n].Sea2.MoveSpeed1 = "1.75, 0.0, 1.20";
 
 	Weathers[n].Sea2.Amp2 = 1.75;
 	Weathers[n].Sea2.AnimSpeed2 = 2.5;
 	Weathers[n].Sea2.Scale2 = 2.0;
-	Weathers[n].Sea2.MoveSpeed2 = "-1.5, 0.0, -1.5";
+	Weathers[n].Sea2.MoveSpeed2 = "-1.05, 0.0, 1.85";
 
-	Weathers[n].Sea2.FoamK = 0.2;
-	Weathers[n].Sea2.FoamV = 3.5;
+	Weathers[n].Sea2.FoamK = 0.08;
+	Weathers[n].Sea2.FoamV = 4.2;
 	Weathers[n].Sea2.FoamUV = 0.5;
 	Weathers[n].Sea2.FoamTexDisturb = 0.7;
 	
@@ -912,29 +912,29 @@ int Whr_InitEvening(int n)
 	Weathers[n].Sea.SunRoad.Color2 = argb(0,255,200,50);
 	Weathers[n].Sea.SunRoad.Power = 0.3;
 	Weathers[n].Sea2.BumpScale = 0.09;
-	Weathers[n].Sea2.PosShift = 1.25;
+	Weathers[n].Sea2.PosShift = 1.50;
 	
-	Weathers[n].Sea2.WaterColor = argb(0,0,55,95);
+	Weathers[n].Sea2.WaterColor = argb(0, 6, 14, 28);
 	Weathers[n].Sea2.SkyColor = argb(0,255,255,255);
 
-	Weathers[n].Sea2.Reflection = 0.5;
-	Weathers[n].Sea2.Transparency = 0.1;
-	Weathers[n].Sea2.Frenel = 0.01;
-	Weathers[n].Sea2.Attenuation = 0.1;
+	Weathers[n].Sea2.Reflection = 0.45;
+	Weathers[n].Sea2.Transparency = 0.10;
+	Weathers[n].Sea2.Frenel = 0.45;
+	Weathers[n].Sea2.Attenuation = 0.18;
 
 	//long waves
 	Weathers[n].Sea2.Amp1 = 6.0;
 	Weathers[n].Sea2.AnimSpeed1 = 2.5;
 	Weathers[n].Sea2.Scale1 = 0.35;
-	Weathers[n].Sea2.MoveSpeed1 = "1.5, 0.5, 1.5";
+	Weathers[n].Sea2.MoveSpeed1 = "1.75, 0.0, 1.20";
 
 	Weathers[n].Sea2.Amp2 = 1.75;
 	Weathers[n].Sea2.AnimSpeed2 = 2.5;
 	Weathers[n].Sea2.Scale2 = 2.0;
-	Weathers[n].Sea2.MoveSpeed2 = "-1.5, 0.0, -1.5";
+	Weathers[n].Sea2.MoveSpeed2 = "-1.05, 0.0, 1.85";
 
-	Weathers[n].Sea2.FoamK = 0.2;
-	Weathers[n].Sea2.FoamV = 3.5;
+	Weathers[n].Sea2.FoamK = 0.08;
+	Weathers[n].Sea2.FoamV = 4.2;
 	Weathers[n].Sea2.FoamUV = 0.5;
 	Weathers[n].Sea2.FoamTexDisturb = 0.7;
 	

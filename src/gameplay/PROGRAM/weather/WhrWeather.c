@@ -122,7 +122,8 @@ void CreateWeatherEnvironment()
     int requestedPreset = iNextWeatherNum;
     iNextWeatherNum = -1;
     iCurWeatherHour = iHour;
-    iCurWeatherNum = FindWeatherByHour(iHour);
+    if (requestedPreset >= 0) iCurWeatherNum = requestedPreset;
+    else iCurWeatherNum = FindWeatherByHour(iHour);
     if (iCurWeatherNum < 0) iCurWeatherNum = 0;
     iBlendWeatherNum = -1;
     sunIsShine = true;
@@ -241,14 +242,27 @@ void Whr_LoadNextWeather(int nPlus)
 	Log_TestInfo("Sun: HeightAngle: " + Weathers[iCurWeatherNum].Sun.HeightAngle);
 
 	iNextWeatherNum = iCurWeatherNum;
+	int toggledWeather = iCurWeatherNum;
+	if (CheckAttribute(&Weathers[toggledWeather], "Hour.Min")) {
+		iCurWeatherHour = sti(Weathers[toggledWeather].Hour.Min);
+		SetCurrentTime(iCurWeatherHour, 0);
+	}
+	if (toggledWeather >= 0 && toggledWeather < MAX_WEATHERS) {
+		float toggledRain = Whr_GetFloat(&Weathers[toggledWeather], "Rain.NumDrops") / 5000.0;
+		float toggledStorm = 0.0;
+		if (Whr_GetLong(&Weathers[toggledWeather], "Storm")) toggledStorm = 1.0;
+		Whr_RequestWeather(toggledRain, toggledStorm, Whr_GetFloat(&Weathers[toggledWeather], "Wind.Speed"), -1.0, Whr_GetLong(&Weathers[toggledWeather], "Tornado"), true);
+	}
 	CreateWeatherEnvironment();
 	MoveWeatherToLayers(sNewExecuteLayer, sNewRealizeLayer);
 
 	aref	aCurWeather = GetCurrentWeather();
-	iCurWeatherHour = sti(aCurWeather.Hour.Min);
-
-	SetCurrentTime(iCurWeatherHour, 0);
 	Weather.Time.time = GetTime();
+	Whr_ApplySkyTint(GetTime());
+	Whr_RefreshAppearance();
+	if (bSeaActive && !bAbordageStarted && IsEntity(&Sea)) {
+		doShipLightChange(aCurWeather);
+	}
 }
 
 float Whr_BlendFloat(float fBlend, float f1, float f2)
@@ -632,7 +646,7 @@ void Whr_RequestWeatherPreset(int index)
     float rain=Whr_GetFloat(&Weathers[index],"Rain.NumDrops")/5000.0;
     float storm=0.0;
     if (Whr_GetLong(&Weathers[index],"Storm")) storm=1.0;
-    Whr_RequestWeather(rain,storm,Whr_GetFloat(&Weathers[index],"Wind.Speed"),0.0,Whr_GetLong(&Weathers[index],"Tornado"),true);
+    Whr_RequestWeather(rain,storm,Whr_GetFloat(&Weathers[index],"Wind.Speed"),-1.0,Whr_GetLong(&Weathers[index],"Tornado"),true);
 }
 #event_handler("NativeWeatherChanged","Whr_NativeChanged");
 void Whr_NativeChanged()

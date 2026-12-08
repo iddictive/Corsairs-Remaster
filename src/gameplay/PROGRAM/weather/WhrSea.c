@@ -172,17 +172,17 @@ void WhrCreateSeaEnvironment()
 	Sea.Sea2.Frenel = Whr_GetFloat(aSea2, "Frenel");
 
 if (sPreset == "strong_breeze_land" && CheckAttribute(&WeatherParams, "Storm") && sti(WeatherParams.Storm) == 1) {
-        Sea.Fog.SeaDensity = 0.02;
-        Sea.Sea2.Reflection = 0.03;
-        Sea.Sea2.WaterColor = argb(0,0,30,30);
+        Sea.Fog.SeaDensity = 0.00045;
+        Sea.Sea2.Reflection = 0.25;
+        Sea.Sea2.WaterColor = argb(0, 12, 36, 44);
     }
     if(sceneLocation == -1)
 	{
 		Sea.Sea2.FoamEnable = true;
 		if (CheckAttribute(&WeatherParams,"Rain") && sti(WeatherParams.Rain) == true){
-		Sea.Fog.SeaDensity = 0.0025;
-		Sea.Sea2.Reflection = 0.4;
-		Sea.Sea2.Transparency = 0.3;
+		Sea.Fog.SeaDensity = 0.00038;
+		Sea.Sea2.Reflection = 0.25;
+		Sea.Sea2.Transparency = 0.16;
 		}
 	} else {
 		ref loc;
@@ -194,133 +194,133 @@ if (sPreset == "strong_breeze_land" && CheckAttribute(&WeatherParams, "Storm") &
 		fMaxSeaHeight = 0.85;
 		Sea.Sea2.FoamEnable = true;
 		// Sea.Sea2.SkyColor = argb(0, 250, 250, 250);
-		Sea.Sea2.Reflection = 0.6;
+		Sea.Sea2.Reflection = 0.60;
 	
 		if( GetTime() >= 23.0 || GetTime() < 7.0 ) {
-			Sea.Sea2.Transparency = 0.5;
-			Sea.Sea2.WaterColor = argb(0,0,30,30);
+			Sea.Sea2.Transparency = 0.22;
+			Sea.Sea2.WaterColor = argb(0, 8, 24, 34);
 		} else {
 		if( GetTime() >= 7.0 && GetTime() < 9.0 ) {
-			Sea.Sea2.Transparency = 1.4;
-			Sea.Sea2.WaterColor = argb(0,0,140,120);
+			Sea.Sea2.Transparency = 0.45;
+			Sea.Sea2.WaterColor = argb(0, 18, 88, 98);
 		} else {
 		if( GetTime() >= 9.0 && GetTime() < 10.0 ) {
-			Sea.Sea2.Transparency = 1.4;
-			Sea.Sea2.WaterColor = argb(0,0,170,150);
+			Sea.Sea2.Transparency = 0.48;
+			Sea.Sea2.WaterColor = argb(0, 20, 102, 112);
 		} else {
 		if( GetTime() >= 10.0 && GetTime() < 19.0 )	{
-			Sea.Sea2.Transparency = 0.4;
+			Sea.Sea2.Transparency = 0.45;
 			// Sea.Sea2.WaterColor = argb(0,0,255,225);
 			if (CheckAttribute(&WeatherParams,"Rain") && sti(WeatherParams.Rain) == true){
-				Sea.Fog.SeaDensity = 0.002;
-				Sea.Sea2.Reflection = 0.3;
-				Sea.Sea2.Transparency = 1.0;
-				Sea.Sea2.WaterColor = argb(0,50,235,215);
+				Sea.Fog.SeaDensity = 0.0008;
+				Sea.Sea2.Reflection = 0.32;
+				Sea.Sea2.Transparency = 0.35;
+				Sea.Sea2.WaterColor = argb(0, 20, 76, 86);
 			}
 		} else {
 		if( GetTime() >= 19.0 && GetTime() < 21.0 )	{
-			Sea.Sea2.Transparency = 1.0;
-			Sea.Sea2.WaterColor = argb(0,0,170,150);
+			Sea.Sea2.Transparency = 0.38;
+			Sea.Sea2.WaterColor = argb(0, 16, 68, 82);
 		} else {
 		if( GetTime() >= 21.0 && GetTime() < 23.0 ) {
-			Sea.Sea2.Transparency = 1.0;
-			Sea.Sea2.WaterColor = argb(0,0,130,100);	
+			Sea.Sea2.Transparency = 0.26;
+			Sea.Sea2.WaterColor = argb(0, 10, 32, 44);	
 		}}}}}}}
 	} else {
 		if(loc.type == "fort"){
 		fMaxSeaHeight = 1.5;
-		Sea.Fog.SeaDensity = 0.001;
+		Sea.Fog.SeaDensity = 0.0006;
 		Sea.Sea2.Scale1 = 3.0;
 		Sea.Sea2.Scale2 = 3.0;
 		Sea.Sea2.FoamEnable = true;
 		Sea.Sea2.FoamK = 1.5;
 		Sea.Sea2.FoamUV = 1.0;
-		Sea.Sea2.Reflection = 0.6;
-		Sea.Sea2.Transparency = 0.6;
+		Sea.Sea2.Reflection = 0.58;
+		Sea.Sea2.Transparency = 0.38;
 		if( GetTime() >= 23.0 || GetTime() < 7.0 ) {
 			Sea.Sea2.FoamK = 1.0;	
-			Sea.Sea2.WaterColor = argb(0,0,30,40);
+			Sea.Sea2.WaterColor = argb(0, 8, 22, 34);
 		} else {
 		if( GetTime() >= 7.0 && GetTime() < 9.0 ) {
 			Sea.Sea2.FoamK = 1.0;
-			Sea.Sea2.WaterColor = argb(0,0,80,100);
+			Sea.Sea2.WaterColor = argb(0, 14, 68, 86);
 		} else {
 		if( GetTime() >= 9.0 && GetTime() < 10.0 ) {
-			Sea.Sea2.WaterColor = argb(0,0,130,150);
+			Sea.Sea2.WaterColor = argb(0, 16, 88, 106);
 		} else {
 		if( GetTime() >= 10.0 && GetTime() < 19.0 )	{
-			Sea.Sea2.WaterColor = argb(0,0,150,170);
+			Sea.Sea2.WaterColor = argb(0, 18, 98, 118);
 			if (CheckAttribute(&WeatherParams,"Rain") && sti(WeatherParams.Rain) == true){
 				Sea.Fog.SeaDensity = 0.002;
-				Sea.Sea2.Reflection = 0.3;
-				Sea.Sea2.Transparency = 0.3;
-				Sea.Sea2.WaterColor = argb(0,0,100,120);
+				Sea.Sea2.Reflection = 0.30;
+				Sea.Sea2.Transparency = 0.26;
+				Sea.Sea2.WaterColor = argb(0, 16, 66, 82);
 			}
 		} else {
 		if( GetTime() >= 19.0 && GetTime() < 21.0 )	{
 			Sea.Sea2.FoamK = 1.25;
-			Sea.Sea2.WaterColor = argb(0,0,70,90);	
+			Sea.Sea2.WaterColor = argb(0, 14, 56, 74);	
 		} else {
 		if( GetTime() >= 21.0 && GetTime() < 23.0 ) {
 			Sea.Sea2.FoamK = 1.0;
-			Sea.Sea2.WaterColor = argb(0,0,50,70);	
+			Sea.Sea2.WaterColor = argb(0, 10, 34, 48);	
 		}}}}}}}
 	} else {
 		if(loc.type == "town"){
 		// fMaxSeaHeight = 0.5;
 		Sea.Sea2.FoamEnable = true;
-		Sea.Sea2.Reflection = 0.6;
-		Sea.Sea2.Transparency = 0.3;
+		Sea.Sea2.Reflection = 0.58;
+		Sea.Sea2.Transparency = 0.32;
 		if( GetTime() >= 23.0 || GetTime() < 7.0 ) {
-			Sea.Sea2.WaterColor = argb(0,0,30,40);
+			Sea.Sea2.WaterColor = argb(0, 8, 22, 34);
 		} else {
 		if( GetTime() >= 7.0 && GetTime() < 9.0 ) {
-			Sea.Sea2.WaterColor = argb(0,0,110,120);
+			Sea.Sea2.WaterColor = argb(0, 16, 76, 92);
 		} else {
 		if( GetTime() >= 9.0 && GetTime() < 10.0 ) {
-			Sea.Sea2.WaterColor = argb(0,0,140,150);
+			Sea.Sea2.WaterColor = argb(0, 18, 94, 110);
 		} else {
 		if( GetTime() >= 10.0 && GetTime() < 19.0 )	{
-			Sea.Sea2.WaterColor = argb(0,0,160,170);
+			Sea.Sea2.WaterColor = argb(0, 20, 104, 120);
 			if (CheckAttribute(&WeatherParams,"Rain") && sti(WeatherParams.Rain) == true){
 				Sea.Fog.SeaDensity = 0.01;
-				Sea.Sea2.Reflection = 0.3;
-				Sea.Sea2.Transparency = 0.3;
-				Sea.Sea2.WaterColor = argb(0,0,110,120);
+				Sea.Sea2.Reflection = 0.30;
+				Sea.Sea2.Transparency = 0.24;
+				Sea.Sea2.WaterColor = argb(0, 16, 70, 84);
 			}
 		} else {
 		if( GetTime() >= 19.0 && GetTime() < 21.0 )	{
-			Sea.Sea2.WaterColor = argb(0,0,110,120);	
+			Sea.Sea2.WaterColor = argb(0, 15, 62, 80);	
 		} else {
 		if( GetTime() >= 21.0 && GetTime() < 23.0 ) {
-			Sea.Sea2.WaterColor = argb(0,0,60,70);
+			Sea.Sea2.WaterColor = argb(0, 10, 36, 50);
 		}}}}}}}
 	} else {
-		Sea.Sea2.Reflection = 0.6;
-		Sea.Sea2.Transparency = 0.3;
+		Sea.Sea2.Reflection = 0.58;
+		Sea.Sea2.Transparency = 0.32;
 		if( GetTime() >= 23.0 || GetTime() < 7.0 ) {
-			Sea.Sea2.WaterColor = argb(0,0,30,40);
+			Sea.Sea2.WaterColor = argb(0, 8, 22, 34);
 		} else {
 		if( GetTime() >= 7.0 && GetTime() < 9.0 ) {
-			Sea.Sea2.WaterColor = argb(0,0,110,120);
+			Sea.Sea2.WaterColor = argb(0, 16, 76, 92);
 		} else {
 		if( GetTime() >= 9.0 && GetTime() < 10.0 ) {
-			Sea.Sea2.WaterColor = argb(0,0,140,150);
+			Sea.Sea2.WaterColor = argb(0, 18, 94, 110);
 		} else {
 		if( GetTime() >= 10.0 && GetTime() < 19.0 )	{
-			Sea.Sea2.WaterColor = argb(0,0,160,170);
+			Sea.Sea2.WaterColor = argb(0, 20, 104, 120);
 			if (CheckAttribute(&WeatherParams,"Rain") && sti(WeatherParams.Rain) == true){
 				Sea.Fog.SeaDensity = 0.01;
-				Sea.Sea2.Reflection = 0.3;
-				Sea.Sea2.Transparency = 0.3;
-				Sea.Sea2.WaterColor = argb(0,0,110,120);
+				Sea.Sea2.Reflection = 0.30;
+				Sea.Sea2.Transparency = 0.24;
+				Sea.Sea2.WaterColor = argb(0, 16, 70, 84);
 			}
 		} else {
 		if( GetTime() >= 19.0 && GetTime() < 21.0 )	{
-			Sea.Sea2.WaterColor = argb(0,0,110,120);	
+			Sea.Sea2.WaterColor = argb(0, 15, 62, 80);	
 		} else {
 		if( GetTime() >= 21.0 && GetTime() < 23.0 ) {
-			Sea.Sea2.WaterColor = argb(0,0,60,70);	
+			Sea.Sea2.WaterColor = argb(0, 10, 36, 50);	
 		}}}}}}
 	}
 

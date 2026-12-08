@@ -299,15 +299,16 @@ void Ball_AddBall(aref aCharacter, float fX, float fY, float fZ, float fSpeedV0,
 		float baseAng = stf(AIBalls.Ang);
 		float baseSpd = stf(AIBalls.SpdV0);
 		float baseSize = stf(AIBalls.SizeMultiply);
-		AIBalls.SizeMultiply = baseSize * 0.65;
+		AIBalls.SizeMultiply = baseSize * 0.72;
 
 		int iPellets = 6 * debugSalvo;
 		for (int ig = 0; ig < iPellets; ig++)
 		{
-			// Физический сноп рассеивания картечи
-			AIBalls.Dir = baseDir + (frnd() - 0.5) * 0.055;
-			AIBalls.Ang = baseAng + (frnd() - 0.5) * 0.038;
-			AIBalls.SpdV0 = baseSpd * (0.94 + frnd() * 0.12);
+			// Стратифицированный веерный сноп картечи по азимуту и возвышению
+			float slot = (ig % 6) - 2.5;
+			AIBalls.Dir = baseDir + slot * 0.028 + (frnd() - 0.5) * 0.028;
+			AIBalls.Ang = baseAng + (frnd() - 0.5) * 0.095;
+			AIBalls.SpdV0 = baseSpd * (0.90 + frnd() * 0.20);
 
 			EntityUpdate(1);
 			AIBalls.Add = "";

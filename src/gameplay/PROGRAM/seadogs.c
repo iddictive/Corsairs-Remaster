@@ -1167,8 +1167,8 @@ void ProcessControls()
 		return;
 	}
 	
-	if (ControlName == "WhrPrevWeather")	{ Whr_LoadNextWeather(-1); }
-	if (ControlName == "WhrNextWeather")	{ Whr_LoadNextWeather(1); }
+	if (ControlName == "WhrPrevWeather")	{ Whr_LoadNextWeather(-1); Log_Info("Погода: " + Weathers[iCurWeatherNum].id); }
+	if (ControlName == "WhrNextWeather")	{ Whr_LoadNextWeather(1); Log_Info("Погода: " + Weathers[iCurWeatherNum].id); }
 	if (ControlName == "WhrUpdateWeather")	{ Whr_UpdateWeather(); }
 	if (ControlName == "BOAL_Control")	{ LaunchDebuderMenu(); return; }
 
