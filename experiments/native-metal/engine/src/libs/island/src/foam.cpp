@@ -21,7 +21,7 @@ CoastFoam::CoastFoam()
     bMoved = false;
 
     fMaxFoamDistance = 1000.0f;
-    fFoamDeltaY = 0.2f;
+    fFoamDeltaY = 0.06f;
     iFoamDivides = 4;
 
     fCursorPosX = 400.0f;
@@ -539,8 +539,8 @@ void CoastFoam::ExecuteFoamType2(Foam *pF, float fDeltaTime)
                 const float seaHeight = pSea->WaveXZ(vPos.x, vPos.z);
                 const float coverage = ShoreCoverage(*pWP, crossStrip, seaHeight);
                 const auto dwColor =
-                    ARGB(static_cast<uint32_t>(pF->fAlphaColor[k] * fAlpha * fAlpha1 * coverage * 255.0f), 255, 255, 255);
-                vPos.y = fFoamDeltaY + seaHeight;
+                    ARGB(static_cast<uint32_t>(std::clamp(pF->fAlphaColor[k] * fAlpha * fAlpha1 * coverage * 0.38f * 255.0f, 0.0f, 255.0f)), 255, 255, 255);
+                vPos.y = std::min(fFoamDeltaY, 0.08f) + seaHeight;
                 pFV[x + y * iLen].vPos = vPos;
                 pFV[x + y * iLen].dwColor = dwColor;
                 pFV[x + y * iLen].tu = pF->fSX[k] + pWP->tu;
@@ -674,8 +674,8 @@ void CoastFoam::ExecuteFoamType1(Foam *pF, float fDeltaTime)
             auto vPos = pWP->v[0] + crossStrip * (pWP->v[1] - pWP->v[0]);
             const float seaHeight = pSea->WaveXZ(vPos.x, vPos.z);
             const float coverage = ShoreCoverage(*pWP, crossStrip, seaHeight);
-            const auto dwColor = ARGB(static_cast<uint32_t>(fAlpha1 * coverage * 255.0f), 255, 255, 255);
-            vPos.y = fFoamDeltaY + seaHeight;
+            const auto dwColor = ARGB(static_cast<uint32_t>(std::clamp(fAlpha1 * coverage * 0.38f * 255.0f, 0.0f, 255.0f)), 255, 255, 255);
+            vPos.y = std::min(fFoamDeltaY, 0.08f) + seaHeight;
             pFV[x + y * iLen].vPos = vPos;
             pFV[x + y * iLen].dwColor = dwColor;
             pFV[x + y * iLen].tu = pWP->tu;
@@ -1036,7 +1036,7 @@ void CoastFoam::Load()
     const float offsetZ = AttributesPointer->GetAttributeAsFloat("WorldOffsetZ", 0.f);
     const auto *atlasPose = AttributesPointer->GetAttributeClass("WorldPose");
     const auto pose = atlasPose ? storm_sea_atlas::Frame::FromAttributes(*atlasPose) : storm_sea_atlas::Frame{};
-    fFoamDeltaY = pI->GetFloat(nullptr, "FoamDeltaY", 0.2f);
+    fFoamDeltaY = std::min(pI->GetFloat(nullptr, "FoamDeltaY", 0.06f), 0.08f);
     iFoamDivides = pI->GetInt(nullptr, "FoamDivides", 4);
     for (int32_t i = 0; i < iNumFoams; i++)
     {

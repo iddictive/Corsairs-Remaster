@@ -20,8 +20,8 @@ struct Field {
     static constexpr uint32_t limit = 5000;
     static constexpr float spanXZ[4] = {38.f, 84.f, 38.f, 84.f};
     static constexpr float spanY[4] = {28.f, 54.f, 28.f, 54.f};
-    static constexpr float fall[4] = {6.2f, 8.1f, 8.7f, 7.3f};
-    static constexpr float drift[4] = {.44f, .37f, .32f, .41f};
+    static constexpr float fall[4] = {19.0f, 22.5f, 25.0f, 21.0f};
+    static constexpr float drift[4] = {.55f, .48f, .42f, .52f};
     std::array<std::array<double,3>,4> phase{};
 
     static float wind(float speed) { return std::isfinite(speed) ? std::clamp(speed, 0.f, 42.f) : 0.f; }
@@ -72,7 +72,7 @@ vertex RainOut rain_field_vs(uint id [[vertex_id]], const device RainDraw &d [[b
     float admission=b.params.w*edge*smoothstep(.55f,1.8f,distance)*saturate(b.params.x-float(n));
     RainOut o={}; o.p=float4(2.f,2.f,0.f,1.f);
     if (admission<=0.f) return o;
-    float exposure=mix(.017f,.042f,size);
+    float exposure=mix(.011f,.024f,size);
     float3 eyeHead=(b.view*float4(head,0.f)).xyz;
     float3 eyeTail=eyeHead-(b.view*float4(l.velocity.xyz,0.f)).xyz*exposure;
     float4 h=b.projection*float4(eyeHead,1.f), t=b.projection*float4(eyeTail,1.f);

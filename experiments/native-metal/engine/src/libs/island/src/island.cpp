@@ -602,6 +602,7 @@ void ISLAND::Realize(uint32_t Delta_Time)
         pRS->SetRenderState(storm_render::RenderLighting, true);
         storm_render::Light lt, ltold;
         pRS->GetLight(0, &ltold);
+#ifndef STORM_METAL_RENDERER_CONSUMERS
         if (!dynamicLightsOn)
         {
             lt = {};
@@ -623,6 +624,7 @@ void ISLAND::Realize(uint32_t Delta_Time)
             lt.Range = 1e9f;
             pRS->SetLight(0, &lt);
         }
+#endif
         for (uint32_t k = 0; k < aForts.size(); k++)
         {
             auto *const ent = core.GetEntityPointer(aForts[k]);

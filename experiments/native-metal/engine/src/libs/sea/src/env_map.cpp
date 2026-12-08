@@ -240,7 +240,11 @@ bool SEA::SunRoad_Render()
 
 bool SEA::EnvMap_Render()
 {
-    const float captureOrigin[] = {vCamPos.x, bUnderSea ? std::max(1.5f, WaveXZ(vCamPos.x, vCamPos.z) + 1.5f) : -vCamPos.y, vCamPos.z};
+    const float captureOrigin[] = {
+        vCamPos.x,
+        bUnderSea ? std::max(1.5f, WaveXZ(vCamPos.x, vCamPos.z) + 1.5f) : std::min(-vCamPos.y, -0.5f),
+        vCamPos.z
+    };
     const CVECTOR currentOrigin(captureOrigin[0], captureOrigin[1], captureOrigin[2]);
     const uint32_t expectedMask = 0x37u;
 

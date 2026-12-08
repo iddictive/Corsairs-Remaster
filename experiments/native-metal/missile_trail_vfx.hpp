@@ -239,9 +239,10 @@ class MissileTrailVfx {
     static constexpr size_t maxSecondaryHeads=2048, maxShockHeads=160;
     bool canAddSecondary() const { return headCount<maxHeads && secondaryCount<maxSecondaryHeads; }
     std::array<Flash,512> flashes{}; size_t flashNext=0, flashCount=0;
+    struct SortKey { float distSq; uint32_t index; };
     std::vector<MissileVfxSprite> sprites{};
     std::vector<float> spriteDistSq{};
-    std::vector<size_t> sortOrder{};
+    std::vector<SortKey> sortKeys{};
     std::vector<MissileVfxSprite> sortedSprites{};
     double lastEmission=-100.0;
     double clock=0, reentryClock=0; uint32_t serial=1;
@@ -658,24 +659,36 @@ public:
     // Build, depth-sort back-to-front, and upload once per frame so callers can
     // interleave smoke slices with volumetric explosions/blasts at true depth.
     PreparedBatch prepareBatch(id<MTLDevice> device,id<MTLTexture> target,id<MTLTexture> depth,id<MTLTexture> atlas,
-                               simd_float3 eye,simd_float3 right,simd_float3 up,simd_float4 viewport,simd_float3 worldOrigin={0,0,0},FrameArena *arena=nullptr) {
+                               simd_float3 eye,simd_float3 right,simd_float3 up,simd_float4 viewport,simd_float3 worldOrigin={0,0,0},FrameArena *arena=nullptr,simd_float3 forward={0,0,0}) {
         PreparedBatch batch{};
         if(!device||!target||!depth||!atlas||atlas.device!=device||target.sampleCount!=1||depth.sampleCount!=1||target.width!=depth.width||target.height!=depth.height||!finite(eye)||!finite(right)||!finite(up)||viewport.z<=0||viewport.w<=0) return batch;
+        const bool cullBehind = simd_length_squared(forward) > 0.5f;
         sprites.clear();
+        sortKeys.clear();
         sprites.reserve(count+retireCount+headCount+flashCount);
+        sortKeys.reserve(count+retireCount+headCount+flashCount);
+        auto pushSprite=[&](const MissileVfxSprite &s, float distSq) {
+            const uint32_t idx=uint32_t(sprites.size());
+            sprites.push_back(s);
+            sortKeys.push_back({distSq, idx});
+        };
         auto appendPuff=[&](const Puff &p,size_t slot,float retirementFade) { float age=clock-p.birth; if(age<0||age>=p.life||retirementFade<=0) return;
             const bool isSplash=p.type==MissileVfxType::WaterSplash;
             float turbulence=std::sin(age*1.4f+p.seed)*age*.22f;
             auto pos=p.origin+worldOrigin+p.drift*age+simd_make_float3(turbulence,isSplash?(-4.905f*age*age):0.f,std::cos(age*1.1f+p.seed)*age*.18f);
-            float size=p.size*(1.f+age*(p.type==MissileVfxType::KalibrEject?.12f:isSplash?.32f:.18f)); float dist=simd_length(pos-eye); if(dist>=10000.f) return;
+            float size=p.size*(1.f+age*(p.type==MissileVfxType::KalibrEject?.12f:isSplash?.32f:.18f));
+            const simd_float3 delta=pos-eye;
+            if(cullBehind && simd_dot(delta, forward) + size*1.42f <= 0.f) return;
+            const float distSq=simd_dot(delta, delta);
+            if(distSq>=10000.f*10000.f) return;
             // Stable pool-slot selection keeps one quarter of the far plume.
             // Mix slot bits to avoid selecting the same emitter in a repeating
             // multi-missile emission order. Fade other slots before dropping them.
             const bool farSample=((slot^(slot>>5)^(slot>>2))&3u)==0;
-            if(dist>=4200.f && !farSample) return;
+            if(distSq>=4200.f*4200.f && !farSample) return;
             float visibility=1.f;
-            if(dist>3000.f && !farSample) {
-                float t=std::clamp((dist-3000.f)/1200.f,0.f,1.f);
+            if(distSq>3000.f*3000.f && !farSample) {
+                float t=std::clamp((std::sqrt(distSq)-3000.f)/1200.f,0.f,1.f);
                 visibility=1.f-t*t*(3.f-2.f*t);
             }
             float baseAlpha=(p.type==MissileVfxType::KalibrEject?.30f:p.type==MissileVfxType::Interceptor?.12f:isSplash?.34f:.17f);
@@ -685,7 +698,7 @@ public:
                 (p.type==MissileVfxType::Interceptor||p.type==MissileVfxType::Patriot)?simd_make_float3(.93f,.93f,.90f):
                 p.type==MissileVfxType::Shtorm?simd_make_float3(.72f,.74f,.76f):
                 p.type==MissileVfxType::Fragment?simd_make_float3(.16f,.15f,.14f):simd_make_float3(.91f,.88f,.82f);
-            sprites.push_back({simd_make_float4(pos,size),simd_make_float4(p.axis,size),{age,p.life,0.f,p.seed},simd_make_float4(tint,opacity)});
+            pushSprite({simd_make_float4(pos,size),simd_make_float4(p.axis,size),{age,p.life,0.f,p.seed},simd_make_float4(tint,opacity)}, distSq);
         };
         for(size_t j=0;j<retireCount;j++) { const size_t slot=(retireNext+retirementCapacity-retireCount+j)%retirementCapacity; const auto &r=retiring[slot];
             float t=std::clamp(float((clock-r.retired)/retirementDuration),0.f,1.f);
@@ -700,28 +713,25 @@ public:
         for(size_t j=0;j<flashCount;j++) { const auto &f=flashes[(flashNext+flashes.size()-flashCount+j)%flashes.size()]; float age=clock-f.birth; if(age<0||age>=.45f)continue;
             float scale=f.type==MissileVfxType::Kinzhal?11.f:f.type==MissileVfxType::Kalibr?7.f:5.f;
             float size=scale*(.35f+age*2.f),alpha=.9f*(1.f-age/.45f);
-            sprites.push_back({simd_make_float4(f.position+worldOrigin,size),simd_make_float4(0,1,0,size),{age,.45f,2,0},{1.f,.31f,.045f,alpha}});
+            const auto p=f.position+worldOrigin;
+            pushSprite({simd_make_float4(p,size),simd_make_float4(0,1,0,size),{age,.45f,2,0},{1.f,.31f,.045f,alpha}}, simd_length_squared(p-eye));
         }
-        for(size_t i=0;i<headCount;i++) if(heads[i].params.z<=3.5f) { auto sprite=heads[i]; sprite.positionSize.xyz+=worldOrigin; sprites.push_back(sprite); }
+        for(size_t i=0;i<headCount;i++) if(heads[i].params.z<=3.5f) {
+            auto sprite=heads[i]; sprite.positionSize.xyz+=worldOrigin;
+            pushSprite(sprite, simd_length_squared(sprite.positionSize.xyz-eye));
+        }
         const size_t coneStart=sprites.size();
         // Sort translucent puffs/flashes/plumes back-to-front by camera distance
         // so distant smoke never draws over foreground smoke clouds.
-        spriteDistSq.resize(coneStart);
-        sortOrder.resize(coneStart);
-        for(size_t i=0;i<coneStart;++i) {
-            const simd_float3 d=sprites[i].positionSize.xyz-eye;
-            spriteDistSq[i]=simd_dot(d,d);
-            sortOrder[i]=i;
-        }
-        std::sort(sortOrder.begin(),sortOrder.end(),[&](size_t a,size_t b){
-            return spriteDistSq[a]>spriteDistSq[b];
+        std::sort(sortKeys.begin(),sortKeys.end(),[](const SortKey &a,const SortKey &b){
+            return a.distSq>b.distSq;
         });
+        spriteDistSq.resize(coneStart);
         sortedSprites.clear();
         sortedSprites.reserve(coneStart+headCount);
-        for(size_t i=0;i<coneStart;++i) sortedSprites.push_back(sprites[sortOrder[i]]);
         for(size_t i=0;i<coneStart;++i) {
-            const simd_float3 d=sortedSprites[i].positionSize.xyz-eye;
-            spriteDistSq[i]=simd_dot(d,d);
+            spriteDistSq[i]=sortKeys[i].distSq;
+            sortedSprites.push_back(sprites[sortKeys[i].index]);
         }
         for(size_t i=0;i<headCount;i++) if(heads[i].params.z>3.5f && heads[i].params.z<4.5f) { auto cone=heads[i]; cone.positionSize.xyz+=worldOrigin; sortedSprites.push_back(cone); }
         if(sortedSprites.empty())return batch;

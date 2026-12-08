@@ -340,7 +340,7 @@ const char *SHIP::PreparePhonkJetWorld()
         }
         storm_metal::appendOceanFloorTriangles(triangles, position.x, position.z, radius, 24.f);
         if (!phonkJet.world->SetStaticTriangles(triangles)) return "terrain collider rejected";
-        phonkJet.terrainStamp = stamp;
+        phonkJet.terrainStamp = terrainVersionStamp;
         phonkJet.terrainCenter = position;
         phonkJet.terrainRadius = radius;
     }
@@ -566,7 +566,7 @@ bool SHIP::AdvancePhonkJet(uint32_t milliseconds, bool prediction)
     const bool airBoost = false; // Shift now triggers Phonk_Jet flight rather than air super-boost
     if (playerInput && submarineActive && !thrust)
     {
-        const bool inWater = phonkJet.wet || body.pose.Pos().y < fluid.height + 1.5f;
+        const bool inWater = phonkJet.wet || State.vPos.y < fluid.height + 0.8f;
         const bool climbKey = Held("Phonk_BankRight");
         const bool diveKey = Held("Phonk_BankLeft");
         const bool turnLeft = Held("Ship_TurnLeft");
@@ -584,12 +584,14 @@ bool SHIP::AdvancePhonkJet(uint32_t milliseconds, bool prediction)
         if (inWater)
         {
             const bool atSurface = State.vPos.y >= fluid.height - .4f;
+            const float depthMargin = fluid.height - 0.5f - State.vPos.y;
+            const float climbTaper = std::clamp(depthMargin / 3.0f, 0.f, 1.f);
             CVECTOR forward = body.pose.Vz();
-            if (atSurface && forward.y > 0.f)
+            if ((atSurface || climbTaper < .2f) && forward.y > 0.f)
             {
-                forward.y = 0.f;
-                const float hLen = std::sqrt(forward.x * forward.x + forward.z * forward.z);
-                if (hLen > 1.e-4f) { forward.x /= hLen; forward.z /= hLen; }
+                forward.y *= climbTaper;
+                const float hLen = std::sqrt(forward.x * forward.x + forward.y * forward.y + forward.z * forward.z);
+                if (hLen > 1.e-4f) { forward.x /= hLen; forward.y /= hLen; forward.z /= hLen; }
             }
             const float fwdSpeed = body.velocity | forward;
             const float targetFwd = input > 0.f ? 46.f : (input < 0.f ? -18.f : 0.f);
@@ -598,9 +600,9 @@ bool SHIP::AdvancePhonkJet(uint32_t milliseconds, bool prediction)
             const float autoDiveDepth = fluid.height - std::clamp(draft * 2.6f, 12.f, 16.f);
             if (climbKey || diveKey)
             {
-                float targetVy = vTrim * 18.f;
-                if (atSurface && targetVy > 0.f)
-                    targetVy = std::min(0.f, (fluid.height - State.vPos.y) * 2.5f);
+                float targetVy = vTrim > 0.f ? vTrim * 18.f * climbTaper : vTrim * 18.f;
+                if (atSurface && targetVy >= 0.f)
+                    targetVy = std::min(0.f, (fluid.height - 0.5f - State.vPos.y) * 2.5f);
                 subForce.y += body.mass * std::clamp((targetVy - body.velocity.y) * 4.0f, -24.f, 24.f);
             }
             else if (!(gas && camDir.y > .15f) && State.vPos.y > autoDiveDepth)
@@ -644,10 +646,11 @@ bool SHIP::AdvancePhonkJet(uint32_t milliseconds, bool prediction)
             if (gas || climbKey || diveKey)
             {
                 float camPitch = -std::asin(std::clamp(camDir.y, -.78f, .78f));
-                if (atSurface) camPitch = std::max(camPitch, 0.f);
-                const float manualPitch = (float(diveKey) - (atSurface ? 0.f : float(climbKey))) * .55f;
+                if (camPitch < 0.f) camPitch *= climbTaper;
+                const float manualPitch = (float(diveKey) - float(climbKey) * climbTaper) * .55f;
                 desiredPitch = gas ? std::clamp(camPitch + manualPitch * .5f, -.82f, .82f) :
                                      std::clamp(manualPitch, -.75f, .75f);
+                if (atSurface) desiredPitch = std::max(desiredPitch, 0.f);
             }
             const float desiredRoll = -std::clamp(yawTarget, -1.5f, 1.5f) * .22f;
             const float pitchErr = std::remainder(desiredPitch - State.vAng.x, 6.28318530718f);

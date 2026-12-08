@@ -38,10 +38,10 @@ CREATE_CLASS(SEA)
 #define XWIDTH 128
 #define YWIDTH 128
 
-#define MIPSLVLS 4
+#define MIPSLVLS 7
 
 namespace {
-constexpr uint32_t kReflectionSize = 512;
+constexpr uint32_t kReflectionSize = 768;
 
 struct HullWaterCutout {
     std::vector<CVECTOR> polygon;
@@ -215,6 +215,7 @@ void SEA::CreateVertexDeclaration()
     if (vertexDecl_ != nullptr)
         return;
 
+    static_assert(sizeof(SeaVertex) == 64);
     const storm_render::VertexElement VertexElements[] = {
         {0, 0, storm_render::VertexComponent::Float3, storm_render::VertexMethod::Default, storm_render::VertexSemantic::Position, 0},
         {0, 12, storm_render::VertexComponent::Float3, storm_render::VertexMethod::Default, storm_render::VertexSemantic::Normal, 0},
@@ -222,6 +223,7 @@ void SEA::CreateVertexDeclaration()
         {0, 32, storm_render::VertexComponent::Float2, storm_render::VertexMethod::Default, storm_render::VertexSemantic::TexCoord, 1},
         {0, 40, storm_render::VertexComponent::Float2, storm_render::VertexMethod::Default, storm_render::VertexSemantic::TexCoord, 2},
         {0, 48, storm_render::VertexComponent::Float1, storm_render::VertexMethod::Default, storm_render::VertexSemantic::TexCoord, 3},
+        {0, 60, storm_render::VertexComponent::Float1, storm_render::VertexMethod::Default, storm_render::VertexSemantic::TexCoord, 4},
         storm_render::vertexLayoutTerminator()};
 
     rs->CreateVertexDeclaration(VertexElements, &vertexDecl_);
@@ -255,7 +257,7 @@ bool SEA::Init()
 
     SFLB_CreateBuffers();
 
-    pVolumeTexture = rs->CreateVolumeTexture(XWIDTH, YWIDTH, FRAMES, 4, 0, storm_render::AssetFormat::A8R8G8B8, storm_render::MemoryClass::Managed);
+    pVolumeTexture = rs->CreateVolumeTexture(XWIDTH, YWIDTH, FRAMES, MIPSLVLS, 0, storm_render::AssetFormat::A8R8G8B8, storm_render::MemoryClass::Managed);
     /*pAnimTexture = rs->CreateAnimationTexture(pVolumeTexture, _FL_);
     pAnimTexture->SetAnimSpeed(20.0f);*/
 
@@ -352,10 +354,10 @@ void SEA::BuildVolumeTexture()
         delete normal;
     aNormals.clear();
 
-    storm_render::LockedBox box[4];
+    storm_render::LockedBox box[MIPSLVLS];
 
     if (pVolumeTexture)
-        for (i = 0; i < 4; i++)
+        for (i = 0; i < MIPSLVLS; i++)
             pVolumeTexture->LockBox(i, &box[i], nullptr, 0);
 
     for (i = 0; i < aBumpMaps.size(); i++)
@@ -493,7 +495,7 @@ void SEA::BuildVolumeTexture()
         }
     }
 
-    for (j = 1; j < 4; j++)
+    for (j = 1; j < MIPSLVLS; j++)
     {
         auto *pVectors = new CVECTOR[(XWIDTH >> j) * (YWIDTH >> j)];
 
@@ -547,7 +549,7 @@ void SEA::BuildVolumeTexture()
     }
 
     if (pVolumeTexture)
-        for (i = 0; i < 4; i++)
+        for (i = 0; i < MIPSLVLS; i++)
             pVolumeTexture->UnlockBox(i);
 
     for (const auto &vector : aVectors)
@@ -835,12 +837,16 @@ void SEA::AdvanceShipWake(float seconds)
     shipWake.advance(seconds,vCamPos.x,vCamPos.z,sources);
 }
 
-void SEA::ApplyShipWake(float x, float z, float &height, CVECTOR *normal) const
+void SEA::ApplyShipWake(float x, float z, float &height, CVECTOR *normal, float *turbulence) const
 {
     const auto *snapshot=shipWake.snapshot.get();
-    if (!snapshot) return;
+    if (!snapshot) {
+        if (turbulence) *turbulence = 0.f;
+        return;
+    }
     const auto wave=snapshot->sample(x,z,normal!=nullptr);
     height+=wave.h;
+    if (turbulence) *turbulence = wave.turbulence;
     if(normal && (wave.sx!=0.f||wave.sz!=0.f)) {
         normal->x-=wave.sx*normal->y;
         normal->z-=wave.sz*normal->y;
@@ -851,18 +857,33 @@ void SEA::ApplyShipWake(float x, float z, float &height, CVECTOR *normal) const
 // INTEL COMMENT:
 // This version of the function takes in 4 at a time, to take advantage of SSE.
 // In particular I have converted the normalise and square roots over to SSE.
-void SEA::SampleOrdinaryWaves(float x, float z, float &height, CVECTOR *normal) const
+void SEA::SampleOrdinaryWaves(float x, float z, float &height, CVECTOR *normal, float effectiveStep) const
 {
     height = 0.f;
     if (normal) *normal = CVECTOR(0.f);
-    const auto sample = [this, x, z, &height, &normal](const WeatherWaveSample &profile) {
+    float totalRange = 0.f;
+    const auto smoothstepLocal = [](float edge0, float edge1, float val) {
+        const float t = std::clamp((val - edge0) / std::max(edge1 - edge0, 1.e-5f), 0.f, 1.f);
+        return t * t * (3.f - 2.f * t);
+    };
+    const auto sample = [this, x, z, effectiveStep, &height, &normal, &totalRange, &smoothstepLocal](const WeatherWaveSample &profile) {
+        // Align layer 0 along live wind direction (waveWindDirX, waveWindDirZ) and
+        // cross layer 1 at ~37 deg so wave crests and travel match the wind.
+        constexpr float c1 = 0.79863551f, s1 = 0.60181502f;
+        const float wx = waveWindDirX, wz = waveWindDirZ;
+        const float c2 = wz * c1 - wx * s1, s2 = wx * c1 + wz * s1;
         for (unsigned layer = 0; layer < 2; ++layer) {
             const float scale = layer == 0 ? profile.scale1 : profile.scale2;
             const float amp = layer == 0 ? profile.amp1 : profile.amp2;
             const auto &move = layer == 0 ? vMove1 : vMove2;
             const float *heights = layer == 0 ? pSeaFrame1 : pSeaFrame2;
             const float *normals = layer == 0 ? pSeaNormalsFrame1 : pSeaNormalsFrame2;
-            const float u = (x + move.x) * scale, v = (z + move.z) * scale;
+            const float wavelength = 8.0f / std::max(scale, 1.e-4f);
+            const float fade = (effectiveStep > 0.f) ? (1.f - smoothstepLocal(0.35f * wavelength, 0.90f * wavelength, effectiveStep)) : 1.f;
+            const float rx = (layer == 0) ? (wz * x - wx * z) : (c2 * x - s2 * z);
+            const float rz = (layer == 0) ? (wx * x + wz * z) : (s2 * x + c2 * z);
+            const float u = (rx + move.x) * scale;
+            const float v = (rz + move.z) * scale;
             const int ix = ffloor(u), iz = ffloor(v);
             const float fx = u - ix, fz = v - iz;
             const int a = (ix & (XWIDTH - 1)) + (iz & (YWIDTH - 1)) * XWIDTH;
@@ -874,9 +895,16 @@ void SEA::SampleOrdinaryWaves(float x, float z, float &height, CVECTOR *normal) 
                 const float h3 = values[c * stride + channel], h4 = values[d * stride + channel];
                 return h1 + fx * (h2 - h1) + fz * (h3 - h1) + fx * fz * (h4 + h1 - h2 - h3);
             };
-            height += amp * interpolate(heights, 1, 0);
+            const float hSample = interpolate(heights, 1, 0);
+            height += amp * (0.5f + (hSample - 0.5f) * fade);
+            totalRange += amp;
             if (normal) {
-                const float nx = interpolate(normals, 2, 0), nz = interpolate(normals, 2, 1);
+                const float rawNx = interpolate(normals, 2, 0) * fade;
+                const float rawNz = interpolate(normals, 2, 1) * fade;
+                const float rc = (layer == 0) ? wz : c2;
+                const float rs = (layer == 0) ? wx : s2;
+                const float nx = rc * rawNx + rs * rawNz;
+                const float nz = -rs * rawNx + rc * rawNz;
                 normal->x += scale * amp * nx;
                 normal->z += scale * amp * nz;
                 normal->y += profile.weight * sqrtf(std::max(0.f, 1.f - nx * nx - nz * nz));
@@ -890,10 +918,43 @@ void SEA::SampleOrdinaryWaves(float x, float z, float &height, CVECTOR *normal) 
     } else {
         for (size_t i = 0; i < weatherWaveSampleCount; ++i) sample(weatherWaveSamples[i]);
     }
+    // Two non-negative analytical long-wavelength swell octaves outside the profile loop
+    // preserve total [0, range] bounds and identical WaveXZ/SSE_WaveXZ physics & mesh.
+    if (totalRange > 1.e-5f) {
+        constexpr float kTwoPi = 6.28318530718f;
+        constexpr float kLen1 = 55.0f, kLen2 = 109.0f;
+        constexpr float k1 = kTwoPi / kLen1, k2 = kTwoPi / kLen2;
+        constexpr float kCrossC = 0.5299193f, kCrossS = 0.8480481f; // ~58 deg cross-swell
+        const float d1x = waveWindDirX, d1z = waveWindDirZ;
+        const float d2x = kCrossC * d1x - kCrossS * d1z;
+        const float d2z = kCrossS * d1x + kCrossC * d1z;
+        constexpr float kSwellMean = 0.424413f; // mean of (0.5 + 0.5 * cos)^1.5
+        const float swellShare = 0.16f * std::clamp(totalRange / 2.0f, 0.25f, 1.0f);
+        const float phase1 = k1 * (d1x * x + d1z * z) - swellPhase1;
+        const float phase2 = k2 * (d2x * x + d2z * z) - swellPhase2;
+        const float u1 = std::max(0.f, 0.5f + 0.5f * cosf(phase1));
+        const float u2 = std::max(0.f, 0.5f + 0.5f * cosf(phase2));
+        const float r1 = std::sqrt(u1), r2 = std::sqrt(u2);
+        const float fade1 = (effectiveStep > 0.f) ? (1.f - smoothstepLocal(0.35f * kLen1, 0.90f * kLen1, effectiveStep)) : 1.f;
+        const float fade2 = (effectiveStep > 0.f) ? (1.f - smoothstepLocal(0.35f * kLen2, 0.90f * kLen2, effectiveStep)) : 1.f;
+        const float val1 = kSwellMean + (u1 * r1 - kSwellMean) * fade1;
+        const float val2 = kSwellMean + (u2 * r2 - kSwellMean) * fade2;
+        const float swellAmp = swellShare * totalRange;
+        height = height * (1.f - swellShare) + swellAmp * (0.45f * val1 + 0.55f * val2);
+        if (normal) {
+            const float dVal1 = -0.75f * r1 * sinf(phase1) * fade1;
+            const float dVal2 = -0.75f * r2 * sinf(phase2) * fade2;
+            const float dSwellDx = swellAmp * (0.45f * dVal1 * k1 * d1x + 0.55f * dVal2 * k2 * d2x);
+            const float dSwellDz = swellAmp * (0.45f * dVal1 * k1 * d1z + 0.55f * dVal2 * k2 * d2z);
+            const float ny = std::max(normal->y, 1.e-4f);
+            normal->x = normal->x * (1.f - swellShare) - dSwellDx * ny;
+            normal->z = normal->z * (1.f - swellShare) - dSwellDz * ny;
+        }
+    }
 }
 
 void SEA::SSE_WaveXZ(SeaVertex **pArray, const SeaNuclearWave *const *nuclearSlice,
-                     size_t nuclearSliceCount, bool useSlice)
+                     size_t nuclearSliceCount, bool useSlice, const float *effectiveSteps)
 {
     CVECTOR normals[4];
     bool distancePass = false;
@@ -904,7 +965,7 @@ void SEA::SSE_WaveXZ(SeaVertex **pArray, const SeaNuclearWave *const *nuclearSli
             normals[i] = CVECTOR(0.f, 1.f, 0.f);
             vertex.ordinaryActive = 0.f;
         } else {
-            SampleOrdinaryWaves(vertex.vPos.x, vertex.vPos.z, vertex.vPos.y, &normals[i]);
+            SampleOrdinaryWaves(vertex.vPos.x, vertex.vPos.z, vertex.vPos.y, &normals[i], effectiveSteps ? effectiveSteps[i] : 0.f);
             vertex.ordinaryActive = 1.f;
             distancePass = true;
         }
@@ -928,7 +989,8 @@ void SEA::SSE_WaveXZ(SeaVertex **pArray, const SeaNuclearWave *const *nuclearSli
                      nuclearSlice, nuclearSliceCount, useSlice);
         if (impactWaves.Active()) ApplyImpactWaves(pArray[i]->vPos.x, pArray[i]->vPos.z,
                                                    pArray[i]->vPos.y, &pArray[i]->vNormal);
-        ApplyShipWake(pArray[i]->vPos.x,pArray[i]->vPos.z,pArray[i]->vPos.y,&pArray[i]->vNormal);
+        pArray[i]->wakeTurbulence = 0.f;
+        ApplyShipWake(pArray[i]->vPos.x,pArray[i]->vPos.z,pArray[i]->vPos.y,&pArray[i]->vNormal,&pArray[i]->wakeTurbulence);
     }
 }
 
@@ -1131,6 +1193,7 @@ void SEA::SSE_WaveXZBlock(SeaBlock &pB)
 
     // CVECTOR vNormal, vTmp;
     int32_t iCurrentV = 0;
+    float effSteps[4]{};
 
     int32_t iIStart1 = pB.iIStart;
     const int32_t iIFirst = pB.iIFirst;
@@ -1152,7 +1215,7 @@ void SEA::SSE_WaveXZBlock(SeaBlock &pB)
             vTmp[iCurrentV] = &pVSea[dwVIndex];
             float renderX = cx, renderZ = cz;
             SeaMorphGrid(renderX, renderZ, vCamPos.x, vCamPos.y - vSeaCenterPos.y, vCamPos.z,
-                         pB.iLOD, fGridStep, fLodScale);
+                         pB.iLOD, fGridStep, fLodScale, &effSteps[iCurrentV]);
             vTmp[iCurrentV]->vPos.x = renderX;
             vTmp[iCurrentV]->vPos.z = renderZ;
 
@@ -1160,7 +1223,7 @@ void SEA::SSE_WaveXZBlock(SeaBlock &pB)
 
             if (iCurrentV == 4)
             {
-                SSE_WaveXZ(&vTmp[0], blockNuclearWaves, blockNuclearCount, useBlockNuclearSlice);
+                SSE_WaveXZ(&vTmp[0], blockNuclearWaves, blockNuclearCount, useBlockNuclearSlice, effSteps);
                 iCurrentV = 0;
 
                 for (int32_t i = 0; i < 4; i++)
@@ -1188,10 +1251,12 @@ void SEA::SSE_WaveXZBlock(SeaBlock &pB)
 
     if (iCurrentV != 0)
     {
-        for (int32_t i = iCurrentV; i < 4; i++)
+        for (int32_t i = iCurrentV; i < 4; i++) {
             vTmp[i] = &vFake;
+            effSteps[i] = fStep;
+        }
 
-        SSE_WaveXZ(&vTmp[0], blockNuclearWaves, blockNuclearCount, useBlockNuclearSlice);
+        SSE_WaveXZ(&vTmp[0], blockNuclearWaves, blockNuclearCount, useBlockNuclearSlice, effSteps);
         for (int32_t i = 0; i < iCurrentV; i++)
         {
             vTmp[i]->tu = (vTmp[i]->vPos.x - vTmp[i]->vNormal.x * 5.3f) * fBumpScale;
@@ -1266,6 +1331,7 @@ void SEA::WaveXZBlock(SeaBlock &pB)
             pVSea[dwVIndex].eventMaterial[2] = nuclear.load;
             pVSea[dwVIndex].eventMaterial[3] = nuclear.foam;
             pVSea[dwVIndex].eventMaterial[4] = nuclear.height;
+            pVSea[dwVIndex].wakeTurbulence = 0.f;
 
             iIStart1++;
         }
@@ -1563,13 +1629,65 @@ void SEA::Realize(uint32_t dwDeltaTime)
 
     // Keep geometry and normal-volume animation on one continuous engine clock.
     const float waveDeltaTime = core.GetVisualDeltaTime() * 0.001f;
+    float wind = 0.f, storm = 0.f, liveWindAngle = waveWindAngle;
+    bool hasWeather = false;
     if (const auto id=core.GetEntityId("weather")) {
-        auto *weather=static_cast<WEATHER_BASE *>(core.GetEntityPointer(id));
-        const float wind=weather->GetVisualFloat(whf_wind_speed);
-        UpdateWeatherWaveProfile(wind, weather->GetStormStrength(), waveDeltaTime);
+        if (auto *weather=static_cast<WEATHER_BASE *>(core.GetEntityPointer(id))) {
+            wind=weather->GetVisualFloat(whf_wind_speed);
+            liveWindAngle=weather->GetVisualFloat(whf_wind_angle);
+            storm=weather->GetStormStrength();
+            hasWeather=true;
+            UpdateWeatherWaveProfile(wind, storm, waveDeltaTime);
+        }
     }
-    vMove1 += waveDeltaTime * vMoveSpeed1;
-    vMove2 += waveDeltaTime * vMoveSpeed2;
+    {
+        CMatrix mCurView, mCurIView;
+        rs->GetTransform(storm_render::TransformView, mCurView);
+        mCurIView = mCurView;
+        mCurIView.Transposition();
+        const CVECTOR camWorld = mCurIView.Pos();
+        if (!waveWindInitialized) {
+            waveWindAngle = liveWindAngle;
+            waveWindDirX = sinf(waveWindAngle);
+            waveWindDirZ = cosf(waveWindAngle);
+            waveWindInitialized = true;
+        } else if (liveWindAngle != waveWindAngle && std::isfinite(liveWindAngle)) {
+            const float prevX = waveWindDirX, prevZ = waveWindDirZ;
+            waveWindAngle = liveWindAngle;
+            waveWindDirX = sinf(waveWindAngle);
+            waveWindDirZ = cosf(waveWindAngle);
+            // Compensate world-rotation phase at camera so turning wind never spins waves.
+            constexpr float c1 = 0.79863551f, s1 = 0.60181502f;
+            const float prevC2 = prevZ * c1 - prevX * s1, prevS2 = prevX * c1 + prevZ * s1;
+            const float newC2 = waveWindDirZ * c1 - waveWindDirX * s1, newS2 = waveWindDirX * c1 + waveWindDirZ * s1;
+            vMove1.x -= ((waveWindDirZ - prevZ) * camWorld.x - (waveWindDirX - prevX) * camWorld.z);
+            vMove1.z -= ((waveWindDirX - prevX) * camWorld.x + (waveWindDirZ - prevZ) * camWorld.z);
+            vMove2.x -= ((newC2 - prevC2) * camWorld.x - (newS2 - prevS2) * camWorld.z);
+            vMove2.z -= ((newS2 - prevS2) * camWorld.x + (newC2 - prevC2) * camWorld.z);
+            constexpr float kTwoPi = 6.28318530718f;
+            constexpr float k1 = kTwoPi / 55.0f, k2 = kTwoPi / 109.0f;
+            constexpr float kCrossC = 0.5299193f, kCrossS = 0.8480481f;
+            const float prevD2x = kCrossC * prevX - kCrossS * prevZ, prevD2z = kCrossS * prevX + kCrossC * prevZ;
+            const float newD2x = kCrossC * waveWindDirX - kCrossS * waveWindDirZ, newD2z = kCrossS * waveWindDirX + kCrossC * waveWindDirZ;
+            swellPhase1 = std::fmod(swellPhase1 + k1 * ((waveWindDirX - prevX) * camWorld.x + (waveWindDirZ - prevZ) * camWorld.z), kTwoPi);
+            swellPhase2 = std::fmod(swellPhase2 + k2 * ((newD2x - prevD2x) * camWorld.x + (newD2z - prevD2z) * camWorld.z), kTwoPi);
+            if (swellPhase1 < 0.f) swellPhase1 += kTwoPi;
+            if (swellPhase2 < 0.f) swellPhase2 += kTwoPi;
+        }
+    }
+    if (waveDeltaTime > 0.f && std::isfinite(waveDeltaTime)) {
+        constexpr double kSeaPhaseWrap = 6283.185307179586;
+        seaPhaseSeconds = std::fmod(seaPhaseSeconds + double(waveDeltaTime), kSeaPhaseWrap);
+        constexpr float kTwoPi = 6.28318530718f;
+        constexpr float kOmega1 = 0.65f * 1.0585f;
+        constexpr float kOmega2 = 0.65f * 0.7520f;
+        swellPhase1 = std::fmod(swellPhase1 + kOmega1 * waveDeltaTime, kTwoPi);
+        swellPhase2 = std::fmod(swellPhase2 + kOmega2 * waveDeltaTime, kTwoPi);
+    }
+    const float speed1 = std::hypot(vMoveSpeed1.x, vMoveSpeed1.z);
+    const float speed2 = std::hypot(vMoveSpeed2.x, vMoveSpeed2.z);
+    vMove1.z -= waveDeltaTime * speed1;
+    vMove2.z -= waveDeltaTime * speed2;
 
     fFrame1 += waveDeltaTime * fAnimSpeed1;
     fFrame2 += waveDeltaTime * fAnimSpeed2;
@@ -1638,7 +1756,10 @@ void SEA::Realize(uint32_t dwDeltaTime)
         }
         else
         {
-            rs->SetProjection(CMatrix().BuildProjectionMatrix(PI / 2.0f, 256.0f, 256.0f, 1.0f, 4000.0f));
+            float reflNear = 1.0f, reflFar = 4000.0f;
+            rs->GetNearFarPlane(reflNear, reflFar);
+            const float cubeFar = (std::isfinite(reflFar) && reflFar > 4000.0f) ? 16000.0f : 4000.0f;
+            rs->SetProjection(CMatrix().BuildProjectionMatrix(PI / 2.0f, float(kReflectionSize), float(kReflectionSize), 1.0f, cubeFar));
             EnvMap_Render();
             SunRoad_Render();
         }
@@ -1936,6 +2057,16 @@ void SEA::Realize(uint32_t dwDeltaTime)
         const CVECTOR4 vortexTime(vortex.age, SeaWhirlpoolLengthScale(vortex.radius) / vortex.radius, 0.f, 0.f);
         rs->SetVertexShaderConstantF(245, (const float *)&vortexOrigin, 1);
         rs->SetVertexShaderConstantF(246, (const float *)&vortexTime, 1);
+        const float windNorm = hasWeather
+            ? std::clamp(wind / 18.f, 0.f, 1.f)
+            : std::clamp((fAmp1 + fAmp2) / 10.f, 0.f, 1.f);
+        const float stormFactor = hasWeather
+            ? std::clamp(std::max(storm, weatherWaveProfiles.empty() ? 0.f : stormWaveProfile.weight), 0.f, 1.f)
+            : std::clamp((fAmp1 + fAmp2 - 4.f) / 10.f, 0.f, 1.f);
+        const CVECTOR4 opticsParams(static_cast<float>(seaPhaseSeconds), windNorm, stormFactor, 1.f);
+        rs->SetVertexShaderConstantF(235, (const float *)&opticsParams, 1);
+        const CVECTOR4 windVec(waveWindDirX, waveWindDirZ, waveWindAngle, 1.f);
+        rs->SetVertexShaderConstantF(236, (const float *)&windVec, 1);
         PublishWeatherWaveLattices();
         const bool tsunamiFoam = (event.active && event.envelope > 0.f) || vortexOrigin.w > 0.f || nuclearWavesActive;
         const auto publishSeaDrawMatrices = [&] {

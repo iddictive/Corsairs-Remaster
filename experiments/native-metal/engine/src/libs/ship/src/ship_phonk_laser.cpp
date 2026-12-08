@@ -290,8 +290,10 @@ storm_ship_laser::Plane nodeCutField(CMatrix &modelWorld, NODE *node, const Lase
     CVECTOR normal(plane.normal | x, plane.normal | y, plane.normal | z);
     CVECTOR grain(plane.grain | x, plane.grain | y, plane.grain | z);
     const float n = std::max(1.e-8f, std::sqrt(~normal));
+    normal *= 1.f / n;
+    grain -= normal * (grain | normal);
     const float g = std::max(1.e-8f, std::sqrt(~grain));
-    normal *= 1.f / n; grain *= 1.f / g;
+    grain *= 1.f / g;
     storm_ship_laser::Plane result{{normal.x, normal.y, normal.z}, (plane.distance - (plane.normal | origin)) / n,
             plane.charred, {grain.x, grain.y, grain.z}, plane.roughness / n,
             plane.spacing / g, (plane.phase + (plane.grain | origin)) / g, plane.beams};
@@ -603,7 +605,7 @@ bool SHIP::EnsureHullMaterial()
         if(!ready)return false;
         phonkLaser.cuts.clear();phonkLaser.cutSequence=phonkLaser.cutHistoryBase=0;phonkLaser.breaches.clear();phonkLaser.breachIndex.clear();phonkLaser.edges.clear();phonkLaser.contour.clear();phonkLaser.originalKeel.clear();
         phonkLaser.originalWaterplaneArea=0;phonkLaser.remaining=1;phonkLaser.flooded=phonkLaser.floodCapacity=0;phonkLaser.structuralFailure=phonkLaser.failureReported=false;
-        phonkLaser.zoneStress.fill(0.f);phonkLaser.zoneLastCleavedAt.fill(0.);phonkLaser.fractureCount=0;
+        phonkLaser.zoneStress.fill(0.f);phonkLaser.zoneLastCleavedAt.fill(0.);phonkLaser.lastGunCleavedAt=-10.;phonkLaser.fractureCount=0;
         phonkLaser.materialRepairPercent=0.;phonkLaser.materialRepairPending=false;phonkLaser.materialResetPending=false;
         for(auto&binding:phonkLaser.bindings){binding.savedGeometry=binding.savedCollision=0;binding.materialRestorePayload.clear();}
         SaveHullMaterial();return true;
@@ -693,7 +695,8 @@ bool SHIP::ApplyPhonkLaserCut(const storm::ship::phonk::LaserPlane &plane, bool 
         auto&tail=phonkLaserWork.requests.back();
         const auto thermal=[](const auto&field){return field.charred&&std::all_of(field.beams.begin(),field.beams.end(),[](const auto&beam){return beam.specificWork==0.f&&beam.contactStrength==0.f;});};
         const bool sameEpisode=thermal(request.plane)&&thermal(tail.plane);
-        if(!tail.releaseOnly&&!tail.rejectedFence&&(sameEpisode||tail.queuedAt==request.queuedAt)&&!tail.impact&&~tail.impulse==0.f&&!tail.plane.beams.empty()&&tail.owner==request.owner&&tail.attacker==request.attacker&&tail.payPartialDamage==request.payPartialDamage&&tail.plane.charred==request.plane.charred&&(sameEpisode||tail.predecessors==request.predecessors)&&tail.plane.beams.size()+request.plane.beams.size()<=storm_hull_damage::MaxBeamSamples){
+        const bool sameSalvo=!sameEpisode&&std::abs(request.queuedAt-tail.queuedAt)<=0.12;
+        if(!tail.releaseOnly&&!tail.rejectedFence&&(sameEpisode||sameSalvo)&&!tail.impact&&~tail.impulse==0.f&&!tail.plane.beams.empty()&&tail.owner==request.owner&&tail.attacker==request.attacker&&tail.payPartialDamage==request.payPartialDamage&&tail.plane.charred==request.plane.charred&&tail.plane.laserGlow==request.plane.laserGlow&&(sameEpisode||tail.predecessors==request.predecessors)&&tail.plane.beams.size()+request.plane.beams.size()<=storm_hull_damage::MaxBeamSamples){
             tail.predecessors=std::min(tail.predecessors,request.predecessors);tail.plane.beams.insert(tail.plane.beams.end(),request.plane.beams.begin(),request.plane.beams.end());return true;}
     }
     if(phonkLaserWork.requests.size()+bool(phonkLaserWork.active)>=storm_hull_damage::MaxSplitPlanes)return false;
@@ -1205,7 +1208,7 @@ bool SHIP::ApplyPhonkLaserCutNow(const storm::ship::phonk::LaserPlane &plane, bo
             low = std::min(low, world.y); high = std::max(high, world.y);
             openings.push_back({midpoint, length, 0.f});
         }
-        if (!restoring && plane.charred && phonkLaser.edges.size() < 512) phonkLaser.edges.push_back({a, b, 0.f});
+        if (!restoring && plane.laserGlow && phonkLaser.edges.size() < 512) phonkLaser.edges.push_back({a, b, 0.f});
         if (pSea && world.y < pSea->WaveXZ(world.x, world.z)) phonkLaser.wetCut = true;
     }
     // Only newly removed authored skin opens water ingress. Synthetic bore caps
@@ -1304,7 +1307,7 @@ bool SHIP::ApplyPhonkLaserCutNow(const storm::ship::phonk::LaserPlane &plane, bo
             if (result.changed)
             {
                 changed = true; fragment(node, result);
-                if (!restoring && plane.charred)
+                if (!restoring && plane.laserGlow)
                     for (const auto &edge : result.seam)
                     {
                         if (phonkLaser.edges.size() >= 512) break;
@@ -2074,6 +2077,7 @@ void SHIP::ExecutePhonkLaser(uint32_t deltaTime)
             const auto &direction = field.beams.front().direction;
             field.normal = CVECTOR(direction[0], direction[1], direction[2]);
             field.charred = true;
+            field.laserGlow = true;
             // A permanently full receiver must not retain this shooter's dose
             // forever and disable every later target. Temporary queue/fragment
             // pressure still retains the pending dose for its original owner.

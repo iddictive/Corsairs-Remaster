@@ -73,7 +73,7 @@ class RAIN : public Entity
     bool bShow;
 #if defined(STORM_METAL_RENDERER_CONSUMERS) && defined(STORM_METAL_WEATHER_VISUAL_STATE)
     storm_metal::rain::Field field;
-    bool useField = false, fieldReady = false;
+    bool useField = false, fieldReady = false, fieldAdvanced = false;
     void DrawRainField();
 #endif
 

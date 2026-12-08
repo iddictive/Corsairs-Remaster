@@ -122,7 +122,16 @@ bool AICannon::isDamaged() const
 {
     if (fDamaged >= 1.f) return true;
 #ifdef STORM_METAL_SHIP_HULL_DAMAGE
-    auto *ship = dynamic_cast<SHIP_BASE *>(core.GetEntityPointer(eidParent));
+    auto *rawParent = core.GetEntityPointer(eidParent);
+    if (!rawParent) return false;
+    if (supportParent != eidParent || supportParentEntity != rawParent)
+    {
+        supportParent = eidParent;
+        supportParentEntity = rawParent;
+        supportParentShip = dynamic_cast<SHIP_BASE *>(rawParent);
+        supportRevision = uint32_t(-1);
+    }
+    auto *ship = supportParentShip;
     if (!ship || !ship->GetHullContourRevision()) return false;
     auto *model = ship->GetModel();
     auto *root = model ? model->GetNode(0) : nullptr;

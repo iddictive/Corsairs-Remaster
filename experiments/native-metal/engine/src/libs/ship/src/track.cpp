@@ -284,7 +284,7 @@ void ShipTracks::ShipTrack::Execute(float fDeltaTime)
     CVECTOR vCamPos, vCamAng;
     pRS->GetCamera(vCamPos, vCamAng, fFov);
     const auto fCamDist = Clamp(sqrtf(~vCamPos) / 10000.0f);
-    const auto fWaveUP = fUP1 + fCamDist * (fUP2 - fUP1);
+    const auto fWaveUP = std::clamp(fUP1 * 0.65f + fCamDist * (fUP2 * 0.65f - fUP1 * 0.65f), 0.04f, 0.36f);
 
     const auto vCurPos = pShip->GetPos();
     const auto vCurAng = pShip->GetAng();
@@ -451,7 +451,7 @@ void ShipTracks::ShipTrack::Execute(float fDeltaTime)
                     const auto sample = foam.at(k);
                     pV[i * dwTrackStep1 + xxx].tu = sample.u;
                     pV[i * dwTrackStep1 + xxx].tv = sample.v;
-                    pV[i * dwTrackStep1 + xxx].dwColor = ARGB(T.fAlpha * sample.coverage * 255.0f, 0, 0, 0);
+                    pV[i * dwTrackStep1 + xxx].dwColor = ARGB(std::clamp(T.fAlpha * sample.coverage * 0.58f * 255.0f, 0.f, 255.f), 0, 0, 0);
                     xxx++;
                 }
             }
@@ -485,7 +485,7 @@ void ShipTracks::ShipTrack::Execute(float fDeltaTime)
                     const auto sample = foam.at(k);
                     pV[i * dwTrackStep2 + xxx].tu = sample.u;
                     pV[i * dwTrackStep2 + xxx].tv = sample.v;
-                    pV[i * dwTrackStep2 + xxx].dwColor = ARGB(T.fAlpha * sample.coverage * 255.0f, 0, 0, 0);
+                    pV[i * dwTrackStep2 + xxx].dwColor = ARGB(std::clamp(T.fAlpha * sample.coverage * 0.62f * 255.0f, 0.f, 255.f), 0, 0, 0);
                     xxx++;
                 }
             }

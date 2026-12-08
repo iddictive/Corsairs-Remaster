@@ -23,7 +23,8 @@ extern "C" void StormMetalSetAuthoredSky(void *device, float stormBlend, bool ha
 extern "C" bool StormMetalWantsSeaFill(void *device);
 extern "C" void StormMetalSetSeaFill(void *device, const storm_metal::AuthoredSeaFill *fill, uint32_t weatherAmbient);
 extern "C" void StormMetalSetAuthoredSkyFog(void *device, void *const *textures,
-                                           float blend, float stormBlend, float amount, float rotation, float cameraHeight);
+                                           float blend, float stormBlend, float amount, float rotation, float cameraHeight,
+                                           uint32_t skyColor);
 
 bool PrepareMetalAtmosphere(VDX9RENDER *renderer, WEATHER_BASE *weather, uint32_t deltaTime, bool skyDraw)
 {
@@ -155,7 +156,7 @@ void SKY::Release()
 #ifdef STORM_METAL_DYNAMIC_SKY_BRIDGE
     if(pRS) {
         StormMetalSetSeaFill(pRS->GetNativeDevice(),nullptr,0);
-        StormMetalSetAuthoredSkyFog(pRS->GetNativeDevice(),nullptr,0.f,0.f,0.f,0.f,0.f);
+        StormMetalSetAuthoredSkyFog(pRS->GetNativeDevice(),nullptr,0.f,0.f,0.f,0.f,0.f,0xffffffffu);
     }
 #endif
     for (int32_t i = 0; i < SKY_NUM_TEXTURES; i++)
@@ -519,7 +520,7 @@ void SKY::PrepareVisualSun(uint32_t deltaTime)
     if(auto* device=pRS->GetNativeDevice(); StormMetalWantsSeaFill(device)) {
         if(weather && core.GetEntityId("sea")) {
             const auto ambient=weather->GetVisualColor(whc_sun_ambient);
-            const auto fill=storm_metal::seaFillSnapshot(diffuseSources,weights,fAngleY+fSkyAngle,ambient);
+            const auto fill=storm_metal::seaFillSnapshot(diffuseSources,weights,fAngleY+fSkyAngle,ambient,dwSkyColor);
             StormMetalSetSeaFill(device,&fill,ambient);
         } else StormMetalSetSeaFill(device,nullptr,0);
     }
@@ -586,7 +587,8 @@ void SKY::PublishFogEnvironment(float cameraY)
     const float blend=aSkyDirArray.size()>1?std::clamp(fTimeFactor-std::floor(fTimeFactor),0.f,1.f):0.f;
     StormMetalSetAuthoredSkyFog(pRS->GetNativeDevice(),textures,blend,stormTextureBlend,
                               stormTexturesReady?stormAmount:0.f,fAngleY+fSkyAngle,
-                              fSkySize>0.f?storm_metal::authoredSkyFrame(cameraY,fSkySize,kR).cameraOffsetY/fSkySize:0.f);
+                              fSkySize>0.f?storm_metal::authoredSkyFrame(cameraY,fSkySize,kR).cameraOffsetY/fSkySize:0.f,
+                              dwSkyColor);
 }
 #endif
 

@@ -24,8 +24,10 @@ inline Color deriveFoam(const Color&fog,const Color&ambient){
  const float overcast=std::clamp((.16f-fogSat)*5.f,0.f,1.f),fogY=luminance(fog);
  const Color neutralFog{fogY,fogY,fogY},horizon=visibleHorizon(fog,overcast);
  // Foam reflects incident light; the daylight response must not become an
- // emission floor when the same material is drawn under moonlight.
- const float foamY=std::min(std::clamp(.30f+.60f*std::sqrt(ambientY),.32f,.92f),2.f*ambientY);
+ // emission floor when the same material is drawn under moonlight or dark storm skies.
+ const float skyCeil=std::max(fogY,ambientY);
+ const float foamCeil=std::min(2.f*ambientY,1.25f*skyCeil+.10f)*(1.f-.26f*overcast);
+ const float foamY=std::min(std::clamp(.26f+.58f*std::sqrt(ambientY),.28f,.88f),foamCeil);
  Color foam=scale(mix(horizon,neutralFog,.72f),foamY/std::max(luminance(mix(horizon,neutralFog,.72f)),.025f));
  for(float&channel:foam)channel=std::clamp(channel,0.f,1.f);
  return foam;
@@ -34,13 +36,17 @@ inline Palette derive(const Color&authoredWater,const Color&fog,const Color&ambi
  const float ambientY=std::clamp(luminance(ambient),0.f,1.f),fogSat=saturation(fog);
  const float overcast=std::clamp((.16f-fogSat)*5.f,0.f,1.f);
  const Color horizon=visibleHorizon(fog,overcast);
+ const float horizonY=std::max(luminance(horizon),.01f);
+ // Never let bleached overcast Fog.Color (e.g. Storm01 0.62 gray) bleach dark storm water.
+ const float stormHorizonCap=ambientY*3.2f+.08f;
+ const Color boundedHorizon=mix(horizon,scale(horizon,std::min(1.f,stormHorizonCap/horizonY)),overcast);
  // Warm horizons need more influence than clear blue daylight; otherwise the
  // fixed blue pigment turns sunset water gray while the sky is orange.
  const float warmHorizon=std::clamp((fog[0]-fog[2])*3.f,0.f,1.f);
  // Retain the daylight pigment response. Below it, remove the artificial
  // readability lift and converge to zero with the actual ambient light.
  const float illumination=(.38f+.62f*ambientY)*std::min(1.f,ambientY/.20f);
- Color water=scale(mix(authoredWater,horizon,.30f+.30f*overcast+.25f*warmHorizon),
+ Color water=scale(mix(authoredWater,boundedHorizon,.30f+.26f*overcast+.25f*warmHorizon),
                    illumination);
  return {water,deriveFoam(fog,ambient)};
 }

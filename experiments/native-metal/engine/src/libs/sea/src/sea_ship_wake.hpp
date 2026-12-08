@@ -35,24 +35,28 @@ struct SeaShipWake {
   std::erase_if(motion,[this](const auto& entry){return entry.second.lastFrame!=motionFrame;});
  }
 
- struct Sample {float h=0, sx=0, sz=0;};
+ struct Sample {float h=0, sx=0, sz=0, turbulence=0;};
  struct Snapshot {
-  int ox=0,oz=0; float heightBound=0.f; std::vector<float> h;
+  int ox=0,oz=0; float heightBound=0.f; std::vector<float> h, turb;
   Sample sample(float x,float z,bool gradients=true) const {
    const float gx=x/DX-float(ox),gz=z/DX-float(oz);
    if (!(gx>=1.f && gz>=1.f && gx<float(N-2) && gz<float(N-2))) return {};
    const int ix=int(gx),iz=int(gz);const float u=gx-ix,v=gz-iz;
    const float a=h[iz*N+ix],b=h[iz*N+ix+1],c=h[(iz+1)*N+ix],d=h[(iz+1)*N+ix+1];
-   Sample r{(a+(b-a)*u)*(1-v)+(c+(d-c)*u)*v,0.f,0.f};
+   Sample r{(a+(b-a)*u)*(1-v)+(c+(d-c)*u)*v,0.f,0.f,0.f};
+   if(!turb.empty()){
+    const float ta=turb[iz*N+ix],tb=turb[iz*N+ix+1],tc=turb[(iz+1)*N+ix],td=turb[(iz+1)*N+ix+1];
+    r.turbulence=std::clamp((ta+(tb-ta)*u)*(1-v)+(tc+(td-tc)*u)*v,0.f,1.f);
+   }
    if(gradients){r.sx=((b-a)*(1-v)+(d-c)*v)/DX;r.sz=((c-a)*(1-u)+(d-b)*u)/DX;}
    if(gx<13.f||gz<13.f||gx>float(N-14)||gz>float(N-14)){
     auto taper=[gradients](float q,float& derivative){float d=std::min(q-1.f,float(N-2)-q);if(d>=12.f){derivative=0.f;return 1.f;}float t=std::clamp(d/12.f,0.f,1.f);derivative=gradients?(q<float(N)*.5f?1.f:-1.f)*(6.f*t*(1.f-t))/(12.f*DX):0.f;return t*t*(3.f-2.f*t);};
-    float dx,dz,wx=taper(gx,dx),wz=taper(gz,dz);if(gradients){r.sx=r.sx*wx*wz+r.h*dx*wz;r.sz=r.sz*wx*wz+r.h*dz*wx;}r.h*=wx*wz;
+    float dx,dz,wx=taper(gx,dx),wz=taper(gz,dz);if(gradients){r.sx=r.sx*wx*wz+r.h*dx*wz;r.sz=r.sz*wx*wz+r.h*dz*wx;}r.h*=wx*wz;r.turbulence*=wx*wz;
    }
    return r;
   }
  };
- std::vector<float> prev=std::vector<float>(N*N),cur=prev,next=prev;
+ std::vector<float> prev=std::vector<float>(N*N),cur=prev,next=prev,turb=prev,turbNext=prev;
  std::shared_ptr<const Snapshot> snapshot;
  int ox=0,oz=0; float accumulator=0; bool positioned=false;
  static float maxAbs(const std::vector<float>& values) {
@@ -69,19 +73,19 @@ struct SeaShipWake {
   float result=0.f;for(size_t i=0;i<a.size();i++)result=std::max({result,std::abs(a[i]),std::abs(a[i]-b[i])});return result;
 #endif
  }
- void clear(){std::fill(prev.begin(),prev.end(),0.f);std::fill(cur.begin(),cur.end(),0.f);std::fill(next.begin(),next.end(),0.f);snapshot.reset();positioned=false;accumulator=0;motion.clear();}
+ void clear(){std::fill(prev.begin(),prev.end(),0.f);std::fill(cur.begin(),cur.end(),0.f);std::fill(next.begin(),next.end(),0.f);std::fill(turb.begin(),turb.end(),0.f);std::fill(turbNext.begin(),turbNext.end(),0.f);snapshot.reset();positioned=false;accumulator=0;motion.clear();}
  void recenter(float x,float z){
   int nx=int(std::floor(x/DX))-N/2,nz=int(std::floor(z/DX))-N/2;
   if(!positioned){ox=nx;oz=nz;positioned=true;return;}
   if(std::abs(nx-ox)<16 && std::abs(nz-oz)<16)return;
   const int sx=nx-ox,sz=nz-oz;if(!sx&&!sz)return;
   auto move=[&](std::vector<float>&a){std::fill(next.begin(),next.end(),0.f);const int x0=std::max(1,1-sx),x1=std::min(N-1,N-1-sx),z0=std::max(1,1-sz),z1=std::min(N-1,N-1-sz);if(x0<x1&&z0<z1)for(int z=z0;z<z1;z++)std::copy_n(a.data()+(z+sz)*N+x0+sx,x1-x0,next.data()+z*N+x0);a.swap(next);};
-  move(cur);move(prev);ox=nx;oz=nz;
+  move(cur);move(prev);move(turb);ox=nx;oz=nz;
  }
  // Sparse, moving waterline pressure patch. Its bound wave travels with the hull;
  // the same patch excites free waves in the existing world-space height solver.
  // No extra render pass and no per-vertex ship search.
- struct HullCell { int i; float h; };
+ struct HullCell { int i; float h; float turb; };
  std::vector<HullCell> hullCells;
  static float bump(float x) {
   const float t=std::max(0.f,1.f-x*x);
@@ -100,7 +104,8 @@ struct SeaShipWake {
    const float width=std::clamp(.46f*beam,1.25f*DX,10.f);
    // Slender hulls still displace water; increasing speed cannot create
    // unbounded waves or apply a growing torque to the ship sampling WaveXZ.
-   const float gain=(speed/(speed+4.f))*std::min(1.15f,.36f+.06f*beam);
+   const float speedFactor=speed/(speed+4.f);
+   const float gain=speedFactor*std::min(1.15f,.36f+.06f*beam);
    const float along=1.35f*length,across=1.65f*beam+width;
    const float rx=along*std::abs(s.dx)+across*std::abs(s.dz);
    const float rz=along*std::abs(s.dz)+across*std::abs(s.dx);
@@ -122,21 +127,38 @@ struct SeaShipWake {
     const float crest=bump((u-.17f)/1.18f)*bump((std::abs(side)-reach)/width);
     const float trough=bump((u+.24f)/.96f)*bump(side/(beam+DX));
     const float h=gain*((1.f+head)*crest-.36f*trough);
-    if(h!=0.f) hullCells.push_back({z*N+x,h});
+    // Bow shoulder compression + stern keel/prop wash turbulence [0..1].
+    const float hullCollar=bump(u/1.05f)*bump(side/(beam*.72f+DX*.8f));
+    const float bowWash=std::max(crest,hullCollar*.65f)*speedFactor*(.55f+.35f*std::max(0.f,head));
+    const float sternWash=bump((u+.78f)/.60f)*bump(side/(.38f*beam+.35f*DX))*speedFactor*.78f;
+    const float t=std::clamp(bowWash+sternWash,0.f,1.f);
+    if(h!=0.f||t>0.f) hullCells.push_back({z*N+x,h,t});
    }
   }
  }
  void step(){
   constexpr float k=(16.f*DT/DX)*(16.f*DT/DX);
-  for(int z=1;z<N-1;z++)for(int x=1;x<N-1;x++){int i=z*N+x;const int edge=std::min({x,z,N-1-x,N-1-z});const float damp=.994f*std::min(1.f,edge/12.f);next[i]=cur[i]+damp*(cur[i]-prev[i])+k*(cur[i-1]+cur[i+1]+cur[i-N]+cur[i+N]-4*cur[i]);}
+  for(int z=1;z<N-1;z++)for(int x=1;x<N-1;x++){
+   int i=z*N+x;
+   const int edge=std::min({x,z,N-1-x,N-1-z});
+   const float edgeDamp=std::min(1.f,edge/12.f);
+   const float damp=.994f*edgeDamp;
+   const float lap=cur[i-1]+cur[i+1]+cur[i-N]+cur[i+N]-4.f*cur[i];
+   next[i]=cur[i]+damp*(cur[i]-prev[i])+k*lap;
+   // Aerated turbulence persists behind the stern and receives Kelvin crest curvature.
+   const float tAvg=.25f*(turb[i-1]+turb[i+1]+turb[i-N]+turb[i+N]);
+   const float waveCrest=std::max(0.f,-lap*.45f)+std::max(0.f,cur[i]-prev[i])*.35f;
+   turbNext[i]=std::clamp((.982f*turb[i]+.004f*tAvg+waveCrest*.032f)*edgeDamp,0.f,1.f);
+  }
   // A localized pressure gradient exchanges height with neighbouring cells;
   // its five-point sum is zero, so a fleet cannot pump up the whole sea.
   for(const auto& cell:hullCells) {
    const float q=.34f*k*cell.h;
    next[cell.i]-=4.f*q;
    next[cell.i-1]+=q; next[cell.i+1]+=q; next[cell.i-N]+=q; next[cell.i+N]+=q;
+   turbNext[cell.i]=std::max(turbNext[cell.i],cell.turb);
   }
-  prev.swap(cur);cur.swap(next);
+  prev.swap(cur);cur.swap(next);turb.swap(turbNext);
  }
  void advance(float seconds,float cameraX,float cameraZ,const std::vector<Source>& sources){
   if(!std::isfinite(cameraX)||!std::isfinite(cameraZ)||std::abs(cameraX)>1.e7f||std::abs(cameraZ)>1.e7f||!std::isfinite(seconds)||seconds<=0)return;
@@ -147,10 +169,10 @@ struct SeaShipWake {
   gatherHullCells(sources);
   if(hullCells.empty()&&!snapshot){accumulator=0;return;}
   for(int count=0;accumulator>=DT && count<4;++count){step();accumulator-=DT;}
-  if(hullCells.empty() && maxMotion(cur,prev)<1.e-5f){clear();return;}
+  if(hullCells.empty() && maxMotion(cur,prev)<1.e-5f && maxAbs(turb)<1.e-3f){clear();return;}
   auto s=std::make_shared<Snapshot>();
-  s->ox=ox; s->oz=oz; s->h=cur;
-  for(const auto& cell:hullCells) s->h[cell.i]+=cell.h;
+  s->ox=ox; s->oz=oz; s->h=cur; s->turb=turb;
+  for(const auto& cell:hullCells) { s->h[cell.i]+=cell.h; s->turb[cell.i]=std::max(s->turb[cell.i],cell.turb); }
   s->heightBound=maxAbs(s->h);
   snapshot=std::move(s);
  }

@@ -32,6 +32,7 @@ class SEA : public SEA_BASE
         float tu, tv;
         float eventMaterial[5]; // tsunami/vortex, nuclear load/foam, nuclear height
         float ordinaryHeight, ordinaryActive; // pre-event height and distance cutoff
+        float wakeTurbulence;
     };
 
     struct SeaBlock
@@ -106,10 +107,15 @@ class SEA : public SEA_BASE
     void ResetWeatherWaveProfiles();
     void UpdateWeatherWaveProfile(float wind, float storm, float seconds);
     void LimitWaveAmplitudes();
-    void SampleOrdinaryWaves(float x, float z, float &height, CVECTOR *normal) const;
+    void SampleOrdinaryWaves(float x, float z, float &height, CVECTOR *normal, float effectiveStep = 0.f) const;
     SeaShipWake shipWake;
     void AdvanceShipWake(float seconds);
-    void ApplyShipWake(float x, float z, float &height, CVECTOR *normal) const;
+    void ApplyShipWake(float x, float z, float &height, CVECTOR *normal, float *turbulence = nullptr) const;
+    double seaPhaseSeconds = 0.0;
+    float swellPhase1 = 0.f, swellPhase2 = 0.f;
+    float waveWindAngle = 0.f;
+    float waveWindDirX = 0.f, waveWindDirZ = 1.f;
+    bool waveWindInitialized = false;
     void PublishWeatherWaveLattices();
     SeaWhirlpool whirlpool;
     struct WhirlpoolShipContact { entid_t ship; SeaWhirlpoolContact contact; };
@@ -224,7 +230,8 @@ class SEA : public SEA_BASE
     CMatrix mTexProjection;
 
     void SSE_WaveXZ(SeaVertex **pArray, const SeaNuclearWave *const *nuclearSlice = nullptr,
-                    size_t nuclearSliceCount = 0, bool useSlice = false);
+                    size_t nuclearSliceCount = 0, bool useSlice = false,
+                    const float *effectiveSteps = nullptr);
     float WaveXZ(float x, float z, CVECTOR *pNormal = nullptr) override;
     bool HasActiveSurface() const override { return !bStop; }
 

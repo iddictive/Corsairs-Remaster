@@ -274,6 +274,7 @@ void RAIN::Execute(uint32_t Delta_Time)
         const float speed = storm_metal::rain::Field::wind(pWeather->GetVisualFloat(whf_wind_speed));
         const float angle = pWeather->GetVisualFloat(whf_wind_angle);
         if (std::isfinite(angle)) field.advance(Delta_Time, speed*std::sin(angle), speed*std::cos(angle));
+        fieldAdvanced = true;
     }
 #endif
 #endif
@@ -651,6 +652,12 @@ void RAIN::Realize(uint32_t Delta_Time)
 #if defined(STORM_METAL_RENDERER_CONSUMERS) && defined(STORM_METAL_WEATHER_VISUAL_STATE)
     if (useField) {
         if (fieldReady) {
+            if (!fieldAdvanced && Delta_Time) {
+                const float speed = storm_metal::rain::Field::wind(pWeather->GetVisualFloat(whf_wind_speed));
+                const float angle = pWeather->GetVisualFloat(whf_wind_angle);
+                if (std::isfinite(angle)) field.advance(Delta_Time, speed*std::sin(angle), speed*std::cos(angle));
+            }
+            fieldAdvanced = false;
             DrawRainField();
             RealizeDrops(Delta_Time);
         }

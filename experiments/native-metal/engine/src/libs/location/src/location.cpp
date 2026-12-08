@@ -32,6 +32,7 @@
 #include "model_realizer.h"
 extern "C" void StormMetalLandLocation(void*, bool);
 extern "C" void StormMetalLandInterior(void*, bool);
+extern "C" void StormMetalLandRoomClass(void*, unsigned);
 extern "C" void StormMetalShadowLamp(void*, const storm_render::Light*);
 extern "C" unsigned StormMetalBeginLandModel(void*, unsigned);
 extern "C" void StormMetalEndLandModel(void*, unsigned);
@@ -69,6 +70,22 @@ public:
             const bool isOutsideImage = image && std::strstr(image, "outside");
             const bool outdoor = isOutsideImage || (type && (!std::strcmp(type,"town") || !std::strcmp(type,"jungle") || !std::strcmp(type,"shore") || !std::strcmp(type,"seashore") || !std::strcmp(type,"land") || !std::strcmp(type,"mayak") || !std::strcmp(type,"plantation") || !std::strcmp(type,"fort") || !std::strcmp(type,"fort_attack") || !std::strcmp(type,"teno") || !std::strcmp(type,"LostShipsCity") || !std::strcmp(type,"deck") || !std::strcmp(type,"deck_fight") || !std::strcmp(type,"slave_deck")));
             StormMetalLandInterior(device, !outdoor);
+            unsigned roomClass = 0; // 0=outdoor, 1=dungeon/cave/jail, 2=warm room, 3=bright hall
+            if (!outdoor) {
+                const bool isDungeon =
+                    (type && (!std::strcmp(type,"cave") || !std::strcmp(type,"dungeon") || !std::strcmp(type,"jail") ||
+                              !std::strcmp(type,"grotto") || !std::strcmp(type,"mine") || !std::strcmp(type,"catacomb") ||
+                              !std::strcmp(type,"crypt") || !std::strcmp(type,"underworld"))) ||
+                    (image && (std::strstr(image,"cave") || std::strstr(image,"prison") || std::strstr(image,"dungeon") ||
+                               std::strstr(image,"grotto") || std::strstr(image,"catacomb")));
+                const bool isBrightHall = !isDungeon && (
+                    (type && (!std::strcmp(type,"church") || !std::strcmp(type,"residence") ||
+                              !std::strcmp(type,"townhall") || !std::strcmp(type,"palace"))) ||
+                    (image && (std::strstr(image,"church") || std::strstr(image,"residence") ||
+                               std::strstr(image,"townhall"))));
+                roomClass = isDungeon ? 1u : (isBrightHall ? 3u : 2u);
+            }
+            StormMetalLandRoomClass(device, roomClass);
             StormMetalBeginLightShaftOpenings(device);
             if (!outdoor) {
                 if (auto* apertures = location->FindLocatorsGroup("lightshafts")) {
@@ -88,7 +105,11 @@ public:
             // A single location-wide flag couples static sun producers with the
             // authored slot-1 receivers. It survives the prepass until the next
             // BeginShadowFrame reset, so main-scene material setup sees it too.
-            const bool bakedStaticEnvironment = location->HasBakedStaticEnvironment();
+            static const bool dynamicNoCol = []() {
+                const char *v = std::getenv("STORM_METAL_DYNAMIC_NO_COL");
+                return !v || std::strcmp(v, "0") != 0;
+            }();
+            const bool bakedStaticEnvironment = !dynamicNoCol && location->HasBakedStaticEnvironment();
             StormMetalSetBakedStaticEnvironment(device, bakedStaticEnvironment);
             if (location->GetLights()) location->GetLights()->PublishMetalSceneLights();
             storm_render::Matrix world, view, projection;
@@ -621,10 +642,22 @@ uint64_t Location::ProcessMessage(MESSAGE &message)
         return 1;
     case MSG_MODEL_CANCEL_ENVIRONMENT_LIGHTING:
         model.FinishEnvironmentLighting(false);return 1;
-    case MSG_LOCATION_SHADOWPATH:
-        model.shadowpath = message.String();
+    case MSG_LOCATION_SHADOWPATH: {
+        std::string sp = message.String();
+        static const bool dynamicNoCol = []() {
+            const char *v = std::getenv("STORM_METAL_DYNAMIC_NO_COL");
+            return !v || std::strcmp(v, "0") != 0;
+        }();
+        // Use the overcast "storm" ground atlas (clean road/grass/sand albedo without
+        // directional 2005 sun shadows) so real 2-cascade PCSS shadows from buildings
+        // and trees render cleanly without double shadows.
+        if (dynamicNoCol && !sp.empty() && sp != "inside" && sp != "Inside") {
+            sp = "storm";
+        }
+        model.shadowpath = std::move(sp);
         model.UpdateShadowPath();
         return 1;
+    }
     case MSG_LOCATION_PAUSE:
         isPause = message.Long() != 0;
         return 1;

@@ -3,6 +3,7 @@
 #include "island_base.h"
 #include "core.h"
 #include "world_cut_geometry.hpp"
+#include <array>
 #include <map>
 #include <memory>
 #include <set>
@@ -13,22 +14,46 @@
 // API is game-thread-owned. Candidate arrays are query-local for re-entry.
 namespace seabed_collision {
 using V=storm_ship_hull::Vec3; using T=storm_ship_hull::Triangle;
-struct Entry { GEOS *geo=nullptr;uint64_t generation=0,revision=0;std::vector<T> triangles;std::vector<int> objects;storm_ship_hull::Broadphase index; };
+struct Entry { GEOS *geo=nullptr;uint64_t generation=0,revision=0;GEOS::INFO bounds{};std::vector<T> triangles;std::vector<int> objects;storm_ship_hull::Broadphase index; };
 inline std::recursive_mutex mutex;
 inline std::map<std::pair<entid_t,int>,std::shared_ptr<Entry>> entries;
+struct EntryMru { entid_t id=0; int n=-1; GEOS *geo=nullptr; uint64_t generation=0, revision=0; const Entry *entry=nullptr; };
+struct ModelMru { entid_t id=0; Entity *entity=nullptr; MODEL *model=nullptr; };
+inline std::array<EntryMru, 8> entryMru{};
+inline std::array<ModelMru, 8> modelMru{};
+inline size_t entryMruCursor = 0, modelMruCursor = 0;
 inline std::set<std::pair<entid_t,int>> reportedFailures;
 inline std::set<entid_t> reportedGroundFailures;
-inline void release(entid_t id) {std::lock_guard guard(mutex);reportedGroundFailures.erase(id);auto it=entries.lower_bound({id,0});while(it!=entries.end()&&it->first.first==id)it=entries.erase(it);auto failure=reportedFailures.lower_bound({id,0});while(failure!=reportedFailures.end()&&failure->first==id)failure=reportedFailures.erase(failure);}
+inline void release(entid_t id) {std::lock_guard guard(mutex);for(auto &m:entryMru)if(m.id==id)m={};for(auto &m:modelMru)if(m.id==id)m={};reportedGroundFailures.erase(id);auto it=entries.lower_bound({id,0});while(it!=entries.end()&&it->first.first==id)it=entries.erase(it);auto failure=reportedFailures.lower_bound({id,0});while(failure!=reportedFailures.end()&&failure->first==id)failure=reportedFailures.erase(failure);}
 // Caller holds mutex for the whole query, including re-entrant engine calls.
-inline std::shared_ptr<Entry> getLocked(entid_t id,int n,NODE *node) {
-    if(!node||!node->geo||node->geo->HasWorldCuts())return {};
-    auto &slot=entries[{id,n}];auto *g=node->geo;
-    if(slot&&slot->geo==g&&slot->generation==g->GeometryGeneration()&&slot->revision==g->CollisionRevision())return slot;
-    storm_world_cut::Input input;if(!g->CaptureWorldInput(uint64_t(id),{},true,input)||!input.original||input.material){if(reportedFailures.insert({id,n}).second)core.Trace("Seabed collision mesh unavailable for model %llu node %d; falling back to native geometry, which may lack BSP",(unsigned long long)id,n);return {};}
+inline MODEL *resolveModelLocked(entid_t id) {
+    if (!id) return nullptr;
+    auto *raw = core.GetEntityPointer(id);
+    if (!raw) return nullptr;
+    for (const auto &m : modelMru)
+        if (m.id == id && m.entity == raw) return m.model;
+    auto *model = dynamic_cast<MODEL *>(raw);
+    modelMru[modelMruCursor++ & 7u] = {id, raw, model};
+    return model;
+}
+inline const Entry *getLocked(entid_t id,int n,NODE *node) {
+    if(!node||!node->geo||node->geo->HasWorldCuts())return nullptr;
+    auto *g=node->geo;
+    const auto gen=g->GeometryGeneration(), rev=g->CollisionRevision();
+    for (const auto &m : entryMru)
+        if (m.id==id && m.n==n && m.geo==g && m.generation==gen && m.revision==rev) return m.entry;
+    auto &slot=entries[{id,n}];
+    if(slot&&slot->geo==g&&slot->generation==gen&&slot->revision==rev){
+        entryMru[entryMruCursor++ & 7u]={id,n,g,gen,rev,slot.get()};
+        return slot.get();
+    }
+    storm_world_cut::Input input;if(!g->CaptureWorldInput(uint64_t(id),{},true,input)||!input.original||input.material){if(reportedFailures.insert({id,n}).second)core.Trace("Seabed collision mesh unavailable for model %llu node %d; falling back to native geometry, which may lack BSP",(unsigned long long)id,n);return nullptr;}
     reportedFailures.erase({id,n});
-    auto next=std::make_shared<Entry>();next->geo=g;next->generation=g->GeometryGeneration();next->revision=g->CollisionRevision();std::vector<storm_ship_hull::Bounds> boxes;
+    auto next=std::make_shared<Entry>();next->geo=g;next->generation=gen;next->revision=rev;g->GetInfo(next->bounds);std::vector<storm_ship_hull::Bounds> boxes;
     for(const auto &o:*input.original)for(const auto&t:o.second){auto b=storm_ship_hull::Bounds{t[0].position,t[0].position};for(int k=1;k<3;k++)b=storm_ship_hull::merge(b,{t[k].position,t[k].position});next->triangles.push_back(t);next->objects.push_back(o.first);boxes.push_back(b);}
-    next->index.build(boxes);slot=next;return next;
+    next->index.build(boxes);slot=next;
+    entryMru[entryMruCursor++ & 7u]={id,n,g,gen,rev,slot.get()};
+    return slot.get();
 }
 inline bool enabled(GEOS *g,int object){GEOS::OBJECT value{};g->GetObj(object,value);return (value.flags&(GEOS::VISIBLE|GEOS::COLLISION_ENABLE))!=0;}
 inline void nodes(NODE *node,bool trace,std::vector<NODE*>&out){if(!node)return;const int self=trace?NODE::TRACE_ENABLE:NODE::CLIP_ENABLE,tree=trace?NODE::TRACE_ENABLE_TREE:NODE::CLIP_ENABLE_TREE;if((node->flags&self)&&node->geo)out.push_back(node);if(node->flags&tree)for(auto*child:node->next)nodes(child,trace,out);}
@@ -66,7 +91,7 @@ inline V local(CMatrix &m,CVECTOR p){CVECTOR q;m.MulToInv(p,q);return {q.x,q.y,q
 enum class GroundRayState { hit, clear, unavailable };
 struct ModelTrace { GroundRayState state = GroundRayState::unavailable; float fraction = 2.f; };
 inline ModelTrace traceModelLocked(entid_t id, CVECTOR a, CVECTOR b, TRIANGLE &hit, float initial, bool boundedMiss=false) {
-    auto *model = id ? dynamic_cast<MODEL *>(core.GetEntityPointer(id)) : nullptr;
+    auto *model = resolveModelLocked(id);
     auto *root = model ? model->GetNode(0) : nullptr;
     if (!root) return {GroundRayState::unavailable, initial};
     NODE *activeBuf[32];
@@ -78,24 +103,12 @@ inline ModelTrace traceModelLocked(entid_t id, CVECTOR a, CVECTOR b, TRIANGLE &h
     if (totalActive == 0) return {GroundRayState::unavailable, initial};
     float best=initial;
     bool unavailable=false;
-    static thread_local int tlDepth = 0;
-    static thread_local std::vector<uint32_t> tlCandidates;
-    const bool useTls = (tlDepth == 0);
-    ++tlDepth;
-    struct DepthGuard { ~DepthGuard() { --tlDepth; } } depthGuard;
-    std::vector<uint32_t> localCandidates;
-    auto &candidates = useTls ? tlCandidates : localCandidates;
+    std::vector<uint32_t> candidates;
+    candidates.reserve(64);
     for(int n=0;n<int(totalActive);n++){auto*node=activeData[n];
-        // Only the aggregate collision query discards availability state.
-        // Keep ground-depth diagnostics and modified geometry on the full path.
-        if(boundedMiss && !node->geo->HasWorldCuts()) {
-            GEOS::INFO bounds{};node->geo->GetInfo(bounds);
-            const auto x=local(node->glob_mtx,a), y=local(node->glob_mtx,b);
-            if(std::isfinite(bounds.boxsize.x)&&std::isfinite(bounds.boxsize.y)&&std::isfinite(bounds.boxsize.z)&&
-               !segmentIntersectsAabb(x,y,bounds,1.f)) continue;
-        }
+        auto &m=node->glob_mtx;
+        const auto x=local(m,a), y=local(m,b);
         auto nativeTrace=[&](bool reliable){
-            auto &m=node->glob_mtx;auto x=local(m,a),y=local(m,b);
             GEOS::VERTEX src{x.x,x.y,x.z},dst{y.x,y.y,y.z};
             float f=node->geo->Trace(src,dst);GEOS::TRACE_INFO detail{};
             if(!std::isfinite(f) || f<0.f) unavailable=true;
@@ -105,8 +118,17 @@ inline ModelTrace traceModelLocked(entid_t id, CVECTOR a, CVECTOR b, TRIANGLE &h
         };
         if(node->geo->HasWorldCuts()){nativeTrace(true);continue;}
         auto entry=getLocked(id,n,node);
-        if(!entry){unavailable=true;nativeTrace(false);continue;}
-        auto &m=node->glob_mtx;auto x=local(m,a),y=local(m,b);
+        if(!entry){
+            if(boundedMiss){
+                GEOS::INFO bounds{};node->geo->GetInfo(bounds);
+                if(std::isfinite(bounds.boxsize.x)&&std::isfinite(bounds.boxsize.y)&&std::isfinite(bounds.boxsize.z)&&
+                   !segmentIntersectsAabb(x,y,bounds,1.f)) continue;
+            }
+            unavailable=true;nativeTrace(false);continue;
+        }
+        if(boundedMiss &&
+           std::isfinite(entry->bounds.boxsize.x)&&std::isfinite(entry->bounds.boxsize.y)&&std::isfinite(entry->bounds.boxsize.z)&&
+           !segmentIntersectsAabb(x,y,entry->bounds,1.f)) continue;
         candidates.clear();entry->index.queryRay(x,y,candidates);uint32_t winner=UINT32_MAX;
         for(auto i:candidates){if(!enabled(node->geo,entry->objects[i]))continue;float u=0,v=0;auto &t=entry->triangles[i];
             float f=storm_ship_laser::trace(t,x,y,u,v);if(!std::isfinite(f)||f<0.f)unavailable=true;
@@ -136,9 +158,9 @@ inline float trace(ISLAND_BASE *island,CVECTOR a,CVECTOR b,TRIANGLE &hit) {
 inline thread_local std::function<bool(const GEOS::VERTEX*,int)> *clipCallback=nullptr;
 inline bool forwardPolygon(const GEOS::VERTEX *v,int n){return clipCallback?(*clipCallback)(v,n):true;}
 template<class F> bool clip(entid_t id,CVECTOR center,float radius,F emit) {
-    std::lock_guard guard(mutex);auto *model=dynamic_cast<MODEL*>(core.GetEntityPointer(id));if(!model)return false;
-    std::vector<NODE*> active;nodes(model->GetNode(0),false,active);std::vector<std::pair<NODE *,std::shared_ptr<Entry>>> ready;
-    for(int n=0;n<int(active.size());n++){auto*node=active[n];if(node->geo->HasWorldCuts()){ready.push_back({node,{}});continue;}auto entry=getLocked(id,n,node);if(!entry)return false;ready.push_back({node,entry});}
+    std::lock_guard guard(mutex);auto *model=resolveModelLocked(id);if(!model)return false;
+    std::vector<NODE*> active;nodes(model->GetNode(0),false,active);std::vector<std::pair<NODE *,const Entry *>> ready;
+    for(int n=0;n<int(active.size());n++){auto*node=active[n];if(node->geo->HasWorldCuts()){ready.push_back({node,nullptr});continue;}const auto *entry=getLocked(id,n,node);if(!entry)return false;ready.push_back({node,entry});}
     for(auto &[node,entry]:ready){auto&m=node->glob_mtx;auto p=local(m,center);
         if(!entry){std::vector<std::vector<CVECTOR>> polygons;std::function<bool(const GEOS::VERTEX*,int)> callback=[&](const GEOS::VERTEX*v,int n){auto &world=polygons.emplace_back();world.reserve(n);for(int i=0;i<n;i++)world.push_back(m*CVECTOR(v[i].x,v[i].y,v[i].z));return true;};
             {auto *previous=clipCallback;struct Restore{std::function<bool(const GEOS::VERTEX*,int)>*&slot;std::function<bool(const GEOS::VERTEX*,int)>*previous;~Restore(){slot=previous;}} restore{clipCallback,previous};clipCallback=&callback;GEOS::VERTEX cp{p.x,p.y,p.z};node->geo->Clip(nullptr,0,cp,radius,forwardPolygon);}

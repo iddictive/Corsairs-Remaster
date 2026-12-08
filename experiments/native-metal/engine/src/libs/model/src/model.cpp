@@ -505,7 +505,17 @@ uint64_t MODELR::ProcessMessage(MESSAGE &message)
     switch (code)
     {
     case MSG_SEA_REFLECTION_DRAW:
+#ifdef STORM_METAL_RENDERER_CONSUMERS
+    {
+        uint32_t prevLighting = 0;
+        rs->GetRenderState(storm_render::RenderLighting, &prevLighting);
+        rs->SetRenderState(storm_render::RenderLighting, true);
         Realize(0);
+        rs->SetRenderState(storm_render::RenderLighting, prevLighting);
+    }
+#else
+        Realize(0);
+#endif
         break;
     case MSG_MODEL_SET_PARENT: {
         /*entid_t ParentID = message.EntityID();

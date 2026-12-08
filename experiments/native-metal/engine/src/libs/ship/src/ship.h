@@ -274,15 +274,22 @@ class SHIP : public SHIP_BASE
     void ApplyPhonkNuclearImpact(const CVECTOR &center, float radius, int32_t owner,
                                 storm::ship::phonk::NuclearBlast &blast);
     bool RetainedHullRootBox(CVECTOR &boxCenter, CVECTOR &boxSize) const;
+    bool DispatchCleavagePlane(MODEL *model, const storm::ship::phonk::LaserPlane &plane,
+                               const CVECTOR &cutOriginLocal, const CVECTOR &blastCenter, float strength,
+                               float referenceSpan, int32_t owner, ATTRIBUTES *attacker,
+                               const CVECTOR *fragmentImpulse);
     bool CleaveHullAtLocalZ(float targetLocalZ, const CVECTOR &blastCenter, float strength,
+                            int32_t owner, ATTRIBUTES *attacker, const CVECTOR *fragmentImpulse = nullptr,
+                            bool charred = false, float tiltSign = 1.f);
+    bool CleaveHullAtLocalX(float targetLocalX, const CVECTOR &blastCenter, float strength,
                             int32_t owner, ATTRIBUTES *attacker, const CVECTOR *fragmentImpulse = nullptr,
                             bool charred = false, float tiltSign = 1.f);
     bool ApplyBlastHullCleavage(const CVECTOR &center, float strength, int32_t owner,
                                 ATTRIBUTES *attacker, const CVECTOR *fragmentImpulse = nullptr,
-                                bool multiSplit = false);
+                                bool multiSplit = false, bool charred = true);
     void AccumulateHullZoneStress(const CVECTOR &worldPoint, float nominalDamage, float kineticEnergy,
                                   int32_t owner, ATTRIBUTES *attacker, bool isExplosion,
-                                  float blastStrength = 0.f);
+                                  float blastStrength = 0.f, bool allowLowHpOnly = false);
     void AdvancePhonkNuclearPressure(storm::ship::phonk::NuclearBlast &blast,
                                     const std::vector<entid_t> &receivers);
     bool CanFloatPhonkNuclearWreck() const;

@@ -1580,6 +1580,17 @@ void AIBalls::Execute(uint32_t Delta_Time)
             }
             else if (pBall->sBallEvent.empty() || airburstGood >= 0 || fragment || heated)
             {
+                if (isGrapesType && !fragment && !pBall->waterEntered && !pBall->launchedUnderwater)
+                {
+                    const CVECTOR step = vDst - vSrc;
+                    const float traveled = (pBall->vPos - pBall->vFirstPos).GetLength();
+                    const float length = std::min(2.8f, traveled);
+                    if ((~step) > 1.e-6f && length > 0.12f)
+                    {
+                        const CVECTOR direction = !step;
+                        tracerRibbons.push_back({vDst, vDst - direction * length, 0.022f, 0.85f, 0x6024201Cu, 0xC8FFDFA8u});
+                    }
+                }
                 aBallRects.push_back(RS_RECT{});
                 // RS_RECT * pRSR = &aBallRects[aBallRects.Add()];
                 RS_RECT *pRSR = &aBallRects.back();

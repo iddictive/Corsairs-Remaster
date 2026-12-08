@@ -174,3 +174,8 @@ add_executable(volumetric-light-shafts-gpu-probe volumetric_light_shafts_gpu_pro
 target_compile_options(volumetric-light-shafts-gpu-probe PRIVATE -fobjc-arc)
 target_link_libraries(volumetric-light-shafts-gpu-probe PRIVATE "-framework Metal" "-framework Foundation")
 set_target_properties(volumetric-light-shafts-gpu-probe PROPERTIES RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/bin")
+add_executable(water_optics-probe water_optics_probe.mm)
+target_compile_options(water_optics-probe PRIVATE -fobjc-arc)
+target_include_directories(water_optics-probe PRIVATE "${STORM_SOURCE}/src/libs/sea/src" "${STORM_SOURCE}/src/libs/shared_headers/include")
+target_link_libraries(water_optics-probe PRIVATE "-framework Metal" "-framework Foundation")
+set_target_properties(water_optics-probe PROPERTIES RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/bin")

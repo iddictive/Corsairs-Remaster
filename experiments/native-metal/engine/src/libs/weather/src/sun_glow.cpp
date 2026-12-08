@@ -437,10 +437,15 @@ void SUNGLOW::Realize(uint32_t Delta_Time)
 
     View.Transposition();
     auto vCamera = View.Vz();
-    auto fDot = vCamera | (!vSun);
+    auto fDot = vCamera | vSunDir;
 
     fMaxOverflowAlphaValue = (fDot > Overflow.fStart) ? (fDot - Overflow.fStart) / (1.0f - Overflow.fStart) : 0.0f;
-    if (bHaveOverflow)
+#ifdef STORM_METAL_DYNAMIC_SKY_BRIDGE
+    const bool dynamicSkyHandlesSolarGlare = StormMetalCloudFieldCurrent(pRS->GetNativeDevice());
+#else
+    const bool dynamicSkyHandlesSolarGlare = false;
+#endif
+    if (bHaveOverflow && !dynamicSkyHandlesSolarGlare)
     {
         pRS->TextureSet(0, iOverflowTex);
 

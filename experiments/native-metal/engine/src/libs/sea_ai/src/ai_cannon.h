@@ -5,6 +5,7 @@
 #include <limits>
 
 namespace storm_sea_atlas { struct Frame; }
+class SHIP_BASE;
 
 // ============================================================================
 // Master class AICannon
@@ -37,6 +38,8 @@ class AICannon
     float fMaxFireDistance;
 #ifdef STORM_METAL_SHIP_HULL_DAMAGE
     mutable entid_t supportParent = 0;
+    mutable Entity *supportParentEntity = nullptr;
+    mutable SHIP_BASE *supportParentShip = nullptr;
     mutable uint64_t supportGeneration = 0;
     mutable uint32_t supportRevision = uint32_t(-1);
     mutable bool supportRetained = true;

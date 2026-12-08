@@ -599,20 +599,88 @@ float ISLAND::TraceWorldWeapon(const CVECTOR &from, const CVECTOR &to, entid_t &
 {
     receiver = 0;
 #ifdef STORM_METAL_SHIP_HULL_DAMAGE
-    if (!worldCuts.empty()) worldCutsReady = BindWorldCuts(worldCuts, false);
-    float nearest = 2.f;
-    for (const auto id : WorldModels())
+    if (!worldCuts.empty() && !worldCutsReady) worldCutsReady = BindWorldCuts(worldCuts, false);
+    auto segmentIntersectsWorldBox = [&](const CVECTOR &lo, const CVECTOR &hi) {
+        if (std::max(from.x, to.x) < lo.x || std::min(from.x, to.x) > hi.x) return false;
+        if (std::max(from.y, to.y) < lo.y || std::min(from.y, to.y) > hi.y) return false;
+        if (std::max(from.z, to.z) < lo.z || std::min(from.z, to.z) > hi.z) return false;
+        float tmin = 0.f, tmax = 1.f;
+        const auto slab = [&](float a, float d, float mn, float mx) {
+            if (std::abs(d) < 1e-8f) return a >= mn && a <= mx;
+            const float inv = 1.f / d;
+            float t0 = (mn - a) * inv, t1 = (mx - a) * inv;
+            if (t0 > t1) std::swap(t0, t1);
+            tmin = std::max(tmin, t0); tmax = std::min(tmax, t1);
+            return tmin <= tmax;
+        };
+        return slab(from.x, to.x - from.x, lo.x, hi.x) &&
+               slab(from.y, to.y - from.y, lo.y, hi.y) &&
+               slab(from.z, to.z - from.z, lo.z, hi.z);
+    };
+    bool cacheValid = (worldTraceCacheRevision == worldCutRevision);
+    if (cacheValid)
     {
-        if (id == worldReflection) continue;
-        auto *model = static_cast<MODEL *>(core.GetEntityPointer(id));
+        for (const auto &entry : worldTraceCache)
+        {
+            if (core.GetEntityPointer(entry.id) != entry.entity)
+            { cacheValid = false; break; }
+        }
+    }
+    if (!cacheValid)
+    {
+        worldTraceCache.clear();
+        for (const auto id : WorldModels())
+        {
+            if (id == worldReflection) continue;
+            auto *entity = core.GetEntityPointer(id);
+            auto *model = static_cast<MODEL *>(entity);
+            if (!model) continue;
+            WorldTraceEntry entry{};
+            entry.id = id;
+            entry.entity = entity;
+            entry.model = model;
+            entry.authored = WorldAuthoredMatrix(id);
+            const auto visible = model->mtx;
+            const bool matrixDiffers = std::memcmp(&visible, &entry.authored, sizeof(CMatrix)) != 0;
+            if (matrixDiffers) { model->mtx = entry.authored; model->Update(); }
+            bool firstBox = true;
+            for (int n = 0; auto *node = model->GetNode(n); ++n)
+            {
+                if (!node->geo) continue;
+                GEOS::INFO info{};
+                node->geo->GetInfo(info);
+                const CVECTOR center(info.boxcenter.x, info.boxcenter.y, info.boxcenter.z);
+                const CVECTOR ext(info.boxsize.x * .5f + 1.f, info.boxsize.y * .5f + 1.f, info.boxsize.z * .5f + 1.f);
+                for (int cx : {-1, 1}) for (int cy : {-1, 1}) for (int cz : {-1, 1})
+                {
+                    const auto p = node->glob_mtx * CVECTOR(center.x + cx * ext.x, center.y + cy * ext.y, center.z + cz * ext.z);
+                    if (firstBox) { entry.minB = entry.maxB = p; firstBox = false; }
+                    else
+                    {
+                        entry.minB.x = std::min(entry.minB.x, p.x); entry.maxB.x = std::max(entry.maxB.x, p.x);
+                        entry.minB.y = std::min(entry.minB.y, p.y); entry.maxB.y = std::max(entry.maxB.y, p.y);
+                        entry.minB.z = std::min(entry.minB.z, p.z); entry.maxB.z = std::max(entry.maxB.z, p.z);
+                    }
+                }
+            }
+            if (matrixDiffers) { model->mtx = visible; model->Update(); }
+            entry.hasBounds = !firstBox;
+            worldTraceCache.push_back(entry);
+        }
+        worldTraceCacheRevision = worldCutRevision;
+    }
+    float nearest = 2.f;
+    for (const auto &entry : worldTraceCache)
+    {
+        if (entry.hasBounds && !segmentIntersectsWorldBox(entry.minB, entry.maxB)) continue;
+        auto *model = entry.model;
         const auto visible = model->mtx;
-        model->mtx = WorldAuthoredMatrix(id);
-        model->Update();
+        const bool matrixDiffers = std::memcmp(&visible, &entry.authored, sizeof(CMatrix)) != 0;
+        if (matrixDiffers) { model->mtx = entry.authored; model->Update(); }
         const auto hit = model->Trace(from, to);
-        model->mtx = visible;
-        model->Update();
+        if (matrixDiffers) { model->mtx = visible; model->Update(); }
         if (std::isfinite(hit) && hit >= 0.f && hit <= 1.f && hit < nearest)
-        { nearest = hit; receiver = id; }
+        { nearest = hit; receiver = entry.id; }
     }
     for (const auto id : residentRegions) if (auto *region = Region(id))
     {

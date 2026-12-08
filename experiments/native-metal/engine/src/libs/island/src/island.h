@@ -120,6 +120,16 @@ class ISLAND : public ISLAND_BASE
     std::shared_ptr<std::atomic<bool>> worldCutCancel;
     uint64_t worldCutEpoch=0;
     uint64_t worldCutRevision=0;
+    struct WorldTraceEntry {
+        entid_t id = 0;
+        Entity *entity = nullptr;
+        MODEL *model = nullptr;
+        CMatrix authored{};
+        CVECTOR minB{0.f}, maxB{0.f};
+        bool hasBounds = false;
+    };
+    mutable uint64_t worldTraceCacheRevision = ~0ull;
+    mutable std::vector<WorldTraceEntry> worldTraceCache;
     bool StartWorldCutWork();
     void PollWorldCutWork(uint32_t delta);
     void CancelWorldCutWork();

@@ -4050,9 +4050,16 @@ float SHIP::Cannon_Trace(int32_t iBallOwner, const CVECTOR &vSrc, const CVECTOR 
         const bool hpAfterPresent=shipAfter && shipAfter->GetAttribute("HP");
         const float hpAfter=hpAfterPresent ? shipAfter->GetAttributeAsFloat("HP") : 0.f;
         const float admitted=storm_hull_damage::admittedDamage(hpBeforePresent,hpBefore,hpAfterPresent,hpAfter);
-        if (structural && profile != HullProjectileProfile::Grape && (admitted > 0.f || (wreckBefore && kineticEnergy > 1.f)))
-            AccumulateHullZoneStress(vTemp, admitted, kineticEnergy, iBallOwner, nullptr,
-                                     profile == HullProjectileProfile::Bomb, 0.f);
+        const float maxShipHP = std::max(400.f, GetAShip() ? GetAShip()->GetAttributeAsFloat("HP") : std::max(1200.f, hpBefore));
+        if (structural && profile != HullProjectileProfile::Grape &&
+            (profile != HullProjectileProfile::Knippel || wreckBefore || hpAfter <= maxShipHP * .35f) &&
+            (admitted > 0.f || (wreckBefore && kineticEnergy > 1.f)))
+        {
+            const float zoneDamage = (profile == HullProjectileProfile::Knippel) ? admitted * .35f : admitted;
+            const float zoneKinetic = wreckBefore ? kineticEnergy : 0.f;
+            AccumulateHullZoneStress(vTemp, zoneDamage, zoneKinetic, iBallOwner, nullptr,
+                                     false, 0.f, true);
+        }
         if (!structural || !ApplyHullProjectileImpact(vTemp,hitNormal,vDir,admitted,iBallOwner,profile,kineticEnergy))
             core.Send_Message(blots_id, "lffffff", MSG_BLOTS_HIT, vTemp.x, vTemp.y, vTemp.z, vDir.x, vDir.y, vDir.z);
     }

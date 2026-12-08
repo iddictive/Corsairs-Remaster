@@ -48,17 +48,23 @@ template<class Sample> AuthoredSeaFill projectSeaFill(Sample sample) {
 }
 
 inline AuthoredSeaFill seaFillSnapshot(const std::array<AuthoredSeaFill,4>& sets,
-                                       const float (&weights)[4], float yaw, uint32_t ambient) {
+                                       const float (&weights)[4], float yaw, uint32_t ambient,
+                                       uint32_t skyColor = 0xffffffffu) {
     AuthoredSeaFill out{};
     if (!std::isfinite(yaw)) return {};
+    const float tint[3]={
+        float((skyColor>>16)&255u)/255.f,
+        float((skyColor>>8)&255u)/255.f,
+        float(skyColor&255u)/255.f
+    };
     for (int i=0; i<4; ++i) {
         if (!std::isfinite(weights[i])) return {};
         if (weights[i]<=0.f) continue;
         if (!sets[i].valid) return {};
         for (int b=0; b<4; ++b) for (int k=0; k<3; ++k)
-            out.sh[b][k]+=sets[i].sh[b][k]*weights[i];
+            out.sh[b][k]+=sets[i].sh[b][k]*weights[i]*tint[k];
         for (unsigned b=0; b<out.bins; ++b) for (int k=0; k<3; ++k)
-            out.radiance[b][k]+=sets[i].radiance[b][k]*weights[i];
+            out.radiance[b][k]+=sets[i].radiance[b][k]*weights[i]*tint[k];
     }
     const float c=std::cos(yaw), s=std::sin(yaw);
     constexpr float Y[]={.2126f,.7152f,.0722f};
@@ -70,12 +76,17 @@ inline AuthoredSeaFill seaFillSnapshot(const std::array<AuthoredSeaFill,4>& sets
         skyY+=Y[k]*(out.sh[0][k]+out.sh[2][k]);
         budget+=Y[k]*float((ambient>>(16-8*k))&255u)/255.f;
     }
-    // Redistribute WEATHER's existing ambient, don't add a second sunny sky
-    // or amplify a dark photo. A small nondirectional term retains the bounce.
+    // Match the actual visible (Sky.Color-tinted) sky brightness rather than
+    // crushing daylight/sunset islands & hulls down to legacy Sun.Ambient.
     if (!(budget>0.f && skyY>0.f)) return {};
-    const float gain=.80f*std::min(1.f,budget/skyY);
+    const float targetEnergy=std::max(budget,skyY*.85f);
+    const float gain=.85f*std::min(1.f,targetEnergy/skyY);
+    for (auto& band:out.sh) for (float& v:band) v*=gain;
+    // Open-ocean horizon bounce lifts vertical hulls & coastal forts without
+    // inventing a light floor at night (proportional to tinted sky energy).
+    for (int k=0; k<3; ++k) out.sh[0][k]+=.12f*(out.sh[0][k]+out.sh[2][k]);
     for (auto& band:out.sh) for (float& v:band) {
-        const int step=int(std::round(v*gain*2048.f));
+        const int step=int(std::round(v*2048.f));
         v=float(step)/2048.f; // keep sub-code-value motion out of the CPU vertex cache
     }
     // Hand back energy the photograph did not supply. In particular, a near-
@@ -83,11 +94,11 @@ inline AuthoredSeaFill seaFillSnapshot(const std::array<AuthoredSeaFill,4>& sets
     float allocated=0.f;
     for (int k=0;k<3;++k) allocated+=Y[k]*(out.sh[0][k]+out.sh[2][k]);
     if (allocated<=0.f) return {};
-    out.ambientRemainder=std::round(std::clamp(1.f-allocated/budget,.20f,1.f)*2048.f)/2048.f;
+    out.ambientRemainder=std::round(std::clamp(1.f-allocated/targetEnergy,.22f,1.f)*2048.f)/2048.f;
     out.yaw=yaw;
     // Keep the photographic contrast without allowing a daylight plate to
     // turn into a self-lit night reflection under a dark weather tint.
-    for (auto &bin:out.radiance) for(float &v:bin) v*=std::min(1.f,budget/skyY);
+    for (auto &bin:out.radiance) for(float &v:bin) v*=std::min(1.f,targetEnergy/skyY);
     out.valid=true;
     return out;
 }

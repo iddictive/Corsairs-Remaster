@@ -4,35 +4,50 @@
 // this operation: height, horizontal displacement, normal and UV then converge
 // together. Scalar WaveXZ used by ship buoyancy/collision is never modified.
 inline void SeaMorphGrid(float& x, float& z, float cameraX, float cameraRelY, float cameraZ,
-                         int level, float gridStep, float lodScale)
+                         int level, float gridStep, float lodScale, float* effectiveStep = nullptr)
 {
-    if (!(gridStep > 0.f) || !(lodScale > 0.f)) return;
-    const float dy2 = cameraRelY * cameraRelY;
+    if (!(gridStep > 0.f) || !(lodScale > 0.f)) {
+        if (effectiveStep) *effectiveStep = 0.f;
+        return;
+    }
+    const double gStep = double(gridStep);
+    const double lScale = double(lodScale);
+    const double invSqrtLod = 1.0 / std::sqrt(lScale);
+    const double camX = double(cameraX);
+    const double camZ = double(cameraZ);
+    const double dy2 = double(cameraRelY) * double(cameraRelY);
+    double px = double(x);
+    double pz = double(z);
+    double effStep = gStep * std::ldexp(1.0, level);
     for (int l = level; l < 20; ++l) {
-        const float next = std::ldexp(1.f, l + 1);
-        const float end = next / std::sqrt(lodScale);
-        const float morphEnd = end * .98f;
-        const float dx = x - cameraX, dz = z - cameraZ;
-        const float distanceSquared = dx * dx + dy2 + dz * dz;
+        const double next = std::ldexp(1.0, l + 1);
+        const double end = next * invSqrtLod;
+        const double morphEnd = end * 0.98;
+        const double dx = px - camX, dz = pz - camZ;
+        const double distanceSquared = dx * dx + dy2 + dz * dz;
         // Widen morph band across half the octave with C^1 smoothstep and finish
         // strictly inside the quadtree boundary so slope creases never ring the water.
-        const float transitionStart = end * .50f;
-        float weight;
+        const double transitionStart = end * 0.50;
+        double weight;
         if (distanceSquared <= transitionStart * transitionStart) break;
-        if (distanceSquared >= morphEnd * morphEnd) weight = 1.f;
+        if (distanceSquared >= morphEnd * morphEnd) weight = 1.0;
         else {
-            const float t = (std::sqrt(distanceSquared) - transitionStart) /
-                            (morphEnd - transitionStart);
-            weight = t * t * (3.f - 2.f * t);
+            const double t = (std::sqrt(distanceSquared) - transitionStart) /
+                             (morphEnd - transitionStart);
+            weight = t * t * (3.0 - 2.0 * t);
         }
-        const float step = gridStep * next;
+        const double step = gStep * next;
+        effStep = step * (0.5 + 0.5 * weight);
         // Round to the fine lattice first to avoid floating-point noise causing
         // an exactly even coarse vertex to collapse into the preceding cell.
-        const float fineStep = step * .5f;
-        const float targetX = std::floor(std::round(x / fineStep) * .5f) * step;
-        const float targetZ = std::floor(std::round(z / fineStep) * .5f) * step;
-        x += (targetX - x) * weight;
-        z += (targetZ - z) * weight;
-        if (weight < 1.f) break;
+        const double fineStep = step * 0.5;
+        const double targetX = std::floor(std::round(px / fineStep) * 0.5) * step;
+        const double targetZ = std::floor(std::round(pz / fineStep) * 0.5) * step;
+        px += (targetX - px) * weight;
+        pz += (targetZ - pz) * weight;
+        if (weight < 1.0) break;
     }
+    x = float(px);
+    z = float(pz);
+    if (effectiveStep) *effectiveStep = float(effStep);
 }

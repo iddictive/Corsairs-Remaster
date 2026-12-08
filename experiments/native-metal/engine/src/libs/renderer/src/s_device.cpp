@@ -2598,6 +2598,7 @@ void DX9RENDER::SetTransform(int32_t type, storm_render::Matrix *mtx)
         mw.Pos() -= vDeltaWorld;
 #ifdef STORM_METAL_DYNAMIC_LIGHTING_BRIDGE
         StormMetalRebaseWorld(renderDevice, mw);
+        StormMetalSetWorldOrigin(renderDevice, &vWordRelationPos.x);
 #else
         renderDevice->SetTransform(storm_render::TransformWorld, mw);
 #endif

@@ -35,12 +35,14 @@ need("bool weatherWaterEffect=false" in resources,
 
 need("fragment float4 seafoam_fs" in sea and "fragment float4 seafoam_modern_fs" in sea,
      "original and weather-aware foam paths must remain separate")
-need("float4(foam.rgb*tint,o.t3.z)" in sea,
-     "weather foam may alter RGB but must preserve authored alpha")
+need("float alpha=seaOrdinaryFoamAlpha(" in sea,
+     "modern foam alpha must remain owned by seaOrdinaryFoamAlpha")
+need("float coverage=o.t3.z" in sea,
+     "original seafoam_fs must preserve authored coverage")
 need("weatherBoundedReflection" in sea and "texture2d" not in
      sea[sea.index("float3 weatherBoundedReflection"):sea.index("float4 modernSeaMaterial")],
      "reflection bound must add no texture sample or pass")
-sun_road = sea[sea.index("fragment float4 seasun_modern_fs"):sea.index("fragment float4 sea3_modern_fs")]
+sun_road = sea[sea.index("float4 seaSunModernColor("):sea.index("fragment float4 sea3_modern_fs")]
 need("modernSeaFresnel(dot(n,eye))" in sun_road and
      "weatherBoundedReflection(sunRoad.rgb" not in sun_road,
      "localized sun/moon highlights must use Fresnel rather than the broad fog ceiling")

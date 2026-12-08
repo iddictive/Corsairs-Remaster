@@ -29,6 +29,44 @@ bool SHIP::RetainedHullRootBox(CVECTOR &boxCenter, CVECTOR &boxSize) const
            boxSize.x > 0.f && boxSize.y > 0.f && boxSize.z > 0.f;
 }
 
+bool SHIP::DispatchCleavagePlane(MODEL *model, const storm::ship::phonk::LaserPlane &plane,
+                                 const CVECTOR &cutOriginLocal, const CVECTOR &blastCenter, float strength,
+                                 float referenceSpan, int32_t owner, ATTRIBUTES *attacker,
+                                 const CVECTOR *fragmentImpulse)
+{
+    CVECTOR worldNormal = model->mtx * plane.normal - model->mtx.Pos();
+    if (~worldNormal > 1.e-4f) worldNormal = !worldNormal;
+    else worldNormal = CVECTOR(0.f, 0.f, 1.f);
+    CVECTOR away = (model->mtx * cutOriginLocal) - blastCenter;
+    if (~away > 1.e-4f) away = !away;
+    else away = worldNormal;
+    CVECTOR push = !(worldNormal * .75f + away * .45f + CVECTOR(0.f, .28f, 0.f));
+    const CVECTOR defaultImpulse = push * std::clamp(4.5f + strength * 14.f, 4.5f, 22.f);
+    const CVECTOR impulse = fragmentImpulse ? (*fragmentImpulse + push * 3.5f) : defaultImpulse;
+    return ApplyPhonkLaserCut(plane, false, owner, attacker, false, impulse,
+                              std::clamp(referenceSpan * .25f, 3.f, 14.f));
+}
+
+namespace {
+void configureWoodFracturePlane(storm::ship::phonk::LaserPlane &plane, const CVECTOR &normal,
+                              const CVECTOR &boxSize, float cutCoord, size_t existingCuts, bool charred)
+{
+    CVECTOR grain = normal ^ CVECTOR(0.f, 1.f, 0.f);
+    if ((~grain) < 1.e-4f) grain = normal ^ CVECTOR(1.f, 0.f, 0.f);
+    grain = grain - normal * (grain | normal);
+    const float grainLen = std::sqrt(~grain);
+    if (grainLen > 1.e-5f) grain *= 1.f / grainLen;
+    else grain = CVECTOR(0.f, 1.f, 0.f);
+    const float timberSpan = std::max(1.2f, std::min(boxSize.x, boxSize.y));
+    plane.grain = grain;
+    plane.roughness = std::clamp(timberSpan * .09f, .24f, .65f);
+    plane.spacing = std::clamp(timberSpan * .16f, .50f, 1.30f);
+    plane.phase = std::clamp(cutCoord * .37f + float(existingCuts) * .61f, -1000.f, 1000.f);
+    plane.charred = charred;
+    plane.laserGlow = false;
+}
+}
+
 bool SHIP::CleaveHullAtLocalZ(float targetLocalZ, const CVECTOR &blastCenter, float strength,
                               int32_t owner, ATTRIBUTES *attacker, const CVECTOR *fragmentImpulse,
                               bool charred, float tiltSign)
@@ -39,36 +77,44 @@ bool SHIP::CleaveHullAtLocalZ(float targetLocalZ, const CVECTOR &blastCenter, fl
     if (!root || !root->geo) return false;
     CVECTOR boxCenter(0.f), boxSize(0.f);
     if (!RetainedHullRootBox(boxCenter, boxSize)) return false;
-    if (boxSize.x < 1.5f || boxSize.y < 1.5f || boxSize.z < 4.5f) return false;
+    if (boxSize.x < 1.5f || boxSize.y < 1.5f || boxSize.z < 2.8f) return false;
 
-    const float spanZ = std::max(boxSize.z, 2.f);
-    const float cutZ = std::clamp(targetLocalZ, boxCenter.z - spanZ * .34f, boxCenter.z + spanZ * .34f);
-    const float dirZ = (cutZ >= boxCenter.z) ? 1.f : -1.f;
+    float liveMinZ = boxCenter.z - boxSize.z * .5f;
+    float liveMaxZ = boxCenter.z + boxSize.z * .5f;
+    auto clampQueuedPlane = [&](const storm::ship::phonk::LaserCutRequest &req) {
+        if (req.releaseOnly || !req.plane.beams.empty() || std::abs(req.plane.normal.z) < .5f) return;
+        const float planeZ = (req.plane.distance - req.plane.normal.x * boxCenter.x - req.plane.normal.y * boxCenter.y) /
+                             req.plane.normal.z;
+        if (!std::isfinite(planeZ)) return;
+        if (req.plane.normal.z > 0.f) liveMaxZ = std::min(liveMaxZ, planeZ);
+        else liveMinZ = std::max(liveMinZ, planeZ);
+    };
+    if (phonkLaserWork.active) clampQueuedPlane(*phonkLaserWork.active);
+    for (const auto &req : phonkLaserWork.requests) clampQueuedPlane(req);
+
+    const float liveSpan = liveMaxZ - liveMinZ;
+    if (liveSpan < 2.6f) return false;
+    const float liveCenter = (liveMinZ + liveMaxZ) * .5f;
+    const float margin = std::clamp(liveSpan * .18f, .9f, liveSpan * .34f);
+    const float cutZ = std::clamp(targetLocalZ, liveMinZ + margin, liveMaxZ - margin);
+    const float dirZ = (cutZ >= liveCenter) ? 1.f : -1.f;
     CVECTOR localNormal(tiltSign * .22f, -.16f, dirZ);
     localNormal = !localNormal;
     storm::ship::phonk::LaserPlane plane{};
     plane.normal = localNormal;
     plane.distance = plane.normal | CVECTOR(boxCenter.x, boxCenter.y, cutZ);
-    plane.charred = charred;
-    plane.roughness = 0.f;
+    configureWoodFracturePlane(plane, localNormal, boxSize, cutZ, phonkLaser.cuts.size(), charred);
 
-    CVECTOR worldNormal = model->mtx * plane.normal - model->mtx.Pos();
-    if (~worldNormal > 1.e-4f) worldNormal = !worldNormal;
-    else worldNormal = CVECTOR(0.f, 0.f, 1.f);
-    CVECTOR away = (model->mtx * CVECTOR(boxCenter.x, boxCenter.y, cutZ)) - blastCenter;
-    if (~away > 1.e-4f) away = !away;
-    else away = worldNormal;
-    CVECTOR push = !(worldNormal * .75f + away * .45f + CVECTOR(0.f, .28f, 0.f));
-    const CVECTOR defaultImpulse = push * std::clamp(4.5f + strength * 14.f, 4.5f, 22.f);
-    const CVECTOR impulse = fragmentImpulse ? (*fragmentImpulse + push * 3.5f) : defaultImpulse;
-    if (!ApplyPhonkLaserCut(plane, false, owner, attacker, false, impulse, std::clamp(spanZ * .25f, 3.f, 14.f)))
+    if (!DispatchCleavagePlane(model, plane, CVECTOR(boxCenter.x, boxCenter.y, cutZ),
+                               blastCenter, strength, liveSpan, owner, attacker, fragmentImpulse))
         return false;
     ++phonkLaser.fractureCount;
     return true;
 }
 
-bool SHIP::ApplyBlastHullCleavage(const CVECTOR &center, float strength, int32_t owner,
-                                  ATTRIBUTES *attacker, const CVECTOR *fragmentImpulse, bool multiSplit)
+bool SHIP::CleaveHullAtLocalX(float targetLocalX, const CVECTOR &blastCenter, float strength,
+                              int32_t owner, ATTRIBUTES *attacker, const CVECTOR *fragmentImpulse,
+                              bool charred, float tiltSign)
 {
     if (!bMounted || !GetACharacter() || !(strength > 0.f) || !std::isfinite(strength)) return false;
     auto *model = GetModel();
@@ -76,7 +122,51 @@ bool SHIP::ApplyBlastHullCleavage(const CVECTOR &center, float strength, int32_t
     if (!root || !root->geo) return false;
     CVECTOR boxCenter(0.f), boxSize(0.f);
     if (!RetainedHullRootBox(boxCenter, boxSize)) return false;
-    if (boxSize.x < 1.5f || boxSize.y < 1.5f || boxSize.z < 4.5f) return false;
+    if (boxSize.x < 2.2f || boxSize.y < 1.5f || boxSize.z < 2.2f) return false;
+
+    float liveMinX = boxCenter.x - boxSize.x * .5f;
+    float liveMaxX = boxCenter.x + boxSize.x * .5f;
+    auto clampQueuedPlane = [&](const storm::ship::phonk::LaserCutRequest &req) {
+        if (req.releaseOnly || !req.plane.beams.empty() || std::abs(req.plane.normal.x) < .5f) return;
+        const float planeX = (req.plane.distance - req.plane.normal.y * boxCenter.y - req.plane.normal.z * boxCenter.z) /
+                             req.plane.normal.x;
+        if (!std::isfinite(planeX)) return;
+        if (req.plane.normal.x > 0.f) liveMaxX = std::min(liveMaxX, planeX);
+        else liveMinX = std::max(liveMinX, planeX);
+    };
+    if (phonkLaserWork.active) clampQueuedPlane(*phonkLaserWork.active);
+    for (const auto &req : phonkLaserWork.requests) clampQueuedPlane(req);
+
+    const float liveSpan = liveMaxX - liveMinX;
+    if (liveSpan < 2.0f) return false;
+    const float liveCenter = (liveMinX + liveMaxX) * .5f;
+    const float margin = std::clamp(liveSpan * .20f, .6f, liveSpan * .34f);
+    const float cutX = std::clamp(targetLocalX, liveMinX + margin, liveMaxX - margin);
+    const float dirX = (cutX >= liveCenter) ? 1.f : -1.f;
+    CVECTOR localNormal(dirX * .92f, -.18f, tiltSign * .24f);
+    localNormal = !localNormal;
+    storm::ship::phonk::LaserPlane plane{};
+    plane.normal = localNormal;
+    plane.distance = plane.normal | CVECTOR(cutX, boxCenter.y, boxCenter.z);
+    configureWoodFracturePlane(plane, localNormal, boxSize, cutX, phonkLaser.cuts.size(), charred);
+
+    if (!DispatchCleavagePlane(model, plane, CVECTOR(cutX, boxCenter.y, boxCenter.z),
+                               blastCenter, strength, std::max(liveSpan, boxSize.z), owner, attacker, fragmentImpulse))
+        return false;
+    ++phonkLaser.fractureCount;
+    return true;
+}
+
+bool SHIP::ApplyBlastHullCleavage(const CVECTOR &center, float strength, int32_t owner,
+                                  ATTRIBUTES *attacker, const CVECTOR *fragmentImpulse, bool multiSplit, bool charred)
+{
+    if (!bMounted || !GetACharacter() || !(strength > 0.f) || !std::isfinite(strength)) return false;
+    auto *model = GetModel();
+    auto *root = model ? model->GetNode(0) : nullptr;
+    if (!root || !root->geo) return false;
+    CVECTOR boxCenter(0.f), boxSize(0.f);
+    if (!RetainedHullRootBox(boxCenter, boxSize)) return false;
+    if (boxSize.y < 1.5f || (boxSize.z < 2.8f && boxSize.x < 2.2f)) return false;
 
     CVECTOR localPoint;
     model->mtx.MulToInv(center, localPoint);
@@ -84,22 +174,43 @@ bool SHIP::ApplyBlastHullCleavage(const CVECTOR &center, float strength, int32_t
     const float minCutZ = boxCenter.z - spanZ * .32f;
     const float maxCutZ = boxCenter.z + spanZ * .32f;
     const float targetZ = std::clamp(localPoint.z, minCutZ, maxCutZ);
-    const float tiltSign = (localPoint.x >= 0.f ? 1.f : -1.f);
-    const bool accepted = CleaveHullAtLocalZ(targetZ, center, strength, owner, attacker, fragmentImpulse, true, tiltSign);
-    if (accepted && multiSplit && boxSize.z >= 10.f && strength >= .70f)
+    const float tiltSign = (localPoint.x >= boxCenter.x ? 1.f : -1.f);
+
+    bool accepted = false;
+    const bool preferXCut = (spanZ < boxSize.x * 1.15f) && (boxSize.x >= 2.6f);
+    if (preferXCut)
     {
-        const float secondaryZ = (targetZ >= boxCenter.z)
-            ? std::clamp(boxCenter.z - spanZ * .24f, minCutZ, maxCutZ)
-            : std::clamp(boxCenter.z + spanZ * .24f, minCutZ, maxCutZ);
-        if (std::abs(secondaryZ - targetZ) >= 2.5f)
-            CleaveHullAtLocalZ(secondaryZ, center, strength * .85f, owner, attacker, fragmentImpulse, true, -tiltSign);
+        accepted = CleaveHullAtLocalX(localPoint.x, center, strength, owner, attacker, fragmentImpulse, charred,
+                                       (localPoint.z >= boxCenter.z ? 1.f : -1.f));
+    }
+    if (!accepted)
+        accepted = CleaveHullAtLocalZ(targetZ, center, strength, owner, attacker, fragmentImpulse, charred, tiltSign);
+    if (!accepted)
+        accepted = CleaveHullAtLocalX(localPoint.x, center, strength, owner, attacker, fragmentImpulse, charred,
+                                      (localPoint.z >= boxCenter.z ? 1.f : -1.f));
+
+    if (accepted && multiSplit && strength >= .65f)
+    {
+        if (boxSize.z >= 9.f)
+        {
+            const float secondaryZ = (targetZ >= boxCenter.z)
+                ? std::clamp(boxCenter.z - spanZ * .24f, minCutZ, maxCutZ)
+                : std::clamp(boxCenter.z + spanZ * .24f, minCutZ, maxCutZ);
+            if (std::abs(secondaryZ - targetZ) >= 2.2f)
+                CleaveHullAtLocalZ(secondaryZ, center, strength * .85f, owner, attacker, fragmentImpulse, charred, -tiltSign);
+        }
+        else if (boxSize.x >= 3.2f)
+        {
+            CleaveHullAtLocalX(boxCenter.x - tiltSign * boxSize.x * .18f, center, strength * .85f, owner, attacker,
+                               fragmentImpulse, charred, -tiltSign);
+        }
     }
     return accepted;
 }
 
 void SHIP::AccumulateHullZoneStress(const CVECTOR &worldPoint, float nominalDamage, float kineticEnergy,
                                     int32_t owner, ATTRIBUTES *attacker, bool isExplosion,
-                                    float blastStrength)
+                                    float blastStrength, bool allowLowHpOnly)
 {
     if (!bMounted || !GetACharacter()) return;
     auto *model = GetModel();
@@ -107,7 +218,7 @@ void SHIP::AccumulateHullZoneStress(const CVECTOR &worldPoint, float nominalDama
     if (!std::isfinite(nominalDamage) && !std::isfinite(kineticEnergy)) return;
     CVECTOR boxCenter(0.f), boxSize(0.f);
     if (!RetainedHullRootBox(boxCenter, boxSize)) return;
-    if (boxSize.x < 1.5f || boxSize.y < 1.5f || boxSize.z < 4.5f) return;
+    if (boxSize.x < 1.5f || boxSize.y < 1.5f || (boxSize.z < 2.8f && boxSize.x < 2.2f)) return;
 
     CVECTOR localHit;
     model->mtx.MulToInv(worldPoint, localHit);
@@ -120,7 +231,9 @@ void SHIP::AccumulateHullZoneStress(const CVECTOR &worldPoint, float nominalDama
     const float curHP = isDead() ? 0.f : std::max(0.f, shipAttr ? shipAttr->GetAttributeAsFloat("HP") : 0.f);
     const float maxHP = std::max(400.f, GetAShip() ? GetAShip()->GetAttributeAsFloat("HP") : std::max(1200.f, curHP));
     const float hpFraction = std::clamp(curHP / maxHP, 0.f, 1.f);
-    const float keEquiv = std::max(0.f, kineticEnergy) * .0022f;
+    // Only dead wrecks (0 HP left to debit) or high-explosive warheads fall back
+    // to raw kinetic energy. Live hull cannons/chain-shot must pay from real admitted HP.
+    const float keEquiv = (isDead() || isExplosion) ? std::max(0.f, kineticEnergy) * .0018f : 0.f;
     const float effectiveWork = std::max(std::max(0.f, nominalDamage), keEquiv);
     if (effectiveWork <= 1.f && blastStrength <= .05f) return;
 
@@ -129,20 +242,25 @@ void SHIP::AccumulateHullZoneStress(const CVECTOR &worldPoint, float nominalDama
     const float deltaStress = effectiveWork / zoneCapacity + std::max(0.f, blastStrength) * (isExplosion ? .55f : 0.f);
     if (deltaStress <= .005f) return;
 
-    phonkLaser.zoneStress[zone] = std::min(4.f, phonkLaser.zoneStress[zone] + deltaStress);
-    if (zone > 0) phonkLaser.zoneStress[zone - 1] = std::min(4.f, phonkLaser.zoneStress[zone - 1] + deltaStress * .25f);
-    if (zone + 1 < zones) phonkLaser.zoneStress[zone + 1] = std::min(4.f, phonkLaser.zoneStress[zone + 1] + deltaStress * .25f);
+    const bool gunLowHpGate = allowLowHpOnly && !isDead() && !isExplosion && hpFraction > .45f;
+    const float stressCap = gunLowHpGate ? .88f : 4.f;
+    phonkLaser.zoneStress[zone] = std::min(stressCap, phonkLaser.zoneStress[zone] + deltaStress);
+    if (zone > 0) phonkLaser.zoneStress[zone - 1] = std::min(stressCap, phonkLaser.zoneStress[zone - 1] + deltaStress * .25f);
+    if (zone + 1 < zones) phonkLaser.zoneStress[zone + 1] = std::min(stressCap, phonkLaser.zoneStress[zone + 1] + deltaStress * .25f);
 
-    if (phonkLaser.time - phonkLaser.zoneLastCleavedAt[zone] < .45) return;
-    if (phonkLaser.fractureCount >= 4) return;
+    if (gunLowHpGate) return;
+    if (!isExplosion && phonkLaser.time - phonkLaser.lastGunCleavedAt < .75) return;
+    if (phonkLaser.time - phonkLaser.zoneLastCleavedAt[zone] < .35) return;
+    const uint32_t maxFractures = std::min<uint32_t>(storm_hull_damage::MaxSplitPlanes / 2u, 10u);
+    if (phonkLaser.fractureCount >= maxFractures) return;
 
     const float totalStress = phonkLaser.zoneStress[zone];
     const float overkill = deltaStress;
     float chance = 0.f;
     if (overkill >= .72f)
-        chance = std::clamp((overkill - .52f) * 1.45f + (1.f - hpFraction) * .20f, .25f, .98f);
+        chance = std::clamp((overkill - .52f) * 1.45f + (1.f - hpFraction) * .20f, .35f, 1.f);
     else if (totalStress >= 1.f)
-        chance = std::clamp((totalStress - .82f) * 1.55f + (isExplosion ? .18f : 0.f) + (isDead() ? .15f : 0.f), .22f, .96f);
+        chance = std::clamp((totalStress - .82f) * 1.55f + (isExplosion ? .18f : 0.f) + (isDead() ? .15f : 0.f), .28f, 1.f);
 
     if (chance <= 0.f) return;
     const float roll = float(std::rand()) / float(RAND_MAX);
@@ -154,19 +272,14 @@ void SHIP::AccumulateHullZoneStress(const CVECTOR &worldPoint, float nominalDama
 
     const float sliceCenterZ = (boxCenter.z - halfZ) + (float(zone) + .5f) / float(zones) * boxSize.z;
     const float cutStrength = std::clamp(std::max(blastStrength, overkill * .75f), .28f, 1.f);
-    const float tiltSign = (localHit.x >= 0.f ? 1.f : -1.f);
-    const bool multiSplit = (overkill >= 1.85f && boxSize.z >= 10.f && phonkLaser.fractureCount == 0);
-    if (CleaveHullAtLocalZ(sliceCenterZ, worldPoint, cutStrength, owner, attacker, nullptr, isExplosion, tiltSign))
+    const float tiltSign = (localHit.x >= boxCenter.x ? 1.f : -1.f);
+    const bool multiSplit = (overkill >= 1.75f && boxSize.z >= 9.f && isExplosion);
+    if (ApplyBlastHullCleavage(worldPoint, cutStrength, owner, attacker, nullptr, multiSplit, isExplosion) ||
+        CleaveHullAtLocalZ(sliceCenterZ, worldPoint, cutStrength, owner, attacker, nullptr, isExplosion, tiltSign))
     {
         phonkLaser.zoneLastCleavedAt[zone] = phonkLaser.time;
+        if (!isExplosion) phonkLaser.lastGunCleavedAt = phonkLaser.time;
         phonkLaser.zoneStress[zone] = 0.f;
-        if (multiSplit)
-        {
-            const float oppositeZ = (sliceCenterZ >= boxCenter.z)
-                ? (boxCenter.z - boxSize.z * .25f)
-                : (boxCenter.z + boxSize.z * .25f);
-            CleaveHullAtLocalZ(oppositeZ, worldPoint, cutStrength * .8f, owner, attacker, nullptr, isExplosion, -tiltSign);
-        }
     }
 }
 
@@ -253,20 +366,20 @@ void SHIP::ApplyPhonkNuclearImpact(const CVECTOR &center, float radius, int32_t 
         const float hpFrac = std::clamp(curHP / maxHP, 0.f, 1.f);
         const float yieldWork = 4000.f * float(std::max(1u, blast.yield.tier)) * strength;
         const float yieldBonus = std::clamp((yieldWork / maxHP - .65f) * .25f, 0.f, .35f);
-        const float nukeCleaveProb = std::clamp(
-            (strength - .20f) * 1.12f + (1.f - hpFrac) * .22f + yieldBonus + (wasDead ? .18f : 0.f),
-            0.f, .96f);
+        const float nukeCleaveProb = strength >= .35f
+            ? 1.f
+            : std::clamp((strength - .10f) * 2.2f + (1.f - hpFrac) * .25f + yieldBonus + (wasDead ? .25f : 0.f), 0.f, .95f);
         bool cleaved = false;
         const float roll = float(std::rand()) / float(RAND_MAX);
         if (roll <= nukeCleaveProb)
         {
-            const bool multiSplit = (strength >= .72f) && (yieldBonus >= .12f || strength >= .86f);
-            cleaved = ship->ApplyBlastHullCleavage(center, strength, owner, attackerPtr, nullptr, multiSplit);
+            const bool multiSplit = (strength >= .65f) || (blast.yield.tier >= 3u && strength >= .48f);
+            cleaved = ship->ApplyBlastHullCleavage(center, std::max(strength, .45f), owner, attackerPtr, nullptr, multiSplit);
         }
         if (!cleaved)
         {
-            ship->AccumulateHullZoneStress(center, yieldWork * .50f, strength * 10000.f,
-                                           owner, attackerPtr, true, strength * .55f);
+            ship->AccumulateHullZoneStress(center, yieldWork * .75f, strength * 14000.f,
+                                           owner, attackerPtr, true, std::max(strength * .75f, .30f));
         }
         if (!sourceLive()) return;
         ship = static_cast<SHIP *>(core.GetEntityPointer(id));

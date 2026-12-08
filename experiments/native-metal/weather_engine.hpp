@@ -119,9 +119,17 @@ struct Engine {
     }
     // A finite event fades back into the continuing weather; locks last until released.
     void request(float rain, float storm, float wind, float seconds, bool tornado, bool lock) {
+        const bool snap = seconds < 0.f;
         requestedRain=std::clamp(rain,0.f,1.f); requestedStorm=std::clamp(storm,0.f,1.f);
-        requestedWind=std::clamp(wind,0.f,40.f); requestRemaining=std::max(0.f,seconds);
+        requestedWind=std::clamp(wind,0.f,40.f); requestRemaining=snap?0.f:std::max(0.f,seconds);
         locked=lock; requestedTornado=tornado; tornadoEmitted=false;
+        if (snap) {
+            current.rain=requestedRain; current.storm=requestedStorm; current.speed=requestedWind;
+            current.coverage=(requestedStorm>0.f||requestedRain>0.f)
+                ?std::clamp(.55f+std::max(requestedRain,requestedStorm)*.42f,0.f,1.f)
+                :.30f;
+            from=to=current;
+        }
     }
     void release() { locked=false; requestRemaining=0.f; requestedTornado=false; }
     void advanceHours(float hours) {

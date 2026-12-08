@@ -812,10 +812,11 @@ fragment float4 dynamic_sky_fs(SkyOut in [[stage_in]],constant SkyDraw&draw [[bu
     float4 rad=skyRadiance(normalize(in.direction),weather,cloudFrom,cloudTo,atmosphere,transmittance);
     return skyLocalComposite(float4(rad.rgb+float3(1.f,.25f,.055f)*rad.a,1.f),float3(in.position.xy,1.f),fogDraw,localVolume);
 }
-kernel void sky_fog_environment(texture2d<float,access::write> output [[texture(0)]],texture2d<float>cloudFrom [[texture(1)]],texture2d<float>cloudTo [[texture(2)]],texture2d<float>atmosphere [[texture(3)]],texture2d<float>transmittance [[texture(4)]],array<texture2d<float>,20>authored [[texture(5)]],constant SkyWeather&weather [[buffer(0)]],constant float4&panorama [[buffer(1)]],constant float&cameraHeight [[buffer(2)]],uint2 pixel [[thread_position_in_grid]]) {
+kernel void sky_fog_environment(texture2d<float,access::write> output [[texture(0)]],texture2d<float>cloudFrom [[texture(1)]],texture2d<float>cloudTo [[texture(2)]],texture2d<float>atmosphere [[texture(3)]],texture2d<float>transmittance [[texture(4)]],array<texture2d<float>,20>authored [[texture(5)]],constant SkyWeather&weather [[buffer(0)]],constant float4&panorama [[buffer(1)]],constant float4&tintHeight [[buffer(2)]],uint2 pixel [[thread_position_in_grid]]) {
     if(any(pixel>=uint2(output.get_width(),output.get_height())))return;
     if(weather.options.x<-1.5f){
         constexpr sampler s(coord::normalized,address::clamp_to_edge,filter::linear);
+        const float cameraHeight=tintHeight.w;
         float2 uv=(float2(pixel)+.5f)/float2(output.get_width(),output.get_height());
         float phi=6.28318530718f*(uv.x-.5f)+panorama.w,l=uv.y*2.f-1.f;
         float theta=l*l*sign(l)*1.57079632679f;
@@ -834,15 +835,13 @@ kernel void sky_fog_environment(texture2d<float,access::write> output [[texture(
         // moon and sun stay in world coordinates when the panorama advances.
         float worldPhi=6.28318530718f*(uv.x-.5f);
         float3 worldRay=float3(cos(photoTheta)*cos(worldPhi),sin(photoTheta),cos(photoTheta)*sin(worldPhi));
-        float3 air=lightAuthoredPanorama(sky,worldRay,weather,panorama.z);
-        // Continue the exact directional grazing colour at zero. Below it,
-        // lose that bearing smoothly into the weather owner's extinction
-        // colour; at nadir all azimuths meet. Wave reflections still sample
-        // their own full sky cube, independently of this air-light field.
+        float3 air=lightAuthoredPanorama(sky,worldRay,weather,panorama.z)*tintHeight.xyz;
+        // Continue the exact directional grazing colour across the horizon band.
+        // Only ease into extinction fog well below the horizon so evening/twilight
+        // horizons never turn into a dark black/grey stripe under a bright sky.
         if(theta<0.f && weather.horizonFog.w>.5f) {
-            float keep=1.f+sin(theta);
-            float keep2=keep*keep;
-            air=mix(weather.horizonFog.rgb,air,keep2*keep2*keep);
+            float keep=smoothstep(-.65f,-.04f,sin(theta));
+            air=mix(weather.horizonFog.rgb,air,keep);
         }
         output.write(float4(air,0),pixel);return;
     }
@@ -885,7 +884,7 @@ kernel void sky_surface_solar(constant SkyWeather&weather [[buffer(0)]],
     float daylight=smoothstep(-.13f,.10f,solarElevation);
     float twilight=1.f-smoothstep(.02f,.28f,abs(solarElevation));
     float nightDiffuse=1.f+.25f*(1.f-max(daylight,twilight));
-    sample[1]=float4(mean/128.f*nightDiffuse,0);sample[2]=float4(mx/64.f*nightDiffuse,0);
+    sample[1]=float4(mean/128.f*nightDiffuse,1.f);sample[2]=float4(mx/64.f*nightDiffuse,0);
     sample[3]=float4(my/64.f*nightDiffuse,0);sample[4]=float4(mz/64.f*nightDiffuse,0);
 }
 )MSL";

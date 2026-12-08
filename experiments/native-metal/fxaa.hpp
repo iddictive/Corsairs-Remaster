@@ -96,6 +96,15 @@ MSLLumaRange MSLLumaRangeFor(float center, float north, float south,
     return result;
 }
 
+float4 seaPostFinish(float4 graded, float2 uv, float gradeMode) {
+    if (gradeMode < 1.5f) return graded;
+    const float2 centered = uv * 2.0f - 1.0f;
+    const float radial = dot(centered, centered);
+    // Featherweight 35mm optical corner vignette only at screen perimeter.
+    const float vignette = 1.0f - 0.085f * smoothstep(0.55f, 1.85f, radial);
+    return float4(graded.rgb * vignette, graded.a);
+}
+
 fragment float4 fxaa_fs(FXAAVertex input [[stage_in]],
                texture2d<float, access::sample> scene [[texture(0)]],
                texture3d<float, access::sample> colorLUT [[texture(1)]],
@@ -109,7 +118,7 @@ fragment float4 fxaa_fs(FXAAVertex input [[stage_in]],
     const float4 center = scene.sample(pointClamp, input.uv);
     const float gradeEnabled = uniforms.minimum_enabled_padding.z;
     if (uniforms.minimum_enabled_padding.y < .5f)
-        return sceneColorGrade(center, colorLUT, linearClamp, gradeEnabled);
+        return seaPostFinish(sceneColorGrade(center, colorLUT, linearClamp, gradeEnabled), input.uv, gradeEnabled);
 
     const float lumaN  = MSLLuma(scene.sample(pointClamp, input.uv + float2(0, -texel.y)).rgb);
     const float lumaS  = MSLLuma(scene.sample(pointClamp, input.uv + float2(0,  texel.y)).rgb);
@@ -119,13 +128,14 @@ fragment float4 fxaa_fs(FXAAVertex input [[stage_in]],
     const float lumaNE = MSLLuma(scene.sample(pointClamp, input.uv + float2( texel.x, -texel.y)).rgb);
     const float lumaSW = MSLLuma(scene.sample(pointClamp, input.uv + float2(-texel.x,  texel.y)).rgb);
     const float lumaSE = MSLLuma(scene.sample(pointClamp, input.uv + float2( texel.x,  texel.y)).rgb);
-    const MSLLumaRange range = MSLLumaRangeFor(MSLLuma(center.rgb), lumaN, lumaS,
+    const float lumaC  = MSLLuma(center.rgb);
+    const MSLLumaRange range = MSLLumaRangeFor(lumaC, lumaN, lumaS,
                                                lumaW, lumaE, lumaNW, lumaNE,
                                                lumaSW, lumaSE);
     const float span = range.maximum - range.minimum;
     const float threshold = max(minimumThreshold, range.maximum * edgeThreshold);
     if (span < threshold)
-        return sceneColorGrade(center, colorLUT, linearClamp, gradeEnabled);
+        return seaPostFinish(sceneColorGrade(center, colorLUT, linearClamp, gradeEnabled), input.uv, gradeEnabled);
 
     // The luma gradient chooses the edge normal.  Samples on that direction
     // reconstruct the edge while preserving texture detail along the edge.
@@ -153,8 +163,8 @@ fragment float4 fxaa_fs(FXAAVertex input [[stage_in]],
     const float lumaB = MSLLuma(rgbB);
     const float3 reconstructed = (lumaB < range.minimum || lumaB > range.maximum)
                                      ? rgbA : rgbB;
-    return sceneColorGrade(float4(reconstructed, center.a), colorLUT,
-                           linearClamp, gradeEnabled);
+    return seaPostFinish(sceneColorGrade(float4(reconstructed, center.a), colorLUT,
+                                         linearClamp, gradeEnabled), input.uv, gradeEnabled);
 }
 )MSL";
 
@@ -163,6 +173,7 @@ struct FXAAPass {
     id<MTLSamplerState> pointClamp = nil;
     id<MTLSamplerState> linearClamp = nil;
     id<MTLTexture> colorLUT = nil;
+    id<MTLTexture> seaColorLUT = nil;
     MTLPixelFormat pixelFormat = MTLPixelFormatInvalid;
 
     bool initialize(id<MTLDevice> device, MTLPixelFormat format,
@@ -178,6 +189,7 @@ struct FXAAPass {
                            error:&localError];
         if (!library) {
             if (error) *error = localError;
+            else fprintf(stderr, "[StormMetal] fxaa shader compile failed: %s\n", localError.localizedDescription.UTF8String ?: "unknown");
             return false;
         }
         MTLRenderPipelineDescriptor *descriptor =
@@ -207,10 +219,13 @@ struct FXAAPass {
         if (!nextLinearSampler) return false;
         id<MTLTexture> nextColorLUT = colorLUT ?: makeSceneColorLUT(device);
         if (!nextColorLUT) return false;
+        id<MTLTexture> nextSeaColorLUT = seaColorLUT ?: makeSeaColorLUT(device);
+        if (!nextSeaColorLUT) return false;
         pipeline = nextPipeline;
         pointClamp = nextSampler;
         linearClamp = nextLinearSampler;
         colorLUT = nextColorLUT;
+        seaColorLUT = nextSeaColorLUT;
         pixelFormat = format;
         return true;
     }
@@ -218,14 +233,15 @@ struct FXAAPass {
     // Disabled mode is an exact GPU copy.  This preserves every byte of the
     // existing scene, including alpha, and avoids making Off depend on a
     // sampler or a future shader change.
+    // gradeMode: 0 = off, 1 = interior scene LUT, 2 = dramatic cold sea LUT.
     bool encode(id<MTLCommandBuffer> command, id<MTLTexture> source,
                 id<MTLTexture> destination, bool enabled = true,
-                bool gradeEnabled = false) {
+                unsigned gradeMode = 0u) {
         if (!command || !source || !destination || source == destination ||
             source.width != destination.width || source.height != destination.height ||
             source.pixelFormat != destination.pixelFormat)
             return false;
-        if (!enabled && !gradeEnabled) {
+        if (!enabled && gradeMode == 0u) {
             id<MTLBlitCommandEncoder> blit = [command blitCommandEncoder];
             if (!blit) return false;
             [blit copyFromTexture:source
@@ -244,7 +260,7 @@ struct FXAAPass {
             return false;
 
         FXAAUniforms uniforms = fxaaUniforms(source.width, source.height, enabled);
-        uniforms.minimum_enabled_padding.z = gradeEnabled ? 1.f : 0.f;
+        uniforms.minimum_enabled_padding.z = float(gradeMode);
         MTLRenderPassDescriptor *pass = [MTLRenderPassDescriptor renderPassDescriptor];
         pass.colorAttachments[0].texture = destination;
         pass.colorAttachments[0].loadAction = MTLLoadActionDontCare;
@@ -254,7 +270,7 @@ struct FXAAPass {
         if (!encoder) return false;
         [encoder setRenderPipelineState:pipeline];
         [encoder setFragmentTexture:source atIndex:0];
-        [encoder setFragmentTexture:colorLUT atIndex:1];
+        [encoder setFragmentTexture:(gradeMode == 2u ? seaColorLUT : colorLUT) atIndex:1];
         [encoder setFragmentSamplerState:pointClamp atIndex:0];
         [encoder setFragmentSamplerState:linearClamp atIndex:1];
         [encoder setFragmentBytes:&uniforms length:sizeof(uniforms) atIndex:0];

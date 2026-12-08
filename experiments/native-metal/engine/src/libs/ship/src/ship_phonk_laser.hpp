@@ -28,6 +28,7 @@ struct LaserPlane
     CVECTOR normal = CVECTOR(0.f);
     float distance = 0.f;
     bool charred = true;
+    bool laserGlow = false;
     CVECTOR grain = CVECTOR(0.f, 1.f, 0.f);
     float roughness = 0.f, spacing = 1.f, phase = 0.f;
     std::vector<storm_hull_damage::BeamSample> beams;
@@ -209,6 +210,7 @@ struct LaserState
     static constexpr size_t HullStressZones = 6;
     std::array<float, HullStressZones> zoneStress{};
     std::array<double, HullStressZones> zoneLastCleavedAt{};
+    double lastGunCleavedAt = -10.;
     uint32_t fractureCount = 0;
 };
 constexpr float laserReload = .20f, laserSampleTime = .035f, laserBurnTime = .08f;

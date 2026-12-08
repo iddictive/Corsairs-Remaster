@@ -9,6 +9,7 @@ Import library main file
 ******************************************************************************/
 #include "geom.h"
 #include "geometry_work_parallel.hpp"
+#include "static_mesh_ao.hpp"
 #include <exception>
 #ifdef STORM_METAL_ROCKK2
 #include "rockk2_stochastic.hpp"
@@ -343,6 +344,17 @@ struct GEOM::ColourUpdate
 #endif
 };
 
+static bool isLocationColPath(const char *raw)
+{
+    if (!raw || !*raw)
+        return false;
+    std::string p(raw);
+    for (char &c : p)
+        c = (c == '\\') ? '/' : char(std::tolower(static_cast<unsigned char>(c)));
+    const auto at = p.find("locations/");
+    return at != std::string::npos && (at == 0 || p[at - 1] == '/');
+}
+
 // create geometry func
 GEOS *CreateGeometry(const char *fname, const char *lightname, GEOM_SERVICE &srv, int32_t flags)
 {
@@ -362,7 +374,11 @@ GEOM::GEOM(const char *fname, const char *lightname, GEOM_SERVICE &_srv, int32_t
     std::vector<std::vector<uint8_t>> islandVertices;
 #endif
     std::vector<uint32_t> colData;
-    if (lightname != nullptr)
+    static const bool dynamicNoCol = []() {
+        const char *v = std::getenv("STORM_METAL_DYNAMIC_NO_COL");
+        return !v || std::strcmp(v, "0") != 0;
+    }();
+    if (lightname != nullptr && !dynamicNoCol)
     {
         colData = getColData(srv, lightname);
     }
@@ -515,6 +531,9 @@ GEOM::GEOM(const char *fname, const char *lightname, GEOM_SERVICE &_srv, int32_t
     idx_buff = srv.CreateIndexBuffer(rhead.ntriangles * sizeof(RDF_TRIANGLE));
     auto *trg = static_cast<RDF_TRIANGLE *>(srv.LockIndexBuffer(idx_buff));
     const auto triangleDataSize = sizeof(RDF_TRIANGLE) * rhead.ntriangles;
+    std::vector<RDF_TRIANGLE> staticAoTriangles;
+    const bool wantsStaticMeshAo = lightname != nullptr && lightname[0] && dynamicNoCol && colData.empty() &&
+                                   rhead.ntriangles >= 8 && !isLocationColPath(fname) && !isLocationColPath(lightname);
     if (triangleDataSize > 0)
     {
         if (!trg)
@@ -527,6 +546,7 @@ GEOM::GEOM(const char *fname, const char *lightname, GEOM_SERVICE &_srv, int32_t
 #ifdef STORM_METAL_ISLAND_GEOMETRY_BRIDGE
         if (captureIsland) islandTriangles.assign(trg, trg + rhead.ntriangles);
 #endif
+        if (wantsStaticMeshAo) staticAoTriangles.assign(trg, trg + rhead.ntriangles);
         srv.UnlockIndexBuffer(idx_buff);
     }
 
@@ -558,16 +578,23 @@ GEOM::GEOM(const char *fname, const char *lightname, GEOM_SERVICE &_srv, int32_t
 #ifdef STORM_METAL_ISLAND_GEOMETRY_BRIDGE
     if (captureIsland) islandVertices.resize(rhead.nvrtbuffs);
 #endif
+    std::vector<RDF_VERTEX0 *> lockedVertexPtrs(size_t(rhead.nvrtbuffs), nullptr);
     for (v = 0; v < rhead.nvrtbuffs; v++)
     {
         if (vbuff[v].size == 0)
             continue;
         auto *vrt = static_cast<RDF_VERTEX0 *>(srv.LockVertexBuffer(vbuff[v].dev_buff));
         if (!vrt)
+        {
+            for (int32_t u = 0; u < v; u++)
+                if (lockedVertexPtrs[u]) srv.UnlockVertexBuffer(vbuff[u].dev_buff);
             abortLoad(fmt::format("Failed to lock vertex buffer {} ({} bytes)", v, vbuff[v].size));
+        }
+        lockedVertexPtrs[v] = vrt;
         if (!srv.ReadFile(file, vrt, vbuff[v].size))
         {
-            srv.UnlockVertexBuffer(vbuff[v].dev_buff);
+            for (int32_t u = 0; u <= v; u++)
+                if (lockedVertexPtrs[u]) srv.UnlockVertexBuffer(vbuff[u].dev_buff);
             abortLoad(fmt::format("Failed to read vertex buffer {} ({} bytes)", v, vbuff[v].size));
         }
         for (int32_t vr = 0; vr < vbuff[v].nverts; vr++)
@@ -579,12 +606,73 @@ GEOM::GEOM(const char *fname, const char *lightname, GEOM_SERVICE &_srv, int32_t
                 prv->color = *itColData;
                 ++itColData;
             }
+            else if (staticColours && (dynamicNoCol || (lightname != nullptr && colData.empty())))
+            {
+                // Preserve authored vertex alpha (window transparency / ground blend)
+                // and calibrate neutral unbaked RGB (0x88 ~= 0.53) for DX9 Modulate2X (*2.0)
+                // so .col-free islands/forts match natural luminance without double-exposure.
+                prv->color = (prv->color & 0xff000000u) | 0x00888888u;
+            }
             if(staticColours)physicalColours[colourOffsets[v]+vr]=prv->color;
         }
+    }
 
+    if (staticColours && wantsStaticMeshAo && !staticAoTriangles.empty())
+    {
+        std::vector<storm_geom_ao::Triangle> aoTris;
+        aoTris.reserve(staticAoTriangles.size());
+        std::vector<storm_geom_ao::VertexRef> aoVerts{static_cast<size_t>(nvertices)};
+        for (int32_t vbIdx = 0; vbIdx < rhead.nvrtbuffs; ++vbIdx)
+        {
+            if (!lockedVertexPtrs[vbIdx]) continue;
+            const auto *basePtr = reinterpret_cast<const uint8_t *>(lockedVertexPtrs[vbIdx]);
+            for (int32_t vr = 0; vr < vbuff[vbIdx].nverts; ++vr)
+            {
+                const auto *prv = reinterpret_cast<const RDF_VERTEX0 *>(basePtr + vbuff[vbIdx].stride * vr);
+                aoVerts[colourOffsets[vbIdx] + vr] = {{prv->pos.x, prv->pos.y, prv->pos.z},
+                                                      {prv->norm.x, prv->norm.y, prv->norm.z}};
+            }
+        }
+        for (int32_t o = 0; o < rhead.nobjects; ++o)
+        {
+            if (!(object[o].flags & VISIBLE)) continue;
+            const int32_t vbIdx = object[o].vertex_buff;
+            if (vbIdx < 0 || vbIdx >= rhead.nvrtbuffs || !lockedVertexPtrs[vbIdx]) continue;
+            const size_t baseVertex = colourOffsets[vbIdx] + size_t(object[o].start_vertex);
+            const size_t vbEnd = colourOffsets[vbIdx + 1];
+            const int32_t triEnd = object[o].striangle + object[o].ntriangles;
+            for (int32_t ti = object[o].striangle; ti >= 0 && ti < triEnd && ti < rhead.ntriangles; ++ti)
+            {
+                const auto &tri = staticAoTriangles[ti];
+                const size_t i0 = baseVertex + tri.vindex[0];
+                const size_t i1 = baseVertex + tri.vindex[1];
+                const size_t i2 = baseVertex + tri.vindex[2];
+                if (i0 < vbEnd && i1 < vbEnd && i2 < vbEnd)
+                    aoTris.push_back({aoVerts[i0].pos, aoVerts[i1].pos, aoVerts[i2].pos});
+            }
+        }
+        const auto vis = storm_geom_ao::computeVertexSkyVisibility(std::move(aoTris), aoVerts, rhead.radius);
+        for (int32_t vbIdx = 0; vbIdx < rhead.nvrtbuffs; ++vbIdx)
+        {
+            if (!lockedVertexPtrs[vbIdx]) continue;
+            auto *basePtr = reinterpret_cast<uint8_t *>(lockedVertexPtrs[vbIdx]);
+            for (int32_t vr = 0; vr < vbuff[vbIdx].nverts; ++vr)
+            {
+                auto *prv = reinterpret_cast<RDF_VERTEX0 *>(basePtr + vbuff[vbIdx].stride * vr);
+                const float vVis = vis[colourOffsets[vbIdx] + vr];
+                const uint32_t c = uint32_t(std::clamp(std::lround(0.49f * vVis * 255.0f), 4L, 255L));
+                prv->color = (uint32_t(prv->color) & 0xff000000u) | (c << 16) | (c << 8) | c;
+                physicalColours[colourOffsets[vbIdx] + vr] = prv->color;
+            }
+        }
+    }
+
+    for (v = 0; v < rhead.nvrtbuffs; v++)
+    {
+        if (!lockedVertexPtrs[v]) continue;
 #ifdef STORM_METAL_ISLAND_GEOMETRY_BRIDGE
         if (captureIsland && !(vbuff[v].type >> 2)) {
-            auto* bytes = reinterpret_cast<uint8_t*>(vrt);
+            auto* bytes = reinterpret_cast<uint8_t*>(lockedVertexPtrs[v]);
             islandVertices[v].assign(bytes, bytes + vbuff[v].size);
         }
 #endif
@@ -753,6 +841,12 @@ GEOM::GEOM(const char *fname, const char *lightname, GEOM_SERVICE &_srv, int32_t
 
 bool GEOM::PrepareLightPath(const char *file)
 {
+    static const bool dynamicNoCol = []() {
+        const char *v = std::getenv("STORM_METAL_DYNAMIC_NO_COL");
+        return !v || std::strcmp(v, "0") != 0;
+    }();
+    if (dynamicNoCol)
+        return true;
     CancelLightPath();colourFailure.clear();
     const std::string target=file?file:"";
     if(target==lightFile)return true;
