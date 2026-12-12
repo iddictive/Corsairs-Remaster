@@ -328,6 +328,11 @@ class SoundService final : public VSoundService
         bool attached_{false};
     };
 
+    // Only the opt-in tour records the engine mix. The callback owns the
+    // cursor until ma_engine_uninit joins it; no disk I/O on the audio thread.
+    bool muteOutput_ = false;
+    std::vector<float> tourMix_;
+    size_t tourSamples_ = 0;
     ma_engine engine_{};
     FxLimiterBus fxBus_;
     storm::metal::audio::AcousticEnvironmentBus acousticBus_;

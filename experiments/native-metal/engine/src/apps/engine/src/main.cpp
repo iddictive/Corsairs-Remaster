@@ -160,6 +160,8 @@ int main(int argc, char *argv[])
         mi_option_set(mi_option_verbose, 4);
 #endif
 
+    if (std::getenv("STORM_BENCH_OFFSCREEN"))
+        SDL_SetHintWithPriority("SDL_MAC_BACKGROUND_APP", "1", SDL_HINT_OVERRIDE);
     SDL_InitSubSystem(SDL_INIT_EVENTS | SDL_INIT_VIDEO | SDL_INIT_GAMECONTROLLER);
 
     // Init diagnostics

@@ -1,3 +1,4 @@
+#include "shared/perf_capture.hpp"
 #include "sound_service.h"
 
 #include "core.h"
@@ -83,12 +84,39 @@ SoundService::~SoundService()
     acousticBus_.Uninit();
     seaCombatBus_.Uninit();
     fxBus_.Uninit();
-    if (initialized_) ma_engine_uninit(&engine_);
+    if (initialized_) {
+        const auto channels = ma_engine_get_channels(&engine_);
+        const auto rate = ma_engine_get_sample_rate(&engine_);
+        ma_engine_uninit(&engine_);
+        if (!tourMix_.empty()) {
+            if (auto *stream = std::fopen("tour-mix.f32", "wb")) {
+                const auto written = std::fwrite(tourMix_.data(), sizeof(float), tourSamples_, stream);
+                std::fclose(stream);
+                std::fprintf(stderr, "[TourMix] rate=%u channels=%u samples=%zu full=%d\n",
+                             rate, channels, written, tourSamples_ == tourMix_.size());
+            }
+        }
+    }
 }
 
 bool SoundService::Init()
 {
-    const ma_engine_config config = ma_engine_config_init();
+    auto config = ma_engine_config_init();
+    muteOutput_ = std::getenv("STORM_BENCH_OFFSCREEN") != nullptr;
+    if (const auto *capture = std::getenv("STORM_BENCH_AUDIO"); muteOutput_ || (capture && !std::strcmp(capture, "1"))) {
+        if (capture) tourMix_.resize(2 * 48000 * (std::getenv("STORM_BENCH_PASSAGE") ? 120 : 60));
+        config.pProcessUserData = this;
+        config.onProcess = [](void *user, float *pcm, ma_uint64 frames) {
+            auto &service = *static_cast<SoundService *>(user);
+            if (!pcm) return;
+            const size_t count = std::min<size_t>(frames * ma_engine_get_channels(&service.engine_),
+                                                  service.tourMix_.size() - service.tourSamples_);
+            if (count) std::memcpy(service.tourMix_.data() + service.tourSamples_, pcm, count * sizeof(float));
+            service.tourSamples_ += count;
+            storm::perf::mixSamples.store(service.tourSamples_, std::memory_order_relaxed);
+            if (service.muteOutput_) std::fill_n(pcm, frames * ma_engine_get_channels(&service.engine_), 0.f);
+        };
+    }
     initialized_ = ma_engine_init(&config, &engine_) == MA_SUCCESS;
     core.Trace(initialized_ ? "Native audio: miniaudio initialized" : "Native audio: device initialization failed");
     if (initialized_)

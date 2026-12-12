@@ -8,6 +8,8 @@
 //
 //============================================================================================
 
+#include <cstdlib>
+#include <cstdio>
 #include "tornado.h"
 #include "entity.h"
 #include "core.h"
@@ -133,7 +135,6 @@ void Tornado::Execute(uint32_t delta_time)
 
 void Tornado::Realize(uint32_t delta_time)
 {
-    liveTime = 1000.0f;
     // Wreckage
     debris.Draw(rs);
     // World identity matrix
@@ -152,6 +153,9 @@ void Tornado::Realize(uint32_t delta_time)
                                       pillar.GetNumTriangles(), "TornadoPillar");
     // Particle systems
     particles.Draw(rs);
+    static const bool tour = std::getenv("STORM_METAL_CAPTURE_FRAMES") != nullptr;
+    static unsigned draws = 0;
+    if (tour && ++draws == 10) std::fprintf(stderr, "[TourTornado] active\n");
 }
 
 uint64_t Tornado::ProcessMessage(MESSAGE &message)

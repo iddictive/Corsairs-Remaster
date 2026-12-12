@@ -1,3 +1,5 @@
+#include <algorithm>
+#include <string_view>
 //============================================================================================
 //    Spirenkov Maxim
 //--------------------------------------------------------------------------------------------
@@ -12,6 +14,7 @@
 
 #include "core.h"
 #include <cstdio>
+#include <cstdlib>
 
 #include "character.h"
 #include "location.h"
@@ -341,6 +344,33 @@ void LocationCamera::Realize(uint32_t delta_time)
                     cf.camay, chay, ax, radius, cf.camradius, int32_t(wmode));
     }
 
+    static const bool tour = std::getenv("STORM_BENCH_PASSAGE") != nullptr;
+    if (tour && location) {
+        // Follow the collision-resolved camera. Dolly in, never behind its
+        // obstacle limit, and pan around the subject without moving the actor.
+        static unsigned tick = 0;
+        static entid_t previous = 0;
+        if (previous != location->GetId()) { previous=location->GetId(); tick=0; }
+        static float time = 0.f;
+        if (!tick++) time = 0.f;
+        else time += std::min(delta_time,80u)*.001f;
+        const float t = 1.65f*time;
+        const CVECTOR ray = lookTo - realPos;
+        const auto eye = realPos + ray * (.09f * (1.f - std::cos(t)));
+        auto aim = lookTo + CVECTOR(ray.z, 0.f, -ray.x) * (.42f * std::sin(t));
+        const char *id = location->AttributesPointer ? location->AttributesPointer->GetAttribute("id") : nullptr;
+        if (id && std::string_view(id)=="SanJuan_church") {
+            // This locator faces the exit. Pan towards the nave and windows.
+            const float yaw=2.2f+.8f*std::sin(t);
+            aim=eye+CVECTOR(ray.x*std::cos(yaw)+ray.z*std::sin(yaw),.15f,
+                            ray.z*std::cos(yaw)-ray.x*std::sin(yaw));
+        }
+        rs->SetCamera(eye, aim, vUp);
+        if (tick == 1 || tick == 60) {
+            std::fprintf(stderr, "[LandBenchFlight] location=%s tick=%u\n", id ? id : "-", tick);
+        }
+        return;
+    }
     rs->SetCamera(realPos, lookTo, vUp);
 
 #ifdef CAMERA_VIEW_TEST_ENABLE

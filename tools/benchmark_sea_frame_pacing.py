@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Reproducible native-Metal sea frame-pacing benchmark on a copied player save."""
+"""Silent Metal fly-through from a fresh game. Select a control scenario for copied-save profiling."""
 from __future__ import annotations
 
 import argparse
@@ -19,6 +19,7 @@ from pathlib import Path
 from delivery_state import engine_process_running
 from metal_storage import diagnostic_run, ensure_space, maintain
 import metal_graphics_settings as settings
+import metal_tour as tour
 
 ROOT = Path(__file__).resolve().parents[1]
 NATIVE = ROOT / "experiments/native-metal"
@@ -179,12 +180,13 @@ def patch_engine_ini(run_dir: Path, runtime_root: Path, args: argparse.Namespace
     global_part = raw[:section_match.start()] if section_match else raw
     rest_part = raw[section_match.start():] if section_match else ""
 
+    passage = args.scenario == "tour"
     updates = {
-        "program_directory": ".",
-        "run": "bench_boot.c",
+        "program_directory": "PROGRAM" if passage else ".",
+        "run": "seadogs.c" if passage else "bench_boot.c",
         "max_fps": str(args.max_fps),
         "run_in_background": "1",
-        "sound_in_background": "0",
+        "sound_in_background": "1" if not args.show else "0",
         "logs": "0",
         "full_screen": str(args.fullscreen),
         "screen_x": str(TARGET_WIDTH),
@@ -212,6 +214,8 @@ def create_salvo_program_overlay(
     enable_storm_mayhem: bool = False,
     hour: int | None = None,
     time_only: bool = False,
+    flight: str = "",
+    passage: bool = False,
 ) -> None:
     overlay_prog = run_dir / "PROGRAM"
     overlay_prog.mkdir(parents=True, exist_ok=True)
@@ -221,12 +225,17 @@ def create_salvo_program_overlay(
         (overlay_prog / entry.name).symlink_to(entry, target_is_directory=entry.is_dir())
 
     seadogs_bytes = (runtime_program / "seadogs.c").read_bytes()
-    marker = b"SaveStartGameParam();"
-    if seadogs_bytes.count(marker) != 1:
-        raise RuntimeError("expected unique SaveStartGameParam(); marker in runtime PROGRAM/seadogs.c")
-
-    injected_call = b"SaveStartGameParam();\r\n\tSalvoBench_OnLoad();"
-    patched = seadogs_bytes.replace(marker, injected_call, 1)
+    if passage:
+        patched = tour.passage_program(seadogs_bytes)
+        groups = ("PassageFleet",)
+    else:
+        marker = b"SaveStartGameParam();"
+        if seadogs_bytes.count(marker) != 1:
+            raise RuntimeError("expected unique SaveStartGameParam(); marker in runtime PROGRAM/seadogs.c")
+        patched = seadogs_bytes.replace(marker, marker + b"\r\n\tSalvoBench_OnLoad();", 1)
+        groups = ("egroup__wdm_enc_36", "egroup__wdm_enc_1")
+    relocate = "\n".join(f'\t\tSalvoBench_RelocateEnemyGroup("{name}", px, pz, pay, {i});'
+                         for i, name in enumerate(groups))
 
     phonk_setup = """
 \t\tif (!SeaPhonk_IsActive())
@@ -302,7 +311,7 @@ def create_salvo_program_overlay(
 \t\t\t\tsBenchKey = "c" + cIdx;
 \t\t\t\tSea.Phonk.TestEnemies.(sBenchKey) = 1;
 \t\t\t}
-""" if enable_storm_mayhem else ""
+""" if enable_storm_mayhem or passage else ""
 
     hp_min_ratio = "0.12" if enable_storm_mayhem else "0.60"
     hp_restore_ratio = "0.42" if enable_storm_mayhem else "1.00"
@@ -348,14 +357,15 @@ def create_salvo_program_overlay(
     close_companion_guard = "\n\t\t\t}" if enable_storm_mayhem else ""
 
     hour_setup = "" if hour is None else f"\tSetCurrentTime({hour}, 0);\n\tWhr_UpdateWeather();\n"
-    time_only_guard = (
-        "\tif (iSalvoBenchInit == 0)\n"
-        "\t{\n"
-        "\t\tiSalvoBenchInit = 1;\n"
-        + (f"\t\tSetCurrentTime({hour}, 0);\n\t\tWhr_UpdateWeather();\n" if hour is not None else "")
-        + "\t}\n"
-        "\treturn;\n"
-    ) if time_only else ""
+    if flight:
+        time_only_guard = "\tiSalvoBenchFrame++;\n" + tour.commands() + "\n\treturn;\n"
+    elif time_only:
+        time_only_guard = (
+            "\tif (iSalvoBenchInit == 0)\n\t{\n\t\tiSalvoBenchInit = 1;\n"
+            + hour_setup + "\t}\n\treturn;\n"
+        )
+    else:
+        time_only_guard = ""
 
     salvo_code = """
 int iSalvoBenchInit = 0;
@@ -431,8 +441,7 @@ __STORM_INIT__
 \t\tfloat px = stf(pchar.Ship.Pos.x);
 \t\tfloat pz = stf(pchar.Ship.Pos.z);
 \t\tfloat pay = stf(pchar.Ship.Ang.y);
-\t\tSalvoBench_RelocateEnemyGroup("egroup__wdm_enc_36", px, pz, pay, 0);
-\t\tSalvoBench_RelocateEnemyGroup("egroup__wdm_enc_1", px, pz, pay, 1);
+__RELOCATE__
 
 \t\tfor (i = 0; i < iNumShips; i++)
 \t\t{
@@ -512,6 +521,7 @@ __WARHEAD_CYCLE__
     salvo_code = (
         salvo_code.replace("__HOUR_SETUP__", hour_setup)
         .replace("__HOUR_FRAME_SETUP__", "\t" + hour_setup if hour_setup else "")
+        .replace("__RELOCATE__", relocate)
         .replace("__TIME_ONLY_GUARD__", time_only_guard)
         .replace("__PHONK_SETUP__", phonk_setup)
         .replace("__STORM_INIT__", storm_init)
@@ -524,6 +534,8 @@ __WARHEAD_CYCLE__
         .replace("__CANNON_CADENCE__", cannon_cadence)
         .replace("__WARHEAD_CYCLE__", warhead_cycle)
     )
+    if passage:
+        salvo_code += tour.passage_script()
     salvo_bytes = salvo_code.replace("\n", "\r\n").encode("ascii")
     (overlay_prog / "seadogs.c").write_bytes(patched + salvo_bytes)
 
@@ -537,7 +549,10 @@ def parse_perf_frames_csv(path: Path) -> dict:
     for col in cols:
         vals = [float(r[col]) for r in rows]
         metrics[col] = summarize_distribution(vals)
-    metrics["avg_fps"] = 1000.0 / metrics["frame_ms"]["mean"] if metrics["frame_ms"]["mean"] > 0 else 0.0
+    if "cadence_ms" not in rows[0]:
+        raise RuntimeError("missing end-to-end frame intervals: rebuild and install the engine")
+    metrics["cadence_ms"] = summarize_distribution([float(r["cadence_ms"]) for r in rows])
+    metrics["avg_fps"] = 1000.0 / metrics["cadence_ms"]["mean"]
     return metrics
 
 
@@ -804,7 +819,7 @@ def parse_sample_txt(path: Path) -> dict:
     worker_totals = {name: 0 for name in WORKER_PATTERNS}
 
     for tname, ttotal, nodes in threads:
-        if "Main Thread" in tname:
+        if "Main Thread" in tname or "com.apple.main-thread" in tname:
             hotspots = count_patterns(nodes, HOTSPOT_PATTERNS)
             main_summary = {
                 "found": True,
@@ -838,11 +853,14 @@ def run_scenario(scenario: str, args: argparse.Namespace) -> dict:
 
     player_dir = Path(args.player_dir).expanduser().resolve()
     save_path = Path(args.save_path).expanduser().resolve() if args.save_path else (player_dir / DEFAULT_SAVE_REL)
-    if not save_path.is_file():
-        raise RuntimeError(f"target save missing: {save_path}")
+    passage = scenario == "passage"
+    if not passage and not save_path.is_file():
+        raise FileNotFoundError(f"target save missing: {save_path.name}")
 
-    pre_hashes = snapshot_player_hashes(player_dir, save_path)
+    pre_hashes = {} if passage else snapshot_player_hashes(player_dir, save_path)
     binary, sdl_lib = resolve_binary(args.installed)
+    if (not args.show or passage) and b"STORM_BENCH_OFFSCREEN" not in binary.read_bytes():
+        raise RuntimeError("build the engine with background rendering support before running the benchmark")
 
     if args.installed:
         runtime_root = APP / "Contents/Resources"
@@ -858,7 +876,11 @@ def run_scenario(scenario: str, args: argparse.Namespace) -> dict:
 
     with diagnostic_run(run_dir) as (tooltemp, budget):
         (run_dir / "RESOURCE").symlink_to(runtime_root / "RESOURCE", target_is_directory=True)
-        if scenario == "calm" and args.hour is None:
+        if passage:
+            create_salvo_program_overlay(run_dir, runtime_root / "PROGRAM", enable_phonk=True, passage=True)
+        elif scenario == "flight":
+            create_salvo_program_overlay(run_dir, runtime_root / "PROGRAM", flight=scenario)
+        elif scenario == "calm" and args.hour is None:
             (run_dir / "PROGRAM").symlink_to(runtime_root / "PROGRAM", target_is_directory=True)
         elif scenario == "calm":
             create_salvo_program_overlay(
@@ -879,24 +901,26 @@ def run_scenario(scenario: str, args: argparse.Namespace) -> dict:
             raise ValueError(f"unsupported scenario: {scenario}")
 
         (run_dir / "SAVE/bench").mkdir(parents=True, exist_ok=True)
-        shutil.copy2(save_path, run_dir / "SAVE/bench/target_save")
-        prof_opts = player_dir / DEFAULT_PROFILE_OPTIONS_REL
-        if prof_opts.is_file():
-            (run_dir / "SAVE/Кампот/options").mkdir(parents=True, exist_ok=True)
-            shutil.copy2(prof_opts, run_dir / "SAVE/Кампот/options/options")
-        root_opts = player_dir / "options"
-        if root_opts.is_file():
-            shutil.copy2(root_opts, run_dir / "options")
-        elif (runtime_root / "options").is_file():
-            shutil.copy2(runtime_root / "options", run_dir / "options")
+        if not passage:
+            shutil.copy2(save_path, run_dir / "SAVE/bench/target_save")
+            prof_opts = player_dir / DEFAULT_PROFILE_OPTIONS_REL
+            if prof_opts.is_file():
+                (run_dir / "SAVE/Кампот/options").mkdir(parents=True, exist_ok=True)
+                shutil.copy2(prof_opts, run_dir / "SAVE/Кампот/options/options")
+            root_opts = player_dir / "options"
+            if root_opts.is_file():
+                shutil.copy2(root_opts, run_dir / "options")
+            elif (runtime_root / "options").is_file():
+                shutil.copy2(runtime_root / "options", run_dir / "options")
 
         userdata = run_dir / "userdata"
         userdata.mkdir(parents=True, exist_ok=True)
 
-        (run_dir / "bench_boot.c").write_text(
-            'void Main()\n{\n    LoadEngineState("SAVE\\\\bench\\\\target_save");\n}\n',
-            encoding="ascii",
-        )
+        if not passage:
+            (run_dir / "bench_boot.c").write_text(
+                'void Main()\n{\n    LoadEngineState("SAVE\\\\bench\\\\target_save");\n}\n',
+                encoding="ascii",
+            )
         write_metal_graphics_config(run_dir, args)
         patch_engine_ini(run_dir, runtime_root, args)
 
@@ -906,9 +930,9 @@ def run_scenario(scenario: str, args: argparse.Namespace) -> dict:
         env["STORM_QUIET_CLIENT"] = "1"
         env["STORM_METAL_PROFILE"] = "1"
         env["STORM_METAL_MODERN_EFFECTS"] = "1"
-        env["STORM_METAL_ISLAND_GEOMETRY"] = "0"
         env["STORM_METAL_ROCKK2"] = "0"
-        env["STORM_PERF_AUTOCAPTURE"] = str(args.duration)
+        duration = 100 if passage else args.duration
+        env["STORM_PERF_AUTOCAPTURE"] = str(duration)
         if scenario == "phonk":
             env["STORM_PERF_STRESS"] = "1"
         env["STORM_PERF_EXIT"] = "1"
@@ -922,6 +946,21 @@ def run_scenario(scenario: str, args: argparse.Namespace) -> dict:
             else ((Path(args.output_dir).expanduser().resolve() / f"{scenario}-frame.png") if args.output_dir else (run_dir / f"{scenario}-frame.png"))
         )
         capture_png_path.parent.mkdir(parents=True, exist_ok=True)
+        poses = [frame for _, _, frame in tour.FLIGHT] if scenario == "flight" else []
+        flight_captures = [capture_png_path.with_name(f"{capture_png_path.stem}-{frame}.png") for frame in poses]
+        if (poses and any(capture_png_path.parent.glob(f"{capture_png_path.stem}-*.png"))) or (passage and capture_png_path.exists()):
+            raise RuntimeError("capture destination already exists; use a fresh --output-dir")
+        for flag in ("STORM_SEA_BENCH_FLIGHT", "STORM_METAL_CAPTURE_FRAMES",
+                     "STORM_BENCH_AUDIO", "STORM_BENCH_PASSAGE", "STORM_BENCH_OFFSCREEN"):
+            env.pop(flag, None)
+        if not args.show:
+            env["STORM_BENCH_OFFSCREEN"] = "1"
+        if passage:
+            env.update(STORM_BENCH_PASSAGE="1", STORM_METAL_CAPTURE_FRAMES="0")
+            env["STORM_BENCH_AUDIO"] = "1"
+        if poses:
+            env["STORM_METAL_CAPTURE_FRAMES"] = ",".join(map(str, poses))
+            env["STORM_SEA_BENCH_FLIGHT"] = "1"
         env["STORM_PERF_OUTPUT"] = str(perf_md)
         env["STORM_PERF_CSV"] = str(perf_csv)
         env["STORM_METAL_FRAME_TRACE"] = str(trace_csv)
@@ -932,7 +971,7 @@ def run_scenario(scenario: str, args: argparse.Namespace) -> dict:
             env["DYLD_LIBRARY_PATH"] = f"{sdl_lib}:{prev_dyld}" if prev_dyld else str(sdl_lib)
         env.pop("STORM_METAL_GPU_CAPTURE", None)
 
-        timeout_sec = max(60.0, float(args.duration) + 50.0)
+        timeout_sec = max(60.0, float(duration) + 50.0)
         run_log_path = run_dir / "run.log"
         with run_log_path.open("w") as log_file:
             process = budget.start(
@@ -944,14 +983,17 @@ def run_scenario(scenario: str, args: argparse.Namespace) -> dict:
             )
             early_exit = None
             sample_code = None
-            if args.sample_sec > 0:
-                sea_ready_deadline = time.monotonic() + 25.0
+            sample_sec = args.sample_sec
+            if sample_sec > 0:
+                ready_markers = (("[TourCue] shot=10 ",) if passage else
+                                 ("GPU scene color/depth snapshot", "GPU ambient occlusion active"))
+                sea_ready_deadline = time.monotonic() + (75.0 if passage else 25.0)
                 while time.monotonic() < sea_ready_deadline:
                     early_exit = process.poll()
                     if early_exit is not None:
                         break
                     log_text = run_log_path.read_text(encoding="utf-8", errors="replace")
-                    if "GPU scene color/depth snapshot" in log_text or "GPU ambient occlusion active" in log_text:
+                    if any(marker in log_text for marker in ready_markers):
                         break
                     time.sleep(0.2)
                 if early_exit is None:
@@ -960,15 +1002,15 @@ def run_scenario(scenario: str, args: argparse.Namespace) -> dict:
                 if early_exit is None:
                     with (run_dir / "sample.log").open("w") as sample_log:
                         sampler = budget.start(
-                            ["/usr/bin/sample", str(process.pid), str(args.sample_sec), "5", "-file", str(sample_txt)],
+                            ["/usr/bin/sample", str(process.pid), str(sample_sec), "5", "-file", str(sample_txt)],
                             env=env,
                             stdout=sample_log,
                             stderr=subprocess.STDOUT,
                         )
-                        sample_code = budget.wait(sampler, float(args.sample_sec) + 25.0)
+                        sample_code = budget.wait(sampler, float(sample_sec) + 25.0)
             exit_code = early_exit if early_exit is not None else budget.wait(process, timeout_sec)
 
-    post_hashes = snapshot_player_hashes(player_dir, save_path)
+    post_hashes = {} if passage else snapshot_player_hashes(player_dir, save_path)
     if pre_hashes != post_hashes:
         raise RuntimeError(f"player state mutated during {scenario}: before={pre_hashes} after={post_hashes}")
     if engine_process_running():
@@ -978,9 +1020,24 @@ def run_scenario(scenario: str, args: argparse.Namespace) -> dict:
         raise RuntimeError(f"{scenario} exited with code {exit_code}:\n{tail}")
     if not perf_md.is_file() or not perf_csv.is_file() or not trace_csv.is_file():
         raise RuntimeError(f"missing capture artifacts in {run_dir}")
+    missing_captures = [path.name for path in flight_captures if not path.is_file()]
+    if missing_captures:
+        raise RuntimeError(f"missing GPU frames {missing_captures}; check frame rate and duration (native limit: 30s)")
+    trace_text = run_log_path.read_text(errors="replace")
+    flight_weather = tour.validate_flight(trace_text, run_log_path) if scenario == "flight" else []
+    if passage:
+        # Include actual flash, trail and plume events between key poses.
+        flight_captures = sorted(capture_png_path.parent.glob(f"{capture_png_path.stem}-*.png"),
+                                 key=lambda path: int(path.stem.rsplit("-", 1)[1]))
+    if passage and not flight_captures:
+        raise RuntimeError("no passage frames captured")
 
     cpu_frames = parse_perf_frames_csv(perf_csv)
     perf_summary = parse_perf_capture_md(perf_md)
+    elapsed = perf_summary.get("duration_s", 0)
+    cadence = cpu_frames["cadence_ms"]
+    if abs(cadence["count"] * cadence["mean"] / 1000 - elapsed) > .02:
+        raise RuntimeError(f"cadence does not match capture duration: {perf_csv}")
     renderer_summary = parse_renderer_frames_csv(
         trace_csv, post_warmup_count=cpu_frames["frame_ms"]["count"]
     )
@@ -1010,9 +1067,12 @@ def run_scenario(scenario: str, args: argparse.Namespace) -> dict:
         "binary_sha256": sha256_file(binary),
         "resolution": [TARGET_WIDTH, TARGET_HEIGHT],
         "graphics_config": settings.graphics_values(run_dir),
-        "duration_requested_s": args.duration,
+        "duration_requested_s": duration,
+        "flight_weather": flight_weather,
         "sample_exit_code": sample_code,
-        "player_hashes_unchanged": True,
+        "player_hashes_unchanged": None if passage else True,
+        "fixture": "new-game" if passage else "copied-save",
+        "offscreen": not args.show,
         "player_hashes_sha256": post_hashes,
         "cpu_frames": cpu_frames,
         "perf_capture": perf_summary,
@@ -1024,7 +1084,8 @@ def run_scenario(scenario: str, args: argparse.Namespace) -> dict:
             "perf_frames_csv": str(perf_csv),
             "renderer_frames_csv": str(trace_csv),
             "cpu_sample_txt": str(sample_txt) if sample_txt.is_file() else None,
-            "capture_png": str(capture_png_path) if capture_png_path.is_file() else None,
+            "capture_png": str(capture_png_path) if not flight_captures and capture_png_path.is_file() else None,
+            "flight_captures": [str(path) for path in flight_captures],
             "run_log": str(run_log_path),
         },
     }
@@ -1032,6 +1093,11 @@ def run_scenario(scenario: str, args: argparse.Namespace) -> dict:
     if args.output_dir:
         out_dir = Path(args.output_dir)
         out_dir.mkdir(parents=True, exist_ok=True)
+        if passage:
+            audio = tour.mix_report(run_dir / "tour-mix.f32", out_dir / f"{scenario}.wav", trace_text)
+            result["tour"] = tour.evidence(trace_text, flight_captures, audio, perf_csv, not args.show)
+            if sample_sec > 0 and (sample_code != 0 or not sample_summary.get("main_thread", {}).get("found")):
+                result["tour"]["findings"].append("CPU sample missing")
         shutil.copy2(perf_md, out_dir / f"{scenario}-perf-capture.md")
         shutil.copy2(perf_csv, out_dir / f"{scenario}-perf-frames.csv")
         shutil.copy2(run_log_path, out_dir / f"{scenario}-run.log")
@@ -1043,13 +1109,13 @@ def run_scenario(scenario: str, args: argparse.Namespace) -> dict:
     return result
 
 
-def render_markdown_summary(report: dict) -> str:
+def render_markdown_summary(report: dict, output_dir: Path | None = None) -> str:
     lines = [
         "# Sea Frame-Pacing Benchmark Baseline",
         "",
         f"- Generated: `{report['generated_at']}`",
         f"- Resolution: `{TARGET_WIDTH}x{TARGET_HEIGHT}` (native `resolution=4`)",
-        f"- Player save/config SHA-256 unchanged: `{report['all_player_hashes_unchanged']}`",
+        "- Fixture: fresh game, no player files" if "passage" in report["scenarios"] or "passage" in report["failures"] else f"- Player save/config SHA-256 unchanged: `{report['all_player_hashes_unchanged']}`",
         "",
         "## Scenario Summary",
         "",
@@ -1058,8 +1124,9 @@ def render_markdown_summary(report: dict) -> str:
     ]
     for name, data in report["scenarios"].items():
         fm = data["cpu_frames"]["frame_ms"]
-        p95_fps = (1000.0 / fm["p95"]) if fm["p95"] > 0 else 0.0
-        p99_fps = (1000.0 / fm["p99"]) if fm["p99"] > 0 else 0.0
+        intervals = data["cpu_frames"]["cadence_ms"]
+        p95_fps = 1000.0 / intervals["p95"]
+        p99_fps = 1000.0 / intervals["p99"]
         rt = data["renderer_trace"].get("active_sea_frames_capture_window")
         gpu_cmd = data["perf_capture"].get("gpu", {}).get("cmd_time_ms") or {}
         if rt and rt.get("gpu_execution_union_ms"):
@@ -1078,6 +1145,17 @@ def render_markdown_summary(report: dict) -> str:
             f"{gu.get('mean', 0.0):.2f} | {gu.get('p95', 0.0):.2f} | "
             f"{draws_f:.1f} | {upload_mb_f:.2f} |"
         )
+
+    for slug, error in report.get("failures", {}).items():
+        lines.extend(["", f"**Failed: {slug}** — {error.splitlines()[0]}"])
+    flight = report["scenarios"].get("flight")
+    if any("tour" in data for data in report["scenarios"].values()):
+        lines.extend(tour.gallery(report["scenarios"]))
+    elif flight and output_dir:
+        lines.extend(["", "## Flight — GPU captures"])
+        for pose, path in zip(flight["flight_weather"], flight["artifacts"]["flight_captures"]):
+            target = os.path.relpath(path, output_dir.resolve())
+            lines.extend(["", f"![{int(pose['hour']):02d}:00 — frame {pose['frame']}](<{target}>)"])
 
     for name, data in report["scenarios"].items():
         pc = data.get("perf_capture", {})
@@ -1121,14 +1199,15 @@ def render_markdown_summary(report: dict) -> str:
 
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--scenario", choices=("calm", "salvo", "phonk", "storm_mayhem", "max_stress", "both", "all"), default="both")
+    parser.add_argument("--scenario", choices=("calm", "salvo", "phonk", "storm_mayhem", "max_stress", "both", "all", "flight", "tour"), default="tour")
+    parser.add_argument("--show", action="store_true", help="Show and play the benchmark instead of rendering silently offscreen")
     parser.add_argument("--output-dir", type=Path, help="Optional directory to write baseline.json, README.md, and copies of artifacts")
     parser.add_argument("--player-dir", type=Path, default=DEFAULT_PLAYER_DIR)
     parser.add_argument("--save-path", type=Path)
     parser.add_argument("--installed", action="store_true", help="Benchmark /Applications/Corsairs Iddictive Remaster.app instead of staged candidate")
-    parser.add_argument("--duration", type=int, default=12, help="STORM_PERF_AUTOCAPTURE seconds (default 12)")
+    parser.add_argument("--duration", type=int, default=12, help="Control duration in seconds (default 12); tour follows the route clock")
     parser.add_argument("--sample-sec", type=int, default=10, help="/usr/bin/sample duration in seconds (0 disables)")
-    parser.add_argument("--sample-delay", type=float, default=2.5, help="Seconds after first sea frame before attaching /usr/bin/sample")
+    parser.add_argument("--sample-delay", type=float, default=2.5, help="Delay after sea start (tour: storm onset) before sampling")
     parser.add_argument("--capture-png", type=Path, help="Optional explicit path for STORM_METAL_CAPTURE_PNG")
     parser.add_argument("--capture-frame", type=int, default=320, help="Frame index for STORM_METAL_CAPTURE_PNG (default 320)")
     parser.add_argument("--aa-mode", type=int, default=2, choices=(0, 1, 2, 3), help="0=Off,1=FXAA,2=MSAA4,3=MSAA4FXAA")
@@ -1145,8 +1224,28 @@ def main() -> int:
     parser.add_argument("--dynamic-sky", type=int, default=0, choices=(0, 1))
     parser.add_argument("--hour", type=int, choices=range(24), metavar="0..23", help="Optional time-of-day hour (0-23) to apply at sea load")
     args = parser.parse_args()
+    if not args.show:
+        args.fullscreen = 0
+    if args.dynamic_sky and args.scenario in ("flight","tour"):
+        parser.error("photo-hour checks require --dynamic-sky 0")
+    if args.scenario in ("flight", "tour") and args.hour is not None:
+        parser.error("flight sets its own clock; use --scenario calm for a single --hour")
+    if args.scenario in ("flight", "tour") and args.capture_png and args.capture_png.suffix.lower() != ".png":
+        parser.error("flight capture path must have a .png extension")
 
-    if args.scenario == "both":
+    if args.scenario == "tour":
+        if args.save_path:
+            parser.error("tour creates a new game, use --scenario flight to inspect a saved game")
+        if args.capture_png:
+            parser.error("tour names its own captures; select --output-dir instead")
+        if not args.output_dir:
+            args.output_dir = NATIVE / ".cache/diagnostics/tours" / time.strftime("%Y%m%d-%H%M%S")
+        args.output_dir = args.output_dir.expanduser().resolve()
+        if args.output_dir.exists() and (not args.output_dir.is_dir() or any(args.output_dir.iterdir())):
+            parser.error("select a fresh tour output directory")
+        print(f"Tour: {args.output_dir}", flush=True)
+        scenarios = ["passage"]
+    elif args.scenario == "both":
         scenarios = ["calm", "salvo"]
     elif args.scenario == "all":
         scenarios = ["calm", "salvo", "storm_mayhem"]
@@ -1156,27 +1255,48 @@ def main() -> int:
         scenarios = [args.scenario]
 
     results = {}
+    failures = {}
     for scenario in scenarios:
-        results[scenario] = run_scenario(scenario, args)
-
-    report = {
-        "generated_at": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
-        "resolution": [TARGET_WIDTH, TARGET_HEIGHT],
-        "all_player_hashes_unchanged": all(r["player_hashes_unchanged"] for r in results.values()),
-        "scenarios": results,
-    }
-    md_text = render_markdown_summary(report)
-
-    if args.output_dir:
-        out_dir = Path(args.output_dir)
-        out_dir.mkdir(parents=True, exist_ok=True)
-        (out_dir / "baseline.json").write_text(json.dumps(report, indent=2) + "\n", encoding="utf-8")
-        (out_dir / "README.md").write_text(md_text, encoding="utf-8")
+        try:
+            started = time.monotonic()
+            results[scenario] = run_scenario(scenario, args)
+            results[scenario]["wall_seconds"] = round(time.monotonic() - started, 2)
+            if args.scenario == "tour":
+                for finding in results[scenario]["tour"]["findings"]:
+                    print("  Review:", finding, flush=True)
+        except (RuntimeError, FileNotFoundError, ValueError, subprocess.TimeoutExpired) as exc:
+            if args.scenario != "tour" or engine_process_running() or "player state mutated" in str(exc):
+                raise
+            failures[scenario] = str(exc)
+            print(f"  FAILED: {exc}", file=sys.stderr, flush=True)
+        report = {
+            "generated_at": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
+            "resolution": [TARGET_WIDTH, TARGET_HEIGHT],
+            "all_player_hashes_unchanged": None if failures or args.scenario == "tour" else all(r["player_hashes_unchanged"] for r in results.values()),
+            "scenarios": results,
+            "failures": failures,
+        }
+        if args.output_dir:
+            out_dir = Path(args.output_dir)
+            out_dir.mkdir(parents=True, exist_ok=True)
+            (out_dir / "baseline.json").write_text(json.dumps(report, indent=2) + "\n", encoding="utf-8")
+            (out_dir / "README.md").write_text(render_markdown_summary(report, out_dir), encoding="utf-8")
+            if args.scenario == "tour":
+                (out_dir / "index.html").write_text(tour.html_gallery(report), encoding="utf-8")
+    if args.scenario == "tour":
+        if "passage" in results:
+            passage = results["passage"]
+            print(f"{passage['wall_seconds']:g} s · {len(passage['tour']['frames'])} captures · "
+                  f"{passage['cpu_frames']['avg_fps']:.1f} FPS")
+        print(args.output_dir / "index.html")
+        if failures:
+            return 1
+        return 2 if any(s["tour"]["findings"] for s in results.values()) else 0
     print(json.dumps({
         k: {
             "avg_fps": round(v["cpu_frames"]["avg_fps"], 2),
-            "p95_fps": round(1000.0 / v["cpu_frames"]["frame_ms"]["p95"], 2) if v["cpu_frames"]["frame_ms"]["p95"] > 0 else 0.0,
-            "p99_fps": round(1000.0 / v["cpu_frames"]["frame_ms"]["p99"], 2) if v["cpu_frames"]["frame_ms"]["p99"] > 0 else 0.0,
+            "p95_fps": round(1000.0 / v["cpu_frames"]["cadence_ms"]["p95"], 2) if v["cpu_frames"]["cadence_ms"]["p95"] > 0 else 0.0,
+            "p99_fps": round(1000.0 / v["cpu_frames"]["cadence_ms"]["p99"], 2) if v["cpu_frames"]["cadence_ms"]["p99"] > 0 else 0.0,
             "frame_ms": v["cpu_frames"]["frame_ms"],
             "gpu_cmd_time_ms": v["perf_capture"].get("gpu", {}).get("cmd_time_ms"),
             "execute_top": v["perf_capture"].get("execute_top", [])[:6],
@@ -1185,6 +1305,7 @@ def main() -> int:
             "metal_log": v.get("metal_log"),
             "worker_hotspots": v["cpu_sample"].get("worker_hotspots"),
             "capture_png": v["artifacts"].get("capture_png"),
+            "flight_captures": v["artifacts"].get("flight_captures"),
         }
         for k, v in results.items()
     }, indent=2))

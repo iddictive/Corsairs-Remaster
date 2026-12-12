@@ -1,5 +1,49 @@
 # Native sea workload and profiling
 
+## Single-process flight
+
+Run from the repo root with a current staged engine and assets. Add
+`--installed` to target the installed app instead.
+
+```sh
+python3 tools/benchmark_sea_frame_pacing.py --scenario tour --installed
+```
+
+The default tour runs silently offscreen. Only `--show` requests a window and
+speaker playback. The script prints the path to `index.html` under the native
+diagnostics cache; use `--output-dir` with a fresh directory to keep the report.
+Open it locally, click a frame for the full PNG or its timestamp to hear the
+engine mix starting just before that frame. No audio normalization. Local
+levels are the highest 250 ms RMS in a one-second window, not loudness units.
+
+The fixture lives in `tools/metal_tour.py`. A temporary PROGRAM overlay starts
+a fresh game with its own profile, clock, fleet and weather. No player saves
+or options are needed. One process visits a church, rainy street, jungle and
+Portobelo, then flies from altitude below the waterline, past the deck into a
+thunderstorm, tornado, volley and night battle, through clearing skies to the
+world map. Scene loads are real cuts. Allow about a minute including startup.
+Effects and timings can vary. The stress interval includes synthetic effects;
+submission counts do not establish that an effect is visible in the shot.
+
+`baseline.json` includes diagnostics, raw mix levels and per-shot timing.
+Exit 1 indicates a failed run; 2 indicates a review finding or invalid arguments.
+Overall pacing includes scene loads and PNG readbacks. Shot FPS uses the
+preceding half-second. Neither measures display presentation when hidden.
+
+### Separate performance controls
+
+For matching legacy runs, these commands **do** require a copied player save
+(`--save-path` overrides the default). Match resolution, presentation mode,
+settings and capture options on both sides of a comparison.
+
+```sh
+python3 tools/benchmark_sea_frame_pacing.py --scenario storm_mayhem --duration 15 --sample-sec 10 --installed --output-dir "$(mktemp -d /tmp/corsairs-stress.XXXXXX)"
+python3 tools/benchmark_sea_frame_pacing.py --scenario flight --duration 30 --sample-sec 10 --installed --output-dir "$(mktemp -d /tmp/corsairs-orbit.XXXXXX)"
+```
+
+The orbit checks 07/14/18/22 at presents 180/360/540/720 against the
+photo set, current fog field and scene generation.
+
 ## October26 — crew support, cold textures and flame coherence
 
 The current1280-sample main-thread profile contains99 samples below sailor

@@ -1,3 +1,5 @@
+#include <cstdlib>
+#include <cstdio>
 #include "shared/sea_observer_listener.hpp"
 #include "ai_balls.h"
 #include "ocean_floor.hpp"
@@ -1815,6 +1817,12 @@ void AIBalls::Realize(uint32_t Delta_Time)
     {
         AIHelper::pRS->TextureSet(0, dwTextureIndex);
         AIHelper::pRS->DrawRects(&aBallRects[0], aBallRects.size(), "Cannonballs", dwSubTexX, dwSubTexY);
+        static const bool tour = std::getenv("STORM_METAL_CAPTURE_FRAMES") != nullptr;
+        static bool reported = false;
+        if (tour && !reported) {
+            std::fprintf(stderr, "[TourSalvo] sprites=%zu\n", aBallRects.size());
+            reported = true;
+        }
         aBallRects.clear();
     }
 

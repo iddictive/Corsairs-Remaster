@@ -13,6 +13,8 @@
 #include "world_map_resources.hpp"
 
 #include <chrono>
+#include <cstdio>
+#include <cstdlib>
 
 #include "shared/messages.h"
 #include "weather_base.h"
@@ -682,6 +684,9 @@ void WorldMap::Realize(uint32_t delta_time)
     if (residentMap && mapViewPhase < 3) return;
     if (AttributesPointer->GetAttributeAsDword("directSail")) return;
     if (!loadComplete) return;
+    static const bool tour = std::getenv("STORM_BENCH_PASSAGE") != nullptr;
+    static unsigned tourFrames = 0;
+    if (tour && ++tourFrames == 30) std::fprintf(stderr, "[TourMap] active\n");
     if (transitionLoad && !transitionPresented)
     {
         // Prepare the complete first image without consuming input, advancing

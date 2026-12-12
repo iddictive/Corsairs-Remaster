@@ -1,3 +1,4 @@
+#include <cstdlib>
 #include "sdl_input.hpp"
 
 #include <SDL2/SDL.h>
@@ -291,7 +292,7 @@ inline unsigned int keyToSDL(KeyboardKey key)
 SDLInput::SDLInput()
 {
     keyStates_ = SDL_GetKeyboardState(nullptr);
-    SDL_SetRelativeMouseMode(SDL_TRUE);
+    if (!std::getenv("STORM_BENCH_OFFSCREEN")) SDL_SetRelativeMouseMode(SDL_TRUE);
     SDL_AddEventWatch(&SDLEventHandler, this);
     OpenController();
 }

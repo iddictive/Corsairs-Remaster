@@ -1,3 +1,4 @@
+#include <cstdlib>
 #include "sdl_window.hpp"
 
 #include <SDL2/SDL_syswm.h>
@@ -8,6 +9,7 @@
 
 namespace storm
 {
+static const bool offscreen = std::getenv("STORM_BENCH_OFFSCREEN") != nullptr;
 namespace
 {
 #ifdef __APPLE__
@@ -18,14 +20,14 @@ constexpr uint32_t fullscreenFlags = SDL_WINDOW_FULLSCREEN;
 }
 
 SDLWindow::SDLWindow(int width, int height, int preferred_display, bool fullscreen, bool bordered)
-    : fullscreen_(fullscreen)
+    : fullscreen_(fullscreen && !offscreen)
 {
 #if defined(__APPLE__)
     CFPreferencesSetAppValue(CFSTR("NSQuitAlwaysKeepsWindows"), kCFBooleanFalse, kCFPreferencesCurrentApplication);
     CFPreferencesSetAppValue(CFSTR("ApplePersistenceIgnoreState"), kCFBooleanTrue, kCFPreferencesCurrentApplication);
     CFPreferencesAppSynchronize(kCFPreferencesCurrentApplication);
 #endif
-    uint32_t flags = (fullscreen ? fullscreenFlags : 0) | SDL_WINDOW_HIDDEN;
+    uint32_t flags = (fullscreen_ ? fullscreenFlags : 0) | SDL_WINDOW_HIDDEN;
 #if !defined(_WIN32) && !defined(STORM_MESA_NINE) // DXVK-Native
     flags |= SDL_WINDOW_METAL;
 #endif
@@ -46,7 +48,7 @@ SDLWindow::~SDLWindow()
 
 void SDLWindow::Show()
 {
-    SDL_ShowWindow(window_.get());
+    if (!offscreen) SDL_ShowWindow(window_.get());
 }
 
 void SDLWindow::Hide()
@@ -56,7 +58,7 @@ void SDLWindow::Hide()
 
 void SDLWindow::Focus()
 {
-    SDL_RaiseWindow(window_.get());
+    if (!offscreen) SDL_RaiseWindow(window_.get());
 }
 
 int SDLWindow::Width() const
@@ -115,6 +117,7 @@ std::string SDLWindow::Title() const
 
 bool SDLWindow::SetFullscreen(bool fullscreen)
 {
+    if (offscreen) return !fullscreen;
     if (SDL_SetWindowFullscreen(window_.get(), fullscreen ? fullscreenFlags : 0) != 0)
     {
         std::fprintf(stderr, "[StormMetal graphics] SDL_SetWindowFullscreen failed: %s flags=0x%x\n",
@@ -135,7 +138,7 @@ bool SDLWindow::Resize(int width, int height)
 
 void SDLWindow::WarpMouseInWindow(int x, int y)
 {
-    SDL_WarpMouseInWindow(window_.get(), x, y);
+    if (!offscreen) SDL_WarpMouseInWindow(window_.get(), x, y);
 }
 
 void SDLWindow::SetTitle(const std::string &title)

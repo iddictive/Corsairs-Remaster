@@ -30,6 +30,10 @@ class SEA_CAMERAS : public Entity
     uint64_t dartPauseRevision = 0;
     entid_t dartSource = 0, dartPlayer = 0;
     CVECTOR returnPosition, returnAngles, dartDirection, dartPosition;
+    uint32_t benchmarkFlightFrame = 0;
+    CVECTOR benchmarkFlightAnchor = CVECTOR(0.f), benchmarkFleet = CVECTOR(0.f);
+    float benchmarkTurn = 0.f;
+    bool benchmarkFleetReady = false;
     CVECTOR dartInputAngles;
     float dartInputDistance = 1.f;
     float returnPerspective = 1.f, returnMagnification = 1.f;

@@ -430,6 +430,14 @@ void COMPILER::SetError(const char *data_PTR, ...)
     if (spdlog::get_level() == spdlog::level::off)
     {
         fprintf(stderr, "%s\n", ErrorBuffer);
+        if (CompilerStage == CS_RUNTIME && std::getenv("STORM_METAL_CAPTURE_FRAMES")) {
+            auto stack = callStack_;
+            while (!stack.empty()) {
+                const auto &[file, line, name] = stack.back();
+                std::fprintf(stderr, "[TourScript] %s (%s:%zu)\n", name, file, line);
+                stack.pop();
+            }
+        }
         // Quiet play suppresses tracing, not actionable startup failures.
         if (CompilerStage == CS_COMPILATION)
         {

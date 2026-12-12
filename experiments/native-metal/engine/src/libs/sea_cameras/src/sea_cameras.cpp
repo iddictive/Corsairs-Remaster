@@ -1,3 +1,4 @@
+#include "shared/perf_capture.hpp"
 #include "phonk_spectator_camera.hpp"
 #include "sea_cameras.h"
 #include "shared/sea_observer_listener.hpp"
@@ -8,6 +9,9 @@
 #include "free_camera.h"
 #include "ship_camera.h"
 #include "shared/sea_ai/script_defines.h"
+#include <cstdlib>
+#include <cstring>
+#include <cstdio>
 
 // Keep sea entity knowledge in its existing native module, outside the renderer.
 bool storm_map_player::seaBounds(CVECTOR &size, float &yaw, CVECTOR &position)
@@ -183,6 +187,115 @@ void SEA_CAMERAS::ProcessStage(Stage stage, uint32_t)
 
 void SEA_CAMERAS::RealizeDartView()
 {
+    // The comparison orbit is frame-locked. The continuous passage is
+    // locked to the script clock, independent of rendering throughput.
+    static const bool orbit = std::getenv("STORM_SEA_BENCH_FLIGHT") != nullptr;
+    if ((orbit || storm::perf::passage) && render) {
+        auto *ship = mainVisualShip();
+        if (ship) {
+            if (benchmarkFlightFrame == 0) benchmarkFlightAnchor = ship->GetPos();
+            const uint32_t frame = benchmarkFlightFrame++;
+            const float t = float(frame % 900u) / 900.f;
+            const float voyage = std::clamp(storm::perf::seaTimeMs * .001f, 0.f, 30.f);
+            const float angle = storm::perf::passage ? -.9f + .29f * voyage : t * 6.2831853f;
+            const float arc = .5f - .5f * std::cos(angle);
+            float radius = 190.f + 90.f * arc;
+            float height = 12.f + 120.f * arc;
+            float targetHeight = 25.f + 35.f * arc;
+            auto ease=[&](float lo,float hi){
+                float x=std::clamp((voyage-lo)/(hi-lo),0.f,1.f);
+                return x*x*(3.f-2.f*x);
+            };
+            if (storm::perf::passage) {
+                // One continuous crane from coastal relief through the waterline
+                // to a deck pass, then pull out over the fight.
+                float high=1.f-ease(.5f,6.f), wide=ease(13.f,19.f)-.65f*ease(23.f,29.f);
+                radius=42.f+810.f*high+154.f*wide;
+                height=11.f+460.f*high+90.f*wide;
+                targetHeight=8.f+42.f*high+10.f*wide;
+            }
+            const auto anchor = storm::perf::passage ? ship->GetPos() : benchmarkFlightAnchor;
+            CVECTOR position = anchor + CVECTOR(radius * std::sin(angle), height, radius * std::cos(angle));
+            CVECTOR focus = anchor + CVECTOR(0.f, targetHeight, 0.f);
+            if (storm::perf::passage) {
+                auto *water = static_cast<SEA_BASE *>(core.GetEntityPointer(core.GetEntityId("sea")));
+                if (water && voyage < 10.f) {
+                    const float wave = water->WaveXZ(position.x, position.z);
+                    const float d = std::clamp(std::abs(voyage-7.5f)/2.5f,0.f,1.f);
+                    const float dive = 1.f-d*d*(3.f-2.f*d);
+                    position.y = std::lerp(std::max(position.y, wave + 6.f), wave - 7.f, dive);
+                    focus.y = std::lerp(focus.y, wave + 1.f, dive);
+                }
+                // Put the funnel and the action in front of the lens instead
+                // of orbiting the empty wake behind the player's stern.
+                const float yaw=ship->GetAng().y;
+                const CVECTOR forward(std::sin(yaw),0.f,std::cos(yaw));
+                const float follow=ease(10.7f,14.4f)*(1.f-ease(23.3f,27.8f));
+                const float sweep=(voyage-18.f)*.14f;
+                const float high=ease(15.f,21.f);
+                const float cx=-105.f-60.f*high, cz=96.f*std::sin(sweep);
+                const float bearing=yaw+std::atan2(cz,cx);
+                // Unwrap around the previous turn, not the moving orbit.
+                // A principal-angle crossing during a blend otherwise snaps by pi.
+                const float delta=bearing-angle;
+                if (follow==0.f) benchmarkTurn = std::remainder(delta,6.2831853f);
+                else benchmarkTurn += std::remainder(delta-benchmarkTurn,6.2831853f);
+                const float theta=angle+benchmarkTurn*follow;
+                const float arm=radius+(std::hypot(cx,cz)-radius)*follow;
+                position.x=anchor.x+arm*std::sin(theta);
+                position.z=anchor.z+arm*std::cos(theta);
+                position.y+=(anchor.y+29.f+46.f*high-position.y)*follow;
+                const auto lead=anchor+forward*(118.f+60.f*high)+CVECTOR(0.f,38.f-15.f*high,0.f);
+                focus+=(lead-focus)*follow;
+                // Establish the broadside, not just the FX in front of the bow.
+                // Hold the selected formation across smoke and sinking ships.
+                if (voyage >= 15.8f && !benchmarkFleetReady) {
+                    float closest = 1200.f*1200.f;
+                    for (auto id : core.GetEntityIds("ship")) {
+                        auto *other = static_cast<VAI_OBJBASE *>(core.GetEntityPointer(id));
+                        if (!other || other==ship) continue;
+                        CVECTOR offset = other->GetPos()-anchor;
+                        offset.y = 0.f;
+                        const float distance2 = ~offset;
+                        if (distance2 > 30.f*30.f && distance2 < closest) {
+                            benchmarkFleet = offset;
+                            benchmarkFleetReady = true;
+                            closest = distance2;
+                        }
+                    }
+                    if (benchmarkFleetReady)
+                        std::fprintf(stderr,"[TourBroadside] range=%.1f\n",std::sqrt(closest));
+                }
+                if (benchmarkFleetReady) {
+                    const float blend = ease(16.f,18.8f)*(1.f-ease(20.f,23.f));
+                    const CVECTOR mid = anchor+benchmarkFleet*.5f;
+                    const float scale = .95f+ease(16.5f,21.f)*.45f;
+                    CVECTOR side(benchmarkFleet.z,0.f,-benchmarkFleet.x);
+                    if ((side|forward)>0.f) side = -side;
+                    position += (mid+side*scale+CVECTOR(0.f,88.f,0.f)-position)*blend;
+                    focus += (mid+CVECTOR(0.f,12.f,0.f)-focus)*blend;
+                }
+                if (water && follow>0.f)
+                    position.y=std::max(position.y,water->WaveXZ(position.x,position.z)+7.f);
+                // Keep the distant coastline and sky in frame on the climb.
+                focus.y+=220.f*(1.f-ease(1.f,5.f));
+            }
+            if (frame == 0 || frame == 450 || (storm::perf::passage && frame%300==0)) {
+                unsigned ships=0;
+                for (auto id : core.GetEntityIds("ship")) if (core.GetEntityPointer(id)) ++ships;
+                std::fprintf(stderr, "[TourFleet] frame=%u ships=%u\n",frame,ships);
+            }
+            if (frame == 0 || frame == 450) fprintf(stderr, "[SeaBenchFlight] frame=%u camera=(%.2f,%.2f,%.2f) focus=(%.2f,%.2f,%.2f)\n", frame, position.x, position.y, position.z, focus.x, focus.y, focus.z);
+            render->GetCamera(returnPosition, returnAngles, returnPerspective);
+            returnMagnification = render->GetCameraMagnification();
+            render->SetCamera(position, focus, CVECTOR(0.f, 1.f, 0.f));
+            CVECTOR renderedAngles;
+            render->GetCamera(dartPosition, renderedAngles, dartPerspective);
+            storm::sea_observer_listener::publish(dartPosition, renderedAngles, core.GetScenePauseRevision());
+            dartViewApplied = true;
+            return;
+        }
+    }
     if (RealizeMissileView()) return;
     storm::sea_observer_listener::clear();
     // Prevent remote impact camera from disconnecting player perspective to horizon

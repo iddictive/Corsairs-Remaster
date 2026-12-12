@@ -273,11 +273,11 @@ bool CoreImpl::Run()
         if (const char *autoSecStr = std::getenv("STORM_PERF_AUTOCAPTURE"))
         {
             const double autoSec = std::atof(autoSecStr);
-            if (autoSec > 0.0 && GetEntityId("sea"))
+            if (autoSec > 0.0 && GetEntityId(storm::perf::passage ? "location" : "sea"))
             {
                 static double seaWarmup = 0.0;
                 seaWarmup += std::min(0.1, Timer.GetDeltaTime() * 0.001);
-                if (seaWarmup >= 2.0)
+                if (storm::perf::passage || seaWarmup >= 2.0)
                 {
                     autoCaptureTriggered = true;
                     if (const char *stressFlag = std::getenv("STORM_PERF_STRESS"); stressFlag && *stressFlag == '1')
@@ -300,6 +300,12 @@ bool CoreImpl::Run()
     const auto tScript0 = perfActive ? storm::perf::CaptureState::Clock::now() : storm::perf::CaptureState::Clock::time_point{};
     Compiler->ProcessFrame(Timer.GetDeltaTime());
     Compiler->ProcessEvent("frame");
+    if (storm::perf::passage) {
+        if (auto *shot = static_cast<VDATA *>(GetScriptVariable("iPassageShot")))
+            shot->Get(storm::perf::shot);
+        if (auto *clock = static_cast<VDATA *>(GetScriptVariable("iPassageSeaMs")))
+            clock->Get(storm::perf::seaTimeMs);
+    }
     if (perfActive)
         storm::perf::State().curScriptMs += std::chrono::duration<double, std::milli>(storm::perf::CaptureState::Clock::now() - tScript0).count();
 
