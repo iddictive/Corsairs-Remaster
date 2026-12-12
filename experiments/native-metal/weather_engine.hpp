@@ -9,10 +9,15 @@
 namespace storm_weather {
 struct Conditions {
     float coverage=.45f, rain=0.f, speed=10.f, angle=0.f, storm=0.f;
+    float mist=0.f;
+    float fogDensity() const {
+        return .000005f+.00004f*rain+.000018f*mist*(1.f-rain);
+    }
 };
 struct Front {
     uint32_t id=0;
     float x=0.f, z=0.f, radius=0.f, coverage=0.f, rain=0.f, storm=0.f, windAngle=0.f, age=0.f;
+    float mist=0.f;
 };
 struct Engine {
     // Calendar and position are projections of the existing Environment/worldMap
@@ -73,12 +78,15 @@ struct Engine {
         // Deep moist convection creates a thunderstorm core; an independent
         // second lottery used to hide most otherwise suitable rain systems.
         out.storm=smooth((moisture-.40f)/.30f)*life*shower;
+        // Derived from the saved climate seed and cohort, not the frame RNG.
+        // Dry fronts may carry mist too, independent of the convective shower.
+        out.mist=smooth((value(10)-.55f)/.45f)*life;
         return true;
     }
     Conditions sample(float x, float z) const {
         Conditions c=current;
         if (!std::isfinite(x) || !std::isfinite(z)) return c;
-        float cloud=.08f+.12f*current.coverage, rain=0.f, storm=0.f;
+        float cloud=.08f+.12f*current.coverage, rain=0.f, storm=0.f, mist=0.f;
         float windX=.15f*std::sin(current.angle), windZ=.15f*std::cos(current.angle);
         for (unsigned i=0;i<frontCount;++i) {
             Front f; if (!front(i,f)) continue;
@@ -88,6 +96,7 @@ struct Engine {
             cloud=1.f-(1.f-cloud)*(1.f-cover);
             rain=1.f-(1.f-rain)*(1.f-f.rain*kernel*kernel);
             storm=std::max(storm,f.storm*kernel*kernel);
+            mist=1.f-(1.f-mist)*(1.f-f.mist*kernel);
             windX+=cover*std::sin(f.windAngle); windZ+=cover*std::cos(f.windAngle);
         }
         // Current rain/storm retain only the existing smoothed explicit-event overlay.
@@ -95,6 +104,7 @@ struct Engine {
         c.coverage=cloud+(current.coverage-cloud)*requestBlend;
         c.rain=1.f-(1.f-std::clamp(current.rain,0.f,1.f))*(1.f-rain*(1.f-requestBlend));
         c.storm=std::max(current.storm,storm*(1.f-requestBlend));
+        c.mist=mist*(1.f-requestBlend);
         c.speed=current.speed+18.f*storm*(1.f-requestBlend);
         const float direction=std::atan2(windX,windZ);
         c.angle=direction+std::remainder(current.angle-direction,6.2831853f)*requestBlend;

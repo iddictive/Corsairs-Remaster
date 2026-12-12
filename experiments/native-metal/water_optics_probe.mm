@@ -343,6 +343,14 @@ fragment float4 probe_short_slope_fs(SeaO o [[stage_in]],
     float2 sl = modernSeaShortSlope(o, u, bump, s, 1.0f, fp);
     return float4(sl, 0.f, 1.f);
 }
+fragment float4 probe_ripple_fs(SeaO o [[stage_in]], constant SeaU& u [[buffer(1)]],
+    texture2d<float> flat [[texture(0)]],texture3d<float> bump [[texture(8)]],sampler s [[sampler(0)]]) {
+    SeaFootprint fp=modernSeaFootprint(o.worldXZ);
+    float envelope=modernSeaRippleEnvelope(o,u,fp);
+    float2 slope=modernSeaWindSlope(o,u,envelope,fp);
+    SeaBumpSamples atlas=modernSeaBumps(o,u,flat,bump,s);
+    return float4(slope,atlas.coarse.rb);
+}
 )MSL"];
     NSError* sErr = nil;
     id<MTLLibrary> slopeLib = [dev newLibraryWithSource:slopeSrc options:nil error:&sErr];
@@ -521,6 +529,40 @@ fragment float4 probe_short_slope_fs(SeaO o [[stage_in]],
         }
         if (nf > 0) { std::printf("FAIL %s nonFinite=%d\n", label, nf); ++failures; }
     };
+
+    // A wind update must not sweep kilometres of world coordinates through
+    // the same water patch. Compare at the pivot and keep its real drift live.
+    {
+        auto ripple = makePSO(slopeLib, "sea2_vs", "probe_ripple_fs");
+        SeaUniform u;
+        initBaseUniforms(u,W,H,simd_make_float3(0.f,2.f,-2.f),simd_make_float3(0.f));
+        u.vc[241].xy=simd_make_float2(9100.f,-4600.f);
+        u.seaOpticsParams={1.f,.7f,1.f,1.f};
+        auto patch=makePatch(-6,-2,6,7);
+        u.vc[236]={0.f,1.f,0.f,1.f};
+        auto a=renderQuad(ripple,u,patch,brightSkyCube,coastTex);
+        const float dx=std::sin(.001f),dz=std::cos(.001f);
+        u.vc[236]={dx,dz,.001f,1.f};
+        const auto shift=seaWindShift(dx,dz-1.f,u.vc[241].x,u.vc[241].y);
+        u.vc[223]={float(shift.x),float(shift.y),0.f,1.f};
+        auto b=renderQuad(ripple,u,patch,brightSkyCube,coastTex);
+        u.seaOpticsParams.x+=.5f;
+        auto c=renderQuad(ripple,u,patch,brightSkyCube,coastTex);
+        auto tilt=renderQuad(ripple,u,makePatch(-6,-2,6,7,0,1.6f,0,.35f,.9367f,0),brightSkyCube,coastTex);
+        float turn=0,drift=0,warp=0; int count=0;
+        for(int y=H/4;y<3*H/4;++y)for(int x=W/4;x<3*W/4;++x){
+            int i=y*W+x;if(a[i].x==-999.f)continue;
+            turn+=simd_length(a[i].xy-b[i].xy);
+            drift+=simd_length(b[i].xy-c[i].xy);
+            warp+=simd_length(c[i].zw-tilt[i].zw);
+            ++count;
+        }
+        if(!count){std::printf("FAIL no offshore water samples\n");return failures+1;}
+        bool ok=drift>.001f*count && turn<drift*.1f && warp<.0001f*count;
+        if(!ok)++failures;
+        std::printf("%s offshore ripple turn=%g drift=%g macro warp=%g\n",
+                    ok?"PASS":"FAIL",turn/count,drift/count,warp/count);
+    }
 
     // 1. dynamic_sky=0 day (pc[31].w=0.8) vs moonless night (pc[31].w=0.0)
     {

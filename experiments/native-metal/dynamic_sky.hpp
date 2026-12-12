@@ -55,6 +55,11 @@ struct alignas(16) DynamicStarDrawUniform {
     simd_float4 scale_blend;
 };
 
+// Six-pixel footprint in clip space, independent of the telescope's FOV.
+inline simd_float4 starRaster(simd_float4 viewport,float cloudBlend) {
+    return {6.f/std::max(1.f,viewport.z),6.f/std::max(1.f,viewport.w),cloudBlend,0.f};
+}
+
 struct alignas(16) DynamicSolarShapeUniform {
     simd_float4 cameraRight_shape;
     simd_float4 cameraUp_extent;

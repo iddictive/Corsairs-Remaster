@@ -90,17 +90,30 @@ static void checkStars(id<MTLDevice> device,id<MTLLibrary> library) {
     auto p=[MTLRenderPipelineDescriptor new];p.vertexFunction=[library newFunctionWithName:@"dynamic_stars_vs"];p.fragmentFunction=[library newFunctionWithName:@"dynamic_stars_fs"];
     auto a=p.colorAttachments[0];a.pixelFormat=MTLPixelFormatRGBA32Float;a.blendingEnabled=YES;a.sourceRGBBlendFactor=MTLBlendFactorSourceAlpha;a.destinationRGBBlendFactor=MTLBlendFactorOne;
     NSError*error=nil;auto pipeline=[device newRenderPipelineStateWithDescriptor:p error:&error];need(pipeline!=nil,"catalogue star pipeline");
-    DynamicStarDrawUniform draw{};draw.view=draw.projection=matrix_identity_float4x4;draw.scale_blend={1,1,0,0};
+    DynamicStarDrawUniform draw{};draw.view=draw.projection=matrix_identity_float4x4;draw.scale_blend=starRaster(simd_make_float4(0,0,16,16),0);
     auto queue=[device newCommandQueue];
     auto render=[&](float opacity){
         simd_float4 moment{0,0,0,opacity};[cloud replaceRegion:MTLRegionMake2D(0,0,1,1) mipmapLevel:0 withBytes:&moment bytesPerRow:16];
         auto command=[queue commandBuffer];auto pass=[MTLRenderPassDescriptor renderPassDescriptor];pass.colorAttachments[0].texture=target;pass.colorAttachments[0].loadAction=MTLLoadActionClear;pass.colorAttachments[0].storeAction=MTLStoreActionStore;
         auto e=[command renderCommandEncoderWithDescriptor:pass];[e setRenderPipelineState:pipeline];[e setVertexBytes:&star length:sizeof(star) atIndex:0];[e setVertexBytes:&draw length:sizeof(draw) atIndex:1];[e setFragmentBytes:&draw length:sizeof(draw) atIndex:1];auto fogDraw=makeSkyFogDraw(matrix_identity_float4x4,simd_make_float4(0,0,16,16),false);[e setFragmentBytes:&fogDraw length:sizeof(fogDraw) atIndex:9];[e setFragmentTexture:sprite atIndex:0];[e setFragmentTexture:cloud atIndex:2];[e setFragmentTexture:cloud atIndex:3];[e setFragmentTexture:inactiveVolume atIndex:27];[e drawPrimitives:MTLPrimitiveTypeTriangle vertexStart:0 vertexCount:6];[e endEncoding];[command commit];[command waitUntilCompleted];need(command.status==MTLCommandBufferStatusCompleted,"star GPU command");
-        simd_float4 pixel{};[target getBytes:&pixel bytesPerRow:16 fromRegion:MTLRegionMake2D(8,4,1,1) mipmapLevel:0];return pixel.x;
+        simd_float4 pixels[16*16]{};
+        [target getBytes:pixels bytesPerRow:16*sizeof(simd_float4) fromRegion:MTLRegionMake2D(0,0,16,16) mipmapLevel:0];
+        float energy=0;for(const auto& pixel:pixels)energy+=pixel.x;
+        return energy;
     };
     const float clearStar=render(0);
     need(clearStar>0.f&&std::abs(render(.5f)-clearStar*.5f)<1e-5f&&render(1)<1e-5f,
          "catalogue stars survive clear sky and attenuate continuously through cloud opacity");
+    // Keep the selected star on-axis while zooming. Authored clouds mask it
+    // on the subsequent panorama redraw, not via the procedural cloud atlas.
+    draw.view.columns[3].y=-star.y;
+    draw.projection.columns[0].x=draw.projection.columns[1].y=10.f;
+    need(std::abs(render(0)-clearStar)<1e-4f,"procedural telescope star retains its footprint");
+    p.fragmentFunction=[library newFunctionWithName:@"authored_stars_fs"];
+    pipeline=[device newRenderPipelineStateWithDescriptor:p error:&error];
+    need(pipeline&&std::abs(render(1)-clearStar)<1e-4f,"photographic telescope star has the same footprint without a second mask");
+    draw.projection=matrix_identity_float4x4;
+    need(std::abs(render(0)-clearStar)<1e-4f,"photographic naked-eye star keeps telescope energy");
 }
 
 int main(int argc, char *argv[]) { @autoreleasepool {

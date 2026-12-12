@@ -16,6 +16,7 @@ extern "C" bool StormMetalSetSeaDrawMatrices(void *device, const float physicalW
 #include "metal_cpu_parallel.h"
 #include <algorithm>
 #include <cstdlib>
+#include <cstdio>
 #include <limits>
 #include <thread>
 
@@ -183,21 +184,21 @@ SEA::~SEA()
         rs->TextureRelease(iFoamTexture);
     iFoamTexture = -1;
 
-    STORM_DELETE(pIndices);
-    STORM_DELETE(pVSea);
+    delete[] pIndices;
+    delete[] pVSea;
 
     for (int32_t i = 0; i < aBumpMaps.size(); i++)
         rs->Release(aBumpMaps[i]);
 
     for (int32_t i = 0; i < aBumps.size(); i++)
-        STORM_DELETE(aBumps[i]);
+        delete[] aBumps[i];
     for (int32_t i = 0; i < aNormals.size(); i++)
-        STORM_DELETE(aNormals[i]);
+        delete[] aNormals[i];
 
-    STORM_DELETE(pSeaFrame1);
-    STORM_DELETE(pSeaFrame2);
-    STORM_DELETE(pSeaNormalsFrame1);
-    STORM_DELETE(pSeaNormalsFrame2);
+    delete[] pSeaFrame1;
+    delete[] pSeaFrame2;
+    delete[] pSeaNormalsFrame1;
+    delete[] pSeaNormalsFrame2;
 }
 
 void SEA::SFLB_CreateBuffers()
@@ -271,71 +272,25 @@ bool SEA::Init()
     iSeaTrashTexture = rs->TextureCreate("seatrash.tga");
     iSeaLightTexture = rs->TextureCreate("sealight.tga");
 
-    uint8_t bMin = 0xFF;
-    uint8_t bMax = 0;
-
-    std::vector<uint8_t *> aTmpBumps;
-
-    uint32_t i;
-
-    for (i = 0; i < FRAMES; i++)
+    for (uint32_t i = 0; i < FRAMES; ++i)
     {
         char str[256];
-        char *pFBuffer = nullptr;
-        uint32_t dwSize;
         sprintf_s(str, "resource\\sea\\sea%.4d.tga", i);
-        // sprintf_s(str, "resource\\sea\\sea0000.tga", i);
-        fio->LoadFile(str, &pFBuffer, &dwSize);
-        if (!pFBuffer)
+        char *data = nullptr;
+        uint32_t size = 0;
+        fio->LoadFile(str, &data, &size);
+        if (!data || size < sizeof(TGA_H) + XWIDTH * YWIDTH * sizeof(uint32_t))
         {
+            delete[] data;
             core.Trace("Sea: Can't load %s", str);
             return false;
         }
-
-        auto *pFB = pFBuffer + sizeof(TGA_H);
-
-        auto *pBuffer = new uint8_t[XWIDTH * YWIDTH];
-        aTmpBumps.push_back(pBuffer);
-
-        for (uint32_t y = 0; y < YWIDTH; y++)
-            for (uint32_t x = 0; x < XWIDTH; x++)
-            {
-                const uint8_t bB = (*pFB);
-                // bB = byte(float(bB - 79.0f) * 255.0f / (139.0f - 79.0f));
-                if (bB < bMin)
-                    bMin = bB;
-                if (bB > bMax)
-                    bMax = bB;
-                pBuffer[x + y * XWIDTH] = bB & 0xFF;
-                pFB += sizeof(uint32_t);
-            }
-
-        STORM_DELETE(pFBuffer);
+        auto *heights = new uint8_t[XWIDTH * YWIDTH];
+        aBumps.push_back(heights);
+        for (uint32_t k = 0; k < XWIDTH * YWIDTH; ++k)
+            heights[k] = static_cast<uint8_t>(data[sizeof(TGA_H) + k * sizeof(uint32_t)]);
+        delete[] data;
     }
-
-    for (i = 0; i < FRAMES; i++)
-    {
-        auto *pBuffer = new uint8_t[XWIDTH * YWIDTH];
-        aBumps.push_back(pBuffer);
-
-        for (uint32_t y = 0; y < YWIDTH; y++)
-            for (uint32_t x = 0; x < XWIDTH; x++)
-            {
-                const auto dwAddress = x + y * YWIDTH;
-                float b1, b2, b3, b4, b5; // -2 -1 0 1 2
-
-                b1 = 0.08f * static_cast<float>(aTmpBumps[(i - 2) & (FRAMES - 1)][dwAddress]);
-                b2 = 0.17f * static_cast<float>(aTmpBumps[(i - 1) & (FRAMES - 1)][dwAddress]);
-                b3 = 0.50f * static_cast<float>(aTmpBumps[(i - 0) & (FRAMES - 1)][dwAddress]);
-                b4 = 0.17f * static_cast<float>(aTmpBumps[(i + 1) & (FRAMES - 1)][dwAddress]);
-                b5 = 0.08f * static_cast<float>(aTmpBumps[(i + 2) & (FRAMES - 1)][dwAddress]);
-
-                pBuffer[dwAddress] = aTmpBumps[(i - 0) & (FRAMES - 1)][dwAddress];
-            }
-    }
-
-    for (i = 0; i < aTmpBumps.size(); i++)
-        STORM_DELETE(aTmpBumps[i]);
 
     BuildVolumeTexture();
 
@@ -350,7 +305,7 @@ void SEA::BuildVolumeTexture()
     uint32_t i, j;
 
     for (const auto &normal : aNormals)
-        delete normal;
+        delete[] normal;
     aNormals.clear();
 
     storm_render::LockedBox box[MIPSLVLS];
@@ -544,7 +499,7 @@ void SEA::BuildVolumeTexture()
                     }
             delete[] pHeights;
         }
-        STORM_DELETE(pVectors);
+        delete[] pVectors;
     }
 
     if (pVolumeTexture)
@@ -552,10 +507,10 @@ void SEA::BuildVolumeTexture()
             pVolumeTexture->UnlockBox(i);
 
     for (const auto &vector : aVectors)
-        delete vector;
+        delete[] vector;
     aVectors.clear();
     // aVectors.DelAllWithPointers();
-    STORM_DELETE(pDst);
+    delete[] pDst;
 }
 
 bool SEA::EditMode_Update()
@@ -1663,16 +1618,20 @@ void SEA::Realize(uint32_t dwDeltaTime)
             constexpr float c1 = 0.79863551f, s1 = 0.60181502f;
             const float prevC2 = prevZ * c1 - prevX * s1, prevS2 = prevX * c1 + prevZ * s1;
             const float newC2 = waveWindDirZ * c1 - waveWindDirX * s1, newS2 = waveWindDirX * c1 + waveWindDirZ * s1;
-            vMove1.x -= ((waveWindDirZ - prevZ) * pivot.x - (waveWindDirX - prevX) * pivot.z);
-            vMove1.z -= ((waveWindDirX - prevX) * pivot.x + (waveWindDirZ - prevZ) * pivot.z);
-            vMove2.x -= ((newC2 - prevC2) * pivot.x - (newS2 - prevS2) * pivot.z);
-            vMove2.z -= ((newS2 - prevS2) * pivot.x + (newC2 - prevC2) * pivot.z);
+            const auto shift = seaWindShift(waveWindDirX - prevX, waveWindDirZ - prevZ, pivot.x, pivot.z);
+            const auto cross = seaWindShift(newS2 - prevS2, newC2 - prevC2, pivot.x, pivot.z);
+            rippleAlong += shift.x;
+            rippleAcross += shift.y;
+            vMove1.x -= float(shift.y);
+            vMove1.z += float(shift.x);
+            vMove2.x -= float(cross.y);
+            vMove2.z += float(cross.x);
             swell.turn(waveWindDirX, waveWindDirZ, pivot.x, pivot.z);
         }
     }
     if (waveDeltaTime > 0.f && std::isfinite(waveDeltaTime)) {
-        constexpr double kSeaPhaseWrap = 6283.185307179586;
-        seaPhaseSeconds = std::fmod(seaPhaseSeconds + double(waveDeltaTime), kSeaPhaseWrap);
+        // Advected noise is not angular; wrapping at a multiple of 2π teleports it.
+        seaPhaseSeconds += double(waveDeltaTime);
         swell.advance(waveDeltaTime);
     }
     const float speed1 = std::hypot(vMoveSpeed1.x, vMoveSpeed1.z);
@@ -2063,6 +2022,8 @@ void SEA::Realize(uint32_t dwDeltaTime)
             : std::clamp((fAmp1 + fAmp2 - 4.f) / 10.f, 0.f, 1.f);
         const CVECTOR4 opticsParams(static_cast<float>(seaPhaseSeconds), windNorm, stormFactor, 1.f);
         rs->SetVertexShaderConstantF(235, (const float *)&opticsParams, 1);
+        const CVECTOR4 rippleOffset(float(rippleAlong), float(rippleAcross), 0.f, 1.f);
+        rs->SetVertexShaderConstantF(223, (const float *)&rippleOffset, 1);
         const CVECTOR4 windVec(waveWindDirX, waveWindDirZ, waveWindAngle, 1.f);
         rs->SetVertexShaderConstantF(236, (const float *)&windVec, 1);
         PublishWeatherWaveLattices();
@@ -2686,7 +2647,14 @@ uint32_t SEA::AttributeChanged(ATTRIBUTES *pAttribute)
     for (auto *branch = pParent; branch && branch != AttributesPointer; branch = branch->GetParent())
         if (branch->GetParent() == AttributesPointer && *branch == "NativeSeaProfiles") return 0;
 
-    if (pParent == AttributesPointer && *pAttribute == "Clear") ResetWeatherWaveProfiles();
+    if (pParent == AttributesPointer && *pAttribute == "Clear") {
+        ResetWeatherWaveProfiles();
+        if (std::getenv("STORM_BENCH_OFFSCREEN")) {
+            auto *mode = AttributesPointer->GetAttributeClass("Phonk");
+            std::fprintf(stderr, "[SeaWeatherRefresh] mode=%d submerged=%d\n",
+                mode && mode->GetAttributeAsDword("Active"), mode && mode->GetAttributeAsDword("Submarine"));
+        }
+    }
     if (pParent == AttributesPointer && *pAttribute == "NativeSeaProfilesReady") {
         LoadWeatherWaveProfiles();
         return 0;

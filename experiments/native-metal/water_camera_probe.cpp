@@ -1,6 +1,4 @@
-// Baseline root GPU run: reflection-only max1; refraction max211, 120 channel jumps.
-// Rejected weighted-tap candidate: refraction max144, still 120 jumps; depth negatives passed.
-// Candidate was reverted. Stable-scene counters below distinguish a shader-only
+// Stable-scene counters distinguish a shader-only
 // discontinuity from the upstream foreground edge changing rasterized coverage.
 #include <SDL.h>
 #include <algorithm>
@@ -13,6 +11,8 @@
 #include <cstdlib>
 #include <cstring>
 #include <cmath>
+extern "C" bool StormMetalGetSeaPhysicalProjection(void*,float*);
+extern "C" bool StormMetalSetSeaDrawMatrices(void*,const float*,const float*);
 static void require(bool b,const char*s){if(!b){fprintf(stderr,"FAIL %s\n",s);exit(1);}}
 static std::vector<uint32_t> load(const std::string&p){std::ifstream f(p,std::ios::binary|std::ios::ate);require(bool(f),p.c_str());size_t n=f.tellg();std::vector<uint32_t>v(n/4);f.seekg(0);f.read((char*)v.data(),n);return v;}
 int main(int argc,char**argv){
@@ -26,7 +26,19 @@ int main(int argc,char**argv){
  auto pixel=[&](int x=64,int y=64){require(storm_render::succeeded(d->GetRenderTargetData(target,read)),"readback");storm_render::LockedRect l{};read->LockRect(&l,nullptr,storm_render::lock::readOnly);uint32_t v;memcpy(&v,(char*)l.pBits+y*l.Pitch+x*4,4);read->UnlockRect();return v;};
  struct V{float x,y,z;uint32_t color;};struct S{float x,y,z,nx,ny,nz,u,v;};S sea[]={{-8,-8,4,0,0,-1,0,0},{8,-8,4,0,0,-1,1,0},{0,8,4,0,0,-1,.5,1}};
  auto geometry=[&](float depth,uint32_t color,float left=-2,float right=2){V v[]={{left*depth,-2*depth,depth,color},{right*depth,-2*depth,depth,color},{right*depth,2*depth,depth,color},{left*depth,-2*depth,depth,color},{right*depth,2*depth,depth,color},{left*depth,2*depth,depth,color}};d->BindVertexProgram(nullptr);d->BindFragmentProgram(nullptr);d->SetVertexDeclaration(nullptr);d->SetFVF(storm_render::vertexFormat::xyz|storm_render::vertexFormat::diffuse);d->SetTexture(0,nullptr);d->SetRenderState(storm_render::RenderBlend,false);d->SetTextureStageState(0,storm_render::StageColorOp,storm_render::TextureOpSelectArg1);d->SetTextureStageState(0,storm_render::StageColorArg1,storm_render::textureArg::diffuse);d->SetTextureStageState(0,storm_render::StageAlphaOp,storm_render::TextureOpSelectArg1);d->SetTextureStageState(0,storm_render::StageAlphaArg1,storm_render::textureArg::diffuse);d->SetTextureStageState(1,storm_render::StageColorOp,storm_render::TextureOpDisable);require(storm_render::succeeded(d->DrawPrimitiveUP(storm_render::PrimitiveTriangleList,2,v,sizeof(V))),"background geometry");};
- auto water=[&](){d->BindVertexProgram(vs);d->BindFragmentProgram(ps);d->SetTexture(0,bump);d->SetTexture(3,cube);d->SetRenderState(storm_render::RenderBlend,true);d->SetRenderState(storm_render::RenderSourceBlend,storm_render::BlendOne);d->SetRenderState(storm_render::RenderDestinationBlend,storm_render::BlendSourceAlpha);require(storm_render::succeeded(d->DrawPrimitiveUP(storm_render::PrimitiveTriangleList,1,sea,sizeof(S))),"water draw");};
+ auto water=[&](){
+  // Publish the same physical/logical WVP pair as SEA::Realize. Camera
+  // translation is purely along X, so only projection row 2 changes.
+  if(storm_render::Surface *depth=nullptr;storm_render::succeeded(d->GetDepthStencilSurface(&depth))&&depth){
+   depth->Release();
+   float p[16],physical[16],logical[16];
+   require(StormMetalGetSeaPhysicalProjection(d,p),"physical projection");
+   memcpy(logical,c[24],sizeof(logical));
+   memcpy(physical,logical,sizeof(physical));
+   for(int i=0;i<4;++i)physical[8+i]=p[4*i+2];
+   require(StormMetalSetSeaDrawMatrices(d,physical,logical),"sea projection bridge");
+  }
+  d->BindVertexProgram(vs);d->BindFragmentProgram(ps);d->SetTexture(0,bump);d->SetTexture(3,cube);d->SetRenderState(storm_render::RenderBlend,true);d->SetRenderState(storm_render::RenderSourceBlend,storm_render::BlendOne);d->SetRenderState(storm_render::RenderDestinationBlend,storm_render::BlendSourceAlpha);require(storm_render::succeeded(d->DrawPrimitiveUP(storm_render::PrimitiveTriangleList,1,sea,sizeof(S))),"water draw");};
  auto start=[&](){require(storm_render::succeeded(d->Present()),"frame boundary");d->SetRenderState(storm_render::RenderDepthTest,true);d->SetRenderState(storm_render::RenderDepthWrite,true);d->SetRenderState(storm_render::RenderDepthCompare,storm_render::CompareLessEqual);d->SetRenderState(storm_render::RenderCullMode,storm_render::CullNone);d->SetRenderState(storm_render::RenderLighting,false);d->SetRenderState(storm_render::RenderFog,false);require(storm_render::succeeded(d->Clear(storm_render::clear::color|storm_render::clear::depth, 0xff000000, 1)),"fresh color+depth");d->BeginScene();};
  auto finish=[&](){d->EndScene();return pixel();};
 
@@ -46,6 +58,13 @@ int main(int argc,char**argv){
    if(stableScene)stableFrames++;
    if(!refract)d->SetDepthStencilSurface(nullptr);
    water();d->EndScene();auto current=framePixels();if(!refract)d->SetDepthStencilSurface(originalDepth);
+   if(frame==40){
+    require((current[64*128+81]&0xffffff)!=(sceneBeforeWater[64*128+81]&0xffffff),"water writes visible RGB");
+    if(refract){
+     require(current[64*128+81]!=current[64*128+85],"underwater stripes remain distinct");
+     if(foreground)require(current[64*128+64]==sceneBeforeWater[64*128+64],"foreground occludes water");
+    }
+   }
    int frameMaximum=0;
    if(!previous.empty())for(int y=54;y<74;y++)for(int x=79;x<92;x++)for(int shift:{0,8,16}){
     int delta=abs(int(current[y*128+x]>>shift&255)-int(previous[y*128+x]>>shift&255));maximum=std::max(maximum,delta);frameMaximum=std::max(frameMaximum,delta);if(stableScene)stableMaximum=std::max(stableMaximum,delta);sum+=delta;if(delta>24)changed++;

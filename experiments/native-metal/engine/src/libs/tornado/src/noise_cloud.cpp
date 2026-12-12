@@ -147,17 +147,23 @@ void NoiseCloud::Draw(VDX9RENDER *rs, uint32_t mist)
     std::vector<StormMetalParticleSprite> sprites;
     sprites.reserve(sizeof(rect) / sizeof(Rect));
     rs->TextureSet(0, texture);
-    // A horizontal sheet degenerates into a dark knife edge at sea level.
-    // Grow overlapping puffs out of the funnel, with their lower edges aloft.
+    // CameraXY expands in view space. World XY collapses edge-on when
+    // the player looks along the coast from the side.
+    CMatrix camera;
+    rs->GetTransform(storm_render::TransformView, camera);
+    rs->SetTransform(storm_render::TransformView, CMatrix());
     for (const auto &item : rect)
     {
         const float spread = item.r / TRND_CLDRADIUS;
         const float radius = item.r * .44f;
         const float size = item.size * (.21f + .24f * spread);
         StormMetalParticleSprite sprite{};
-        sprite.center[0] = pillar.X() + radius * sinf(item.a);
-        sprite.center[1] = pillar.GetHeight() + spread * 230.f + size * .32f * sinf(item.a * 3.f + item.angle);
-        sprite.center[2] = pillar.Z() + radius * cosf(item.a);
+        const auto pos = camera * CVECTOR(pillar.X() + radius * sinf(item.a),
+            pillar.GetHeight() + spread * 230.f + size * .32f * sinf(item.a * 3.f + item.angle),
+            pillar.Z() + radius * cosf(item.a));
+        sprite.center[0] = pos.x;
+        sprite.center[1] = pos.y;
+        sprite.center[2] = pos.z;
         sprite.halfSize = size;
         sprite.angle = item.angle;
         sprite.color = cloudColor(item);
@@ -171,6 +177,7 @@ void NoiseCloud::Draw(VDX9RENDER *rs, uint32_t mist)
             StormMetalDrawParticleSprites(rs->GetNativeDevice(), sprites.data(), sprites.size(),
                                           StormMetalParticleCameraXY, StormMetalParticleStraightAlpha);
         } while (rs->TechniqueExecuteNext());
+    rs->SetTransform(storm_render::TransformView, camera);
     return;
 #endif
     EnsureBuffers(rs);

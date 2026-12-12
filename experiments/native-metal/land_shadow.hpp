@@ -55,6 +55,7 @@ struct LandShadow {
   MTLPrimitiveType primitive;MTLCullMode cull;simd_float4x4 world,mvp;MTLViewport viewport;
   id<MTLTexture> alphaTexture;id<MTLSamplerState> sampler;float alphaRef;bool alphaTest;uint32_t alphaFunc;float modulation;simd_float4 fogColor,fogParams,airEye;
   bool raw=false;MTLIndexType indexType=MTLIndexTypeUInt32;NSInteger baseVertex=0;RawCasterUniform rawCaster{};RawReceiverUniform rawReceiver{};
+  unsigned lampFirst=0,lampCount=0;
   bool casterEnabled=true,receiverVisible=true,reverseZ=false;
   storm_metal::point_shadow::Key registryKey{};unsigned registryStride=0,registryUvOffset=0,registryColorOffset=0;storm_metal::point_shadow::Bounds registryBounds{},registryLocalBounds{};simd_float4x4 authoredWorld{};bool authoredWorldValid=false,registryUseColorAlpha=false;id<MTLBuffer> skinPalette=nil;NSUInteger skinPaletteOffset=0;unsigned boneCount=0;
  };
@@ -69,6 +70,9 @@ struct LandShadow {
  struct Uniform {simd_float4x4 mvp,lightWorld;simd_float4 parameters,fogColor,fogParams,shadowTexel;simd_float4x4 lightWorldFar;simd_float4 airEye;};
  struct DirectLighting {simd_float4 sun,point,normal,diffuse;};
  struct PointLight {simd_float4 positionRange,color,attenuation;};
+ // Freeze the exact color draw. Later receivers may republish the ID or clear slots.
+ struct FrozenLamp {uint64_t id;PointLight lamp;};
+ std::vector<FrozenLamp> traversalLamps;
 struct Sampling {simd_float4x4 sunWorld[2],world;simd_float4 point,sunFocusSplits,shadowTexel;simd_uint4 flags;PointLight lamps[64]{};simd_float4 pointSlots[8]{};simd_float4 pointWeights[2]{};};
  static_assert(sizeof(Sampling)<4096,"Metal inline uniform capacity");
  struct Prepass {
@@ -122,6 +126,7 @@ struct Sampling {simd_float4x4 sunWorld[2],world;simd_float4 point,sunFocusSplit
  // that immutable snapshot as admission for subsequent scene-model casters.
  bool hasTraversalPointSnapshot()const{
   if(locationActive)return false;
+  if(!traversalLamps.empty())return true;
   for(const auto&packet:packets){
    if(!packet.raw)continue;
    const auto&receiver=packet.rawReceiver;
@@ -166,7 +171,7 @@ struct Sampling {simd_float4x4 sunWorld[2],world;simd_float4 point,sunFocusSplit
      !std::isfinite(diffuse.z)||(diffuse.x<=0.f&&diffuse.y<=0.f&&diffuse.z<=0.f))return;
   traversalFrameSun={direction,diffuse,{light.Ambient.r,light.Ambient.g,light.Ambient.b,light.Ambient.a},true};
  }
- void resetFrame(){shipAuxiliaryDetail=true;fogEnvironment=nil;sunDepthsReady=false;sunDepthPacketCount=0;registryDraws[0]=registryDraws[1]=registryDraws[2]=0;registryVertices[0]=registryVertices[1]=registryVertices[2]=0;selectedLampValid=false;pendingPoint={};traversalFrameSun={};bakedStaticEnvironment=false;scope=0;resolved=applied=overBudget=false;convertedVertices=0;packets.clear();prepass.frame=prepass.finished=prepass.inPass=prepass.failed=prepass.sunValid=prepass.pointValid=false;prepass.pointFaces=0;prepass.pointCount=0;prepass.pointSlot=0;for(auto& point:prepass.points){point.lightId=0;point.weight=1;point.faces=0;}}
+ void resetFrame(){shipAuxiliaryDetail=true;fogEnvironment=nil;sunDepthsReady=false;sunDepthPacketCount=0;registryDraws[0]=registryDraws[1]=registryDraws[2]=0;registryVertices[0]=registryVertices[1]=registryVertices[2]=0;selectedLampValid=false;pendingPoint={};traversalFrameSun={};bakedStaticEnvironment=false;scope=0;resolved=applied=overBudget=false;convertedVertices=0;packets.clear();traversalLamps.clear();prepass.frame=prepass.finished=prepass.inPass=prepass.failed=prepass.sunValid=prepass.pointValid=false;prepass.pointFaces=0;prepass.pointCount=0;prepass.pointSlot=0;for(auto& point:prepass.points){point.lightId=0;point.weight=1;point.faces=0;}}
  static simd_float4x4 lookAt(simd_float3 eye,simd_float3 forward,simd_float3 up){auto z=simd_normalize(forward);auto x=simd_normalize(simd_cross(up,z));auto y=simd_cross(z,x);simd_float4x4 m;m.columns[0]={x.x,y.x,z.x,0};m.columns[1]={x.y,y.y,z.y,0};m.columns[2]={x.z,y.z,z.z,0};m.columns[3]={-simd_dot(x,eye),-simd_dot(y,eye),-simd_dot(z,eye),1};return m;}
  bool beginFrame(uint64_t scene,uint64_t generation,const float*focus){
   if(!locationActive||!focus)return false;resetFrame();pointRegistry.beginScene(scene,generation);prepass.casterDraws=prepass.casterVertices=prepass.locationCasterDraws=prepass.sceneCasterDraws=0;prepass.frame=true;prepass.scene=scene;prepass.generation=generation;prepass.focus=simd_make_float3(focus[0],focus[1],focus[2]);prepass.sunId=prepass.pointId=0;prepass.pointRange=0;std::memset(prepass.lightIds,0,sizeof(prepass.lightIds));return true;
@@ -218,7 +223,7 @@ struct Sampling {simd_float4x4 sunWorld[2],world;simd_float4 point,sunFocusSplit
   draw.key.transformState=1469598103934665603ull;const auto*worldBytes=reinterpret_cast<const uint8_t*>(&draw.world);for(size_t i=0;i<sizeof(draw.world);++i){draw.key.transformState^=worldBytes[i];draw.key.transformState*=1099511628211ull;}draw.alphaTexture=packet.alphaTexture;draw.skinPalette=packet.skinPalette;draw.skinPaletteOffset=packet.skinPaletteOffset;draw.alphaReference=packet.alphaRef;draw.alphaFunction=packet.alphaFunc;draw.alphaTest=packet.alphaTest;draw.stride=packet.registryStride;draw.uvOffset=packet.registryUvOffset;draw.colorOffset=packet.registryColorOffset;draw.useColorAlpha=packet.registryUseColorAlpha;draw.boneCount=packet.boneCount;draw.baseVertex=packet.baseVertex;pointRegistry.observe(draw);}}
  void append(Packet packet,size_t vertices){packet.casterEnabled=shipAuxiliaryDetail;if(overBudget)return;if(packets.size()>=3072||convertedVertices+vertices>2500000){overBudget=true;if(!loggedBudget){fprintf(stderr,"[StormMetal] world shadow registry capped at 3072 draws/2.5M vertices; keeping near casters\n");loggedBudget=true;}return;}convertedVertices+=vertices;if(locationActive)registerPacket(packet);packets.push_back(packet);if(scope<3){++registryDraws[scope];registryVertices[scope]+=vertices;}}
  struct TraversalPoint {uint64_t lightId{};simd_float3 position{};float range{};};
- struct PointReceiverUniform {uint32_t pointMask=0,sunEnabled=0,padding[2]{};uint32_t cubeSlots[8]{};simd_float4 positionRange[8]{};float weights[8]{};simd_float4x4 sunWorld=matrix_identity_float4x4,sunWorldFar=matrix_identity_float4x4;simd_float4 shadowTexel{};};
+ struct PointReceiverUniform {uint32_t pointMask=0,sunEnabled=0,catalogCount=0,padding=0;uint32_t cubeSlots[8]{};simd_float4 positionRange[8]{};float weights[8]{};simd_float4x4 sunWorld=matrix_identity_float4x4,sunWorldFar=matrix_identity_float4x4;simd_float4 shadowTexel{};};
  bool beginTraversalPointFrame(){if(!enabled||locationActive||prepass.frame||packets.empty())return false;prepass.frame=true;prepass.finished=prepass.inPass=prepass.failed=false;prepass.pointValid=false;prepass.pointCount=prepass.pointSlot=prepass.pointFaces=0;prepass.pointId=0;prepass.pointRange=0;for(auto&point:prepass.points){point.lightId=0;point.weight=1;point.faces=0;}pointRegistry.beginScene(0x534541ull,++prepass.generation);for(const auto&p:packets)registerPacket(p);return true;}
  void endTraversalPointFrame(){if(prepass.frame){prepass.finished=true;prepass.pointValid=prepass.pointCount&&prepass.points[0].faces==63;}}
  void finishRegistry(){pointRegistry.finishScene();}
@@ -241,10 +246,10 @@ struct RawCasterU {uint stride,colorOffset,uvOffset,hasColor,useColorAlpha,hasUV
 // Match SkinUniform's 16 bytes: uint3 would align the padding to byte 16.
 struct SkinU {uint boneCount;uint padding[3];};
 struct RawReceiverU {float4x4 world;float4 materialDiffuse,materialAmbient,materialEmissive,sceneAmbient;float4 skyLight[4];float4 lightDiffuse[8],lightAmbient[8],lightDirection[8],lightPositionRange[8],lightAttenuation[8];uint stride,normalOffset,colorOffset,hasColor,lightMask,directionalMask,diffuseFromColor,ambientFromColor;};
-struct O {float4 p [[position]],shadow,shadowFar,sunShadow,sunShadowFar;float3 direct,total,pointDirect0,pointDirect1,pointDirect2,pointDirect3,pointDirect4,pointDirect5,pointDirect6,pointDirect7;float2 uv;float alpha,fog;};
+struct O {float4 p [[position]],shadow,shadowFar,sunShadow,sunShadowFar;float3 direct,total,normal,diffuse,pointDirect0,pointDirect1,pointDirect2,pointDirect3,pointDirect4,pointDirect5,pointDirect6,pointDirect7;float2 uv;float alpha,fog;};
 void setPointDirect(thread O&o,uint n,float3 value){switch(n){case 0:o.pointDirect0=value;break;case 1:o.pointDirect1=value;break;case 2:o.pointDirect2=value;break;case 3:o.pointDirect3=value;break;case 4:o.pointDirect4=value;break;case 5:o.pointDirect5=value;break;case 6:o.pointDirect6=value;break;default:o.pointDirect7=value;break;}}
 float3 pointDirect(O o,uint n){switch(n){case 0:return o.pointDirect0;case 1:return o.pointDirect1;case 2:return o.pointDirect2;case 3:return o.pointDirect3;case 4:return o.pointDirect4;case 5:return o.pointDirect5;case 6:return o.pointDirect6;default:return o.pointDirect7;}}
-struct PointReceiverU {uint pointMask,sunEnabled;uint padding[2];uint cubeSlots[8];float4 positionRange[8];float weights[8];float4x4 sunWorld,sunWorldFar;float4 shadowTexel;};
+struct PointReceiverU {uint pointMask,sunEnabled,catalogCount,padding;uint cubeSlots[8];float4 positionRange[8];float weights[8];float4x4 sunWorld,sunWorldFar;float4 shadowTexel;};
 vertex O land_caster(uint i [[vertex_id]],const device V*v [[buffer(0)]],constant U&u [[buffer(1)]]) {O o;o.p=u.lightWorld*float4(v[i].p.xyz,1);o.uv=v[i].uv01.xy;o.alpha=v[i].c.w;return o;}
 vertex O land_raw_caster(uint i [[vertex_id]],const device uchar*bytes [[buffer(0)]],constant U&u [[buffer(1)]],constant RawCasterU&r [[buffer(3)]]) {const device uchar*p=bytes+i*r.stride;float3 local=*(const device packed_float3*)p;O o={};o.p=u.lightWorld*float4(local,1);o.uv=r.hasUV?float2(*(const device packed_float2*)(p+r.uvOffset)):float2(0);o.alpha=r.useColorAlpha?float((*(const device uint*)(p+r.colorOffset))>>24)/255.:r.materialAlpha;return o;}
 float4x4 landSkin(const device uchar*p,const device float4x4*palette,constant SkinU&s){uint packed=*(const device uint*)(p+16),a=min(packed&255u,s.boneCount-1),b=min((packed>>8)&255u,s.boneCount-1);float w=*(const device float*)(p+12);float4x4 m=palette[a]*w+palette[b]*(1.-w);m[0].x=-m[0].x;m[1].x=-m[1].x;m[2].x=-m[2].x;m[3].x=-m[3].x;return m;}
@@ -266,12 +271,12 @@ vertex O land_skinned_receiver(uint i [[vertex_id]],const device uchar*bytes [[b
 vertex O land_raw_points_receiver(uint i [[vertex_id]],const device uchar*bytes [[buffer(0)]],constant U&u [[buffer(1)]],constant RawReceiverU&r [[buffer(3)]],constant PointReceiverU&points [[buffer(6)]]) {
  const device uchar*p=bytes+i*r.stride;float3 local=*(const device packed_float3*)p;float3 normal=normalize((r.world*float4(*(const device packed_float3*)(p+r.normalOffset),0)).xyz);float4 authored=r.hasColor?rawReceiverColor(*(const device uint*)(p+r.colorOffset)):float4(1);float4 diffuse=r.diffuseFromColor?authored:r.materialDiffuse,ambient=r.ambientFromColor?authored:r.materialAmbient;float3 worldPosition=(r.world*float4(local,1)).xyz;float3 total=r.materialEmissive.rgb+ambient.rgb*r.sceneAmbient.rgb+skyReflectance(ambient.rgb,diffuse.rgb,r.ambientFromColor!=0,r.skyLight)*skyIrradiance(normal,r.skyLight);
  O o={};for(uint n=0;n<8;n++)if(r.lightMask&(1u<<n)){float attenuation=1.;float3 direction;if(r.directionalMask&(1u<<n))direction=normalize(-r.lightDirection[n].xyz);else{direction=r.lightPositionRange[n].xyz-worldPosition;float distance=length(direction);if(distance>r.lightPositionRange[n].w)continue;float3 a=r.lightAttenuation[n].xyz;attenuation=1./max(.0001,a.x+a.y*distance+a.z*distance*distance);direction=normalize(direction);}float3 contribution=attenuation*diffuse.rgb*r.lightDiffuse[n].rgb*max(0.,dot(normal,direction));total+=attenuation*ambient.rgb*r.lightAmbient[n].rgb+contribution;if(r.directionalMask&(1u<<n))o.direct+=contribution;if(points.pointMask&(1u<<n))setPointDirect(o,n,contribution);}
- o.p=u.mvp*float4(local,1);o.shadow=u.lightWorld*float4(local,1);o.shadowFar=u.lightWorldFar*float4(local,1);o.sunShadow=points.sunWorld*float4(local,1);o.sunShadowFar=points.sunWorldFar*float4(local,1);o.total=clamp(total,0.,1.);o.fog=abs(o.p.w);return o;
+ o.p=u.mvp*float4(local,1);o.shadow=u.lightWorld*float4(local,1);o.shadowFar=u.lightWorldFar*float4(local,1);o.normal=normal;o.diffuse=diffuse.rgb;o.sunShadow=points.sunWorld*float4(local,1);o.sunShadowFar=points.sunWorldFar*float4(local,1);o.total=clamp(total,0.,1.);o.fog=abs(o.p.w);return o;
 }
 vertex O land_skinned_points_receiver(uint i [[vertex_id]],const device uchar*bytes [[buffer(0)]],constant U&u [[buffer(1)]],constant RawReceiverU&r [[buffer(3)]],const device float4x4*palette [[buffer(4)]],constant SkinU&s [[buffer(5)]],constant PointReceiverU&points [[buffer(6)]]) {
  const device uchar*p=bytes+i*44;float4x4 skin=landSkin(p,palette,s);float3 local=(skin*float4(*(const device packed_float3*)p,1)).xyz;float3 sourceNormal=(skin*float4(*(const device packed_float3*)(p+20),0)).xyz;float3 normal=normalize((r.world*float4(sourceNormal,0)).xyz);float4 authored=r.hasColor?rawReceiverColor(*(const device uint*)(p+32)):float4(1);float4 diffuse=r.diffuseFromColor?authored:r.materialDiffuse,ambient=r.ambientFromColor?authored:r.materialAmbient;float3 worldPosition=(r.world*float4(local,1)).xyz;float3 total=r.materialEmissive.rgb+ambient.rgb*r.sceneAmbient.rgb+skyReflectance(ambient.rgb,diffuse.rgb,r.ambientFromColor!=0,r.skyLight)*skyIrradiance(normal,r.skyLight);
  O o={};for(uint n=0;n<8;n++)if(r.lightMask&(1u<<n)){float attenuation=1.;float3 direction;if(r.directionalMask&(1u<<n))direction=normalize(-r.lightDirection[n].xyz);else{direction=r.lightPositionRange[n].xyz-worldPosition;float distance=length(direction);if(distance>r.lightPositionRange[n].w)continue;float3 a=r.lightAttenuation[n].xyz;attenuation=1./max(.0001,a.x+a.y*distance+a.z*distance*distance);direction=normalize(direction);}float3 contribution=attenuation*diffuse.rgb*r.lightDiffuse[n].rgb*max(0.,dot(normal,direction));total+=attenuation*ambient.rgb*r.lightAmbient[n].rgb+contribution;if(r.directionalMask&(1u<<n))o.direct+=contribution;if(points.pointMask&(1u<<n))setPointDirect(o,n,contribution);}
- o.p=u.mvp*float4(local,1);o.shadow=u.lightWorld*float4(local,1);o.shadowFar=u.lightWorldFar*float4(local,1);o.sunShadow=points.sunWorld*float4(local,1);o.sunShadowFar=points.sunWorldFar*float4(local,1);o.total=clamp(total,0.,1.);o.fog=abs(o.p.w);return o;
+ o.p=u.mvp*float4(local,1);o.shadow=u.lightWorld*float4(local,1);o.shadowFar=u.lightWorldFar*float4(local,1);o.normal=normal;o.diffuse=diffuse.rgb;o.sunShadow=points.sunWorld*float4(local,1);o.sunShadowFar=points.sunWorldFar*float4(local,1);o.total=clamp(total,0.,1.);o.fog=abs(o.p.w);return o;
 }
 static inline float evaluateSunVisibility(depth2d<float> depthMap,float4 shadowCoord,float texelSize){
  float3 q=shadowCoord.xyz/max(shadowCoord.w,.00001f);
@@ -312,8 +317,9 @@ fragment float4 land_shadow(O o [[stage_in]],constant U&u [[buffer(1)]],depth2d<
  float3 original=clamp(o.total,0.,1.),shadowed=clamp(o.total-o.direct*occlusion,0.,1.);
  return airShadowLoss(o,original,shadowed,u,fogDraw,fogEnvironment,localVolume);
 }
-fragment float4 land_point_shadow(O o [[stage_in]],constant U&u [[buffer(1)]],constant PointReceiverU&points [[buffer(6)]],array<depthcube<float>,8> maps [[texture(0)]],depth2d<float> sunNear [[texture(8)]],depth2d<float> sunFar [[texture(9)]],constant SkyFogDraw&fogDraw [[buffer(9)]],texture2d<float>fogEnvironment [[texture(26)]],texture3d<float>localVolume [[texture(27)]]) {
- if(o.fog==0 || (!points.pointMask&&!points.sunEnabled))return float4(0);
+struct FrozenLampGPU {float4 positionRange,color,attenuation;};
+fragment float4 land_point_shadow(O o [[stage_in]],constant FrozenLampGPU*lamps [[buffer(7)]],constant U&u [[buffer(1)]],constant PointReceiverU&points [[buffer(6)]],array<depthcube<float>,8> maps [[texture(0)]],depth2d<float> sunNear [[texture(8)]],depth2d<float> sunFar [[texture(9)]],constant SkyFogDraw&fogDraw [[buffer(9)]],texture2d<float>fogEnvironment [[texture(26)]],texture3d<float>localVolume [[texture(27)]]) {
+ if(o.fog==0 || (!points.pointMask&&!points.sunEnabled&&!points.catalogCount))return float4(0);
  constexpr sampler comparison(coord::normalized,address::clamp_to_edge,filter::linear,compare_func::less_equal);
  float3 worldPosition=o.shadow.xyz/max(o.shadow.w,.00001),removed=0;
  if(points.sunEnabled&&any(o.direct!=float3(0))){
@@ -322,6 +328,31 @@ fragment float4 land_point_shadow(O o [[stage_in]],constant U&u [[buffer(1)]],co
  }
  for(uint n=0;n<8;n++)if(points.pointMask&(1u<<n)){float3 delta=points.positionRange[n].xyz-worldPosition;float range=points.positionRange[n].w,distance=length(delta);if(range<=.1||distance<=.1||distance>=range)continue;float major=max(abs(delta.x),max(abs(delta.y),abs(delta.z)));float a=range/(range-.1),b=.1*range/(range-.1),depth=a-b/max(major,.00001);uint slot=points.cubeSlots[n];if(slot<1u||slot>8u)continue;float visibility=mix(1.,samplePoint(maps[slot-1u],-delta,major,range,.75f),clamp(points.weights[n],0.,1.));removed+=pointDirect(o,n)*(1.-visibility);}
  float3 original=clamp(o.total,0.,1.),shadowed=clamp(o.total-removed,0.,1.);
+ if(points.catalogCount) {
+  float3 normal=normalize(o.normal),energy=0,litEnergy=0;
+  for(uint n=0;n<points.catalogCount;n++){
+   FrozenLampGPU lamp=lamps[n];
+   float3 delta=lamp.positionRange.xyz-worldPosition;
+   float range=lamp.positionRange.w,d2=dot(delta,delta);
+   if(d2>=range*range||range<=0.f)continue;
+   float falloff=localIrradiance(d2,range,lamp.attenuation.xyz);
+   float cosine=max(0.f,dot(normal,delta/max(sqrt(d2),.0001f)));
+   uint slot=uint(lamp.attenuation.w);
+   float major=max(abs(delta.x),max(abs(delta.y),abs(delta.z)));
+   float visibility=1.f;
+   if(slot>=1u&&slot<=8u&&major>.1f)visibility=samplePoint(maps[slot-1u],-delta,major,range,.75f);
+   if(lamp.color.w>0.f){
+    energy+=lanternIrradiance(lamp.color,cosine,falloff,1.f);
+    litEnergy+=lanternIrradiance(lamp.color,cosine,falloff,visibility);
+   }else{
+    float3 diffuse=o.diffuse*lamp.color.rgb*cosine*falloff;
+    original+=diffuse;
+    shadowed+=diffuse*visibility;
+   }
+  }
+  original=sqrt(original*original+energy);
+  shadowed=sqrt(shadowed*shadowed+litEnergy);
+ }
  return airShadowLoss(o,original,shadowed,u,fogDraw,fogEnvironment,localVolume);
 }
 )MSL";
@@ -403,8 +434,7 @@ float4 shadeLand(O v,constant U&u,constant LandSampling&s,array<texture2d<float>
    if(lamp.color.w>0.f){
     // COLOR1 contains legacy shading, not the reflectance of a second
     // light. Accumulate irradiance before modulating the actual albedo.
-    float incidence=cosine*lampVisibility+lamp.color.w;
-    lanternEnergy+=lamp.color.rgb*lamp.color.rgb*(incidence*attenuation);
+    lanternEnergy+=lanternIrradiance(lamp.color,cosine,attenuation,lampVisibility);
    }else catalogLighting+=contribution*lampVisibility;
    if(s.flags.z&2u){catalogReference+=contribution;catalogRemoved+=contribution*(1-lampVisibility);}
   }
@@ -619,12 +649,28 @@ fragment AimReceiverO fs_deck_skyfog_aim(STORM_DECK_INPUT,STORM_DECK_MAPS,STORM_
   [e endEncoding];applied=true;return true;
  }
  bool encodeTraversalPointReceivers(id<MTLDevice>device,id<MTLCommandBuffer>command,id<MTLTexture>color,id<MTLTexture>depth,const TraversalPoint*lights,unsigned lightCount,const simd_float4x4*sunLight){
-  if(!prepass.frame||overBudget||!lights||!lightCount||packets.empty()||!depth||!prepare(device,color.pixelFormat,depth.pixelFormat))return false;
+  if(!prepass.frame||!lights||!lightCount||packets.empty()||!depth||!prepare(device,color.pixelFormat,depth.pixelFormat))return false;
  auto pass=[MTLRenderPassDescriptor renderPassDescriptor];pass.colorAttachments[0].texture=color;pass.colorAttachments[0].loadAction=MTLLoadActionLoad;pass.colorAttachments[0].storeAction=MTLStoreActionStore;pass.depthAttachment.texture=depth;pass.depthAttachment.loadAction=MTLLoadActionLoad;pass.depthAttachment.storeAction=MTLStoreActionStore;
  auto e=[command renderCommandEncoderWithDescriptor:pass];[e setDepthStencilState:equalDepth];[e setFrontFacingWinding:MTLWindingClockwise];for(unsigned slot=0;slot<8;slot++)[e setFragmentTexture:prepass.points[slot].map atIndex:slot];[e setFragmentTexture:map atIndex:8];[e setFragmentTexture:farMap atIndex:9];DrawBindings bindings;bool drew=false;
  for(size_t i=0;i<packets.size();++i){const auto&p=packets[i];if(!canReceivePoints(p))continue;const auto&source=p.rawReceiver;PointReceiverUniform points{};points.sunEnabled=sunLight!=nullptr&&fallbackUniforms.size()==packets.size();points.sunWorld=points.sunEnabled?fallbackUniforms[i].lightWorld:matrix_identity_float4x4;points.sunWorldFar=points.sunEnabled?fallbackUniforms[i].lightWorldFar:matrix_identity_float4x4;points.shadowTexel={1.f/float(sunShadowResolution),1.f/float(pointShadowResolution),0,0};
   for(unsigned selected=0;selected<lightCount;selected++){const auto&light=lights[selected];const unsigned cubeSlot=shadowSlot(light.lightId);if(!cubeSlot)continue;unsigned sourceSlot=0;while(sourceSlot<8&&(!(source.lightMask&(1u<<sourceSlot))||source.lightIds[sourceSlot]!=light.lightId))++sourceSlot;if(sourceSlot==8)continue;const auto snapshot=source.lightPositionRange[sourceSlot];if(snapshot.w<=.1f||simd_length(snapshot.xyz-light.position)>.001f||std::abs(snapshot.w-light.range)>.001f)continue;if(std::isfinite(snapshot.x)&&std::isfinite(snapshot.y)&&std::isfinite(snapshot.z)&&std::isfinite(snapshot.w)&&knownRegistryBounds(p)&&!storm_metal::point_shadow::LifecycleModel::intersects(p.registryBounds,snapshot.xyz,snapshot.w))continue;points.pointMask|=1u<<sourceSlot;points.cubeSlots[sourceSlot]=cubeSlot;points.positionRange[sourceSlot]=snapshot;points.weights[sourceSlot]=prepass.points[cubeSlot-1].weight;}
-  if(!points.pointMask&&!points.sunEnabled)continue;Uniform u{p.mvp,p.world,{0,0,0,0},p.fogColor,p.fogParams,{1.f/float(sunShadowResolution),1.f/float(pointShadowResolution),0,0},matrix_identity_float4x4,p.airEye};bindings.common(e,p,p.skinPalette?skinnedPointReceiver:rawPointReceiver);bindings.view(e,p,fogEnvironment,localFog,localVolume);[e setVertexBytes:&source length:sizeof(source) atIndex:3];[e setVertexBytes:&points length:sizeof(points) atIndex:6];if(p.skinPalette){SkinUniform skin{p.boneCount,{0,0,0}};bindings.skin(e,p);[e setVertexBytes:&skin length:sizeof(skin) atIndex:5];}[e setVertexBytes:&u length:sizeof(u) atIndex:1];[e setFragmentBytes:&u length:sizeof(u) atIndex:1];[e setFragmentBytes:&points length:sizeof(points) atIndex:6];draw(e,p);drew=true;
+  PointLight catalog[64];
+  bool shadowedLamp=false;
+  for(unsigned n=0;n<p.lampCount;++n){
+   const auto& frozen=traversalLamps[p.lampFirst+n];
+   auto& lamp=catalog[n];lamp=frozen.lamp;
+   unsigned slot=shadowSlot(frozen.id);
+   if(slot){
+    const auto& cube=prepass.points[slot-1];
+    if(simd_length(lamp.positionRange.xyz-cube.position)>.001f||std::abs(lamp.positionRange.w-cube.range)>.001f)slot=0;
+   }
+   lamp.attenuation.w=float(slot);shadowedLamp|=slot!=0;
+  }
+  if(!points.pointMask&&!points.sunEnabled&&!shadowedLamp)continue;
+  points.catalogCount=p.lampCount;
+  if(!p.lampCount)catalog[0]={};
+  [e setFragmentBytes:catalog length:sizeof(PointLight)*std::max(1u,p.lampCount) atIndex:7];
+  Uniform u{p.mvp,p.world,{0,0,0,0},p.fogColor,p.fogParams,{1.f/float(sunShadowResolution),1.f/float(pointShadowResolution),0,0},matrix_identity_float4x4,p.airEye};bindings.common(e,p,p.skinPalette?skinnedPointReceiver:rawPointReceiver);bindings.view(e,p,fogEnvironment,localFog,localVolume);[e setVertexBytes:&source length:sizeof(source) atIndex:3];[e setVertexBytes:&points length:sizeof(points) atIndex:6];if(p.skinPalette){SkinUniform skin{p.boneCount,{0,0,0}};bindings.skin(e,p);[e setVertexBytes:&skin length:sizeof(skin) atIndex:5];}[e setVertexBytes:&u length:sizeof(u) atIndex:1];[e setFragmentBytes:&u length:sizeof(u) atIndex:1];[e setFragmentBytes:&points length:sizeof(points) atIndex:6];draw(e,p);drew=true;
   }
   [e endEncoding];applied|=drew;return drew;
  }

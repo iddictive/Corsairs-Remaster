@@ -19,10 +19,10 @@ need("visualRainTarget=WeatherRainIntensity(c.rain)*5000.f" in integration and
      "SetVisualRainDrops(" not in rain,
      "native WEATHER owns the outdoor rain target, not a Clear/NumDrops script write")
 need("field.advance(" in rain.split("void RAIN::Execute(",1)[1].split("void RAIN::",1)[0] and
-     "field.advance(" not in rain.split("void RAIN::DrawRainField()",1)[1] and
+     "field.advance(" not in rain.split("void RAIN::DrawRainField()",1)[1].split("void RAIN::",1)[0] and
      "StormMetalDrawRainField(rs->GetNativeDevice(),&draw,pWeather->GetVisualRainDrops())" in rain and
      "DrawPrimitive" in rain and "PrepareLegacyStreaks()" in rain,
-     "active weather drives the field; drawing another view does not simulate time; legacy path retained")
+     "active weather drives the field; field submission does not simulate time; legacy path retained")
 need("fieldReady = false" in rain and "aDrops.clear();" in rain and "aSeaDrops.clear();" in rain and
      "Release();" in rain.split('if (*pAttribute == "Clear")',1)[1].split("return 0;",1)[0],
      "hard Clear retires displayed precipitation without overwriting the weather front")

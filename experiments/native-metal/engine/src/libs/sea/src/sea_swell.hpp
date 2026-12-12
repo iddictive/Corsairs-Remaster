@@ -3,6 +3,13 @@
 #include <cmath>
 #include <simd/simd.h>
 
+// Translation required to rotate a wave basis around a fixed world point.
+// The mesh uses (-across, along); optical noise uses (along, across).
+inline simd_double2 seaWindShift(float dx, float dz, double x, double z)
+{
+    return {-dx*x - dz*z, dz*x - dx*z};
+}
+
 // Four oblique wave trains in one SIMD sample. A pair of plane waves
 // repeats on a regular lattice even when their periods differ.
 struct SeaSwell

@@ -367,12 +367,18 @@ float seaOrdinaryFoamAlpha(SeaO o,constant SeaU& u,float pattern,texture3d<float
         float2 dimensions=float2(heights.get_width(),heights.get_height());
         float2 center=.5f/dimensions;
         float phaseCenter=.5f/float(heights.get_depth());
+        float2 layer1=o.t4.xy,layer2=layer1;
+        if(u.vc[236].w>.5f) {
+            float2 w=u.vc[236].xy;
+            layer1=float2(dot(o.t4.xy,float2(w.y,-w.x)),dot(o.t4.xy,w));
+            layer2=layer1*.79863551f+float2(-layer1.y,layer1.x)*.60181502f;
+        }
         float height=0.f;
         uint count=uint(clamp(u.vc[225].x,0.f,7.f));
         for(uint i=0;i<count;++i) {
             float4 p=u.vc[226+i];
-            float2 uv1=(o.t4.xy+u.vc[224].xy)*p.x/dimensions+center;
-            float2 uv2=(o.t4.xy+u.vc[224].zw)*p.y/dimensions+center;
+            float2 uv1=(layer1+u.vc[224].xy)*p.x/dimensions+center;
+            float2 uv2=(layer2+u.vc[224].zw)*p.y/dimensions+center;
             if(p.z!=0.f)height+=p.z*heights.sample(heightSampler,float3(uv1,u.vc[2].y+phaseCenter),level(0.f)).a;
             if(p.w!=0.f)height+=p.w*heights.sample(heightSampler,float3(uv2,u.vc[2].z+phaseCenter),level(0.f)).a;
         }
@@ -442,9 +448,9 @@ uint modernSeaProfileCount(constant SeaU& u) {
     return u.vc[247].w==1.f?uint(clamp(u.vc[247].x,0.f,7.f)):0u;
 }
 float2 modernSeaProfileSubstrate(SeaO o,constant SeaU& u) {
-    // Undo authored horizontal mesh displacement before sampling fixed world
-    // lattices. Blending their values must never stretch absolute-world UVs.
-    return o.worldXZ+o.surfaceNormal.xz*(3.f*u.vc[247].y-5.3f);
+    // The interpolated position is already on the displaced surface. Using
+    // slope as a further UV offset pulls the texture along with each crest.
+    return o.worldXZ;
 }
 bool seaUnderSurface(SeaO o,constant SeaU&u) {
     // Only use underwater optics when the camera itself is submerged (cameraMedium==1).
@@ -552,15 +558,17 @@ float2 modernSeaWindDir(constant SeaU& u) {
     if(u.vc[236].w>.5f&&dot(u.vc[236].xy,u.vc[236].xy)>1.e-6f)return normalize(u.vc[236].xy);
     return dot(u.vc[224].xy,u.vc[224].xy)>1.e-6f?normalize(u.vc[224].xy):float2(.82f,.57f);
 }
+float2 seaWindPosition(float2 world,float2 wind,constant SeaU& u) {
+    float2 p=float2(dot(world,wind),dot(world,float2(-wind.y,wind.x)));
+    return u.vc[223].w==1.f?p+u.vc[223].xy:p;
+}
 float modernSeaRippleEnvelope(SeaO o,constant SeaU& u,SeaFootprint fp) {
     // Native amplitude can legitimately be zero. Only an absent vertex ABI
     // uses the uniformly rippled compatibility material.
     if(!seaHasOrdinaryWaveFields(u))return 1.f;
     // Two-octave wind-aligned cat's-paw gusts: real calm slicks at low sea state
     // while retaining full coverage and drift speed across higher wind states.
-    const float2 windDir=modernSeaWindDir(u);
-    const float2 crossDir=float2(-windDir.y,windDir.x);
-    const float2 pw=float2(dot(o.worldXZ,windDir),dot(o.worldXZ,crossDir));
+    const float2 pw=seaWindPosition(o.worldXZ,modernSeaWindDir(u),u);
     const float t=u.seaOpticsParams.x;
     const float2 gustP0=float2(pw.x*.009f-t*.014f,pw.y*.024f);
     const float2 gustP1=float2(pw.x*.025f-t*.022f,pw.y*.058f)+float2(5.3f,-2.9f);
@@ -829,7 +837,7 @@ SeaFoamResult modernSeaEvaluateFoam(SeaO o,constant SeaU& u,float3 macroN,float3
         float steep=smoothstep(.002f,.048f,1.f-macroN.y);
         // High water alone does not imply a breaker. On a large swell,
         // concentrated whitecaps occur on steep faces in gusty patches.
-        float threshold=.567f-.031f*energy-.019f*steep*storm;
+        float threshold=.567f-.031f*energy-.035f*steep*storm;
         float crest=smoothstep(threshold,threshold+.10f,o.t4.y);
         crestPot=crest*(.55f+.45f*steep)*smoothstep(1.8f,5.f,o.t4.x)
                   *mix(.43f,.68f,energy)*mix(1.f,1.06f,storm);
@@ -841,9 +849,7 @@ SeaFoamResult modernSeaEvaluateFoam(SeaO o,constant SeaU& u,float3 macroN,float3
     float foamPotential=max(max(surfPot,contactPot),max(crestPot,wakePot))*distFade;
     if(foamPotential<=.001f)return {float3(0.f),0.f};
 
-    float2 windDir=modernSeaWindDir(u);
-    float2 crossDir=float2(-windDir.y,windDir.x);
-    float2 pw=float2(dot(o.worldXZ,windDir),dot(o.worldXZ,crossDir));
+    float2 pw=seaWindPosition(o.worldXZ,modernSeaWindDir(u),u);
     float2 fuv=float2(pw.x*.22f-u.seaOpticsParams.x*.035f,pw.y*.56f+u.seaOpticsParams.x*.015f);
     float f0=saturate(.5f+.5f*seaGradNoiseD(fuv).x);
     float2 fuv1=float2(fuv.x*2.25f+f0*.85f,fuv.y*2.45f-f0*.65f)+float2(3.7f,-2.3f);
@@ -1082,7 +1088,9 @@ float2 modernSeaShortSlope(SeaO o,constant SeaU& u,texture3d<float> bump,sampler
     // Anchor fine short slopes strictly to world coordinates (zero surfaceNormal.xz
     // displacement) so passing swells never whip ripples across tiles. Compute
     // explicit quad derivatives uniformly before the fade early-out.
-    float2 baseUV=o.worldXZ*(modernSeaProfileCount(u)?max(u.vc[248].x,.01f):.08f);
+    // Weather transitions can retire the first atlas slot at any moment.
+    // Never rescale an entire short-wave lattice when that happens.
+    float2 baseUV=o.worldXZ*.08f;
     float2 p=seaWhirlpoolUV(o,u,baseUV);
     const float c1=.7986f,s1=.6018f; // ~37 deg
     float2 uv1=float2(c1*p.x-s1*p.y,s1*p.x+c1*p.y)*4.35f;
@@ -1113,14 +1121,14 @@ float2 modernSeaShortSlope(SeaO o,constant SeaU& u,texture3d<float> bump,sampler
 float2 modernSeaCapillarySlope(SeaO o,constant SeaU& u,float envelope,SeaFootprint fp) {
     if(o.t4.x<=.001f||envelope<=.001f)return float2(0.f);
     float viewDist=length(o.viewToEye);
-    float fade=(1.f-smoothstep(.055f,.34f,fp.aniso))*(1.f-smoothstep(48.f,185.f,viewDist));
+    float fade=(1.f-smoothstep(.055f,.24f,fp.maxAxis))*(1.f-smoothstep(48.f,185.f,viewDist));
     if(fade<=.001f)return float2(0.f);
     float wind=saturate(max(u.seaOpticsParams.y,smoothstep(.4f,8.f,o.t4.x)*.65f));
     float windScale=mix(.20f,1.f,wind)*envelope;
     float2 windDir=modernSeaWindDir(u);
     float2 crossDir=float2(-windDir.y,windDir.x);
     const float c35=.8192f,s35=.5736f;
-    float2 pw=float2(dot(o.worldXZ,windDir),dot(o.worldXZ,crossDir));
+    float2 pw=seaWindPosition(o.worldXZ,windDir,u);
     float2 pc=float2(c35*pw.x-s35*pw.y,s35*pw.x+c35*pw.y);
     float t=u.seaOpticsParams.x;
 
@@ -1137,11 +1145,11 @@ float2 modernSeaCapillarySlope(SeaO o,constant SeaU& u,float envelope,SeaFootpri
 // wind waves. Differentiate the advected height field in its own basis, so
 // no repeating sine fronts or camera-relative UV shifts enter reflections.
 float2 modernSeaWindSlope(SeaO o,constant SeaU& u,float envelope,SeaFootprint fp) {
-    float resolved=1.f-smoothstep(.48f,2.1f,fp.aniso);
+    float resolved=1.f-smoothstep(.48f,2.1f,fp.maxAxis);
     float strength=envelope*o.t4.w*resolved*smoothstep(.5f,4.f,o.t4.x);
     if(strength<=.001f||seaUnderSurface(o,u))return float2(0.f);
     float2 wind=modernSeaWindDir(u),across=float2(-wind.y,wind.x);
-    float2 p=float2(dot(o.worldXZ,wind)*.38f-u.seaOpticsParams.x*.49f,dot(o.worldXZ,across)*.16f);
+    float2 p=seaWindPosition(o.worldXZ,wind,u)*float2(.38f,.16f)-float2(u.seaOpticsParams.x*.49f,0.f);
     float3 wave=seaGradNoiseD(p);
     float steepness=mix(.032f,.088f,saturate(u.seaOpticsParams.y))*(1.f+.38f*wave.x);
     return (wind*wave.y+across*(.16f/.38f)*wave.z)*(strength*steepness);
@@ -1728,7 +1736,11 @@ float4 sea2ModernColor(SeaO o,constant SeaU& u,array<texture2d<float>,8> t,textu
     cubeSample.a=mix(cubeSample.a,screenSample.a,screenWeight);
     float3 boundedRefl=weatherBoundedReflection(reflColor,u);
     reflColor=mix(reflColor,boundedRefl,storm*.92f);
-    float3 env=(uint(u.reflectionCameraOffset.w)!=0u?reflColor:boundedRefl)*bounceAtten*mix(1.f,.56f,storm);
+    // Rough, back-facing wave facets obscure the reflected image. Replace
+    // the lost energy by diffuse sky, not black ribbons across the troughs.
+    float3 stormSky=weatherBoundedReflection(o.fogColor,u);
+    float3 env=mix(uint(u.reflectionCameraOffset.w)!=0u?reflColor:boundedRefl,
+                   stormSky,storm*(1.f-bounceAtten)*.65f)*mix(bounceAtten,1.f,.55f*storm)*mix(1.f,.56f,storm);
     if(horizonFog.w>.5f) {
         float horizonMix=(1.f-cubeSample.a)*smoothstep(.16f,0.f,max(ray.y,0.f))*smoothstep(.22f,.02f,saturate(dot(macroN,eye)))*smoothstep(-.08f,.04f,rawRayY);
         float3 horCol=mix(horizonFog.rgb,weatherBoundedReflection(horizonFog.rgb,u),storm*.92f);

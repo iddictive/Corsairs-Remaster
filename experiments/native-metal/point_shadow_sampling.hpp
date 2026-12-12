@@ -9,6 +9,10 @@ float localIrradiance(float d2,float range,float3 falloff) {
  float edge=saturate(1.f-d2/(range*range));
  return edge*edge/max(.0001f,falloff.x+falloff.y*sqrt(d2)+falloff.z*d2);
 }
+float3 lanternIrradiance(float4 color,float cosine,float attenuation,float visibility) {
+ // The local return survives when the direct ray is occluded.
+ return color.rgb*color.rgb*((cosine*visibility+color.w)*attenuation);
+}
 float samplePoint(depthcube<float> map,float3 ray,float receiverMajor,float far,float radius) {
  constexpr sampler comparison(coord::normalized,address::clamp_to_edge,filter::linear,compare_func::less_equal);
  float3 direction=ray/max(receiverMajor,.00001f),a=abs(direction);

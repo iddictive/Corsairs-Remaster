@@ -1033,6 +1033,14 @@ def run_scenario(scenario: str, args: argparse.Namespace) -> dict:
         raise RuntimeError("no passage frames captured")
 
     cpu_frames = parse_perf_frames_csv(perf_csv)
+    # storm_mayhem dives at 180, changes weather at 280 and surfaces at 360.
+    # Frame pacing alone used to pass even when that refresh killed the dive.
+    if scenario == "storm_mayhem" and not args.show:
+        modes = re.findall(r"\[SeaWeatherRefresh\] mode=(\d) submerged=(\d)", trace_text)
+        if cpu_frames["frame_ms"]["count"] >= 280 and ("1", "1") not in modes:
+            raise RuntimeError(f"weather refresh did not retain dive mode: {modes} ({run_log_path})")
+        if cpu_frames["frame_ms"]["count"] >= 360 and ("1", "0") not in modes[modes.index(("1", "1")) + 1:]:
+            raise RuntimeError(f"missing surface refresh after dive: {modes} ({run_log_path})")
     perf_summary = parse_perf_capture_md(perf_md)
     elapsed = perf_summary.get("duration_s", 0)
     cadence = cpu_frames["cadence_ms"]

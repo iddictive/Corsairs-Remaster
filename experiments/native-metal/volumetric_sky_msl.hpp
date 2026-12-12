@@ -599,19 +599,28 @@ struct SkyStarDraw {float4x4 view,projection;float4 camera,scale_blend;};
 struct SkyStarOut {float4 position [[position]];float4 color;float2 uv;float3 direction;};
 vertex SkyStarOut dynamic_stars_vs(uint id [[vertex_id]],const device SkyStar*stars [[buffer(0)]],constant SkyStarDraw&draw [[buffer(1)]]) {
     constexpr float2 corners[6]={float2(-1,-1),float2(-1,1),float2(1,-1),float2(1,-1),float2(-1,1),float2(1,1)};
-    SkyStar s=stars[id/6];float2 q=corners[id%6];float sn=sin(s.angle),cs=cos(s.angle);
-    float4 center=draw.view*float4(s.center,1);center.xy+=float2(q.x*cs+q.y*sn,-q.x*sn+q.y*cs)*s.size*draw.scale_blend.xy;
-    SkyStarOut o;o.position=draw.projection*center;o.color=float4(float((s.color>>16)&255),float((s.color>>8)&255),float(s.color&255),float((s.color>>24)&255))/255.f;
+    SkyStar s=stars[id/6];float2 q=corners[id%6];
+    SkyStarOut o;o.position=draw.projection*(draw.view*float4(s.center,1));
+    o.position.xy+=q*draw.scale_blend.xy*o.position.w;
+    o.color=float4(float((s.color>>16)&255),float((s.color>>8)&255),float(s.color&255),float((s.color>>24)&255))/255.f;
     o.uv=float2(q.x*.5f+.5f,.5f-q.y*.5f);o.direction=normalize(float3(s.center)-draw.camera.xyz);return o;
 }
-fragment float4 dynamic_stars_fs(SkyStarOut in [[stage_in]],constant SkyStarDraw&draw [[buffer(1)]],texture2d<float>cloudFrom [[texture(2)]],texture2d<float>cloudTo [[texture(3)]],constant SkyFogDraw&fogDraw [[buffer(9)]],texture3d<float>localVolume [[texture(27)]]) {
+float4 catalogueStar(SkyStarOut in) {
     float2 p=in.uv*2.f-1.f;
     // Catalogue stars are unresolved points: zoom changes their separation and
     // magnitude threshold, not their apparent diameter. Filter in framebuffer
     // pixels; a UV-sized core or skirt expands with the world-space billboard.
     float2 pixel=p/max(fwidth(p),float2(.000001f));
     float coverage=exp(-dot(pixel,pixel));
-    float4 color=float4(in.color.rgb,in.color.a*saturate(coverage));
+    return float4(in.color.rgb,in.color.a*saturate(coverage));
+}
+// SKY redraws the photographed cloud mask over astronomy. Only the
+// volumetric path needs to sample a separate cloud field here.
+fragment float4 authored_stars_fs(SkyStarOut in [[stage_in]]) {
+    return catalogueStar(in);
+}
+fragment float4 dynamic_stars_fs(SkyStarOut in [[stage_in]],constant SkyStarDraw&draw [[buffer(1)]],texture2d<float>cloudFrom [[texture(2)]],texture2d<float>cloudTo [[texture(3)]],constant SkyFogDraw&fogDraw [[buffer(9)]],texture3d<float>localVolume [[texture(27)]]) {
+    float4 color=catalogueStar(in);
     float opacity=skyCloudMoments(normalize(in.direction),cloudFrom,cloudTo,draw.scale_blend.z).a;
     color.a*=(1.f-opacity)*skyLocalMedium(float3(in.position.xy,1.f),fogDraw,localVolume).a;return color;
 }
@@ -680,6 +689,29 @@ float4 skyPhotoLayers(array<texture2d<float>,20> faces,uint face,float2 uv,sampl
         faces[15+face].sample(state,uv,filter),blends.y),blends.z);
     return rgba;
 }
+float4 skyPhotoDetail(array<texture2d<float>,20> faces,uint face,float2 uv,sampler state,float3 blends,
+                      float2 du,float2 dv,bool hasCurrent=true) {
+    float4 rgba=skyPhotoLayers(faces,face,uv,state,blends,gradient2d(du,dv),hasCurrent);
+    if(!hasCurrent)return rgba;
+    float2 size=float2(faces[face].get_width(),faces[face].get_height());
+    float zoom=1.f-smoothstep(.0625f,.125f,max(length(du*size),length(dv*size)));
+    if(zoom<=0.f)return rgba;
+    // Telescope magnification exposes the rectangular bilinear grid. Collapse
+    // each pair of cubic B-spline weights into a single linear sample. Keep the
+    // original alpha so disc occlusion and CPU flare visibility still agree.
+    float2 pt=uv*size-.5f,f=fract(pt),g=1.f-f;
+    float2 w0=g*g*g/6.f,w3=f*f*f/6.f;
+    float2 left=w0+(4.f-6.f*f*f+3.f*f*f*f)/6.f;
+    float2 a=(floor(pt)+.5f-w0/left)/size;
+    float2 b=(floor(pt)+1.5f+w3/(1.f-left))/size;
+    constexpr sampler linearSky(coord::normalized,address::clamp_to_edge,filter::linear);
+    float3 aa=skyPhotoLayers(faces,face,a,linearSky,blends,level(0.f)).rgb;
+    float3 ba=skyPhotoLayers(faces,face,float2(b.x,a.y),linearSky,blends,level(0.f)).rgb;
+    float3 ab=skyPhotoLayers(faces,face,float2(a.x,b.y),linearSky,blends,level(0.f)).rgb;
+    float3 bb=skyPhotoLayers(faces,face,b,linearSky,blends,level(0.f)).rgb;
+    rgba.rgb=mix(rgba.rgb,mix(mix(bb,ab,left.x),mix(ba,aa,left.x),left.y),zoom);
+    return rgba;
+}
 template<bool baseMip>
 float4 skyPhotoFace(array<texture2d<float>,20> faces,int face,float3 p,float3 dx,float3 dy,
                     sampler state,float3 blends,float fine,float tone) {
@@ -696,7 +728,7 @@ float4 skyPhotoFace(array<texture2d<float>,20> faces,int face,float3 p,float3 dx
     }
     float4 rgba=0;
     if(fine>0.f)rgba=fine*(baseMip?skyPhotoLayers(faces,uint(face),uv,state,blends,level(0.f)):
-                                    skyPhotoLayers(faces,uint(face),uv,state,blends,gradient2d(du,dv)));
+                                    skyPhotoDetail(faces,uint(face),uv,state,blends,du,dv));
     if(tone!=fine){
         // Add only the blurred difference. The high-frequency cloud stays on
         // its own face; extending a clamped neighbour's full-res border here
@@ -746,7 +778,7 @@ fragment float4 authored_sky_fs(SkyOut in [[stage_in]],constant SkyDraw&draw [[b
         rgba=skyPhotoJoin<false>(faces,p,dx,dy,w,skySampler,blends);
     }
     if(join<1.f){
-        float4 photo=skyPhotoLayers(faces,face,in.uv,skySampler,blends,gradient2d(du,dv),draw.hasCurrentTexture!=0);
+        float4 photo=skyPhotoDetail(faces,face,in.uv,skySampler,blends,du,dv,draw.hasCurrentTexture!=0);
         rgba=mix(photo,rgba,join);
     }
     // Preserve texture alpha: inverse-alpha redraw masks stars and the disc.

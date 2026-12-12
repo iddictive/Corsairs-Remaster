@@ -671,6 +671,7 @@ struct Device : storm_render::Device {
  struct PendingForestExpand {id<MTLBuffer> mesh=nil;NSUInteger meshOffset=0;id<MTLBuffer> instances=nil;NSUInteger instancesOffset=0;ForestDeformUniform deform{};id<MTLBuffer> expanded=nil;NSUInteger expandedOffset=0;id<MTLBuffer> indices=nil;NSUInteger indicesOffset=0;size_t expandedCount=0;};
  std::vector<PendingForestExpand> pendingForestExpands;
  bool sceneHudBoundaryCrossed=false;
+ storm_metal::SmokeLighting sceneSmoke{};
  storm_metal::AimReceiverStamp aimEncoderStamp{};bool hasAimEncoderStamp=false;
  struct PerfGpuSnapshot {uint64_t draws=0,vertices=0,bytes=0,syncs=0,legacy3DDraws=0,legacyShadowDraws=0;double waitMs=0,drawableMs=0;} perfPrev;
  struct ExtraStream {VertexBuffer* buffer=nullptr;uint32_t offset=0,stride=0;};std::array<ExtraStream,16> streams{};Device* markerRegistration=(markerDevice=this);
@@ -1246,12 +1247,16 @@ fragment DepthOut depth_copy_fs(float4 p [[position]],depth2d<float> source [[te
  auto origin=matrix_identity_float4x4;origin.columns[3]=simd_make_float4(landShadow.worldOrigin,1.f);
   return simd_mul(view,origin);
  }
- bool drawSkyStars(const BridgeBillboard*stars,uint32_t count,float scaleX,float scaleY){
-  if(!dynamicSkyEnabled||!volumetricSky.primed||volumetricSky.lastFrame!=dynamicSkyFrame||!dynamicSkyLibrary)return false;
+ bool drawSkyStars(const BridgeBillboard*stars,uint32_t count,float,float){
+  if(!dynamicSkyLibrary||authoredSkyFrame!=dynamicSkyFrame)return false;
+  const bool clouds=cloudFieldCurrent();
   auto vertices=submissionBuffer(stars,size_t(count)*sizeof(*stars));if(!vertices.buffer)return false;
-  if(storm_render::failed(applyState(0x10000ull,dynamicSkyLibrary,@"dynamic_stars_vs",@"dynamic_stars_fs")))return false;
-  prepareFixedFunction();storm_metal::DynamicStarDrawUniform draw{};draw.view=worldBillboardView();draw.projection=physicalProjection();draw.camera=simd_inverse(draw.view).columns[3];draw.scale_blend={scaleX,scaleY,volumetricSky.blend,0};
-  [encoder setVertexBytes:&draw length:sizeof(draw) atIndex:1];bindVertexBuffer0(vertices.buffer,vertices.offset);[encoder setFragmentBytes:&draw length:sizeof(draw) atIndex:1];invalidateMaterialResources();volumetricSky.bind(encoder);bindSkyFog();[encoder drawPrimitives:MTLPrimitiveTypeTriangle vertexStart:0 vertexCount:size_t(count)*6];return true;
+  if(storm_render::failed(applyState(clouds?0x10000ull:0x10001ull,dynamicSkyLibrary,@"dynamic_stars_vs",clouds?@"dynamic_stars_fs":@"authored_stars_fs")))return false;
+  prepareFixedFunction();storm_metal::DynamicStarDrawUniform draw{};draw.view=worldBillboardView();draw.projection=physicalProjection();draw.camera=simd_inverse(draw.view).columns[3];
+  draw.scale_blend=storm_metal::starRaster(screenViewport(),volumetricSky.blend);
+  [encoder setVertexBytes:&draw length:sizeof(draw) atIndex:1];bindVertexBuffer0(vertices.buffer,vertices.offset);
+  if(clouds){[encoder setFragmentBytes:&draw length:sizeof(draw) atIndex:1];invalidateMaterialResources();volumetricSky.bind(encoder);bindSkyFog();}
+  [encoder drawPrimitives:MTLPrimitiveTypeTriangle vertexStart:0 vertexCount:size_t(count)*6];return true;
  }
  bool beginSkyFog(uint32_t fogColor){skyFogActive=false;if(!metal)return false;skyFogColor=color(fogColor).xyz;skyFogActive=true;return true;}
  void endSkyFog(){skyFogActive=false;}
@@ -1297,13 +1302,20 @@ fragment DepthOut depth_copy_fs(float4 p [[position]],depth2d<float> source [[te
   if(!back||target!=back||!landShadow.enabled||landShadow.locationActive||landShadow.resolved||landShadow.packets.empty()||zbuffer!=depth)return;
   if(std::none_of(landShadow.packets.begin(),landShadow.packets.end(),[](const auto&p){return p.receiverVisible;})){landShadow.resolved=true;return;}
   std::vector<storm_metal::sea_point_shadow::LightSnapshot> snapshots;
-  for(const auto&packet:landShadow.packets)if(LandShadow::canReceivePoints(packet))for(unsigned slot=0;slot<8;slot++){
+  for(const auto&packet:landShadow.packets)if(LandShadow::canReceivePoints(packet)){
+   for(unsigned n=0;n<packet.lampCount;n++){
+    const auto& frozen=landShadow.traversalLamps[packet.lampFirst+n];
+    const auto pos=frozen.lamp.positionRange,rgb=frozen.lamp.color;
+    snapshots.push_back({frozen.id,{pos.x,pos.y,pos.z},pos.w,{rgb.x,rgb.y,rgb.z},true,true});
+   }
+   for(unsigned slot=0;slot<8;slot++){
    const auto&receiver=packet.rawReceiver;const uint32_t bit=1u<<slot;
    if(!(receiver.lightMask&bit)||receiver.directionalMask&bit||receiver.spotMask&bit)continue;
    const auto influence=receiver.lightPositionRange[slot];
    if(std::isfinite(influence.x)&&std::isfinite(influence.y)&&std::isfinite(influence.z)&&std::isfinite(influence.w)&&
       LandShadow::knownRegistryBounds(packet)&&!storm_metal::point_shadow::LifecycleModel::intersects(packet.registryBounds,influence.xyz,influence.w))continue;
    snapshots.push_back({receiver.lightIds[slot],{receiver.lightPositionRange[slot].x,receiver.lightPositionRange[slot].y,receiver.lightPositionRange[slot].z},receiver.lightPositionRange[slot].w,{receiver.lightDiffuse[slot].x,receiver.lightDiffuse[slot].y,receiver.lightDiffuse[slot].z},true,true});
+  }
   }
   std::array<storm_metal::sea_point_shadow::LightSnapshot,8> selected{};
   const unsigned pointCount=unsigned(storm_metal::sea_point_shadow::selectUnique(snapshots.data(),snapshots.size(),selected));
@@ -1450,7 +1462,7 @@ flushPendingClear();finish();if(!prepareLocalWeather())return;if(!command)comman
     const auto &impact=clusterImpacts[idx];
     const auto surface=impact.surface==2u?storm_metal::ClusterImpactSurface::Sea:(impact.surface==1u||impact.surface==3u)?storm_metal::ClusterImpactSurface::Land:storm_metal::ClusterImpactSurface::Air;
     if(clusterImpactRenderer.encode(metal,command,impactTarget,sceneDepth(),missileVfxView,missileVfxProjection,missileVfxOrigin,halfViewport,
-       impact.position,impact.radius,impact.age,surface,impact.seed,impact.direction,impact.warhead,impactEncoder)){
+       impact.position,impact.radius,impact.age,surface,impact.seed,impact.direction,impact.warhead,impactEncoder,false,sceneSmoke)){
      sceneAA().invalidate(true,false);if(profile.enabled){++profile.draws;profile.vertices+=3;}
     }else{
      fprintf(stderr,"[StormMetal] cluster impact draw unavailable\n");
@@ -1479,7 +1491,7 @@ flushPendingClear();finish();if(!prepareLocalWeather())return;if(!command)comman
     const float c[3]={nb.center.x,nb.center.y,nb.center.z};
     if(phonkNuclear.encode(metal,command,sceneColor(),sceneDepth(),nb.view,nb.projection,nb.origin,
         {float(nb.viewport.originX),float(nb.viewport.originY),float(nb.viewport.width),float(nb.viewport.height)},
-        c,nb.radius,nb.age,nb.seed,nb.pressureFront,nb.pressureLife,nb.light,nb.smokeSurface,nb.stemFloor)){
+        c,nb.radius,nb.age,nb.seed,nb.pressureFront,nb.pressureLife,nb.light,nb.smokeSurface,nb.stemFloor,sceneSmoke)){
      sceneAA().invalidate(true,false);if(profile.enabled){++profile.draws;profile.vertices+=3;}
     }
    }
@@ -1548,7 +1560,7 @@ flushPendingClear();finish();if(!prepareLocalWeather())return;if(!command)comman
     const auto &impact=clusterImpacts[idx];
     const auto surface=impact.surface==2u?storm_metal::ClusterImpactSurface::Sea:(impact.surface==1u||impact.surface==3u)?storm_metal::ClusterImpactSurface::Land:storm_metal::ClusterImpactSurface::Air;
     if(clusterImpactRenderer.encode(metal,command,impactTarget,sceneDepth(),missileVfxView,missileVfxProjection,missileVfxOrigin,halfViewport,
-       impact.position,impact.radius,impact.age,surface,impact.seed,impact.direction,impact.warhead,impactEncoder)){
+       impact.position,impact.radius,impact.age,surface,impact.seed,impact.direction,impact.warhead,impactEncoder,false,sceneSmoke)){
      sceneAA().invalidate(true,false);if(profile.enabled){++profile.draws;profile.vertices+=3;}
     }else{
      fprintf(stderr,"[StormMetal] cluster impact draw unavailable\n");
@@ -1584,7 +1596,7 @@ flushPendingClear();finish();if(!prepareLocalWeather())return;if(!command)comman
     const float c[3]={nb.center.x,nb.center.y,nb.center.z};
     if(phonkNuclear.encode(metal,command,sceneColor(),sceneDepth(),nb.view,nb.projection,nb.origin,
         {float(nb.viewport.originX),float(nb.viewport.originY),float(nb.viewport.width),float(nb.viewport.height)},
-        c,nb.radius,nb.age,nb.seed,nb.pressureFront,nb.pressureLife,nb.light,nb.smokeSurface,nb.stemFloor)){
+        c,nb.radius,nb.age,nb.seed,nb.pressureFront,nb.pressureLife,nb.light,nb.smokeSurface,nb.stemFloor,sceneSmoke)){
      sceneAA().invalidate(true,false);if(profile.enabled){++profile.draws;profile.vertices+=3;}
     }
    }else{
@@ -1854,7 +1866,7 @@ storm_render::Result Present()override {if(!hudSceneSnapshotReady&&!shipFireScen
   cinematicPipeline=nil;
   if(!encodeCinematicPresent(command,back->gpu,display,nil,false))return storm_render::result::failure;
  }
- if(drawable)[command presentDrawable:drawable];}const size_t submittedSlot=flightRing.current;[command commit];flights[submittedSlot]={command,cinematicLuminancePending,profile.trace.sequence};flightRing.submitCurrent();command=nil;gpuCapture.present(queue);dynamicRawUploads.clear();drawable=nil;cinematicLuminancePending=false;hudSceneSnapshotReady=sceneHudBoundaryCrossed=false;pendingClear={};sceneFramePrepared=sceneScaled=metalFXSceneClosed=sceneHDR=hdrLit=false;publishTelemetry();reportDiagnostics();if(profile.trace.output){profile.traceSky=dynamicSkyLibrary&&authoredSkyFrame==dynamicSkyFrame;profile.tracePoints=0;for(const auto&point:landShadow.prepass.points)profile.tracePoints+=point.faces==63;}landShadow.resetFrame();telemetryReceiverDraws=telemetryCasterRejects=telemetryReceiverRejects=0;seaGeometryCandidates=seaRawEligible=seaShadowEligible=seaRawPackets=seaFastReturns=seaConvertedPackets=0;memset(seaCandidateScopes,0,sizeof(seaCandidateScopes));memset(seaRejects,0,sizeof(seaRejects));sceneDepthReady=waterSnapshotTaken=waterSnapshotReady=false;missileVfxTicked=missileVfxCameraValid=missileVfxDrawn=false;clusterImpactDrawn=false;shipFire.clear();shipFireSurface.clear();shipFireMaterialDraw=shipFireSceneClosed=false;aimModelScope={};aimVolume.endFrame();prepareFrameSlot();reportBackendOptimization();ffpSpecialization.report(profile.enabled);if(storm::perf::IsActive()){auto deltaU64=[](uint64_t cur,uint64_t prev){return cur>=prev?cur-prev:cur;};auto deltaF64=[](double cur,double prev){return cur>=prev?cur-prev:cur;};storm::perf::GpuFrameMetrics gm{};gm.draws=deltaU64(profile.draws,perfPrev.draws);gm.verts=deltaU64(profile.vertices,perfPrev.vertices);gm.bytes=deltaU64(profile.bytes,perfPrev.bytes);gm.syncs=deltaU64(profile.syncs,perfPrev.syncs);gm.legacy3DDraws=deltaU64(profile.legacy3DDraws,perfPrev.legacy3DDraws);gm.legacyShadowDraws=deltaU64(profile.legacyShadowDraws,perfPrev.legacyShadowDraws);gm.waitMs=deltaF64(profile.waitMs,perfPrev.waitMs);gm.drawableMs=deltaF64(profile.drawableMs,perfPrev.drawableMs);gm.clusterImpacts=static_cast<uint32_t>(clusterImpacts.size());
+ if(drawable)[command presentDrawable:drawable];}const size_t submittedSlot=flightRing.current;[command commit];flights[submittedSlot]={command,cinematicLuminancePending,profile.trace.sequence};flightRing.submitCurrent();command=nil;gpuCapture.present(queue);dynamicRawUploads.clear();drawable=nil;cinematicLuminancePending=false;hudSceneSnapshotReady=sceneHudBoundaryCrossed=false;pendingClear={};sceneFramePrepared=sceneScaled=metalFXSceneClosed=sceneHDR=hdrLit=false;publishTelemetry();reportDiagnostics();if(profile.trace.output){profile.traceSky=dynamicSkyLibrary&&authoredSkyFrame==dynamicSkyFrame;profile.tracePoints=0;for(const auto&point:landShadow.prepass.points)profile.tracePoints+=point.faces==63;}landShadow.resetFrame();telemetryReceiverDraws=telemetryCasterRejects=telemetryReceiverRejects=0;seaGeometryCandidates=seaRawEligible=seaShadowEligible=seaRawPackets=seaFastReturns=seaConvertedPackets=0;memset(seaCandidateScopes,0,sizeof(seaCandidateScopes));memset(seaRejects,0,sizeof(seaRejects));sceneDepthReady=waterSnapshotTaken=waterSnapshotReady=false;sceneSmoke={};missileVfxTicked=missileVfxCameraValid=missileVfxDrawn=false;clusterImpactDrawn=false;shipFire.clear();shipFireSurface.clear();shipFireMaterialDraw=shipFireSceneClosed=false;aimModelScope={};aimVolume.endFrame();prepareFrameSlot();reportBackendOptimization();ffpSpecialization.report(profile.enabled);if(storm::perf::IsActive()){auto deltaU64=[](uint64_t cur,uint64_t prev){return cur>=prev?cur-prev:cur;};auto deltaF64=[](double cur,double prev){return cur>=prev?cur-prev:cur;};storm::perf::GpuFrameMetrics gm{};gm.draws=deltaU64(profile.draws,perfPrev.draws);gm.verts=deltaU64(profile.vertices,perfPrev.vertices);gm.bytes=deltaU64(profile.bytes,perfPrev.bytes);gm.syncs=deltaU64(profile.syncs,perfPrev.syncs);gm.legacy3DDraws=deltaU64(profile.legacy3DDraws,perfPrev.legacy3DDraws);gm.legacyShadowDraws=deltaU64(profile.legacyShadowDraws,perfPrev.legacyShadowDraws);gm.waitMs=deltaF64(profile.waitMs,perfPrev.waitMs);gm.drawableMs=deltaF64(profile.drawableMs,perfPrev.drawableMs);gm.clusterImpacts=static_cast<uint32_t>(clusterImpacts.size());
  gm.missileVfxHeads=uint32_t(missileVfx.activeHeadCount());gm.missileVfxPuffs=uint32_t(missileVfx.storedCount());storm::perf::RecordGpuFrame(gm);}if(profile.enabled){if(profile.trace.output){profile.traceAnimated=rawSkinnedDraws;profile.traceMemory=metal.currentAllocatedSize;}profile.present((SDL_GetWindowFlags(profileWindow)&SDL_WINDOW_INPUT_FOCUS)!=0);perfPrev={profile.draws,profile.vertices,profile.bytes,profile.syncs,profile.legacy3DDraws,profile.legacyShadowDraws,profile.waitMs,profile.drawableMs};}else{profile.draws=0;profile.vertices=0;profile.bytes=0;profile.syncs=0;profile.waitMs=0;profile.drawableMs=0;profile.legacy3DDraws=0;profile.legacyShadowDraws=0;perfPrev={};}if(framePool){objc_autoreleasePoolPop(framePool);}framePool=objc_autoreleasePoolPush();return storm_render::result::ok;}
  storm_render::Result Clear(uint32_t f, storm_render::PackedColor c, float z)override{dynamicSkyActive=skyFogActive=solarVisualActive=false;solarShape=0;if(pendingClear.active&&(pendingClear.color!=target||pendingClear.depth!=zbuffer))flushPendingClear();finish();if(!prepareSceneFrame((f&(storm_render::clear::color|storm_render::clear::depth))==(storm_render::clear::color|storm_render::clear::depth)))return storm_render::result::failure;if(zbuffer==depth&&(f&storm_render::clear::depth)){advanceSceneDepthEpoch();waterSnapshotTaken=false;}if(target!=back&&zbuffer==depth&&(f&storm_render::clear::depth)){sceneDepthReady=false;waterSnapshotTaken=waterSnapshotReady=false;}if(target==back&&(f&(storm_render::clear::color|storm_render::clear::depth))){if(f&storm_render::clear::color)hdrLit=false;landShadow.resetFrame();pendingForestExpands.clear();lightingScene.beginFrame();waterSnapshotReady=false;shipFire.clear();shipFireSurface.clear();shipFireMaterialDraw=shipFireSceneClosed=false;if(f&storm_render::clear::depth){sceneDepthReady=zbuffer==depth&&z==1.f;aimModelScope={};aimVolume.beginFrame();}else sceneDepthReady=false;}if(f&storm_render::clear::depth)invalidateSeaMatrixBridge();if(target)target->gpuDirty=true;if(pendingClear.active&&pendingClear.color==target&&pendingClear.depth==zbuffer){pendingClear.flags|=f;if(f&storm_render::clear::color)pendingClear.c=c;if(f&storm_render::clear::depth)pendingClear.z=z;}else{pendingClear={true,target,zbuffer,f,c,z};}return storm_render::result::ok;}
  storm_render::Result CreateTexture(uint32_t w, uint32_t h, uint32_t l, uint32_t u, storm_render::AssetFormat f, storm_render::Texture**p)override{auto* resource=new Texture(metal,w,h,l,u,f);resource->bindOwner(this);*p=resource;return storm_render::result::ok;}
@@ -1951,7 +1963,7 @@ storm_render::Result Present()override {if(!hudSceneSnapshotReady&&!shipFireScen
  // rigid MODELRs inside locations that use the raw fallback submission.
  void populateReceiverLamps(LandShadow::Sampling& sampling,const simd_float4x4& worldMatrix,
                             simd_float3 localMin,simd_float3 localMax,
-                            const simd_float4* lightDiffuse,bool selectedFallback=false)const{
+                            const simd_float4* lightDiffuse,bool selectedFallback=false,uint64_t*lampIds=nullptr)const{
   unsigned count=0;
   if(lightingScene.authoredCatalog()){
    sampling.flags.z|=1u;
@@ -1970,6 +1982,7 @@ storm_render::Result Present()override {if(!hudSceneSnapshotReady&&!shipFireScen
     const float position[]={lamp.positionRange.x,lamp.positionRange.y,lamp.positionRange.z};
     if(!storm_metal::sphereIntersectsBounds(position,lamp.positionRange.w,receiver))continue;
     lamp.color.w=source.returnFraction;
+    if(lampIds)lampIds[count]=lightingScene.authoredId(i);
     sampling.lamps[count]=lamp;
     sampling.lamps[count++].attenuation.w=float(landShadow.shadowSlot(lightingScene.authoredId(i)));
    }
@@ -1978,6 +1991,7 @@ storm_render::Result Present()override {if(!hudSceneSnapshotReady&&!shipFireScen
     if(!enabled[li]||source.Type!=storm_render::LightKind::Point||landShadow.prepass.lightIds[li])continue;
     const float position[]={source.Position.x,source.Position.y,source.Position.z};
     if(!storm_metal::sphereIntersectsBounds(position,source.Range,receiver))continue;
+    if(lampIds)lampIds[count]=0;
     sampling.lamps[count++]={{source.Position.x,source.Position.y,source.Position.z,source.Range},simd_make_float4(lightDiffuse[li].xyz,0.f),{source.Attenuation0,source.Attenuation1,source.Attenuation2,0}};
    }
   }else if(selectedFallback&&landShadow.selectedLampValid){
@@ -2034,7 +2048,7 @@ id<MTLDepthStencilState> depthStateFor(bool depthTest,bool depthWrite){
  if(!cached){auto d=[MTLDepthStencilDescriptor new];d.depthCompareFunction=depthTest?physicalDepthCompare():MTLCompareFunctionAlways;d.depthWriteEnabled=depthTest&&depthWrite;cached=[metal newDepthStencilStateWithDescriptor:d];}
  return cached;
 }
-storm_render::Result applyStateLegacy(uint64_t shaderKey,id<MTLLibrary> shaderLibrary,NSString* vertexName,NSString* pixelName){ if(!begin())return storm_render::result::failure;bool hasDepth=zbuffer&&zbuffer->desc.Width==target->desc.Width&&zbuffer->desc.Height==target->desc.Height;uint64_t key=rs[storm_render::RenderBlend]|uint64_t(rs[storm_render::RenderSourceBlend])<<8|uint64_t(rs[storm_render::RenderDestinationBlend])<<16|uint64_t(hasDepth)<<24|uint64_t(renderColor().pixelFormat)<<32|(shaderKey^(uint64_t(encoderSamples)<<12))<<48;auto&entry=pipelines[key];if(!entry.pipeline){auto d=[MTLRenderPipelineDescriptor new];d.vertexFunction=[shaderLibrary newFunctionWithName:vertexName];d.fragmentFunction=[shaderLibrary newFunctionWithName:pixelName];d.rasterSampleCount=encoderSamples;d.colorAttachments[0].pixelFormat=renderColor().pixelFormat;d.depthAttachmentPixelFormat=hasDepth?zbuffer->gpu.pixelFormat:MTLPixelFormatInvalid;auto blend=[](uint32_t b){switch(b){case storm_render::BlendZero:return MTLBlendFactorZero;case storm_render::BlendSourceAlpha:return MTLBlendFactorSourceAlpha;case storm_render::BlendInverseSourceAlpha:return MTLBlendFactorOneMinusSourceAlpha;case storm_render::BlendSourceColor:return MTLBlendFactorSourceColor;case storm_render::BlendInverseSourceColor:return MTLBlendFactorOneMinusSourceColor;case storm_render::BlendDestinationColor:return MTLBlendFactorDestinationColor;default:return MTLBlendFactorOne;}};d.colorAttachments[0].blendingEnabled=rs[storm_render::RenderBlend];d.colorAttachments[0].sourceRGBBlendFactor=blend(rs[storm_render::RenderSourceBlend]);d.colorAttachments[0].destinationRGBBlendFactor=blend(rs[storm_render::RenderDestinationBlend]);d.colorAttachments[0].sourceAlphaBlendFactor=MTLBlendFactorOne;d.colorAttachments[0].destinationAlphaBlendFactor=MTLBlendFactorOneMinusSourceAlpha;NSError* e=nil;auto p=[metal newRenderPipelineStateWithDescriptor:d error:&e];if(!p){fprintf(stderr,"[StormMetal] pipeline %s\n",e.localizedDescription.UTF8String);return storm_render::result::failure;}entry.pipeline=p;}bindPipeline(entry.pipeline);bindDepth(depthStateFor(rs[storm_render::RenderDepthTest]!=0,rs[storm_render::RenderDepthTest]&&rs[storm_render::RenderDepthWrite]));bindWinding(MTLWindingClockwise);bindCull(rs[storm_render::RenderCullMode]==storm_render::CullNone?MTLCullModeNone:rs[storm_render::RenderCullMode]==storm_render::CullClockwise?MTLCullModeFront:MTLCullModeBack);float depthBias=0,slopeBias=0;memcpy(&depthBias,&rs[storm_render::RenderDepthBias],4);memcpy(&slopeBias,&rs[storm_render::RenderSlopeScaleDepthBias],4);bindDepthBias(depthBias,slopeBias);bindViewport(MTLViewport{double(vp.X),double(vp.Y),double(vp.Width),double(vp.Height),vp.MinZ,vp.MaxZ});return storm_render::result::ok;}
+storm_render::Result applyStateLegacy(uint64_t shaderKey,id<MTLLibrary> shaderLibrary,NSString* vertexName,NSString* pixelName){ if(!begin())return storm_render::result::failure;bool hasDepth=zbuffer&&zbuffer->desc.Width==target->desc.Width&&zbuffer->desc.Height==target->desc.Height;uint64_t key=rs[storm_render::RenderBlend]|uint64_t(rs[storm_render::RenderSourceBlend])<<8|uint64_t(rs[storm_render::RenderDestinationBlend])<<16|uint64_t(hasDepth)<<24|uint64_t(renderColor().pixelFormat)<<32|(shaderKey^(uint64_t(encoderSamples)<<12))<<48;auto&entry=pipelines[key];if(!entry.pipeline){auto d=[MTLRenderPipelineDescriptor new];d.vertexFunction=[shaderLibrary newFunctionWithName:vertexName];d.fragmentFunction=[shaderLibrary newFunctionWithName:pixelName];d.rasterSampleCount=encoderSamples;d.colorAttachments[0].pixelFormat=renderColor().pixelFormat;d.depthAttachmentPixelFormat=hasDepth?zbuffer->gpu.pixelFormat:MTLPixelFormatInvalid;auto blend=[](uint32_t b){switch(b){case storm_render::BlendZero:return MTLBlendFactorZero;case storm_render::BlendSourceAlpha:return MTLBlendFactorSourceAlpha;case storm_render::BlendInverseSourceAlpha:return MTLBlendFactorOneMinusSourceAlpha;case storm_render::BlendSourceColor:return MTLBlendFactorSourceColor;case storm_render::BlendInverseSourceColor:return MTLBlendFactorOneMinusSourceColor;case storm_render::BlendDestinationColor:return MTLBlendFactorDestinationColor;default:return MTLBlendFactorOne;}};d.colorAttachments[0].blendingEnabled=rs[storm_render::RenderBlend];d.colorAttachments[0].sourceRGBBlendFactor=blend(rs[storm_render::RenderSourceBlend]);d.colorAttachments[0].destinationRGBBlendFactor=blend(rs[storm_render::RenderDestinationBlend]);d.colorAttachments[0].sourceAlphaBlendFactor=MTLBlendFactorOne;d.colorAttachments[0].destinationAlphaBlendFactor=MTLBlendFactorOneMinusSourceAlpha;NSError* e=nil;auto p=[metal newRenderPipelineStateWithDescriptor:d error:&e];if(!p){fprintf(stderr,"[StormMetal] pipeline %s\n",e.localizedDescription.UTF8String);return storm_render::result::failure;}entry.pipeline=p;}bindPipeline(entry.pipeline);bindDepth(depthStateFor(hasDepth&&rs[storm_render::RenderDepthTest],hasDepth&&rs[storm_render::RenderDepthWrite]));bindWinding(MTLWindingClockwise);bindCull(rs[storm_render::RenderCullMode]==storm_render::CullNone?MTLCullModeNone:rs[storm_render::RenderCullMode]==storm_render::CullClockwise?MTLCullModeFront:MTLCullModeBack);float depthBias=0,slopeBias=0;memcpy(&depthBias,&rs[storm_render::RenderDepthBias],4);memcpy(&slopeBias,&rs[storm_render::RenderSlopeScaleDepthBias],4);bindDepthBias(depthBias,slopeBias);bindViewport(MTLViewport{double(vp.X),double(vp.Y),double(vp.Width),double(vp.Height),vp.MinZ,vp.MaxZ});return storm_render::result::ok;}
  static bool metalBlendFactor(uint32_t value,bool alpha,MTLBlendFactor&out){switch(value){case storm_render::BlendZero:out=MTLBlendFactorZero;return true;case storm_render::BlendOne:out=MTLBlendFactorOne;return true;case storm_render::BlendSourceColor:out=alpha?MTLBlendFactorSourceAlpha:MTLBlendFactorSourceColor;return true;case storm_render::BlendInverseSourceColor:out=alpha?MTLBlendFactorOneMinusSourceAlpha:MTLBlendFactorOneMinusSourceColor;return true;case storm_render::BlendSourceAlpha:out=MTLBlendFactorSourceAlpha;return true;case storm_render::BlendInverseSourceAlpha:out=MTLBlendFactorOneMinusSourceAlpha;return true;case storm_render::BlendDestinationAlpha:out=MTLBlendFactorDestinationAlpha;return true;case storm_render::BlendInverseDestinationAlpha:out=MTLBlendFactorOneMinusDestinationAlpha;return true;case storm_render::BlendDestinationColor:out=alpha?MTLBlendFactorDestinationAlpha:MTLBlendFactorDestinationColor;return true;case storm_render::BlendInverseDestinationColor:out=alpha?MTLBlendFactorOneMinusDestinationAlpha:MTLBlendFactorOneMinusDestinationColor;return true;case storm_render::BlendSourceAlphaSaturate:out=alpha?MTLBlendFactorOne:MTLBlendFactorSourceAlphaSaturated;return true;case storm_render::BlendFactor:out=alpha?MTLBlendFactorBlendAlpha:MTLBlendFactorBlendColor;return true;case storm_render::BlendInverseFactor:out=alpha?MTLBlendFactorOneMinusBlendAlpha:MTLBlendFactorOneMinusBlendColor;return true;default:return false;}}
  bool fixedFunctionStagesSupported(){for(unsigned i=0;i<8;i++){auto colorOp=static_cast<storm_render::TextureOp>(ts[i][storm_render::StageColorOp]);if(colorOp==storm_render::TextureOpDisable)return true;if(!storm_metal::compat::supportsTextureOp(colorOp)||!storm_metal::compat::supportsTextureOp(static_cast<storm_render::TextureOp>(ts[i][storm_render::StageAlphaOp])))return false;}return true;}
  bool islandHorizonDraw(const simd_float4x4& p)const{
@@ -2126,7 +2140,7 @@ storm_render::Result applyStateLegacy(uint64_t shaderKey,id<MTLLibrary> shaderLi
  // bindFixedFunction so a resident variant never thrashes through generic first.
  if(specialize){activeMaterialPipelineValue={entry->library,entry->descriptor};activeMaterialPipeline=&activeMaterialPipelineValue;activeMaterialKey=key;activeMaterialGeneric=entry->pipeline;}
  else bindPipeline(entry->pipeline);
- auto blendColor=color(rs[storm_render::RenderBlendFactor]);bindBlendColor(blendColor);bindDepth(depthStateFor(rs[storm_render::RenderDepthTest]!=0,rs[storm_render::RenderDepthTest]&&rs[storm_render::RenderDepthWrite]));bindWinding(MTLWindingClockwise);bindCull(rs[storm_render::RenderCullMode]==storm_render::CullNone?MTLCullModeNone:rs[storm_render::RenderCullMode]==storm_render::CullClockwise?MTLCullModeFront:MTLCullModeBack);float depthBias=0,slopeBias=0;memcpy(&depthBias,&rs[storm_render::RenderDepthBias],4);memcpy(&slopeBias,&rs[storm_render::RenderSlopeScaleDepthBias],4);bindDepthBias(depthBias,slopeBias);bindViewport(MTLViewport{double(vp.X),double(vp.Y),double(vp.Width),double(vp.Height),vp.MinZ,vp.MaxZ});return storm_render::result::ok;}
+ auto blendColor=color(rs[storm_render::RenderBlendFactor]);bindBlendColor(blendColor);bindDepth(depthStateFor(hasDepth&&rs[storm_render::RenderDepthTest],hasDepth&&rs[storm_render::RenderDepthWrite]));bindWinding(MTLWindingClockwise);bindCull(rs[storm_render::RenderCullMode]==storm_render::CullNone?MTLCullModeNone:rs[storm_render::RenderCullMode]==storm_render::CullClockwise?MTLCullModeFront:MTLCullModeBack);float depthBias=0,slopeBias=0;memcpy(&depthBias,&rs[storm_render::RenderDepthBias],4);memcpy(&slopeBias,&rs[storm_render::RenderSlopeScaleDepthBias],4);bindDepthBias(depthBias,slopeBias);bindViewport(MTLViewport{double(vp.X),double(vp.Y),double(vp.Width),double(vp.Height),vp.MinZ,vp.MaxZ});return storm_render::result::ok;}
  static uint32_t count(storm_render::Primitive t,uint32_t n){return t==storm_render::PrimitiveLineStrip?n+1:t==storm_render::PrimitiveTriangleList?n*3:t==storm_render::PrimitiveLineList?n*2:t==storm_render::PrimitivePointList?n:n+2;}
  bool aimReceiverTarget()const{
   return aimVolume.enabled()&&target==back&&zbuffer==depth&&target&&zbuffer&&target->gpu&&zbuffer->gpu&&
@@ -2441,6 +2455,14 @@ storm_render::Result applyStateLegacy(uint64_t shaderKey,id<MTLLibrary> shaderLi
   if(profile.enabled){++profile.draws;profile.vertices+=primitives*3;}
  }
  const bool mainSeaDraw=!interfaceBackSceneActive&&target==back&&primitives&&(kind==SeaShaderKind::Sea2||kind==SeaShaderKind::Sea3);
+ // Capture once from the main sea pass, before effects flush with HUD render state.
+ if(mainSeaDraw&&modernLighting){
+  if(uniforms.waterIrradiance.w>0.f)sceneSmoke.incident=simd_clamp(irradiation,0.f,1.f);
+  if(hasDirectionalLight)sceneSmoke.toLight=uniforms.pc[31].xyz;
+  sceneSmoke.extinction=uniforms.airExtinction;
+  if(uniforms.fogEnabled&&sceneSmoke.extinction==0.f)
+   sceneSmoke.extinction=.69314718f*std::max(0.f,uniforms.vc[1].w);
+ }
  if(mainSeaDraw){if(!gpuCapture.path.empty())gpuCapture.seaDrawn=true;if(profile.trace.output)++profile.traceSea;}
  return storm_render::result::ok;
  }
@@ -3133,7 +3155,8 @@ if(priorSeaSun&&!(raw.lightMask&1u)){const auto sun=landShadow.traversalSunSnaps
   if(simd_length_squared(sun)>1.e-8f)u.terrainSun=simd_make_float4(simd_normalize(sun),landTexture->reliefHeight);
  }
  auto lighting=landShadow.sampling(worldMatrix);lighting.flags.z=preserveAuthoredStatic?2u:0u;
- if(!offscreenPointCasterDepth)populateReceiverLamps(lighting,worldMatrix,rawMin,rawMax,lightDiffuse);
+ uint64_t lampIds[64];
+ if(!offscreenPointCasterDepth)populateReceiverLamps(lighting,worldMatrix,rawMin,rawMax,lightDiffuse,false,lampIds);
  NSUInteger rawVertexOffset=offset,rawIndexOffset=NSUInteger(static_cast<const uint8_t*>(indices)-ib->bytes.data());int32_t rawBaseVertex=base;
  if(rawDynamicSail){storm::metal::sail::IndexedBinding binding{};if(!storm::metal::sail::indexedBinding(offset,st,base,rawIndexed->first,rawIndexed->vertices(),vb->bytes.size(),rawIndexOffset/rawIndexWidth,rawIndexWidth,drawCount,ib->bytes.size(),binding))return storm_render::result::invalidCall;rawVertexOffset=NSUInteger(binding.vertexBufferOffset);rawIndexOffset=NSUInteger(binding.indexBufferOffset);rawBaseVertex=binding.metalBaseVertex;raw.normalOffset=storm::metal::sail::kNormalOffset;raw.uvOffset=storm::metal::sail::kUv0Offset;}
  const NSUInteger logicalRawVertexOffset=rawVertexOffset;
@@ -3150,6 +3173,15 @@ if(priorSeaSun&&!(raw.lightMask&1u)){const auto sun=landShadow.traversalSunSnaps
   const bool useColorAlpha=!strictIslandCoverage&&raw.hasColor&&(!rs[storm_render::RenderLighting]||(rs[storm_render::RenderVertexColor]&&rs[storm_render::RenderDiffuseMaterialSource]==storm_render::MaterialSourceDiffuseColor));packet.registryUseColorAlpha=useColorAlpha;packet.skinPalette=rawSkinned?skinningPalette:nil;packet.skinPaletteOffset=rawSkinned?skinningPaletteOffset:0;packet.boneCount=rawSkinned?skinningBoneCount:0;if(rawSkinned&&skinningPalette&&skinningBoneCount)packet.registryKey.poseState=currentSkinningPoseHash();packet.rawCaster={raw.stride,raw.colorOffset,raw.uvOffset,raw.hasColor,uint32_t(useColorAlpha),uint32_t(raw.uvCount!=0),strictIslandCoverage?1.f:materialDiffuse.w};
   auto&receiver=packet.rawReceiver;receiver.world=worldMatrix;receiver.materialDiffuse=raw.materialDiffuse;receiver.materialAmbient=raw.materialAmbient;receiver.materialEmissive=raw.materialEmissive;receiver.sceneAmbient=raw.sceneAmbient;std::copy(std::begin(raw.skyLight),std::end(raw.skyLight),receiver.skyLight);receiver.stride=raw.stride;receiver.normalOffset=raw.normalOffset;receiver.colorOffset=raw.colorOffset;receiver.hasColor=raw.hasColor;receiver.lightMask=raw.lightMask;receiver.directionalMask=raw.directionalMask;receiver.spotMask=raw.spotMask;receiver.diffuseFromColor=raw.diffuseFromColor;receiver.ambientFromColor=raw.ambientFromColor;receiver.receiverEnabled=!raw.unlit;for(unsigned li=0;li<8;li++){receiver.lightDiffuse[li]=enabled[li]?lightDiffuse[li]:simd_make_float4(0);receiver.lightAmbient[li]=enabled[li]?lightAmbient[li]:simd_make_float4(0);receiver.lightDirection[li]=raw.lightDirection[li];receiver.lightPositionRange[li]=raw.lightPositionRange[li];receiver.lightAttenuation[li]=raw.lightAttenuation[li];receiver.lightIds[li]=landShadow.prepass.lightIds[li];}
   packet.receiverVisible=rawVisible;
+  if(rawVisible&&modernLit&&!landShadow.locationActive&&lightingScene.authoredCatalog()&&!landShadow.overBudget){
+   // Color uses the bounded per-fragment catalog instead of legacy point slots.
+   // Keep directional and spot terms; never apply point energy twice.
+   receiver.lightMask&=receiver.directionalMask|receiver.spotMask;
+   packet.lampFirst=unsigned(landShadow.traversalLamps.size());
+   packet.lampCount=lighting.flags.w;
+   for(unsigned n=0;n<packet.lampCount;n++)
+    landShadow.traversalLamps.push_back({lampIds[n],lighting.lamps[n]});
+  }
   if(offscreenPointCasterDepth&&landShadow.locationActive)landShadow.registerPacket(packet);
   else landShadow.append(packet,num);
  }

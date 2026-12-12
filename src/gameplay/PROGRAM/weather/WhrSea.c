@@ -4,6 +4,25 @@ void WhrDeleteSeaEnvironment()
 	DeleteAttribute(&Sea,"");
 }
 
+// The sea entity outlives individual weather presets. Scalar settings are
+// overwritten below; discard optional material branches, not live sea state.
+void WhrResetSeaMaterials()
+{
+    DeleteAttribute(&Sea, "NativeSeaProfilesReady");
+    DeleteAttribute(&Sea, "NativeSeaProfiles");
+    DeleteAttribute(&Sea, "Sea2");
+    DeleteAttribute(&Sea, "Bump");
+    DeleteAttribute(&Sea, "CubeMap");
+    DeleteAttribute(&Sea, "Fog");
+    DeleteAttribute(&Sea, "GF2MX");
+    DeleteAttribute(&Sea, "GF3");
+    DeleteAttribute(&Sea, "Pena");
+    DeleteAttribute(&Sea, "Road");
+    DeleteAttribute(&Sea, "Sky");
+    DeleteAttribute(&Sea, "Sun");
+    DeleteAttribute(&Sea, "Water");
+}
+
 void WhrCreateSeaEnvironment()
 {
 	aref	aCurWeather = GetCurrentWeather();
@@ -16,7 +35,7 @@ void WhrCreateSeaEnvironment()
 	if (CheckAttribute(&Sea,"MaxSeaHeight")) { fMaxSeaHeight = stf(Sea.MaxSeaHeight); }
 	//#20190613-01
 	if(fMaxSeaHeight < 0.0) return;
-	DeleteAttribute(&Sea,"");
+	WhrResetSeaMaterials();
 
 	Sea.Clear = "";
     // Prepare the wind material once per scene, including cabin/location-only

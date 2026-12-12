@@ -113,6 +113,7 @@ class SEA : public SEA_BASE
     void AdvanceShipWake(float seconds);
     void ApplyShipWake(float x, float z, float &height, CVECTOR *normal, float *turbulence = nullptr) const;
     double seaPhaseSeconds = 0.0;
+    double rippleAlong = 0.0, rippleAcross = 0.0;
     SeaSwell swell;
     float waveWindAngle = 0.f;
     float waveWindDirX = 0.f, waveWindDirZ = 1.f;
@@ -175,9 +176,9 @@ class SEA : public SEA_BASE
     bool skyPrimed = false;
     uint32_t NextSkyFaces(uint32_t faces, uint32_t horizonColor);
 
-    SeaVertex *pVSea;
+    SeaVertex *pVSea = nullptr;
     uint16_t *pTriangles;
-    uint32_t *pIndices;
+    uint32_t *pIndices = nullptr;
     int32_t iVStart, iTStart, iIStart;
 
     PLANE *pFrustumPlanes;
