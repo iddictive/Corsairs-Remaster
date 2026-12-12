@@ -172,7 +172,7 @@ inline AuthoredSeaFill seaFillSnapshot(const std::array<AuthoredSeaFill,4>& sets
     for (int k=0;k<3;++k) allocated+=Y[k]*(out.sh[0][k]+out.sh[2][k]);
     const float residual=std::clamp(1.f-allocated/targetEnergy,.22f,1.f);
     const float clearNight=phase.z*(1.f-std::clamp(storm,0.f,1.f));
-    const float adapted=residual*(1.f-.70f*clearNight*residual);
+    const float adapted=residual*(1.f-.54f*clearNight*residual);
     out.ambientRemainder=std::round(adapted*2048.f)/2048.f;
     out.yaw=yaw;
     // Keep the photographic contrast without allowing a daylight plate to

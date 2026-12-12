@@ -81,9 +81,10 @@ inline id<MTLTexture> makeSeaColorLUT(id<MTLDevice> device) {
     constexpr simd_float3 kLuma{0.2126f, 0.7152f, 0.0722f};
     return bakeSceneColorLUT3D(device, [&](simd_float3 c) {
         const float luma = simd_dot(c, kLuma);
-        // The materials already receive sky fill. Anchor the ends and
-        // increase midtone separation instead of lifting the shadows again.
-        const float value = luma + .19f*luma*(1.f-luma)*(luma-.42f);
+        // Separate the first few display codes on night hulls without
+        // adding a grey floor or lifting timber and stone in daylight.
+        const float toe = .48f * std::exp(-18.f*luma);
+        const float value = luma + luma*(1.f-luma)*(.19f*(luma-.42f)+toe);
         const float deepShadow = smooth(.025f, .13f, luma) * (1.f - smooth(.17f, .39f, luma));
         const float sunlitHigh = smooth(.56f, .92f, luma) * (1.f - luma);
         const float shade = 1.f-smooth(.035f,.29f,luma);

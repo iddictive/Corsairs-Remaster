@@ -22,6 +22,8 @@ Refine sea ripples and reflections in `experiments/native-metal/sea_shaders.hpp`
 - [ ] A/B `STORM_METAL_CAPTURE_PNG` GPU captures across open sea and shoreline showing non-tiling organic ripples without patchy bright/grey dropouts.
 - [ ] Measured frame pacing in `tools/benchmark_sea_frame_pacing.py` shows no GPU/CPU regression.
 
+For surface comparisons use `--scenario storm_mayhem --installed --sample-sec 10 --duration 30 --capture-frame 510` in addition to the 15 s pacing run. The default frame 320 falls inside the dive (180–360); check that the run reached the surface and wrote the frame. For night use `--scenario calm --hour 4` on the same save.
+
 ## Pending in-game comparison
 
 Metal component follow-up: the same lit patch at 93% of far clip gave main/reflection red 12/66 before and 12/12 after, and 0/0 beyond the horizon. The sky control stays opaque. The synthetic ship sample now survives both 8× and 60× magnification with forward and reverse depth. Run `ffp_lighting_gpu-probe` for draw-target parity and `water_optics-probe` for tint versus foam coverage; neither exercises the full scene.

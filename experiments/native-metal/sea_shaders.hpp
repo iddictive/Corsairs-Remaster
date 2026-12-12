@@ -826,7 +826,7 @@ SeaFoamResult modernSeaEvaluateFoam(SeaO o,constant SeaU& u,float3 macroN,float3
         float steep=smoothstep(.002f,.048f,1.f-macroN.y);
         // High water alone does not imply a breaker. On a large swell,
         // concentrated whitecaps occur on steep faces in gusty patches.
-        float threshold=.567f-.031f*energy;
+        float threshold=.567f-.031f*energy-.019f*steep*storm;
         float crest=smoothstep(threshold,threshold+.10f,o.t4.y);
         crestPot=crest*(.55f+.45f*steep)*smoothstep(1.8f,5.f,o.t4.x)
                   *mix(.43f,.68f,energy)*mix(1.f,1.06f,storm);
@@ -850,9 +850,7 @@ SeaFoamResult modernSeaEvaluateFoam(SeaO o,constant SeaU& u,float3 macroN,float3
     if(crestPot>.001f) {
         float2 packet=float2(pw.x*.028f-u.seaOpticsParams.x*.092f,pw.y*.061f);
         float breaking=smoothstep(-.27f,.28f,seaGradNoiseD(packet).x);
-        // Filter unresolved froth toward a low mean, never a dotted line
-        // on the silhouette. Shore, contact and wake coverage stay separate.
-        crestPot*=mix(.50f,1.f,breaking)*mix(1.f,.12f,smoothstep(.45f,2.8f,footprint));
+        crestPot*=mix(.50f,1.f,breaking);
     }
     float effPotential=max(max(surfPot,contactPot),crestPot)*distFade;
     float pattern=mix(fbmFroth,cell,.18f);
@@ -860,6 +858,11 @@ SeaFoamResult modernSeaEvaluateFoam(SeaO o,constant SeaU& u,float3 macroN,float3
     float edge=mix(.82f,.36f,saturate(effPotential));
     float lacy=smoothstep(edge-feather,edge+feather,pattern);
     float foamAlpha=saturate(effPotential*lacy*.90f);
+    // Subpixel breakers retain partial coverage. Attenuating their
+    // potential before the lacy threshold erased entire distant crests.
+    float unresolved=smoothstep(.45f,2.8f,footprint);
+    float breaker=smoothstep(0.f,.12f,crestPot-max(surfPot,contactPot));
+    foamAlpha=mix(foamAlpha,effPotential*effPotential*.24f,unresolved*breaker);
     if(wakePot>0.f) {
         // The trail is an aerated volume, not disconnected breaking crests.
         // Filter detail toward its mean without losing the bed at grazing angles.
