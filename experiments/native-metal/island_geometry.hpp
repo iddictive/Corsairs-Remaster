@@ -12,7 +12,7 @@
 #include <vector>
 
 // Static render geometry only. Original vertices/BSP remain the authority for
-// collision. New points are cubic PN edge midpoints; UVs never cross a face.
+// collision. New points follow shared PN edges; UVs never cross a face.
 namespace island_geometry {
 using P = std::array<float,3>;
 inline std::string textureStem(std::string_view value){
@@ -53,7 +53,7 @@ struct Vertex {
 };
 static_assert(sizeof(Vertex)==60,"RDF static vertex prefix and UV layout");
 struct Face {std::array<Vertex,3> v;int object,material;};
-struct Group {P sum{},normal{};float altitude=1.e10f,highestNeighbor=-1.e10f;int material=-1;bool boundary=false,hard=false;};
+struct Group {P sum{},normal{};float highestNeighbor=-1.e10f;int material=-1;bool boundary=false,hard=false;};
 struct Surface {
     struct KeyHash {
         size_t operator()(const P& point)const {
@@ -72,96 +72,157 @@ struct Surface {
         }
     };
     std::unordered_map<P,Group,KeyHash> groups;
+    struct Edge {
+        float altitude=1.e10f;
+        unsigned incident=0;
+        P offset{};
+        unsigned samples=0; // midpoint, plus the summit quarter or both quarters
+    };
+    std::unordered_map<std::pair<P,P>,Edge,KeyHash> edges;
+
     explicit Surface(const std::vector<Face>& faces){
-        std::unordered_map<std::pair<P,P>,unsigned,KeyHash> edgeCount;
         groups.reserve(faces.size());
-        edgeCount.reserve(faces.size()*2);
+        edges.reserve(faces.size()*2);
         for(const auto&f:faces){
-            for(const auto&v:f.v){auto&g=groups[v.p];g.sum=add(g.sum,unit(v.n));if(g.material==-1)g.material=f.material;else if(g.material!=f.material)g.material=-2;}
-            // A long edge may border a sliver. Cap shared displacement by
-            // the thinnest incident triangle, not edge length alone.
             float altitude=1.e10f;
             for(unsigned i=0;i<3;i++){
-                P a=f.v[i].p,b=f.v[(i+1)%3].p,c=f.v[(i+2)%3].p;
-                auto ac=sub(c,a),ab=unit(sub(b,a));
+                const auto&v=f.v[i];
+                const P a=v.p,b=f.v[(i+1)%3].p,c=f.v[(i+2)%3].p;
+                auto&g=groups[a];
+                g.sum=add(g.sum,unit(v.n));
+                if(g.material==-1)g.material=f.material;
+                else if(g.material!=f.material)g.material=-2;
+                g.highestNeighbor=std::max({g.highestNeighbor,b[1],c[1]});
+                const auto ac=sub(c,a),ab=unit(sub(b,a));
                 altitude=std::min(altitude,length(sub(ac,mul(ab,dot(ac,ab)))));
-                auto& here=groups.at(a);
-                here.highestNeighbor=std::max({here.highestNeighbor,b[1],c[1]});
-                if(b<a)std::swap(a,b);
-                ++edgeCount[{a,b}];
             }
-            for(const auto& v:f.v){
-                auto& group=groups.at(v.p);
-                group.altitude=std::min(group.altitude,altitude);
+            // Only the two faces sharing an edge constrain its bend. An
+            // unrelated sliver touching a summit must not flatten every ridge.
+            for(unsigned i=0;i<3;i++){
+                auto&edge=edges[std::minmax(f.v[i].p,f.v[(i+1)%3].p)];
+                ++edge.incident;
+                edge.altitude=std::min(edge.altitude,altitude);
             }
         }
         for(auto&entry:groups)entry.second.normal=unit(entry.second.sum);
         for(const auto&f:faces)for(const auto&v:f.v){
-            auto& g=groups.at(v.p);
+            auto&g=groups.at(v.p);
             if(dot(unit(v.n),g.normal)<.75f)g.hard=true;
         }
-        for(const auto&e:edgeCount)if(e.second!=2){groups[e.first.first].boundary=true;groups[e.first.second].boundary=true;}
+        for(const auto&[ends,e]:edges)if(e.incident!=2){
+            groups.at(ends.first).boundary=groups.at(ends.second).boundary=true;
+        }
+        for(auto&[ends,e]:edges)fit(e,ends.first,ends.second);
+    }
+    void fit(Edge&e,P a,P b)const{
+        // Keep the sea band, hard creases and object/material seams authored.
+        if(a[1]<=32||b[1]<=32)return;
+        const P edge=sub(b,a);
+        const float extent=length(edge);
+        if(extent<24)return;
+        const auto&ga=groups.at(a);const auto&gb=groups.at(b);
+        if(ga.boundary||gb.boundary||ga.hard||gb.hard||ga.material<0||ga.material!=gb.material)return;
+
+        // Fit once in canonical order, including across duplicated UV vertices.
+        P delta=mul(sub(mul(gb.normal,dot(edge,gb.normal)),mul(ga.normal,dot(edge,ga.normal))),.125f);
+        const bool summit=a[1]>ga.highestNeighbor||b[1]>gb.highestNeighbor;
+        if(summit)delta[1]=std::max(delta[1],.125f*std::abs(edge[1]));
+        const float d=length(delta),limit=std::min({16.f,extent*.09f,.12f*e.altitude});
+        if(d>limit)delta=mul(delta,limit/d);
+        const float halfRise=.5f*std::abs(edge[1]);
+        delta[1]=std::clamp(delta[1],-halfRise,halfRise);
+        e.offset=delta;
+
+        // Bound chord error on long cliffs, not just the ratio to edge length.
+        // A quadratic through the PN midpoint misses each quarter by error/4.
+        const float error=length(delta);
+        const float tolerance=summit?std::clamp(.009f*extent,1.f,5.f):std::clamp(.025f*extent,2.f,5.f);
+        if(error>=tolerance)e.samples=summit?2u:(error>=8.f?3u:1u);
+    }
+    static P point(P a,P b,P offset){
+        P p=add(mul(add(a,b),.5f),offset);
+        p[1]=std::clamp(p[1],std::min(a[1],b[1]),std::max(a[1],b[1]));
+        return p;
     }
     P midpoint(const Vertex&a,const Vertex&b)const{
-        const P straight=mul(add(a.p,b.p),.5f),edge=sub(b.p,a.p);float extent=length(edge);
-        // Island sea datum is zero; the entire 32-unit shore band is immutable.
-        // Small triangles gain no subdivisions, and original corner positions
-        // remain exact even on eligible slopes.
-        if(a.p[1]<=32||b.p[1]<=32||extent<48)return straight;
-        const auto&ga=groups.at(a.p);const auto&gb=groups.at(b.p);
-        if(ga.boundary||gb.boundary||ga.hard||gb.hard||ga.material<0||ga.material!=gb.material)return straight;
-        // Cubic PN Bezier edge at t=.5. Shared endpoint normals make this
-        // exactly the same geometric point on both sides of a UV seam.
-        P delta=mul(sub(mul(gb.normal,dot(edge,gb.normal)),mul(ga.normal,dot(edge,ga.normal))),.125f);
-        // Round the shoulders of isolated peaks without moving the summit.
-        // A cubic with horizontal tangent at the top and the original secant
-        // at the foot gains one eighth of the rise at its midpoint.
-        if(a.p[1]>ga.highestNeighbor || b.p[1]>gb.highestNeighbor)
-            delta[1]=std::max(delta[1],.125f*std::abs(edge[1]));
-        float d=length(delta),limit=std::min({16.f,extent*.0625f,.12f*ga.altitude,.12f*gb.altitude});if(d>limit)delta=mul(delta,limit/d);
-        P curved=add(straight,delta);
-        // Refinement may smooth a silhouette but must never make an island
-        // taller or deeper than its authored vertical envelope.
-        curved[1]=std::clamp(curved[1],std::min(a.p[1],b.p[1]),std::max(a.p[1],b.p[1]));
-        return curved;
+        auto it=edges.find(std::minmax(a.p,b.p));
+        return point(a.p,b.p,it==edges.end()?P{}:it->second.offset);
     }
     bool splitEdge(const Vertex&a,const Vertex&b)const{
-        const P straight=mul(add(a.p,b.p),.5f);
-        // Keep the triangle budget for ridges with visible angular error.
-        const P curve=midpoint(a,b);
-        if(curve==straight)return false;
-        const bool summit=a.p[1]>groups.at(a.p).highestNeighbor || b.p[1]>groups.at(b.p).highestNeighbor;
-        return length(sub(curve,straight))>=std::max(2.f,(summit ? .009f : .025f)*length(sub(a.p,b.p)));
+        auto it=edges.find(std::minmax(a.p,b.p));
+        return it!=edges.end()&&it->second.samples!=0;
     }
-    Vertex middle(const Vertex&a,const Vertex&b)const{
-        Vertex v{};v.p=midpoint(a,b);v.n=unit(add(groups.at(a.p).normal,groups.at(b.p).normal));
+    static Vertex sample(const Vertex&a,const Vertex&b,P offset,P normalSum){
+        Vertex v{};
+        v.p=point(a.p,b.p,offset);
+        v.n=unit(normalSum);
         for(unsigned i=0;i<8;i++)v.uv[i]=(a.uv[i]+b.uv[i])*.5f;
         for(unsigned shift=0;shift<32;shift+=8)v.color|=(((a.color>>shift&255)+(b.color>>shift&255)+1)/2)<<shift;
         return v;
     }
+    Vertex middle(const Vertex&a,const Vertex&b)const{
+        return sample(a,b,edges.at(std::minmax(a.p,b.p)).offset,
+                      add(groups.at(a.p).normal,groups.at(b.p).normal));
+    }
+    // Slots 0..2 are corners; slot 3+i is the midpoint of side i.
+    template<class Emit> static void triangulate(unsigned mask,Emit emit){
+        switch(mask){
+        case 0:emit(0,1,2);break;
+        case 1:emit(0,3,2);emit(3,1,2);break;
+        case 2:emit(0,1,4);emit(0,4,2);break;
+        case 3:emit(0,3,2);emit(3,4,2);emit(3,1,4);break;
+        case 4:emit(0,1,5);emit(1,2,5);break;
+        case 5:emit(0,3,5);emit(3,1,2);emit(3,2,5);break;
+        case 6:emit(0,1,5);emit(1,4,5);emit(4,2,5);break;
+        default:emit(0,3,5);emit(3,1,4);emit(5,4,2);emit(3,4,5);
+        }
+    }
     std::vector<Vertex> refine(const Face&f)const{
-        auto smooth=[this](Vertex v){
+        std::array<Vertex,6> points{f.v[0],f.v[1],f.v[2]};
+        std::array<const Edge*,3> sides;
+        unsigned mask=0,triangles=1;
+        for(unsigned i=0;i<3;i++){
+            auto&v=points[i];
             const auto&g=groups.at(v.p);
             if(!g.hard&&!g.boundary&&g.material>=0&&v.p[1]>32.f&&dot(v.n,g.normal)>.93f&&length(sub(v.n,g.normal))>.0001f)
                 v.n=g.normal;
-            return v;
-        };
-        const Vertex a=smooth(f.v[0]),b=smooth(f.v[1]),c=smooth(f.v[2]);
-        const unsigned mask=(splitEdge(a,b)?1u:0u)|(splitEdge(b,c)?2u:0u)|(splitEdge(c,a)?4u:0u);
-        if(mask==0)return {a,b,c};
-        // Split ownership belongs to the undirected edge, never to a face-wide
-        // curvature sum.  The seven templates therefore agree on every shared
-        // edge without propagating a blanket 4x split across an island object.
-        Vertex ab{},bc{},ca{};if(mask&1)ab=middle(a,b);if(mask&2)bc=middle(b,c);if(mask&4)ca=middle(c,a);
-        switch(mask){
-        case 1:return {a,ab,c, ab,b,c};
-        case 2:return {a,b,bc, a,bc,c};
-        case 3:return {a,ab,c, ab,bc,c, ab,b,bc};
-        case 4:return {a,b,ca, b,c,ca};
-        case 5:return {a,ab,ca, ab,b,c, ab,c,ca};
-        case 6:return {a,b,ca, b,bc,ca, bc,c,ca};
-        default:return {a,ab,ca, ab,b,bc, ca,bc,c, ab,bc,ca};
+            const auto&next=points[(i+1)%3];
+            const auto&e=edges.at(std::minmax(v.p,next.p));
+            sides[i]=&e;
+            if(!e.samples)continue;
+            mask|=1u<<i;
+            triangles+=e.samples;
+            points[3+i]=middle(v,next);
         }
+        if(!mask)return {points[0],points[1],points[2]};
+        std::vector<Vertex> result;
+        result.reserve(3*triangles);
+        triangulate(mask,[&](unsigned a,unsigned b,unsigned c){
+            const unsigned ids[]={a,b,c};
+            std::array<Vertex,6> child{points[a],points[b],points[c]};
+            unsigned submask=0;
+            // Only split original half-edges, never an interior diagonal.
+            for(unsigned i=0;i<3;i++){
+                const auto [corner,mid]=std::minmax(ids[i],ids[(i+1)%3]);
+                if(corner>=3||mid<3)continue;
+                const unsigned side=mid-3,next=(side+1)%3;
+                if(corner!=side&&corner!=next)continue;
+                const auto&e=*sides[side];
+                if(e.samples<2)continue;
+                // For a summit concentrate the bend on the upper half,
+                // keeping the foot linear and the original peak exact.
+                const bool summit=e.samples==2;
+                const auto&v=points[corner];
+                if(summit&&v.p[1]<points[side==corner?next:side].p[1])continue;
+                child[3+i]=sample(v,points[mid],mul(e.offset,summit?.5f:.25f),
+                                  add(groups.at(v.p).normal,points[mid].n));
+                submask|=1u<<i;
+            }
+            triangulate(submask,[&](unsigned x,unsigned y,unsigned z){
+                result.insert(result.end(),{child[x],child[y],child[z]});
+            });
+        });
+        return result;
     }
 };
 struct Chunk {std::vector<Vertex> vertices;std::vector<uint16_t> indices;};
@@ -171,6 +232,7 @@ inline std::vector<Chunk> chunks(const Surface&surface,const std::vector<Face>&f
     for(const auto&f:faces)if(f.object==object){auto refined=surface.refine(f);for(size_t i=0;i<refined.size();i+=3){
         if(result.empty()||result.back().vertices.size()+3>60000){result.emplace_back();lookup.clear();}
         auto&chunk=result.back();for(size_t j=i;j<i+3;j++){std::array<uint32_t,15> key;std::memcpy(key.data(),&refined[j],60);auto found=lookup.find(key);if(found==lookup.end()){uint16_t index=static_cast<uint16_t>(chunk.vertices.size());chunk.vertices.push_back(refined[j]);lookup.emplace(key,index);chunk.indices.push_back(index);}else chunk.indices.push_back(found->second);}
-    }}return result;
+    }}
+    return result;
 }
 } // namespace island_geometry
