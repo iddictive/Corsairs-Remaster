@@ -1,7 +1,7 @@
 ---
 id: CW-02
 title: Fix SeaMorphGrid mosaic artifacts in flight and angled plasticine wave sheen
-status: backlog
+status: verify
 owner: sea-renderer
 updated_at: 2026-12-12
 source: player-voice-feedback-20261204
@@ -19,7 +19,9 @@ Diagnose and fix visible ocean LOD / geomorph instability and repetitive surface
 
 - [ ] Compare the same patch of calm water and light breeze through multiple phases. Check slopes separately from fine ripples and final reflections: no regular rows or loss of small highlights.
 
-[CPU replay](../../evidence/sea-wake-20261212/replay.py) on the first atlas frame found calm slope correlations of 0.021 / 0.840 / 0.027 at 56 / 64 / 72 m along the second layer axis. Light breeze shifts the peak to 85.3 m. These are not screen-space periods.
+[CPU replay](../../evidence/sea-wake-20261212/replay.py) previously found calm slope correlations of 0.021 / 0.840 / 0.027 at 56 / 64 / 72 m along the second layer axis. Light breeze shifts the peak to 85.3 m. These are not screen-space periods.
+
+**Installed with [CW-01](CW-01-water-ripples-realism.md).** `sea.cpp` and both crest lookups in `sea_shaders.hpp` now use the same `sea_lattice.hpp`. The saved five-phase comparison at 64 m dropped from 0.827–0.841 to |r| ≤0.008; at 85.3 m from 0.754–0.782 to |r| ≤0.020. CPU/Metal positions differed by at most 0.000977 texel. Near-field sampling cost rose about 4 ns/sample; fully faded layers skip sampling. `water_optics-probe` reported zero CPU/GPU failures. This verifies the slope fix only; highlights, moving bands and altitude remain open.
 
 - [ ] Smooth CDLOD geomorph & fragment mip/normal fade while flying fast along water (zero visible moving detail bands or band-gap stripes ahead of camera).
 - [ ] Clean stable filtered sea shading at high camera altitudes (zero pixelated grid breakup / crumbling mosaic).

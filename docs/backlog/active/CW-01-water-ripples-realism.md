@@ -16,7 +16,9 @@ Refine sea ripples and reflections in `experiments/native-metal/sea_shaders.hpp`
 
 - [ ] Reopened: follow a patch of decaying foam through a crest, turn and stop. Check both ribbons along and across waves, including triangle interiors, not just row vertices. No holes or hovering foam; keep hull and land occlusion.
 
-Run `python3 docs/evidence/sea-wake-20261212/replay.py` from repo root. At 30 m range the 18 m strip in light breeze (yaw 0.73 rad) dipped below the sampled surface at 26/65,536 cell centres, up to 6.7 cm, versus zero on flat water. This isolates vertical interpolation. Compare displaced water depth with foam coverage in consecutive Metal frames before choosing a fix.
+The [CPU replay](../../evidence/sea-wake-20261212/replay.py) measures the fallback strip only. Before the fix, an 18 m strip in light breeze (30 m range, yaw 0.73 rad) dipped below the surface at 26/65,536 cell centres, up to 6.7 cm, versus zero on flat water.
+
+**Installed 2026-12-12, engine SHA-256 `0f8ab50d8036`.** Both ribbons now use `SEA::GetFoamMesh` and `ship_track_surface::projectStrip` on the displaced water triangles. The saved `ship_track_surface-probe` checked 3,500 / 578 / 792 triangle interiors at 30 / 280 / 800 m; worst reported contact error ≤0.000001 m. This is a geometry check, not proof of visible coverage. Check the same crest across consecutive Metal frames on a turn and stop.
 
 - [ ] Same daylight shore at normal and maximum zoom: no bright seam, magnified blocks or missing reflected ships. Haze over land and its reflection should agree.
 - [ ] Orbit the moving ship at normal and high speed: stable shadow and waterline, continuous wake, sparse breaking crests but no foam blanket in calm water.
@@ -25,6 +27,8 @@ Run `python3 docs/evidence/sea-wake-20261212/replay.py` from repo root. At 30 m 
 - [ ] Storm02/03: compare nearby ships and the obscured island at normal and maximum zoom. No isolated mirrored island. Follow a waterspout past a headland without crossing land.
 - [ ] A/B `STORM_METAL_CAPTURE_PNG` GPU captures across open sea and shoreline showing non-tiling organic ripples without patchy bright/grey dropouts.
 - [ ] Measured frame pacing in `tools/benchmark_sea_frame_pacing.py` shows no GPU/CPU regression.
+
+Saved combined runs at 20:50:49 / 21:01:46 UTC (2056×1329) recorded 33.4 → 40.2 FPS, 1% low 13.8 → 20.2 and GPU command P95 34.27 → 19.53 ms; both report unchanged player hashes. These are whole-build samples, not an isolated water timing or a pass for the remaining views.
 
 For surface comparisons use `--scenario storm_mayhem --installed --sample-sec 10 --duration 30 --capture-frame 510` in addition to the 15 s pacing run. The default frame 320 falls inside the dive (180–360); check that the run reached the surface and wrote the frame. For night use `--scenario calm --hour 4` on the same save.
 
