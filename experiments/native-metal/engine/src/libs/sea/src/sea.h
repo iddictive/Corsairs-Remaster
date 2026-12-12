@@ -4,6 +4,7 @@
 #pragma once
 
 #include "sea_base.h"
+#include "sea_foam_mesh.hpp"
 #include "c_vector4.h"
 #include "dx9render.h"
 #include "vma.hpp"
@@ -177,6 +178,7 @@ class SEA : public SEA_BASE
     uint32_t NextSkyFaces(uint32_t faces, uint32_t horizonColor);
 
     SeaVertex *pVSea = nullptr;
+    SeaFoamMesh foamMesh;
     uint16_t *pTriangles;
     uint32_t *pIndices = nullptr;
     int32_t iVStart, iTStart, iIStart;
@@ -234,6 +236,7 @@ class SEA : public SEA_BASE
                     const float *effectiveSteps = nullptr);
     float WaveXZ(float x, float z, CVECTOR *pNormal = nullptr) override;
     FoamPoint SampleFoamPoint(float x, float z) override;
+    const SeaFoamMesh *GetFoamMesh() const override { return &foamMesh; }
     float SampleWave(float x, float z, CVECTOR *normal, float *turbulence, float effectiveStep = 0.f);
     void DisplaceSurface(CVECTOR &p, const CVECTOR &normal, const CVECTOR &origin) const
     {

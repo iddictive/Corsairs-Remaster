@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
-"""Replay the a1e13f0e CPU surface/foam mismatch. Run from repo root after staging.
+"""Replay the a1e13f0e CPU surface/foam mismatch on the fallback strip.
+For the displaced render mesh use the ship track mesh probe instead.
 Frozen test inputs: first atlas frame for both layers, no advection, wind +Z,
 unit wave-height gain. This measures geometry risk, not visible pixel counts.
 The sampled functions come from the checked-out build sources."""
@@ -15,6 +16,7 @@ start = source.index("void SEA::SampleOrdinaryWaves(")
 sampler = source[start:source.index("\n}", start)+2]
 harness = r'''
 #include "sea_swell.hpp"
+#include "sea_lattice.hpp"
 #include "ship_track_surface.hpp"
 #include <cstdio>
 #include <cstdlib>

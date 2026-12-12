@@ -8,6 +8,7 @@
 #include <string>
 #include "anti_tiling_msl.hpp"
 #include "shared/sea_whirlpool.hpp"
+#include "engine/src/libs/sea/src/sea_lattice.hpp"
 
 // Exact FNV-1a fingerprints of the shipped shader token streams, including END.
 // Unknown shaders stay unsupported: no heuristic substitution of unrelated effects.
@@ -228,7 +229,7 @@ float4 seaBump(float3 uv,constant SeaU& u,texture2d<float> flat,texture3d<float>
 }
 // The CPU field owns displacement and coarse slopes. Advect only fine texture
 // detail here, using its bounded current, not a second water-height evaluator.
-)MSL"+SeaWhirlpoolMetalFlow+R"MSL(
+)MSL"+SeaWhirlpoolMetalFlow+seaLatticeMSL+R"MSL(
 float2 seaWhirlpoolUV(SeaO o,constant SeaU& u,float2 uv) {
     if(u.vc[245].w<=0.f)return uv;
     float2 delta=o.worldXZ-u.vc[245].xy;
@@ -377,8 +378,8 @@ float seaOrdinaryFoamAlpha(SeaO o,constant SeaU& u,float pattern,texture3d<float
         uint count=uint(clamp(u.vc[225].x,0.f,7.f));
         for(uint i=0;i<count;++i) {
             float4 p=u.vc[226+i];
-            float2 uv1=(layer1+u.vc[224].xy)*p.x/dimensions+center;
-            float2 uv2=(layer2+u.vc[224].zw)*p.y/dimensions+center;
+            float2 uv1=seaLattice((layer1+u.vc[224].xy)*p.x,p.x)/dimensions+center;
+            float2 uv2=seaLattice((layer2+u.vc[224].zw)*p.y,p.y)/dimensions+center;
             if(p.z!=0.f)height+=p.z*heights.sample(heightSampler,float3(uv1,u.vc[2].y+phaseCenter),level(0.f)).a;
             if(p.w!=0.f)height+=p.w*heights.sample(heightSampler,float3(uv2,u.vc[2].z+phaseCenter),level(0.f)).a;
         }

@@ -1,4 +1,5 @@
 #include "track.h"
+#include "ship_track_mesh.hpp"
 #include "shared/sea_spray_light.hpp"
 #include "entity.h"
 #include "core.h"
@@ -268,6 +269,8 @@ bool ShipTracks::ShipTrack::Reserve2(uint32_t dwSize)
 
 void ShipTracks::ShipTrack::Execute(float fDeltaTime)
 {
+    clippedOuter.clear();
+    clippedKeel.clear();
     if (!pShip || !pSea || !std::isfinite(fDeltaTime) || fDeltaTime < 0.f)
         return;
 
@@ -412,10 +415,16 @@ void ShipTracks::ShipTrack::Execute(float fDeltaTime)
         return;
 
     const auto tint = sea_spray::current(*pRS, camPos - vCurPos).water;
+    const auto *mesh = pSea->GetFoamMesh();
     const auto project = [&](const std::vector<Track> &strip, int32_t buffer, uint32_t columns,
-                             double period, uint32_t salt, float drift, float opacity) {
-        auto *vertices = static_cast<TrackVertex *>(pRS->LockVertexBuffer(buffer, storm_render::lock::discard));
+                             double period, uint32_t salt, float drift, float opacity,
+                             std::vector<TrackVertex> &clipped) {
+        auto *vertices = mesh ? nullptr :
+            static_cast<TrackVertex *>(pRS->LockVertexBuffer(buffer, storm_render::lock::discard));
         const double wrapOrigin = std::floor(strip.front().distance / period);
+        ship_track_surface::Edge previousEdge{};
+        ship_track_surface::FoamRow previousFoam{};
+        const Track *previous = nullptr;
         for (const auto &row : strip)
         {
             const float width = ship_track_surface::evolveWidth(row.fWidth, drift*row.fSpeed, row.fTime, row.lifetime)
@@ -427,6 +436,40 @@ void ShipTracks::ShipTrack::Execute(float fDeltaTime)
             // the camera. Crossfade the displaced samples at the row itself.
             const float dx = row.vPos.x - camPos.x, dz = row.vPos.z - camPos.z;
             const float range = std::sqrt(dx*dx + dz*dz);
+            if (mesh)
+            {
+                const float x = row.vPos.x, z = row.vPos.z;
+                const float rx = width*.5f*row.fCos, rz = -width*.5f*row.fSin;
+                const ship_track_surface::Edge edge{{x-rx,z-rz},{x+rx,z+rz}};
+                if (previous && connected(*previous,row) &&
+                    (previous->fAlpha > 0.f || row.fAlpha > 0.f))
+                {
+                    const auto vertex = [&](const ship_track_surface::Contact &p) {
+                        const auto a = previousFoam.at(p.u), b = foam.at(p.u);
+                        const float alpha = std::lerp(previous->fAlpha*a.coverage,row.fAlpha*b.coverage,p.v)
+                                          * ship_track_surface::ribbonCoverage(p.turbulence) * opacity;
+                        const uint32_t color = ARGB(std::clamp(alpha*255.f,0.f,255.f),0,0,0) | tint;
+                        const CVECTOR pos(p.x, p.y + ship_track_surface::contactLift(range), p.z);
+                        return TrackVertex{pos,color,std::lerp(a.u,b.u,p.v),std::lerp(a.v,b.v,p.v)};
+                    };
+                    ship_track_surface::projectStrip(*mesh,previousEdge,edge,[&](const auto *points, unsigned n) {
+                        const auto a = vertex(points[0]);
+                        auto b = vertex(points[1]);
+                        for (unsigned i = 2; i < n; ++i)
+                        {
+                            const auto c = vertex(points[i]);
+                            clipped.push_back(a);
+                            clipped.push_back(b);
+                            clipped.push_back(c);
+                            b = c;
+                        }
+                    });
+                }
+                previous = &row;
+                previousFoam = foam;
+                previousEdge = edge;
+                continue;
+            }
             const float lift = std::clamp(std::lerp(fUP1, fUP2, range / 1200.f) * .45f, .025f, .12f);
             const auto surface = [&](float across) {
                 const float lateral = width * (across-.5f);
@@ -450,12 +493,12 @@ void ShipTracks::ShipTrack::Execute(float fDeltaTime)
             ship_track_surface::projectRow(columns,width,range,surface,interpolate,emit);
             vertices += columns;
         }
-        pRS->UnLockVertexBuffer(buffer);
+        if (!mesh) pRS->UnLockVertexBuffer(buffer);
     };
-    if (aTrack1.size() > 1 && Reserve1(aTrack1.size()))
-        project(aTrack1, iVTmpBuffer1, dwTrackStep1, 20., 0x9e3779b9u, 1.f, .58f);
-    if (aTrack2.size() > 1 && Reserve2(aTrack2.size()))
-        project(aTrack2, iVTmpBuffer2, dwTrackStep2, 10./3., 0x723137e9u, -1.f, .62f);
+    if (aTrack1.size() > 1 && (mesh || Reserve1(aTrack1.size())))
+        project(aTrack1, iVTmpBuffer1, dwTrackStep1, 20., 0x9e3779b9u, 1.f, .58f, clippedOuter);
+    if (aTrack2.size() > 1 && (mesh || Reserve2(aTrack2.size())))
+        project(aTrack2, iVTmpBuffer2, dwTrackStep2, 10./3., 0x723137e9u, -1.f, .62f, clippedKeel);
 }
 
 void ShipTracks::ShipTrack::Reset()
@@ -494,10 +537,24 @@ void ShipTracks::ShipTrack::Realize(float fDeltaTime)
     if (camDx * camDx + camDz * camDz > 1200.f * 1200.f)
         return;
 
-    // pRS->SetTransform(D3DTS_WORLD, CMatrix());
+    const auto *mesh = pSea->GetFoamMesh();
     const CMatrix m;
-    m.Pos() = shipPos;
+    m.Pos() = mesh ? CVECTOR(mesh->originX,0.f,mesh->originZ) : shipPos;
     pRS->SetTransform(storm_render::TransformWorld, m);
+
+    if (mesh)
+    {
+        const auto drawMesh = [&](int32_t texture, const std::vector<TrackVertex> &vertices) {
+            if (vertices.empty()) return;
+            pRS->TextureSet(0, texture);
+            pRS->DrawPrimitiveUP(storm_render::PrimitiveTriangleList,
+                storm_render::vertexFormat::xyz | storm_render::vertexFormat::diffuse | storm_render::vertexFormat::tex1,
+                uint32_t(vertices.size()/3), vertices.data(), sizeof(TrackVertex), "ShipTrack");
+        };
+        drawMesh(iTrackTexture1,clippedOuter);
+        drawMesh(iTrackTexture2,clippedKeel);
+        return;
+    }
 
     // Keep the full wake, but reuse a bounded local-index grid. On long fast
     // tracks, global 16-bit indices wrap and join distant parts of the wake.
@@ -506,10 +563,7 @@ void ShipTracks::ShipTrack::Realize(float fDeltaTime)
         for (size_t first = 0; first < rows.size();)
         {
             size_t end = first + 1;
-            // Fast foam can expire before older rows laid at sailing speed.
-            // Don't bridge the resulting gap with a stretched texture quad.
-            while (end < rows.size() && rows[end].segment == rows[first].segment &&
-                   rows[end - 1].distance - rows[end].distance <= 1.5 * fTrackDistance)
+            while (end < rows.size() && connected(rows[end-1],rows[end]))
                 ++end;
             for (size_t row = first; row + 1 < end;)
             {

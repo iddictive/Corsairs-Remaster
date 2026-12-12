@@ -92,6 +92,7 @@ class ShipTracks : public Entity
         CVECTOR vLastPos;
 
         std::vector<Track> aTrack1, aTrack2;
+        std::vector<TrackVertex> clippedOuter, clippedKeel;
         int32_t iTrackTexture1, iTrackTexture2;
         float fWidth11, fWidth12, fWidth21, fWidth22;
         float fSpeed11, fSpeed12, fSpeed21, fSpeed22;
@@ -101,6 +102,12 @@ class ShipTracks : public Entity
         float fUP1, fUP2;
 
         float fTrackDistance;
+
+        bool connected(const Track &newer, const Track &older) const
+        {
+            // A segment break or early expiry must not stretch foam across a gap.
+            return newer.segment == older.segment && newer.distance - older.distance <= 1.5 * fTrackDistance;
+        }
 
         bool Reserve1(uint32_t dwSize);
         bool Reserve2(uint32_t dwSize);

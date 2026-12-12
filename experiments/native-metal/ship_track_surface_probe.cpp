@@ -1,4 +1,6 @@
 #include "engine/src/libs/ship/src/ship_track_surface.hpp"
+#include "engine/src/libs/ship/src/ship_track_mesh.hpp"
+#include "engine/src/libs/sea/src/sea_geomorph.h"
 #include "engine/src/libs/sea/src/sea_ship_wake.hpp"
 
 #include <cstdio>
@@ -85,8 +87,73 @@ void checkStop(float speed, unsigned fps, float yaw)
     check(!wake.snapshot, "teleport and stationary poses do not emit");
 }
 
+void checkContact()
+{
+    // A sharp crest lies on the x=0 seam of the real morph lattice. Shearing
+    // the surface horizontally gives an independent inverse for the oracle.
+    const auto height = [](float x, float z) { return 2.7f-.3f*std::abs(x)+.15f*z; };
+    const auto area = [](auto a, auto b, auto c) {
+        return .5f*std::abs((b.x-a.x)*(c.z-a.z)-(c.x-a.x)*(b.z-a.z));
+    };
+    for (float range : {30.f,280.f,800.f})
+    {
+        const int level = range < 100 ? 4 : range < 400 ? 7 : 8;
+        const float step = .081f*(1<<level);
+        SeaFoamMesh mesh;
+        std::vector<uint16_t> indices;
+        constexpr int side = 33;
+        for (int j=0; j<side; ++j)
+            for (int i=0; i<side; ++i)
+            {
+                float x = (i-side/2)*step, z = (j-side/2)*step;
+                SeaMorphGrid(x,z,0.f,8.f,range,level,.081f,.399f);
+                const float y = height(x,z);
+                mesh.vertices.push_back({x,z,x+.53f*y,y,z-.21f*y,.2f});
+                const int k = j*side+i;
+                if (i && j)
+                    for (int v : {k,k-side,k-side-1,k-1,k,k-side-1}) indices.push_back(uint16_t(v));
+            }
+        mesh.index(indices.data(),unsigned(indices.size()/3));
+        unsigned interiors = 0;
+        float worst = 0.f;
+        for (float yaw : {0.f,.73f,1.57f})
+            for (float width : {4.f,18.f})
+                for (float turn : {0.f,.03f})
+                    for (float age : {0.f,1.2f,3.5f})
+                    {
+                        const auto edge = [&](float d) {
+                            const float w = .5f*evolveWidth(width,width < 5 ? -.3f : 1.f,age+d*.05f,7.f);
+                            const float x = .27f+d*std::sin(yaw), z = .13f+d*std::cos(yaw);
+                            const float dx = w*std::cos(yaw+d*turn), dz = -w*std::sin(yaw+d*turn);
+                            return Edge{{x-dx,z-dz},{x+dx,z+dz}};
+                        };
+                        const auto a = edge(0), b = edge(1);
+                        const float expected = area(a.left,a.right,b.left)+area(b.right,b.left,a.right);
+                        float covered = 0.f;
+                        projectStrip(mesh,a,b,[&](const Contact *p, unsigned count) {
+                            const auto material = [](Contact v) { return Edge::Point{v.x-.53f*v.y,v.z+.21f*v.y}; };
+                            for (unsigned i=2; i<count; ++i)
+                            {
+                                covered += area(material(p[0]),material(p[i-1]),material(p[i]));
+                                const float y = (p[0].y+p[i-1].y+p[i].y)/3.f;
+                                const float x = (p[0].x+p[i-1].x+p[i].x)/3.f-.53f*y;
+                                const float z = (p[0].z+p[i-1].z+p[i].z)/3.f+.21f*y;
+                                worst = std::max(worst,std::abs(y-height(x,z)));
+                                ++interiors;
+                            }
+                        });
+                        check(std::abs(covered-expected)<.0002f*expected,"clipping covers both ribbons through turns and decay");
+                    }
+        std::printf("%.0f m: %u displaced triangle interiors, worst contact error %.6f m\n",range,interiors,worst);
+        check(interiors && worst < .0001f && contactLift(range) <= .02f,"crest contact without hovering");
+        mesh.clear();
+        mesh.query({-10,-10,10,10},[](auto,auto,auto){check(false,"stale sea geometry after clear");});
+    }
+}
+
 int main()
 {
+    checkContact();
     for (unsigned columns : {9u,17u}) {
         for (float range : {30.f,280.f,800.f}) {
             unsigned emitted=0, samples=0;

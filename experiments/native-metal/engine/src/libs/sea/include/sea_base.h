@@ -4,12 +4,15 @@
 #include "shared/sea_tsunami.hpp"
 #include "shared/sea_whirlpool.hpp"
 
+struct SeaFoamMesh;
+
 class SEA_BASE : public CANNON_TRACE_BASE
 {
   public:
     virtual float WaveXZ(float x, float z, CVECTOR *vNormal = nullptr) = 0;
     // Surface decals follow the displaced mesh. Physics still queries WaveXZ.
     struct FoamPoint { CVECTOR position; float turbulence; };
+    virtual const SeaFoamMesh *GetFoamMesh() const { return nullptr; }
     virtual FoamPoint SampleFoamPoint(float x, float z)
     {
         return {CVECTOR(x, WaveXZ(x, z), z), 0.f};

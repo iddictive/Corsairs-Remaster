@@ -11,6 +11,7 @@ extern "C" bool StormMetalSetSeaDrawMatrices(void *device, const float physicalW
 #endif
 #include "ship_base.h"
 #include "sea_geomorph.h"
+#include "sea_lattice.hpp"
 #include "vai_objbase.h"
 
 #include "metal_cpu_parallel.h"
@@ -834,10 +835,17 @@ void SEA::SampleOrdinaryWaves(float x, float z, float &height, CVECTOR *normal, 
             const float *normals = layer == 0 ? pSeaNormalsFrame1 : pSeaNormalsFrame2;
             const float wavelength = 8.0f / std::max(scale, 1.e-4f);
             const float fade = (effectiveStep > 0.f) ? (1.f - smoothstepLocal(0.35f * wavelength, 0.90f * wavelength, effectiveStep)) : 1.f;
+            totalRange += amp;
+            if (fade == 0.f) {
+                // Outside this layer's LOD band only its mean and up vector survive.
+                height += .5f * amp;
+                if (normal) normal->y += profile.weight;
+                continue;
+            }
             const float rx = (layer == 0) ? (wz * x - wx * z) : (c2 * x - s2 * z);
             const float rz = (layer == 0) ? (wx * x + wz * z) : (s2 * x + c2 * z);
-            const float u = (rx + move.x) * scale;
-            const float v = (rz + move.z) * scale;
+            const auto lattice = seaLattice(simd_float2{(rx + move.x) * scale, (rz + move.z) * scale}, scale);
+            const float u = lattice.position.x, v = lattice.position.y;
             const int ix = ffloor(u), iz = ffloor(v);
             const float fx = u - ix, fz = v - iz;
             const int a = (ix & (XWIDTH - 1)) + (iz & (YWIDTH - 1)) * XWIDTH;
@@ -851,10 +859,11 @@ void SEA::SampleOrdinaryWaves(float x, float z, float &height, CVECTOR *normal, 
             };
             const float hSample = interpolate(heights, 1, 0);
             height += amp * (0.5f + (hSample - 0.5f) * fade);
-            totalRange += amp;
             if (normal) {
-                const float rawNx = interpolate(normals, 2, 0) * fade;
-                const float rawNz = interpolate(normals, 2, 1) * fade;
+                // Pull atlas slopes back by the transpose of the lattice Jacobian.
+                const simd_float2 n = {interpolate(normals, 2, 0) * fade, interpolate(normals, 2, 1) * fade};
+                const float rawNx = n.x + simd_dot(lattice.du, n);
+                const float rawNz = n.y + simd_dot(lattice.dv, n);
                 const float rc = (layer == 0) ? wz : c2;
                 const float rs = (layer == 0) ? wx : s2;
                 const float nx = rc * rawNx + rs * rawNz;
@@ -1179,6 +1188,8 @@ void SEA::SSE_WaveXZBlock(SeaBlock &pB)
                          pB.iLOD, fGridStep, fLodScale, &effSteps[iCurrentV]);
             vTmp[iCurrentV]->vPos.x = renderX;
             vTmp[iCurrentV]->vPos.z = renderZ;
+            foamMesh.vertices[dwVIndex].x = renderX;
+            foamMesh.vertices[dwVIndex].z = renderZ;
 
             iCurrentV++;
 
@@ -1550,6 +1561,7 @@ void SEA::PublishWeatherWaveLattices()
 
 void SEA::Realize(uint32_t dwDeltaTime)
 {
+    foamMesh.clear();
     static float fTmp = 0.0f;
 
     if (core.Controls->GetDebugAsyncKeyState(VK_SHIFT) < 0 && core.Controls->GetDebugAsyncKeyState('S') < 0)
@@ -1843,6 +1855,7 @@ void SEA::Realize(uint32_t dwDeltaTime)
 
     auto pVSea2 = static_cast<SeaVertex *>(rs->LockVertexBuffer(iVSeaBuffer, storm_render::lock::discard | storm_render::lock::noSystemLock));
     pTriangles = static_cast<uint16_t *>(rs->LockIndexBuffer(iISeaBuffer, storm_render::lock::discard | storm_render::lock::noSystemLock));
+    auto *const submittedIndices = pTriangles;
 
     for (i = 0; i < aBlocks.size(); i++) {
         PrepareIndicesForBlock(i);
@@ -1850,6 +1863,7 @@ void SEA::Realize(uint32_t dwDeltaTime)
 
     // PrepareIndicesForBlock assigns disjoint owned [iIFirst,iILast] ranges;
     // shared seam indices are read-only. No renderer/event calls run here.
+    foamMesh.vertices.resize(iVStart);
     MetalCpuParallelFor(aBlocks.size(), [this](size_t index) noexcept {
         SSE_WaveXZBlock(aBlocks[index]);
     });
@@ -1857,7 +1871,7 @@ void SEA::Realize(uint32_t dwDeltaTime)
     // Cull only triangles in blocks touched by a hull. This removes water
     // fragments rather than adding per-pixel ship loops to the sea shader.
     if (!waterCutouts.empty() && iTStart) {
-        auto *indices = pTriangles - iTStart * 3;
+        auto *indices = submittedIndices;
         uint32_t read = 0, write = 0;
         for (const auto &block : aBlocks) {
             const uint32_t triangleCount = uint32_t(block.iSize0) * uint32_t(block.iSize0) * 2;
@@ -1895,7 +1909,21 @@ void SEA::Realize(uint32_t dwDeltaTime)
     }
 
     if (iVStart && iTStart)
+    {
         memcpy(pVSea2, pVSea, iVStart * sizeof(SeaVertex));
+        foamMesh.originX = vWorldOffset.x;
+        foamMesh.originZ = vWorldOffset.z;
+        for (int32_t j = 0; j < iVStart; ++j)
+        {
+            auto &p = foamMesh.vertices[j];
+            const auto &v = pVSea[j];
+            p.px = v.vPos.x;
+            p.y = v.vPos.y;
+            p.pz = v.vPos.z;
+            p.turbulence = v.wakeTurbulence;
+        }
+        foamMesh.index(submittedIndices, iTStart);
+    }
 
     rs->UnLockVertexBuffer(iVSeaBuffer);
     rs->UnLockIndexBuffer(iISeaBuffer);

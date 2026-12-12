@@ -2471,6 +2471,15 @@ void SHIP::Execute(uint32_t DeltaTime)
         StormMetalMissileVfxTick(pRS->GetNativeDevice(), uint64_t(sea_id), core.GetVisualDeltaTime() * .001f);
 #endif
     ExecutePhonkOrdnance(DeltaTime);
+#ifdef STORM_METAL_SCENE_HUD_BOUNDARY
+    // Publish the visual pulse before any hull draws, not in the later
+    // translucent pass where it would miss the current receiver list.
+    if (pSea && pRS)
+        for (const auto &effect : phonkOrdnance.blasts)
+            if (effect.active)
+                StormMetalQueueFlashLight(pRS->GetNativeDevice(), &effect.center.x, effect.yield.radius,
+                                          effect.age, effect.seed);
+#endif
     ExecutePhonkLaser(DeltaTime);
 
     // activate mast tracer
