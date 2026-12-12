@@ -1091,6 +1091,7 @@ void PrepareDefaultMetalGraphics(ref optref)
 {
 	optref.dynamic_lighting = true;
 	optref.shadow_quality = 1;
+	optref.particle_budget = 1;
 	optref.modern_water = true;
 	optref.modern_lighting = true;
 	optref.cinematic = true;
@@ -1119,6 +1120,11 @@ void SetMetalRenderingFeatures(ref options, int antialiasingMode)
 	InterfaceStates.MetalDynamicLighting = sti(options.dynamic_lighting);
 	InterfaceStates.MetalShadowQuality = sti(options.shadow_quality);
 	if(sti(InterfaceStates.MetalShadowQuality)<0 || sti(InterfaceStates.MetalShadowQuality)>2) InterfaceStates.MetalShadowQuality = 1;
+	InterfaceStates.MetalParticleBudget = 1;
+	if(CheckAttribute(options,"particle_budget")) {
+		string budget = options.particle_budget;
+		if(budget == "0" || budget == "1" || budget == "2" || budget == "3") InterfaceStates.MetalParticleBudget = sti(budget);
+	}
 	InterfaceStates.MetalModernWater = sti(options.modern_water);
 	InterfaceStates.MetalModernLighting = sti(options.modern_lighting);
 	InterfaceStates.MetalCinematic = sti(options.cinematic);

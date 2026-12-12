@@ -71,11 +71,11 @@ active = block(backend, 'extern "C" void StormMetalDrawAdvancedParticles', 'exte
 need("drawAdvancedBillboards(particles,count,blend)" in active, "policy must own active compact billboard submission")
 renderer = block(backend, " void drawAdvancedBillboards(", " bool drawIslandForest(")
 for token in ("worldBillboardView()", "physicalProjection()", "screenViewport()", "arenaBudget",
-              "if(!bounds.visible)continue;", "advancedParticleBatch[used++]=adjusted;"):
+              "if(!visible(particles[i]).visible)continue;", "advancedParticleBatch[used++]=particles[i];"):
     need(token in renderer, f"compact billboard presentation missing {token}")
 need("STORM_METAL_PARTICLE_PRESENTATION" in backend, "missing controlled A/B mode")
-need("addPower < 1.f" in presentation and "bounds.majorPixels < 0.f" in presentation,
-     "mixed additive and uncertain/large samples must not fade")
+need("particlePresentationOpacity(" not in renderer,
+     "existing particles must not be faded out as other particles arrive")
 need("newBufferWithBytes:data" in backend, "burst upload must support non-retained spill")
 need("particleAtlasSample(t[0]" in backend and "particleAtlasSample(t[1]" in backend,
      "both authored frames need the same sampling policy")

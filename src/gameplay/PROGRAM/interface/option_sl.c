@@ -30,6 +30,8 @@ bool SaveMetalGraphicsOptions()
 {
 	string upscaling = InterfaceStates.MetalUpscaling;
 	if(upscaling != "0" && upscaling != "1" && upscaling != "2" && upscaling != "3") return false;
+	string budget = InterfaceStates.MetalParticleBudget;
+	if(budget != "0" && budget != "1" && budget != "2" && budget != "3") return false;
 	string antialiasing = InterfaceStates.MetalAntialiasingMode;
 	if(antialiasing != "0" && antialiasing != "1" && antialiasing != "2" && antialiasing != "3") return false;
 	object gopt;
@@ -42,6 +44,7 @@ void GetMetalGraphicsOptions(ref optref)
 {
 	optref.dynamic_lighting = InterfaceStates.MetalDynamicLighting;
 	optref.shadow_quality = InterfaceStates.MetalShadowQuality;
+	optref.particle_budget = InterfaceStates.MetalParticleBudget;
 	optref.modern_water = InterfaceStates.MetalModernWater;
 	optref.modern_lighting = InterfaceStates.MetalModernLighting;
 	optref.cinematic = InterfaceStates.MetalCinematic;

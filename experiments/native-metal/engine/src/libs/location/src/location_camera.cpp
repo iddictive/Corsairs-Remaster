@@ -353,7 +353,13 @@ void LocationCamera::Realize(uint32_t delta_time)
         if (previous != location->GetId()) { previous=location->GetId(); tick=0; }
         static float time = 0.f;
         if (!tick++) time = 0.f;
-        else time += std::min(delta_time,80u)*.001f;
+        else {
+            // Match camera poses, not measured wall time. The simulation,
+            // frame timer and GPU clock remain untouched.
+            static const bool port = std::getenv("STORM_TOUR_PORT_LIGHTS") &&
+                                     std::getenv("STORM_BENCH_OFFSCREEN");
+            time = port ? float(tick-1)*.016f : time+std::min(delta_time,80u)*.001f;
+        }
         const float t = 1.65f*time;
         const CVECTOR ray = lookTo - realPos;
         const auto eye = realPos + ray * (.09f * (1.f - std::cos(t)));

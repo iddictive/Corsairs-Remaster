@@ -10,6 +10,7 @@
 #include <cstring>
 #include <vector>
 #include "frame_arena.hpp"
+#include "effect_lighting.hpp"
 
 namespace storm_metal {
 enum class MissileVfxType { Kinzhal, Kalibr, Interceptor, Shtorm, Fragment, OreshnikCarrier, OreshnikReentry, Patriot = 7, KalibrEject = 8, ShockCone = 9, WaterSplash = 10 };
@@ -660,7 +661,7 @@ public:
     // Build, depth-sort back-to-front, and upload once per frame so callers can
     // interleave smoke slices with volumetric explosions/blasts at true depth.
     PreparedBatch prepareBatch(id<MTLDevice> device,id<MTLTexture> target,id<MTLTexture> depth,id<MTLTexture> atlas,
-                               simd_float3 eye,simd_float3 right,simd_float3 up,simd_float4 viewport,simd_float3 worldOrigin={0,0,0},FrameArena *arena=nullptr,simd_float3 forward={0,0,0}) {
+                               simd_float3 eye,simd_float3 right,simd_float3 up,simd_float4 viewport,simd_float3 worldOrigin={0,0,0},FrameArena *arena=nullptr,simd_float3 forward={0,0,0},const EffectLighting& lighting={}) {
         PreparedBatch batch{};
         if(!device||!target||!depth||!atlas||atlas.device!=device||target.sampleCount!=1||depth.sampleCount!=1||target.width!=depth.width||target.height!=depth.height||!finite(eye)||!finite(right)||!finite(up)||viewport.z<=0||viewport.w<=0) return batch;
         const bool cullBehind = simd_length_squared(forward) > 0.5f;
@@ -736,6 +737,17 @@ public:
         }
         for(size_t i=0;i<headCount;i++) if(heads[i].params.z>3.5f && heads[i].params.z<4.5f) { auto cone=heads[i]; cone.positionSize.xyz+=worldOrigin; sortedSprites.push_back(cone); }
         if(sortedSprites.empty())return batch;
+        // Render copies only, after rebasing. The shader premultiplies once.
+        for(auto& sprite:sortedSprites) {
+            const auto center=sprite.positionSize.xyz;
+            if(sprite.params.z<.5f || sprite.params.z>3.5f) {
+                const auto light=lighting.scatter(eye,center,worldOrigin);
+                sprite.color.xyz*=light.xyz;
+                sprite.color.w*=light.w;
+            } else {
+                sprite.color.w*=lighting.transport(eye,center).w;
+            }
+        }
         if(!prepare(device,target.pixelFormat,depth.pixelFormat))return batch;
         const size_t bytes=sortedSprites.size()*sizeof(MissileVfxSprite);
         if(arena) {
@@ -781,9 +793,9 @@ public:
     // eye share absolute coordinates; no hidden origin conversion is performed.
     // reverseZ describes both vp and the attached depth, not the render target globally.
     bool encode(id<MTLDevice> device,id<MTLCommandBuffer> command,id<MTLTexture> target,id<MTLTexture> depth,id<MTLTexture> atlas,
-                simd_float4x4 vp,simd_float3 eye,simd_float3 right,simd_float3 up,simd_float4 viewport,simd_float3 worldOrigin={0,0,0},bool reverseZ=false,FrameArena *arena=nullptr) {
+                simd_float4x4 vp,simd_float3 eye,simd_float3 right,simd_float3 up,simd_float4 viewport,simd_float3 worldOrigin={0,0,0},bool reverseZ=false,FrameArena *arena=nullptr,const EffectLighting& lighting={}) {
         if(!command) return false;
-        auto batch=prepareBatch(device,target,depth,atlas,eye,right,up,viewport,worldOrigin,arena);
+        auto batch=prepareBatch(device,target,depth,atlas,eye,right,up,viewport,worldOrigin,arena,{},lighting);
         if(!batch.buffer) return !hasVisible();
         return encodePreparedRange(command,target,depth,atlas,vp,eye,right,up,viewport,reverseZ,batch,0,batch.spriteCount,true);
     }

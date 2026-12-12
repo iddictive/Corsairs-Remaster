@@ -13,6 +13,9 @@
 #include "../particle_system/particle_system.h"
 #include "physic.h"
 #include "string_compare.hpp"
+#ifdef STORM_METAL_PARTICLE_BRIDGE
+#include "shared/visual_effect_budget.hpp"
+#endif
 
 // How many billboards can there be
 #define MAX_BILLBOARDS 4096
@@ -161,7 +164,18 @@ void BillBoardProcessor::AddParticle(ParticleSystem *pSystem, const Vector &velo
                                      const Matrix &matWorld, float EmitterTime, float EmitterLifeTime,
                                      FieldList *pFields, uint32_t *pActiveCount, uint32_t dwGUID, BillboardFields &fields)
 {
-    if (Particles.size() >= 1800 && g_hasLastParticleCamPos)
+#ifdef STORM_METAL_PARTICLE_BRIDGE
+    const auto& budget = storm_metal::activeVisualEffectBudget();
+    if (!budget.canAdmit(Particles.size()))
+    {
+        --*pActiveCount;
+        return;
+    }
+    const bool checkDistant = budget.checkDistant(Particles.size());
+#else
+    const bool checkDistant = Particles.size() >= 1800;
+#endif
+    if (checkDistant && g_hasLastParticleCamPos)
     {
         const Vector worldPos = pos * matWorld;
         const Vector delta = worldPos - g_lastParticleCamPos;

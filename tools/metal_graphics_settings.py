@@ -34,6 +34,7 @@ MAX_RESOLUTION_HEIGHT = 16384
 DEFAULTS = {
     "dynamic_lighting": True,
     "shadow_quality": 1,
+    "particle_budget": 1,
     "modern_water": True,
     "modern_lighting": True,
     "cinematic": True,
@@ -65,6 +66,7 @@ ENV_KEYS = {
 
 INTEGER_ENV_KEYS = {
     "shadow_quality": "STORM_METAL_SHADOW_QUALITY",
+    "particle_budget": "STORM_METAL_PARTICLE_BUDGET",
     "upscaling": "STORM_METAL_UPSCALING",
     "antialiasing_mode": "STORM_METAL_AA_MODE",
 }
@@ -180,6 +182,7 @@ def graphics_values(runtime: Path) -> dict[str, int | bool]:
     result["shadow_quality"] = integer_value(
         values, "shadow_quality", SHADOW_QUALITY_MIN, SHADOW_QUALITY_MAX
     )
+    result["particle_budget"] = integer_value(values, "particle_budget", 0, 3)
     if "upscaling" in values and values["upscaling"] not in {"0", "1", "2", "3"}:
         raise ValueError("upscaling: expected a mode from 0 to 3")
     result["upscaling"] = integer_value(values, "upscaling", UPSCALING_MIN, UPSCALING_MAX)

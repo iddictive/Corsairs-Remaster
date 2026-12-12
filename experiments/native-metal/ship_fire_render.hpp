@@ -56,9 +56,9 @@ struct ShipFireSurfaceScope {
     }
 };
 struct ShipFireVolume {
-    simd_float4 sourceRadius,burn,windTime,boundsMin,boundsMax,clipRect,lod;
+    simd_float4 sourceRadius,burn,windTime,boundsMin,boundsMax,clipRect,lod,smoke{0.f,0.f,0.f,-1.f};
 };
-static_assert(sizeof(ShipFireVolume)==112);
+static_assert(sizeof(ShipFireVolume)==128);
 struct ShipFireCamera {
     simd_float4x4 inverseViewProjection,viewProjection;
     simd_float4 eye,viewport,fogColor,fogParams,lighting;
@@ -94,6 +94,7 @@ struct ShipFireRenderer {
     MTLPixelFormat format=MTLPixelFormatInvalid;
     bool failed=false,cameraValid=false;
     ShipFireCamera camera{};
+    simd_float3 originAtDraw{};
     ShipFireVisualBudget budget{};
     std::vector<ShipFireVolume> volumes;
     void clear(){volumes.clear();cameraValid=false;}
@@ -124,7 +125,7 @@ struct ShipFireRenderer {
         for(unsigned i=0;i<3;i++)if(!std::isfinite(wind[i]))return false;
         if(viewport.z<=0.f||viewport.w<=0.f)return false;
         const auto viewProjection=simd_mul(projection,view);
-        if(!cameraValid){camera={simd_inverse(viewProjection),viewProjection,simd_inverse(view).columns[3],viewport,fogColor,fogParams,{std::clamp(daylight,0.f,1.f),0,float(reverseZ),0}};cameraValid=true;}
+        if(!cameraValid){camera={simd_inverse(viewProjection),viewProjection,simd_inverse(view).columns[3],viewport,fogColor,fogParams,{std::clamp(daylight,0.f,1.f),0,float(reverseZ),0}};originAtDraw=origin;cameraValid=true;}
         else if(std::memcmp(&camera.viewProjection,&viewProjection,sizeof(viewProjection))||std::memcmp(&camera.viewport,&viewport,sizeof(viewport))||camera.lighting.z!=float(reverseZ))return false;
         simd_float4x4 root;std::memcpy(&root,world,sizeof(root));
         const float scale=std::max({simd_length(root.columns[0].xyz),simd_length(root.columns[1].xyz),simd_length(root.columns[2].xyz)});

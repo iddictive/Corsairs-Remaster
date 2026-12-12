@@ -52,8 +52,8 @@ def passage_program(source):
     return source
 
 
-def passage_script():
-    return """
+# Both routes share exactly the same land entry, reloads and camera cues.
+LAND_ENTRY = """
 int iPassageShot = 0;
 int iPassageSeaMs = 0;
 int iPassageClock = 0;
@@ -69,7 +69,44 @@ void Passage_Land(string place, string locator, int hour, string weather)
     LoadMainCharacterInFirstLocationGroup(place, "reload", locator);
 }
 
-void Passage_Embark()
+"""
+LAND_FRAME = """void Passage_Frame()
+{
+    int dt = iRealDeltaTime;
+    if (dt < 1) dt = 1;
+    if (dt > 80) dt = 80;
+    if (iPassagePhase < 4)
+    {
+        if (FindLoadedLocation() < 0) return;
+        iPassageClock += dt;
+        if (iPassageClock >= 1400) iPassageShot = iPassagePhase + 1;
+        if (iPassageClock < 1900) return;
+        iPassagePhase++;
+        iPassageClock = 0;
+        if (iPassagePhase == 1) Passage_Land("SanJuan_town", "reload1_back", 14, "Storm03");
+        if (iPassagePhase == 2) Passage_Land("SanJuan_jungle_01", "reload1_back", 15, "15 Hour");
+        if (iPassagePhase == 3) Passage_Land("PortoBello_town", "reload1_back", 16, "16 Hour");
+"""
+PORT_CUES = (
+    (80, "Фестиваль · общий план"), (128, "Фонари · первый ряд"),
+    (180, "Дымка · вход"), (240, "Свет · перекрытие"),
+    (300, "Свет · второй ряд"), (364, "Дымка · выход"),
+    (432, "Фонари · затухание"), (472, "Фестиваль · финал"),
+)
+
+
+def port_chapter():
+    # A fresh game stops here. No boarding script or unrelated event hooks
+    # are present in this profile. One tick = one presented simulation step.
+    cues = "".join(f"    if (iPassageSeaMs == {tick * 16}) iPassageShot = {shot};\n"
+                   for shot, (tick, _) in enumerate(PORT_CUES, 5))
+    return (LAND_ENTRY + LAND_FRAME.replace("iPassageClock += dt;", "iPassageClock += 16;") +
+            "        return;\n    }\n    iPassageSeaMs += 16;\n" + cues +
+            "    if (iPassageSeaMs >= 7680) iPassageShot = -1;\n}\n")
+
+
+def passage_script():
+    return (LAND_ENTRY + """void Passage_Embark()
 {
     pchar.Ship.Type = GenerateShipExt(SHIP_FRIGATE, 0, pchar);
     SetBaseShipData(pchar);
@@ -111,23 +148,7 @@ void Passage_Weather(int hour, string preset)
     Whr_UpdateWeather();
 }
 
-void Passage_Frame()
-{
-    int dt = iRealDeltaTime;
-    if (dt < 1) dt = 1;
-    if (dt > 80) dt = 80;
-    if (iPassagePhase < 4)
-    {
-        if (FindLoadedLocation() < 0) return;
-        iPassageClock += dt;
-        if (iPassageClock >= 1400) iPassageShot = iPassagePhase + 1;
-        if (iPassageClock < 1900) return;
-        iPassagePhase++;
-        iPassageClock = 0;
-        if (iPassagePhase == 1) Passage_Land("SanJuan_town", "reload1_back", 14, "Storm03");
-        if (iPassagePhase == 2) Passage_Land("SanJuan_jungle_01", "reload1_back", 15, "15 Hour");
-        if (iPassagePhase == 3) Passage_Land("PortoBello_town", "reload1_back", 16, "16 Hour");
-        if (iPassagePhase == 4) Passage_Embark();
+""" + LAND_FRAME + """        if (iPassagePhase == 4) Passage_Embark();
         return;
     }
     if (iPassagePhase == 5)
@@ -185,7 +206,7 @@ void Passage_Frame()
         Sea_MapLoad();
     }
 }
-""".replace("__BERTH__", ", ".join(map(str, BERTH)))
+""").replace("__BERTH__", ", ".join(map(str, BERTH)))
 
 
 def commands():
@@ -256,7 +277,8 @@ def mix_report(raw, wav, log):
     return result
 
 
-def evidence(log, frame_paths, audio, perf_csv, offscreen):
+def evidence(log, frame_paths, audio, perf_csv, offscreen, *, port=False):
+    titles = SHOTS[:4] + tuple(title for _, title in PORT_CUES) if port else SHOTS
     frames = [dict(re.findall(r"(\w+)=([^ ]+)", line)) for line in log.splitlines()
               if line.startswith("[TourFrame] ")]
     clocks = {int(f): (float(h), int(s), int(a), int(p), int(j), int(fog), int(scene))
@@ -281,9 +303,9 @@ def evidence(log, frame_paths, audio, perf_csv, offscreen):
         n = int(f["frame"])
         shot, sample, row = cues.get(n, (0,0,0))
         f["shot"] = shot
-        if 1 <= shot <= len(SHOTS):
+        if 1 <= shot <= len(titles):
             shots[shot] = f
-            f["title"] = SHOTS[shot-1]
+            f["title"] = titles[shot-1]
         if audio.get("rate"):
             f["seconds"] = round(sample/audio["rate"]/audio["channels"],2)
             if f["seconds"] > audio["seconds"]:
@@ -304,13 +326,13 @@ def evidence(log, frame_paths, audio, perf_csv, offscreen):
         if n in clocks:
             hour,sky,field,photo,joined,fog,scene=clocks[n]
             f["hour"]=hour
-            if 5 <= shot <= 16 and not (sky and field and photo and joined and fog==scene):
+            if not port and 5 <= shot <= 16 and not (sky and field and photo and joined and fog==scene):
                 findings.append(f"stale photo air: {f['title']}")
         elif shot:
             findings.append(f"clock missing: {shot}")
         if n not in images or images[n][1]-images[n][0] < 4:
             findings.append(f"blank or unreadable frame {n}")
-    for shot,title in enumerate(SHOTS,1):
+    for shot,title in enumerate(titles,1):
         if shot not in shots:
             findings.append(f"missing: {title}")
     for i,loc in enumerate(("SanJuan_church","SanJuan_town","SanJuan_jungle_01","PortoBello_town"),1):
@@ -320,6 +342,20 @@ def evidence(log, frame_paths, audio, perf_csv, offscreen):
         return float(shots.get(i,{}).get(key,"nan"))
     if not (value(1,"indoor")==1 and value(1,"shafts")>0 and value(1,"apertures")>0):
         findings.append("window lighting not confirmed")
+    if port:
+        if not value(2,"rain") > 0 or any(value(i,"land") != 1 for i in range(5, len(titles)+1)):
+            findings.append("land route or rain not confirmed")
+    else:
+        _water_checks(log, value, findings)
+    warnings = sorted({line[:200] for line in log.splitlines() if "Load warning" in line})
+    errors = sorted({line[:200] for line in log.splitlines() if "Load warning" not in line and re.search(
+        r"runtime error|compile error|shader.*fail|command buffer.*error|pipeline.*failed", line, re.I)})
+    if errors:
+        findings.append(f"{len(errors)} distinct runtime error(s)")
+    return {"frames": frames, "audio": audio, "findings": findings, "errors": errors, "warnings": warnings}
+
+
+def _water_checks(log, value, findings):
     origin = re.search(r"\[SeaBenchFlight\] frame=0 .*?focus=\(([-.\d]+),[-.\d]+,([-.\d]+)\)", log)
     if not origin or math.dist(BERTH, tuple(map(float, origin.groups()))) > 10:
         findings.append("off course at PortoBello")
@@ -338,12 +374,6 @@ def evidence(log, frame_paths, audio, perf_csv, offscreen):
     for key in ("impacts","trails"):
         if not value(16,key)>0:
             findings.append(f"no {key} submitted")
-    warnings = sorted({line[:200] for line in log.splitlines() if "Load warning" in line})
-    errors = sorted({line[:200] for line in log.splitlines() if "Load warning" not in line and re.search(
-        r"runtime error|compile error|shader.*fail|command buffer.*error|pipeline.*failed", line, re.I)})
-    if errors:
-        findings.append(f"{len(errors)} distinct runtime error(s)")
-    return {"frames": frames, "audio": audio, "findings": findings, "errors": errors, "warnings": warnings}
 
 
 def captures(data):
@@ -369,10 +399,74 @@ def captures(data):
         yield paths[frame], title, " · ".join(caption), f.get("seconds")
 
 
+def port_metrics(variant, log, perf_path, trace_path, distribution, findings):
+    """Join by the renderer's actual frame and perf row, never by elapsed time."""
+    records = [dict((key, int(value)) for key, value in re.findall(r"(\w+)=(\d+)", line))
+               for line in log.splitlines() if line.startswith("[PortFestival] ")]
+    if [row["t"] for row in records] != list(range(1, 480)):
+        findings.append(f"port chapter incomplete: {len(records)}/479 ticks")
+    with perf_path.open() as stream:
+        cpu = list(csv.DictReader(stream))
+    commands = {}
+    with trace_path.open() as stream:
+        for row in csv.DictReader(stream):
+            if row["record"] == "command" and row["status"] == "4":
+                start, end = float(row["gpu_start_s"]), float(row["gpu_end_s"])
+                if 0 < start < end:
+                    commands.setdefault(int(row["frame"]), []).append((start, end))
+    excluded = {tick + offset for tick, _ in PORT_CUES for offset in range(-2, 4)}
+    phases = {}
+    for label, lo, hi in (("warmup", 1, 64), ("wide", 65, 149), ("entry", 150, 209),
+                          ("overlap", 210, 309), ("exit", 310, 399), ("fade", 400, 477),
+                          ("measured", 65, 477)):
+        rows = [r for r in records if lo <= r["t"] <= hi and r["t"] not in excluded]
+        if not rows or any(r["perf"] >= len(cpu) or r["trace"] not in commands for r in rows):
+            findings.append(f"missing synchronized CPU/GPU data: {label}")
+            continue
+        stats = {field: distribution([float(cpu[r["perf"]][field]) for r in rows])
+                 for field in ("frame_ms", "cadence_ms", "script_ms", "execute_ms", "realize_ms")}
+        stats["fps"] = 1000 / stats["cadence_ms"]["mean"]
+        stats["worst_tick"] = max(rows, key=lambda r: float(cpu[r["perf"]]["cadence_ms"]))["t"]
+        # Sum active command-buffer durations, not the idle span between submissions.
+        stats["gpu_ms"] = distribution([1000 * sum(b-a for a,b in commands[r["trace"]]) for r in rows])
+        stats["max_sprites"] = max(r["quads"] for r in rows)
+        stats["min_receiver_lamps"] = min(r["receivers"] for r in rows)
+        phases[label] = stats
+    layers = 240 + (72 if variant == "overlap" else 0)
+    bad = []
+    for row in records:
+        t = row["t"]
+        expected = (4 if t < 438 else 0) + max(0, min(188, (t-95)*3))
+        if (row["active"] != expected or row["quads"] != expected or row["layers"] != layers + (8 if t < 438 else 0) or
+                row["held"] != (4 if t < 438 else 0) or row["catalog"] != min(8, expected)):
+            bad.append(t)
+    if bad:
+        findings.append(f"port admission/submission mismatch at {len(bad)} ticks, first: {bad[0]}")
+    if records and not any(r["receivers"] for r in records):
+        findings.append("no physical festival lamps selected by land receivers")
+    return {"variant": variant, "seed": 73421, "camera_ms_per_tick": 16, "ticks": len(records),
+            "capture_exclusion": [-2, 3], "phases": phases, "mismatch_ticks": bad,
+            "keyframes": [r for r in records if r["t"] in dict(PORT_CUES)]}
+
+
+def port_summary(info):
+    port = info.get("port")
+    if not port:
+        return
+    yield f'Порт · {port["variant"]} · seed {port["seed"]} · {port["ticks"]} кадров'
+    yield "Первые 64 кадра — прогрев. Замеры исключают снимки (−2…+3 кадра)."
+    for label, stats in port["phases"].items():
+        cadence, gpu = stats["cadence_ms"], stats["gpu_ms"]
+        yield (f'{label}: {stats["fps"]:.1f} FPS · p95/p99/max '
+               f'{cadence["p95"]:.2f}/{cadence["p99"]:.2f}/{cadence["max"]:.2f} мс '
+               f'· GPU p95 {gpu["p95"]:.2f} мс · пик на кадре {stats["worst_tick"]}')
+
+
 def gallery(scenarios):
     data = scenarios["passage"]
     info = data["tour"]
     lines = ["", "## [Пролёт](index.html)", "", "[Лог](passage-run.log) · [Замеры](passage-perf-capture.md)"]
+    lines.extend(f"- {line}" for line in port_summary(info))
     if info["audio"].get("path"):
         lines.append(" · [Микс](passage.wav)")
     lines.extend(f"- {err}" for err in info["findings"] + info["errors"] + info["warnings"])
@@ -397,6 +491,8 @@ def html_gallery(report):
                  f' · 5% low {1000/cadence["p95"]:.1f} · 1% low {1000/cadence["p99"]:.1f}</p>'
                  '<nav><a href="passage-run.log">Лог</a><a href="passage-perf-frames.csv">Кадры CSV</a>'
                  '<a href="passage-perf-capture.md">Замеры</a></nav>')
+        for line in port_summary(info):
+            body += f"<p>{escape(line)}</p>"
         for issue in info["findings"] + info["errors"]:
             body += f'<p class="issue">{escape(issue)}</p>'
         if audio.get("path"):

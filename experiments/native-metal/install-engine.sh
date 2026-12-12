@@ -120,6 +120,8 @@ changes = {}
 gameplay = {}
 assets = {}
 native = {}
+verified_launch_helpers = {}
+verified_launch_targets = set()
 state = DeliveryState(app / "Contents/Resources", app)
 runtime_state = DeliveryState(root / ".cache/runtime")
 if sys.argv[6] == "1":
@@ -131,11 +133,12 @@ if sys.argv[6] == "1":
     manifest = json.loads(manifest_bytes)
     base_keys = {"version", "candidate_sha256", "predecessor_sha256", "resources"}
     if (not isinstance(manifest, dict) or type(manifest.get("version")) is not int
-            or manifest["version"] not in (1, 2, 3, 4)
+            or manifest["version"] not in (1, 2, 3, 4, 5)
             or set(manifest) != (base_keys if manifest["version"] == 1 else
                                  base_keys | {"gameplay"} if manifest["version"] == 2 else
                                  base_keys | {"gameplay", "assets"} if manifest["version"] == 3 else
-                                 base_keys | {"gameplay", "assets", "native"})
+                                 base_keys | {"gameplay", "assets", "native"} if manifest["version"] == 4 else
+                                 base_keys | {"gameplay", "launch_helpers"})
             or manifest["candidate_sha256"] != digest(candidate.read_bytes())
             or manifest["predecessor_sha256"] != sys.argv[7] or not isinstance(manifest["resources"], dict)
             or not manifest["resources"]):
@@ -160,7 +163,7 @@ if sys.argv[6] == "1":
                     or any(not isinstance(value, str) or not re.fullmatch(r"[0-9a-f]{64}", value)
                            for value in expected.values())):
                 raise RuntimeError("Invalid verified gameplay identity; no files changed.")
-    if manifest["version"] >= 3:
+    if manifest["version"] in (3, 4):
         assets = manifest["assets"]
         if not isinstance(assets, dict) or (manifest["version"] == 3 and not assets):
             raise RuntimeError("Invalid verified asset selection; no files changed.")
@@ -182,6 +185,17 @@ if sys.argv[6] == "1":
                            for value in expected.values())
                     or manifest["resources"].get(name) != expected["before"]):
                 raise RuntimeError("Invalid verified native resource identity; no files changed.")
+
+    if manifest["version"] == 5:
+        verified_launch_helpers = manifest["launch_helpers"]
+        if (not isinstance(verified_launch_helpers, dict)
+                or set(verified_launch_helpers) != {"metal_graphics_settings.py"}):
+            raise RuntimeError("Only the graphics adapter may be updated through this manifest; no app files changed.")
+        identity = verified_launch_helpers["metal_graphics_settings.py"]
+        if (not isinstance(identity, dict) or set(identity) != {"before", "after"}
+                or any(not isinstance(value, str) or not re.fullmatch(r"[0-9a-f]{64}", value)
+                       for value in identity.values())):
+            raise RuntimeError("Invalid verified graphics adapter identity; no app files changed.")
 
 native_targets = set()
 
@@ -245,6 +259,11 @@ for relative, (source, known, allow_create) in launch_helpers.items():
         raise RuntimeError(f"Missing or linked launch helper: {target}")
     before = target.read_bytes() if target.is_file() else None
     after = source.read_bytes()
+    if relative in verified_launch_helpers:
+        expected = verified_launch_helpers[relative]
+        if before is None or (digest(before), digest(after)) != (expected["before"], expected["after"]):
+            raise RuntimeError("Verified graphics adapter changed; no app files changed.")
+        verified_launch_targets.add(target)
     state.admit(relative, before, after, known, create=allow_create)
     state.track(relative, after, source=source.relative_to(repo).as_posix())
     changes[source] = (after, after)
@@ -302,7 +321,7 @@ if assets:
 changes[state.receipt] = state.change()
 changes[runtime_state.receipt] = runtime_state.change()
 if sys.argv[6] == "1":
-    permitted = {engine, state.receipt, runtime_state.receipt} | gameplay_targets | native_targets
+    permitted = {engine, state.receipt, runtime_state.receipt} | gameplay_targets | native_targets | verified_launch_targets
     permitted.update(path for path in changes if path.is_relative_to(gameplay_sources.BACKUPS))
     unexpected = [str(path) for path, (old, new) in changes.items() if old != new and path not in permitted]
     if unexpected:

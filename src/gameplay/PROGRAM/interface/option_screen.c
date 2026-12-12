@@ -13,7 +13,7 @@ int metalGraphicsDesktopWidth = 1920;
 int metalGraphicsDesktopHeight = 1080;
 int settingsTop = 0;
 
-#define SETTINGS_ROW_COUNT 34
+#define SETTINGS_ROW_COUNT 35
 #define SETTINGS_VISIBLE_ROWS 18
 #define SETTINGS_ROW_HEIGHT 25
 #define SETTINGS_TOP 60
@@ -831,20 +831,21 @@ void InitSettingsRows()
 	SetSettingsRow(17, "METAL_DYNAMIC_SKY_CHECKBOX");
 	SetSettingsRow(18, "METAL_CINEMATIC_CHECKBOX");
 	SetSettingsRow(19, "METAL_MODERN_WATER_CHECKBOX");
-	SetSettingsRow(20, "");
-	SetSettingsRow(21, "SEA_CAM_PERSP_SLIDE");
-	SetSettingsRow(22, "LAND_CAM_RAD_SLIDE");
-	SetSettingsRow(23, "");
-	SetSettingsRow(24, "HERB_CHECKBOX");
-	SetSettingsRow(25, "");
-	SetSettingsRow(26, "MUSIC_SLIDE");
-	SetSettingsRow(27, "SOUND_SLIDE");
-	SetSettingsRow(28, "DIALOG_SLIDE");
-	SetSettingsRow(29, "");
-	SetSettingsRow(30, "SIMPLESEA_CHECKBOX");
-	SetSettingsRow(31, "AUTOSAVE_CHECKBOX");
-	SetSettingsRow(32, "BATTLE_MODE_CHECKBOX");
-	SetSettingsRow(33, "SHIPMARK_CHECKBOX");
+	SetSettingsRow(20, "METAL_PARTICLE_BUDGET_PICKER");
+	SetSettingsRow(21, "");
+	SetSettingsRow(22, "SEA_CAM_PERSP_SLIDE");
+	SetSettingsRow(23, "LAND_CAM_RAD_SLIDE");
+	SetSettingsRow(24, "");
+	SetSettingsRow(25, "HERB_CHECKBOX");
+	SetSettingsRow(26, "");
+	SetSettingsRow(27, "MUSIC_SLIDE");
+	SetSettingsRow(28, "SOUND_SLIDE");
+	SetSettingsRow(29, "DIALOG_SLIDE");
+	SetSettingsRow(30, "");
+	SetSettingsRow(31, "SIMPLESEA_CHECKBOX");
+	SetSettingsRow(32, "AUTOSAVE_CHECKBOX");
+	SetSettingsRow(33, "BATTLE_MODE_CHECKBOX");
+	SetSettingsRow(34, "SHIPMARK_CHECKBOX");
 	ScrollSettings(0);
 }
 
@@ -971,6 +972,15 @@ string MetalGraphicsShadowLabel()
 	return XI_ConvertString("Shadow Quality Medium");
 }
 
+string MetalGraphicsParticleBudgetLabel()
+{
+	int budget = sti(InterfaceStates.MetalParticleBudget);
+	if(budget==0) return "4096";
+	if(budget==2) return "16384";
+	if(budget==3) return XI_ConvertString("Particle Budget Unlimited");
+	return "8192";
+}
+
 string MetalGraphicsUpscalingLabel()
 {
 	int mode = sti(InterfaceStates.MetalUpscaling);
@@ -1012,6 +1022,10 @@ void GetMetalGraphicsData()
 	GameInterface.METAL_SHADOW_QUALITY_PICKER.tr1.td1.str = XI_ConvertString("Metal Shadow Quality");
 	GameInterface.METAL_SHADOW_QUALITY_PICKER.tr1.td2.str = "<  " + MetalGraphicsShadowLabel() + "  >";
 	GameInterface.METAL_SHADOW_QUALITY_PICKER.tr1.td2.align = "center";
+	GameInterface.METAL_PARTICLE_BUDGET_PICKER.select = 1;
+	GameInterface.METAL_PARTICLE_BUDGET_PICKER.tr1.td1.str = XI_ConvertString("Particle Limit");
+	GameInterface.METAL_PARTICLE_BUDGET_PICKER.tr1.td2.str = "<  " + MetalGraphicsParticleBudgetLabel() + "  >";
+	GameInterface.METAL_PARTICLE_BUDGET_PICKER.tr1.td2.align = "center";
 	GameInterface.METAL_UPSCALING_PICKER.select = 1;
 	GameInterface.METAL_UPSCALING_PICKER.tr1.td1.str = XI_ConvertString("MetalFX");
 	GameInterface.METAL_UPSCALING_PICKER.tr1.td2.str = "<  " + MetalGraphicsUpscalingLabel() + "  >";
@@ -1022,6 +1036,7 @@ void GetMetalGraphicsData()
 	GameInterface.METAL_ANTIALIASING_PICKER.tr1.td2.align = "center";
 	SendMessage(&GameInterface,"lsl",MSG_INTERFACE_MSG_TO_NODE,"METAL_RESOLUTION_PICKER",0);
 	SendMessage(&GameInterface,"lsl",MSG_INTERFACE_MSG_TO_NODE,"METAL_SHADOW_QUALITY_PICKER",0);
+	SendMessage(&GameInterface,"lsl",MSG_INTERFACE_MSG_TO_NODE,"METAL_PARTICLE_BUDGET_PICKER",0);
 	SendMessage(&GameInterface,"lsl",MSG_INTERFACE_MSG_TO_NODE,"METAL_UPSCALING_PICKER",0);
 	SendMessage(&GameInterface,"lsl",MSG_INTERFACE_MSG_TO_NODE,"METAL_ANTIALIASING_PICKER",0);
 }
@@ -1042,6 +1057,12 @@ void ChangeMetalGraphicsPicker(string sNode, int direction)
 		if(quality > 2) quality = 0;
 		InterfaceStates.MetalShadowQuality = quality;
 	}
+	if(sNode == "METAL_PARTICLE_BUDGET_PICKER") {
+		int budget = sti(InterfaceStates.MetalParticleBudget) + direction;
+		if(budget < 0) budget = 3;
+		if(budget > 3) budget = 0;
+		InterfaceStates.MetalParticleBudget = budget;
+	}
 	if(sNode == "METAL_UPSCALING_PICKER") {
 		int mode = sti(InterfaceStates.MetalUpscaling) + direction;
 		if(mode < 0) mode = 3;
@@ -1061,7 +1082,7 @@ void ProcessMetalGraphicsCommand()
 {
 	string sCommand = GetEventData();
 	string sNode = GetEventData();
-	if(sNode != "METAL_RESOLUTION_PICKER" && sNode != "METAL_SHADOW_QUALITY_PICKER" && sNode != "METAL_UPSCALING_PICKER" && sNode != "METAL_ANTIALIASING_PICKER") return;
+	if(sNode != "METAL_RESOLUTION_PICKER" && sNode != "METAL_SHADOW_QUALITY_PICKER" && sNode != "METAL_PARTICLE_BUDGET_PICKER" && sNode != "METAL_UPSCALING_PICKER" && sNode != "METAL_ANTIALIASING_PICKER") return;
 	if(sCommand=="leftstep" || sCommand=="speedleft") ChangeMetalGraphicsPicker(sNode,-1);
 	if(sCommand=="rightstep" || sCommand=="speedright") ChangeMetalGraphicsPicker(sNode,1);
 }
@@ -1071,14 +1092,14 @@ void ClickMetalGraphicsRow()
 	string sNode = GetEventData();
 	int nRow = GetEventData();
 	int nColumn = GetEventData();
-	if(sNode == "METAL_RESOLUTION_PICKER" || sNode == "METAL_SHADOW_QUALITY_PICKER" || sNode == "METAL_UPSCALING_PICKER" || sNode == "METAL_ANTIALIASING_PICKER") ChangeMetalGraphicsPicker(sNode,1);
+	if(sNode == "METAL_RESOLUTION_PICKER" || sNode == "METAL_SHADOW_QUALITY_PICKER" || sNode == "METAL_PARTICLE_BUDGET_PICKER" || sNode == "METAL_UPSCALING_PICKER" || sNode == "METAL_ANTIALIASING_PICKER") ChangeMetalGraphicsPicker(sNode,1);
 }
 
 void ActivateMetalGraphicsRow()
 {
 	string sNode = GetEventData();
 	int nRow = GetEventData();
-	if(sNode == "METAL_RESOLUTION_PICKER" || sNode == "METAL_SHADOW_QUALITY_PICKER" || sNode == "METAL_UPSCALING_PICKER" || sNode == "METAL_ANTIALIASING_PICKER") ChangeMetalGraphicsPicker(sNode,1);
+	if(sNode == "METAL_RESOLUTION_PICKER" || sNode == "METAL_SHADOW_QUALITY_PICKER" || sNode == "METAL_PARTICLE_BUDGET_PICKER" || sNode == "METAL_UPSCALING_PICKER" || sNode == "METAL_ANTIALIASING_PICKER") ChangeMetalGraphicsPicker(sNode,1);
 }
 
 int MetalGraphicsFlags()
@@ -1331,6 +1352,10 @@ void ShowInfo()
 		case "METAL_DYNAMIC_LIGHTING_CHECKBOX":
 			sHeader = XI_ConvertString("Metal Dynamic Shadows");
 			sText1 = XI_ConvertString("Metal Dynamic Shadows Help");
+		break;
+		case "METAL_PARTICLE_BUDGET_PICKER":
+			sHeader = XI_ConvertString("Particle Limit");
+			sText1 = XI_ConvertString("Particle Limit Help");
 		break;
 		case "METAL_SHADOW_QUALITY_PICKER":
 			sHeader = XI_ConvertString("Metal Shadow Quality");

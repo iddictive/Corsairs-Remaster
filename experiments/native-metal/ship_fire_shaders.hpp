@@ -56,7 +56,7 @@ ShipFireEvaluation shipFireEvaluate(float3 local,float3 worldNormal,constant Shi
 }
 )MSL";
 inline constexpr const char* shipFireVolumeMSL=R"MSL(
-struct ShipFireVolume {float4 sourceRadius,burn,windTime,boundsMin,boundsMax,clipRect,lod;};
+struct ShipFireVolume {float4 sourceRadius,burn,windTime,boundsMin,boundsMax,clipRect,lod,smoke;};
 struct ShipFireCamera {float4x4 inverseViewProjection,viewProjection;float4 eye,viewport,fogColor,fogParams,lighting;};
 struct ShipFireVolumeO {float4 p [[position]];uint index [[flat]];};
 vertex ShipFireVolumeO ship_fire_volume_vs(uint id [[vertex_id]],uint instance [[instance_id]],const device ShipFireVolume*volumes [[buffer(0)]]){
@@ -136,11 +136,13 @@ fragment ShipFireVolumePixel ship_fire_volume_fs(ShipFireVolumeO o [[stage_in]],
   float3 fire=mix(float3(1.7f,.065f,.003f),float3(3.4f,.57f,.019f),smoothstep(.12f,.72f,hot));
   fire=mix(fire,float3(4.2f,1.28f,.14f),smoothstep(.76f,.96f,hot));
   float selfLight=exp(-y*.53f)*v.burn.x;
-  float3 soot=float3(.045f,.041f,.037f)*(c.lighting.x*.7f+.3f)+float3(.17f,.075f,.022f)*selfLight;
+  float3 ambient=v.smoke.w>=0.f?v.smoke.xyz:float3(c.lighting.x*.7f+.3f);
+  float3 soot=float3(.045f,.041f,.037f)*ambient+float3(.17f,.075f,.022f)*selfLight;
   float3 color=mix(soot,fire,flame/max(flame+smoke,.0001f));
   radiance+=transmission*color*alpha;transmission*=1.f-alpha;
  }
  float alpha=1.f-transmission;if(alpha<.002f)discard_fragment();
+ if(v.smoke.w>=0.f)return {float4(radiance,alpha)*v.smoke.w,front};
  float fog=1.f;if(c.fogParams.w>0.f){float d=max(span.x,0.f);if(c.fogParams.w==1.f)fog=exp(-c.fogParams.z*d);else if(c.fogParams.w==2.f)fog=exp(-pow(c.fogParams.z*d,2.f));else fog=saturate((c.fogParams.y-d)/max(c.fogParams.y-c.fogParams.x,.0001f));}
  return {float4(mix(c.fogColor.rgb*alpha,radiance,fog),alpha),front};
 }
@@ -193,7 +195,7 @@ vertex ShipFireEmberO ship_fire_ember_vs(uint id [[vertex_id]],uint instance [[i
  float4 clip=c.viewProjection*float4(p,1);float2 q=corners[id%6];
  float pixels=clamp(radius*52.f/max(abs(clip.w),.1f),.65f,2.3f);
  clip.xy+=q*pixels/c.viewport.zw*2.f*clip.w;
- ShipFireEmberO o;o.p=clip;o.uv=q;o.alpha=v.burn.x*smoothstep(0.f,.07f,age)*(1.f-smoothstep(.44f,1.f,age));o.depth=clip.z/clip.w;return o;
+ ShipFireEmberO o;o.p=clip;o.uv=q;o.alpha=v.burn.x*smoothstep(0.f,.07f,age)*(1.f-smoothstep(.44f,1.f,age))*(v.smoke.w>=0.f?v.smoke.w:1.f);o.depth=clip.z/clip.w;return o;
 }
 fragment float4 ship_fire_ember_fs(ShipFireEmberO o [[stage_in]],constant ShipFireCamera&c [[buffer(1)]],depth2d<float,access::read>sceneDepth [[texture(0)]]){
  float solid=sceneDepth.read(uint2(o.p.xy));

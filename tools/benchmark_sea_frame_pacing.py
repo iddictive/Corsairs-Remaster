@@ -168,6 +168,8 @@ def write_metal_graphics_config(run_dir: Path, args: argparse.Namespace) -> None
         f"display_height={TARGET_HEIGHT}",
         f"antialiasing_mode={args.aa_mode}",
     ]
+    if getattr(args, "tour_stage", None):
+        lines.append("particle_budget=3")
     (run_dir / "metal_graphics").write_text("\n".join(lines) + "\n", encoding="utf-8")
 
 
@@ -207,6 +209,18 @@ def patch_engine_ini(run_dir: Path, runtime_root: Path, args: argparse.Namespace
     settings.apply_engine(run_dir)
 
 
+def overlay_program(run_dir: Path, runtime_program: Path) -> tuple[Path, bytes]:
+    overlay_prog = run_dir / "PROGRAM"
+    overlay_prog.mkdir(parents=True, exist_ok=True)
+    for entry in runtime_program.iterdir():
+        if entry.name == "seadogs.c":
+            continue
+        (overlay_prog / entry.name).symlink_to(entry, target_is_directory=entry.is_dir())
+
+    seadogs_bytes = (runtime_program / "seadogs.c").read_bytes()
+    return overlay_prog, seadogs_bytes
+
+
 def create_salvo_program_overlay(
     run_dir: Path,
     runtime_program: Path,
@@ -217,14 +231,7 @@ def create_salvo_program_overlay(
     flight: str = "",
     passage: bool = False,
 ) -> None:
-    overlay_prog = run_dir / "PROGRAM"
-    overlay_prog.mkdir(parents=True, exist_ok=True)
-    for entry in runtime_program.iterdir():
-        if entry.name == "seadogs.c":
-            continue
-        (overlay_prog / entry.name).symlink_to(entry, target_is_directory=entry.is_dir())
-
-    seadogs_bytes = (runtime_program / "seadogs.c").read_bytes()
+    overlay_prog, seadogs_bytes = overlay_program(run_dir, runtime_program)
     if passage:
         patched = tour.passage_program(seadogs_bytes)
         groups = ("PassageFleet",)
@@ -859,6 +866,24 @@ def run_scenario(scenario: str, args: argparse.Namespace) -> dict:
 
     pre_hashes = {} if passage else snapshot_player_hashes(player_dir, save_path)
     binary, sdl_lib = resolve_binary(args.installed)
+    port = passage and getattr(args, "tour_stage", None)
+    if port:
+        if args.tour_engine:
+            binary = args.tour_engine.expanduser().resolve(strict=True)
+            # SDL and the script compiler look next to the executable before
+            # main, even when PROGRAM itself is a private working overlay.
+            shared = binary.parent.parent / "Resources/resource/shared"
+            for name in ("layers.h", "events.h", "messages.h"):
+                if (shared / name).read_bytes() != (APP / "Contents/Resources/RESOURCE/shared" / name).read_bytes():
+                    raise RuntimeError(f"port candidate script header mismatch: {name}")
+            # Use the signed candidate's own @executable_path/../Frameworks.
+            # Never inject a loader search path into an installed bundle.
+            dependency = binary.parent.parent / "Frameworks/libSDL2-2.0.0.dylib"
+            pinned = APP / "Contents/Frameworks/libSDL2-2.0.0.dylib"
+            if dependency.read_bytes() != pinned.read_bytes():
+                raise RuntimeError("port candidate must use the pinned SDL runtime")
+        if b"STORM_TOUR_PORT_LIGHTS" not in binary.read_bytes():
+            raise RuntimeError("the selected renderer does not contain the port chapter")
     if (not args.show or passage) and b"STORM_BENCH_OFFSCREEN" not in binary.read_bytes():
         raise RuntimeError("build the engine with background rendering support before running the benchmark")
 
@@ -876,7 +901,11 @@ def run_scenario(scenario: str, args: argparse.Namespace) -> dict:
 
     with diagnostic_run(run_dir) as (tooltemp, budget):
         (run_dir / "RESOURCE").symlink_to(runtime_root / "RESOURCE", target_is_directory=True)
-        if passage:
+        if port:
+            overlay, original = overlay_program(run_dir, runtime_root / "PROGRAM")
+            script = tour.port_chapter().replace("\n", "\r\n").encode("ascii")
+            (overlay / "seadogs.c").write_bytes(tour.passage_program(original) + script)
+        elif passage:
             create_salvo_program_overlay(run_dir, runtime_root / "PROGRAM", enable_phonk=True, passage=True)
         elif scenario == "flight":
             create_salvo_program_overlay(run_dir, runtime_root / "PROGRAM", flight=scenario)
@@ -925,6 +954,11 @@ def run_scenario(scenario: str, args: argparse.Namespace) -> dict:
         patch_engine_ini(run_dir, runtime_root, args)
 
         env = settings.launch_environment(run_dir, dict(os.environ))
+        env.pop("STORM_TOUR_PORT_LIGHTS", None)
+        if port:
+            env.pop("STORM_PERF_STRESS", None)
+            env["STORM_TOUR_PORT_LIGHTS"] = port
+            env["STORM_METAL_PARTICLE_BUDGET"] = "3"
         env["TMPDIR"] = str(tooltemp) + os.sep
         env["STORM_USERDATA"] = str(userdata)
         env["STORM_QUIET_CLIENT"] = "1"
@@ -985,7 +1019,7 @@ def run_scenario(scenario: str, args: argparse.Namespace) -> dict:
             sample_code = None
             sample_sec = args.sample_sec
             if sample_sec > 0:
-                ready_markers = (("[TourCue] shot=10 ",) if passage else
+                ready_markers = (("[TourCue] shot=5 ",) if port else ("[TourCue] shot=10 ",) if passage else
                                  ("GPU scene color/depth snapshot", "GPU ambient occlusion active"))
                 sea_ready_deadline = time.monotonic() + (75.0 if passage else 25.0)
                 while time.monotonic() < sea_ready_deadline:
@@ -1103,7 +1137,11 @@ def run_scenario(scenario: str, args: argparse.Namespace) -> dict:
         out_dir.mkdir(parents=True, exist_ok=True)
         if passage:
             audio = tour.mix_report(run_dir / "tour-mix.f32", out_dir / f"{scenario}.wav", trace_text)
-            result["tour"] = tour.evidence(trace_text, flight_captures, audio, perf_csv, not args.show)
+            result["tour"] = tour.evidence(trace_text, flight_captures, audio, perf_csv, not args.show, port=bool(port))
+            if port:
+                result["tour"]["port"] = tour.port_metrics(
+                    port, trace_text, perf_csv, trace_csv, summarize_distribution, result["tour"]["findings"])
+                result["tour"]["port"]["engine_sha256"] = hashlib.sha256(binary.read_bytes()).hexdigest()
             if sample_sec > 0 and (sample_code != 0 or not sample_summary.get("main_thread", {}).get("found")):
                 result["tour"]["findings"].append("CPU sample missing")
         shutil.copy2(perf_md, out_dir / f"{scenario}-perf-capture.md")
@@ -1214,7 +1252,7 @@ def main() -> int:
     parser.add_argument("--save-path", type=Path)
     parser.add_argument("--installed", action="store_true", help="Benchmark /Applications/Corsairs Iddictive Remaster.app instead of staged candidate")
     parser.add_argument("--duration", type=int, default=12, help="Control duration in seconds (default 12); tour follows the route clock")
-    parser.add_argument("--sample-sec", type=int, default=10, help="/usr/bin/sample duration in seconds (0 disables)")
+    parser.add_argument("--sample-sec", type=int, help="/usr/bin/sample seconds (default: 10, port chapter: 0; 0 disables)")
     parser.add_argument("--sample-delay", type=float, default=2.5, help="Delay after sea start (tour: storm onset) before sampling")
     parser.add_argument("--capture-png", type=Path, help="Optional explicit path for STORM_METAL_CAPTURE_PNG")
     parser.add_argument("--capture-frame", type=int, default=320, help="Frame index for STORM_METAL_CAPTURE_PNG (default 320)")
@@ -1231,7 +1269,18 @@ def main() -> int:
     parser.add_argument("--light-shafts", type=int, default=1, choices=(0, 1))
     parser.add_argument("--dynamic-sky", type=int, default=0, choices=(0, 1))
     parser.add_argument("--hour", type=int, choices=range(24), metavar="0..23", help="Optional time-of-day hour (0-23) to apply at sea load")
+    parser.add_argument("--tour-stage", choices=("control", "overlap"),
+                        help="Tour the four land locations and port light festival, with or without haze")
+    parser.add_argument("--tour-engine", type=Path, help="Local renderer candidate for the isolated port tour")
     args = parser.parse_args()
+    # The port chapter is shorter than the ordinary 10-second CPU sample.
+    # Keep the synchronized per-frame timer, not a sampler over process exit.
+    if args.sample_sec is None:
+        args.sample_sec = 0 if args.tour_stage else 10
+    if args.tour_stage and (args.scenario != "tour" or args.show):
+        parser.error("--tour-stage is a silent new-game tour only")
+    if args.tour_engine and not (args.tour_stage and args.installed):
+        parser.error("--tour-engine requires --tour-stage and --installed resources")
     if not args.show:
         args.fullscreen = 0
     if args.dynamic_sky and args.scenario in ("flight","tour"):

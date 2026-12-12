@@ -785,6 +785,7 @@ extern "C" void StormMetalDrawPhonkNuclearBlast(void *device, const float *cente
                                                float stemFloor);
 #ifdef STORM_METAL_SCENE_HUD_BOUNDARY
 extern "C" void StormMetalMissileVfxTick(void *device, uint64_t sea, float dt);
+extern "C" void StormMetalQueueFlashLight(void *device, const float *center, float size, float age, float seed);
 extern "C" void StormMetalMissileVfxBurst(void *device, const float *position, unsigned type);
 extern "C" void StormMetalMissileVfxContactFlash(void *device, const float *position, unsigned type);
 extern "C" void StormMetalMissileWaterSplash(void *device, const float *position, const float *direction, float scale);
