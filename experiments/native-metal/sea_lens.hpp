@@ -3,6 +3,7 @@
 #import <Metal/Metal.h>
 #include <simd/simd.h>
 #include <algorithm>
+#include <chrono>
 #include <cmath>
 
 namespace storm_metal {
@@ -36,6 +37,36 @@ using namespace metal;
 struct LensInput { float4 source, tint; };
 constexpr sampler smoothLight(coord::normalized,address::clamp_to_edge,filter::linear);
 constexpr sampler depthTap(coord::normalized,address::clamp_to_edge,filter::nearest);
+
+// One group meters the ungraded frame. Bound both tails in log space:
+// black sky and a handful of hot pixels must not drive exposure.
+kernel void seaMeter(texture2d<float> scene [[texture(0)]],
+                     device float& gain [[buffer(0)]], constant float2& timing [[buffer(1)]],
+                     uint i [[thread_index_in_threadgroup]]) {
+    threadgroup float2 sums[256];
+    float2 total=0.f;
+    for(uint j=i;j<1024;j+=256) {
+        float2 uv=(float2(j%32,j/32)+.5f)/32.f;
+        float3 c=scene.sample(smoothLight,uv,level(0)).rgb;
+        float y=dot(c,float3(.2126f,.7152f,.0722f));
+        float2 d=uv-.5f;
+        float weight=1.f-1.65f*dot(d,d);
+        total+=float2(log2(clamp(y,.018f,.40f)),1.f)*weight;
+    }
+    sums[i]=total;
+    for(uint stride=128;stride;stride>>=1) {
+        threadgroup_barrier(mem_flags::mem_threadgroup);
+        if(i<stride)sums[i]+=sums[i+stride];
+    }
+    if(i==0) {
+        float key=exp2(sums[0].x/sums[0].y);
+        // Display-encoded input: +1 stop in light is about 1.41 in RGB.
+        float target=1.f+.46f*timing.y*(1.f-smoothstep(.024f,.135f,key));
+        float last=timing.x<0.f?1.f:gain;
+        float dt=timing.x<0.f?0.f:min(timing.x,.1f);
+        gain=mix(last,target,1.f-exp(-dt*(target>last?.85f:3.5f)));
+    }
+}
 
 // Reduce in display-linear energy, not after the highlight shoulder. Alpha
 // is the fraction of luminous open sky visible through the final geometry.
@@ -108,6 +139,10 @@ kernel void lensScatter(texture2d<half> field [[texture(0)]], texture2d<half,acc
 
 struct SeaLens {
     id<MTLComputePipelineState> sources=nil, scatter=nil;
+    id<MTLComputePipelineState> meter=nil;
+    id<MTLBuffer> exposure=nil;
+    uint64_t lastFrame=0;
+    std::chrono::steady_clock::time_point lastTime{};
     id<MTLTexture> field=nil, radiance=nil;
     bool attempted=false;
 
@@ -120,7 +155,34 @@ struct SeaLens {
         if(lib) sources=[device newComputePipelineStateWithFunction:[lib newFunctionWithName:@"lensSources"] error:&error];
         if(sources) scatter=[device newComputePipelineStateWithFunction:[lib newFunctionWithName:@"lensScatter"] error:&error];
         if(!scatter) fprintf(stderr,"[StormMetal] Sea lens unavailable: %s\n",error.localizedDescription.UTF8String);
+        if(scatter) {
+            meter=[device newComputePipelineStateWithFunction:[lib newFunctionWithName:@"seaMeter"] error:&error];
+            if(!meter)fprintf(stderr,"[StormMetal] Sea meter unavailable: %s\n",error.localizedDescription.UTF8String);
+        }
         return scatter!=nil;
+    }
+
+    // The same command queue writes and consumes the history. No readback,
+    // GPU wait or exposure from a previous scene after a menu / submersion.
+    id<MTLBuffer> adapt(id<MTLCommandBuffer> cmd,id<MTLTexture> color,float night,uint64_t frame,
+                        std::chrono::steady_clock::time_point now=std::chrono::steady_clock::now()) {
+        if(!(night>0.f)||!cmd||!color||!prepare(cmd.device)||!meter)return nil;
+        if(!exposure)exposure=[cmd.device newBufferWithLength:sizeof(float) options:MTLResourceStorageModePrivate];
+        if(!exposure)return nil;
+        auto enc=[cmd computeCommandEncoder];
+        if(!enc)return nil;
+        float dt=lastFrame && frame==lastFrame+1?std::chrono::duration<float>(now-lastTime).count():-1.f;
+        const simd_float2 timing={dt,night};
+        enc.label=@"Night eye adaptation";
+        [enc setComputePipelineState:meter];
+        [enc setTexture:color atIndex:0];
+        [enc setBuffer:exposure offset:0 atIndex:0];
+        [enc setBytes:&timing length:sizeof(timing) atIndex:1];
+        [enc dispatchThreadgroups:MTLSizeMake(1,1,1) threadsPerThreadgroup:MTLSizeMake(256,1,1)];
+        [enc endEncoding];
+        lastTime=now;
+        lastFrame=frame;
+        return exposure;
     }
 
     id<MTLTexture> encode(id<MTLCommandBuffer> cmd,id<MTLTexture> color,id<MTLTexture> depth,

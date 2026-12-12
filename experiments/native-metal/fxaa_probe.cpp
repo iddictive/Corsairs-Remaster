@@ -156,6 +156,49 @@ void verifySeaLens(id<MTLCommandQueue> queue) {
     need(change(glow,112,112)>0 && change(glow,20,112)==0, "bounded specular bloom");
 }
 
+void verifySeaAdaptation(id<MTLCommandQueue> queue) {
+    storm_metal::FXAAPass pass;
+    need(pass.initialize(queue.device, MTLPixelFormatBGRA8Unorm), "meter output");
+    constexpr int w=64;
+    auto scene=makeTexture(queue.device,w,w,MTLPixelFormatRGBA16Float);
+    auto out=makeTexture(queue.device,w,w,MTLPixelFormatBGRA8Unorm);
+    std::vector<simd_half4> pixels(w*w);
+    auto run=[&](int hz,bool aa) {
+        storm_metal::SeaLens lens;
+        uint64_t frame=0;
+        auto now=std::chrono::steady_clock::now();
+        auto render=[&](float key,int count,float night) {
+            std::fill(pixels.begin(),pixels.end(),simd_make_half4(key,key,key,.5f));
+            for(int y=30;y<34;y++)for(int x=30;x<34;x++)
+                pixels[y*w+x]=simd_make_half4(.07f,.07f,.07f,.5f);
+            pixels[0]=simd_make_half4(0,0,0,.5f);
+            pixels[1]=simd_make_half4(2,1,.5f,.5f);
+            [scene replaceRegion:MTLRegionMake2D(0,0,w,w) mipmapLevel:0 withBytes:pixels.data() bytesPerRow:w*8];
+            auto cmd=[queue commandBuffer];
+            id<MTLBuffer> gain=nil;
+            for(int i=0;i<count;++i) {
+                now+=std::chrono::nanoseconds(1000000000/hz);
+                gain=lens.adapt(cmd,scene,night,++frame,now);
+            }
+            need(bool(gain)==(night>0.f),"night meter only");
+            need(pass.encode(cmd,scene,out,aa,2,true,nil,gain),"adapted composite");
+            wait(cmd);
+            auto image=download(out);
+            need(image.at(32,32)[3]==128,"preserve scene alpha");
+            if(!aa)need(image.at(0,0)[2]==0 && image.at(1,0)[2]>225,"black and lamp core");
+            return int(image.at(32,32)[1]);
+        };
+        int base=render(.025f,1,1), adapted=render(.025f,3*hz,1);
+        int flash=render(.5f,1,1), bright=render(.5f,hz,1);
+        need(adapted>base+3 && adapted<base*1.55f,"recover night detail, not daylight");
+        need(flash>bright && flash<=adapted && bright<=base+1,"smooth flash recovery");
+        need(render(.025f,hz,0)==base,"day remains authored");
+        need(render(.025f,1,1)==base,"stale history is discarded");
+        return adapted;
+    };
+    need(std::abs(run(10,false)-run(60,true))<=1,"same adaptation time with and without AA");
+}
+
 void verifySceneRange(id<MTLCommandQueue> queue) {
     storm_metal::FXAAPass pass;
     need(pass.initialize(queue.device, MTLPixelFormatBGRA8Unorm), "display output");
@@ -191,6 +234,7 @@ int main() {
         need(queue != nil, "Metal command queue");
         verifySceneRange(queue);
         verifySeaLens(queue);
+        verifySeaAdaptation(queue);
 
         NSError *error = nil;
         storm_metal::FXAAPass pass;

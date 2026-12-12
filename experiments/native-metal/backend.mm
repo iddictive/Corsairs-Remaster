@@ -969,11 +969,11 @@ uint32_t Release()override{if(!refs)return 0;--refs;if(!draining&&refs==childRef
  }
  // Readbacks project without closing the FP16 scene. At the HUD boundary
  // combine tone mapping, optional FXAA and grading in one output draw.
- bool projectHDR(bool close,bool aa=false,unsigned grade=0,id<MTLTexture> lens=nil){
+ bool projectHDR(bool close,bool aa=false,unsigned grade=0,id<MTLTexture> lens=nil,id<MTLBuffer> exposure=nil){
   if(!sceneHDR)return true;
   if(!flushPendingClear())return false;
   finish();if(!command)command=[queue commandBuffer];
-  if(!fxaaPass.encode(command,hdrColor,displaySceneColor(),aa,grade,hdrLit||waterSnapshotTaken,lens))return false;
+  if(!fxaaPass.encode(command,hdrColor,displaySceneColor(),aa,grade,hdrLit||waterSnapshotTaken,lens,exposure))return false;
   if(close){sceneHDR=false;sceneAA().invalidate(true,false);}
   if(aa)++fxaaFrames;
   return true;
@@ -1654,8 +1654,13 @@ flushPendingClear();finish();if(!prepareLocalWeather())return;if(!command)comman
   id<MTLTexture> lens=nil;
   if(seaGradeActive&&waterSnapshotTaken&&sceneDepthReady&&!underwaterActive&&!(waterDepth>0.f))
    lens=seaLens.encode(command,sceneColor(),sceneDepth(),seaLensInput,sceneReverseZEnabled);
-  if(sceneHDR){if(!projectHDR(true,fxaaEnabled,gradeMode,lens))return;}
-  else if(sceneCompositeReady&&copySceneForPostFX()&&fxaaPass.encode(command,hudSceneSnapshot,sceneColor(),fxaaEnabled,gradeMode,false,lens)&&fxaaEnabled)++fxaaFrames;
+  id<MTLBuffer> exposure=nil;
+  if(seaGradeActive&&!underwaterActive&&!(waterDepth>0.f)){
+   auto night=storm_metal::panoramaPhase(dynamicSkyInput.hour,true).z;
+   exposure=seaLens.adapt(command,sceneColor(),night,frameCounter);
+  }
+  if(sceneHDR){if(!projectHDR(true,fxaaEnabled,gradeMode,lens,exposure))return;}
+  else if(sceneCompositeReady&&copySceneForPostFX()&&fxaaPass.encode(command,hudSceneSnapshot,sceneColor(),fxaaEnabled,gradeMode,false,lens,exposure)&&fxaaEnabled)++fxaaFrames;
   completeSceneScale();
  }
  bool flushPendingClear(){
