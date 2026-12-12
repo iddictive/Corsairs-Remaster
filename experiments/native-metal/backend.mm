@@ -18,6 +18,7 @@ extern "C" void StormMetalLandLocation(void*pointer,bool active);
 #include "anti_tiling_policy.hpp"
 #include "anti_tiling_msl.hpp"
 #include "fxaa.hpp"
+#include "sea_lens.hpp"
 #include "underwater_medium.hpp"
 #include "ocean_floor.hpp"
 #include "shared/sea_camera_medium.hpp"
@@ -118,7 +119,7 @@ O rawLitVertex(float3 local,float3 sourceNormal,float4 authored,float4 authoredS
  float4 specularMaterial=r.specularFromColor?authoredSpecular:r.materialSpecular;float3 vertexToEye=r.cameraPosition.xyz-worldPosition,specularLighting=0;for(uint n=0;n<8;n++)if(!r.unlit&&(r.lightMask&(1u<<n))){float attenuation=1.;if(n==0&&(r.directionalMask&1u)){if(r.sunCutoffZ>0.f&&worldPosition.z>=r.sunCutoffZ)continue;attenuation-=roomWeight;}float3 direction;if(r.directionalMask&(1u<<n))direction=normalize(-r.lightDirection[n].xyz);else{direction=r.lightPositionRange[n].xyz-worldPosition;float distance=length(direction),range=max(r.lightPositionRange[n].w,.001f);if(distance>range)continue;float3 a=r.lightAttenuation[n].xyz;float ratio=distance/range,edge=max(0.f,1.f-ratio*ratio);attenuation=(edge*edge)/max(.0001,a.x+a.y*distance+a.z*distance*distance);direction=normalize(direction);if(r.spotMask&(1u<<n)){float rho=dot(normalize(-r.lightDirection[n].xyz),direction);float inner=cos(r.lightSpot[n].x*.5),outer=cos(r.lightSpot[n].y*.5),spot=rho>=inner?1.:rho<=outer?0.:pow(clamp((rho-outer)/max(.000001,inner-outer),0.,1.),r.lightSpot[n].z);attenuation*=spot;}}float signedCosine=dot(normal,direction);float ndotl=max(0.,signedCosine);float response=ndotl;if(r.outdoorResponse&&(r.directionalMask&(1u<<n)))response=((r.authoredAlpha&16u)?.96:.82)*max(0.,(response-.04)/.96);
  // ShipSail draws one two-sided surface. Evaluate direct diffuse for
  // the face the camera sees, blending only at the silhouette to avoid
- // a per-vertex flip on billowing canvas. Specular and sky keep N.
+ // a per-vertex flip on billowing canvas.
  // Retain the result in directSun so the existing shadow path applies.
  if(n==0&&r.sailEye.w>0.f&&(r.directionalMask&1u)){
   float3 eye=r.sailEye.xyz-worldPosition;
@@ -137,10 +138,14 @@ O rawLitVertex(float3 local,float3 sourceNormal,float4 authored,float4 authoredS
   float cosine=dot(normal,toEye)*rsqrt(max(dot(toEye,toEye),1.e-8f));
   float grazing=1.f-saturate(cosine*cosine);
   float3 visible=normal*clamp(cosine*8.f,-1.f,1.f);
-  float3 sky=r.sceneAmbient.rgb+skyIrradiance(visible,r.skyLight);
+  float3 sky=skyIrradiance(visible,r.skyLight);
+  float3 bounce=shipSeaBounce(skyIrradiance(float3(0,1,0),r.skyLight),visible.y,!(r.authoredAlpha&16u));
+  // Replace the single-sided SH term; direct light stays in the shadow path.
+  lighting+=skyAlbedo*(sky+bounce-skyIrradiance(normal,r.skyLight));
+  sky+=r.sceneAmbient.rgb;
   float dye=max(u.factor.r,max(u.factor.g,u.factor.b));
-  float fibre=mix(.21f,.055f,smoothstep(.22f,.92f,dye));
-  specularLighting+=sky*(.016f+fibre*grazing*grazing);
+  float fibre=mix(.29f,.055f,smoothstep(.22f,.92f,dye));
+  specularLighting+=sky*(.035f+fibre*grazing);
   // Roll off only the lit canvas highlights, before clipping loses folds.
   float peak=max(lighting.r,max(lighting.g,lighting.b));
   float excess=max(0.f,peak-.68f);
@@ -599,6 +604,7 @@ struct Device : storm_render::Device {
  std::array<storm_metal::SceneMSAA,FrameFlightRing::count+1> sceneMSAA;unsigned encoderSamples=1;
  storm_metal::AntialiasingMode antialiasingMode=[](){const char*v=std::getenv("STORM_METAL_AA_MODE");if(v&&v[0]>='0'&&v[0]<='3'&&!v[1])return static_cast<storm_metal::AntialiasingMode>(v[0]-'0');const char*legacy=std::getenv("STORM_METAL_ANTIALIASING");return legacy&&std::strcmp(legacy,"1")==0?storm_metal::AntialiasingMode::MSAA4FXAA:storm_metal::AntialiasingMode::Off;}();
  unsigned msaaSamples=[](){const char*v=std::getenv("STORM_METAL_MSAA");return v&&v[0]&&!v[1]&&(v[0]=='0'||v[0]=='2'||v[0]=='4'||v[0]=='8')?unsigned(v[0]-'0'):4u;}();
+ storm_metal::SeaLens seaLens; storm_metal::SeaLensInput seaLensInput{};
  storm_metal::FXAAPass fxaaPass;storm_metal::UnderwaterMedium underwaterMedium;storm_metal::UnderwaterUniforms underwaterUniforms{};storm_metal::OceanFloorRenderer oceanFloor;std::chrono::steady_clock::time_point oceanFloorEpoch=std::chrono::steady_clock::now();bool fxaaEnabled=storm_metal::antialiasingUsesFXAA(antialiasingMode);uint64_t fxaaFrames=0;
  storm_metal::MetalFXScene metalFX;unsigned upscalingMode=[](){const char*v=std::getenv("STORM_METAL_UPSCALING");return v&&v[0]>='0'&&v[0]<='3'&&!v[1]?unsigned(v[0]-'0'):0u;}();
  id<MTLTexture> hdrColor=nil;bool sceneHDR=false,hdrLit=false;
@@ -971,11 +977,11 @@ uint32_t Release()override{if(!refs)return 0;--refs;if(!draining&&refs==childRef
  }
  // Readbacks project without closing the FP16 scene. At the HUD boundary
  // combine tone mapping, optional FXAA and grading in one output draw.
- bool projectHDR(bool close,bool aa=false,unsigned grade=0){
+ bool projectHDR(bool close,bool aa=false,unsigned grade=0,id<MTLTexture> lens=nil){
   if(!sceneHDR)return true;
   if(!flushPendingClear())return false;
   finish();if(!command)command=[queue commandBuffer];
-  if(!fxaaPass.encode(command,hdrColor,displaySceneColor(),aa,grade,hdrLit||waterSnapshotTaken))return false;
+  if(!fxaaPass.encode(command,hdrColor,displaySceneColor(),aa,grade,hdrLit||waterSnapshotTaken,lens))return false;
   if(close){sceneHDR=false;sceneAA().invalidate(true,false);}
   if(aa)++fxaaFrames;
   return true;
@@ -1070,7 +1076,7 @@ fragment DepthOut depth_copy_fs(float4 p [[position]],depth2d<float> source [[te
  }
  void retireFlight(size_t slot,bool wait){auto&flight=flights[slot];if(!flight.command)return;const bool trackPerf=profile.enabled||storm::perf::IsActive();if(wait&&flight.command.status<MTLCommandBufferStatusCompleted){double waitBegin=trackPerf?FrameProfile::now():0;[flight.command waitUntilCompleted];if(trackPerf)profile.waitMs+=FrameProfile::now()-waitBegin;}if(flight.command.status<MTLCommandBufferStatusCompleted)return;if(profile.enabled)profile.commandComplete(flight.command,flight.frame);if(flight.command.GPUStartTime>0&&flight.command.GPUEndTime>=flight.command.GPUStartTime){const double cmdGpuMs=(flight.command.GPUEndTime-flight.command.GPUStartTime)*1000.;lightShafts.observeFrameGPU(cmdGpuMs);if(storm::perf::IsActive())storm::perf::RecordGpuCommandDuration(cmdGpuMs);}if(flight.command.error)fprintf(stderr,"[StormMetal] command error %s\n",flight.command.error.localizedDescription.UTF8String);if(flight.luminancePending&&flight.command.status==MTLCommandBufferStatusCompleted){float luminance=0;auto texture=cinematicLuminance[slot];[texture getBytes:&luminance bytesPerRow:sizeof(luminance) fromRegion:MTLRegionMake2D(0,0,1,1) mipmapLevel:0];auto now=std::chrono::steady_clock::now();float seconds=cinematicLastFrame.time_since_epoch().count()?std::chrono::duration<float>(now-cinematicLastFrame).count():1.f/60.f;cinematicLastFrame=now;if(std::isfinite(luminance))cinematicExposure.update(luminance,seconds);}frameArena.rewindAfterCompletion(slot,flight.command);flight={};flightRing.retire(slot);}
  void retireCompletedFlights(){for(size_t slot=0;slot<flights.size();++slot)retireFlight(slot,false);}
- void prepareFrameSlot(){advanceSceneDepthEpoch();waterSnapshotTaken=false;advancedParticleArenaBytes=0;++frameCounter;++dynamicSkyFrame;++seaReflectionFrame;retireCompletedFlights();const size_t slot=flightRing.current;if(flightRing.mustWaitBeforeReuse())retireFlight(slot,true);frameArena.select(slot);}
+ void prepareFrameSlot(){advanceSceneDepthEpoch();waterSnapshotTaken=false;seaLensInput={};advancedParticleArenaBytes=0;++frameCounter;++dynamicSkyFrame;++seaReflectionFrame;retireCompletedFlights();const size_t slot=flightRing.current;if(flightRing.mustWaitBeforeReuse())retireFlight(slot,true);frameArena.select(slot);}
  bool beginDynamicSky(float hour,float deltaSeconds,float coverage,float density,float windAngle,float windSpeed,float legacyBlend,float sunX,float sunY,float sunZ,uint32_t fogColor){
   dynamicSkyInput.hour=hour; // Weather remains the aim daylight owner with authored sky too.
   dynamicSkyActive=false;if(!metal)return false;
@@ -1653,8 +1659,11 @@ flushPendingClear();finish();if(!prepareLocalWeather())return;if(!command)comman
   if(cinematicActive){if(!encodeCinematicScene()){fprintf(stderr,"[StormMetal] cinematic postfx disabled after setup failure\n");cinematic=false;}else if(!cinematicPostFXLogged){fprintf(stderr,"[StormMetal] cinematic postfx active: FP16 half-resolution bloom, indoor scene boundary\n");cinematicPostFXLogged=true;}}
   if(shaftsActive){if(loggedShaftApertures!=lightShaftMeshes.size()){loggedShaftApertures=lightShaftMeshes.size();fprintf(stderr,"[StormMetal] shaft apertures n=%zu",lightShaftMeshes.size());for(const auto&opening:lightShaftMeshes)fprintf(stderr," c=(%.2f,%.2f,%.2f) hw=%.2f hh=%.2f",opening.center.x,opening.center.y,opening.center.z,opening.halfWidth,opening.halfHeight);fprintf(stderr,"\n");}simd_float4x4 viewMatrix,projectionMatrix;memcpy(&viewMatrix,&matrices[storm_render::TransformView],64);projectionMatrix=physicalProjectionFor(sceneReverseZEnabled);simd_float3 sun={lights[0].Direction.x,lights[0].Direction.y,lights[0].Direction.z};if(simd_length(sun)>.001f)lightShafts.encode(metal,command,sceneDepth(),sceneColor(),lightShaftMeshes.data(),unsigned(lightShaftMeshes.size()),simd_mul(projectionMatrix,viewMatrix),simd_inverse(viewMatrix).columns[3].xyz,landShadow.worldOrigin,simd_normalize(sun),lightShaftsEnabled,landShadow.locationActive,landShadow.indoor,sceneReverseZEnabled,{lights[0].Diffuse.r,lights[0].Diffuse.g,lights[0].Diffuse.b});}
   if(underwaterActive){underwaterUniforms.parameters.x=waterDepth;if(!copySceneForPostFX()||!underwaterMedium.encode(metal,command,hudSceneSnapshot,sceneDepth(),sceneColor(),underwaterUniforms))fprintf(stderr,"[StormMetal] underwater scene pass unavailable\n");else sceneAA().invalidate(true,false);}
-  if(sceneHDR){if(!projectHDR(true,fxaaEnabled,gradeMode))return;}
-  else if(sceneCompositeReady&&copySceneForPostFX()&&fxaaPass.encode(command,hudSceneSnapshot,sceneColor(),fxaaEnabled,gradeMode)&&fxaaEnabled)++fxaaFrames;
+  id<MTLTexture> lens=nil;
+  if(seaGradeActive&&waterSnapshotTaken&&sceneDepthReady&&!underwaterActive&&!(waterDepth>0.f))
+   lens=seaLens.encode(command,sceneColor(),sceneDepth(),seaLensInput,sceneReverseZEnabled);
+  if(sceneHDR){if(!projectHDR(true,fxaaEnabled,gradeMode,lens))return;}
+  else if(sceneCompositeReady&&copySceneForPostFX()&&fxaaPass.encode(command,hudSceneSnapshot,sceneColor(),fxaaEnabled,gradeMode,false,lens)&&fxaaEnabled)++fxaaFrames;
   completeSceneScale();
  }
  bool flushPendingClear(){
@@ -2378,7 +2387,11 @@ storm_render::Result applyStateLegacy(uint64_t shaderKey,id<MTLLibrary> shaderLi
    }
   }
  }
- if(modernWater&&(kind==SeaShaderKind::Sea2||kind==SeaShaderKind::Sea3||kind==SeaShaderKind::Sun))prepareSeaScene(uniforms);
+ if(modernWater&&(kind==SeaShaderKind::Sea2||kind==SeaShaderKind::Sea3||kind==SeaShaderKind::Sun)){
+  if(prepareSeaScene(uniforms)&&kind!=SeaShaderKind::Sun)
+   seaLensInput=storm_metal::SeaLensInput::make(uniforms.sunScreen,uniforms.solarSpectrum.xyz,
+     uniforms.pc[31].w,stormBlend,uniforms.projection.columns[1].y,cinematic,lightShaftsEnabled);
+ }
  uniforms.hdr=sceneHDR&&target==back;
  if(primitives&&(kind==SeaShaderKind::Sea2||kind==SeaShaderKind::Sea3))captureAimModelBeforeDraw(true);
  const auto savedDepthWrite=rs[storm_render::RenderDepthWrite];
@@ -2961,7 +2974,10 @@ if(rawOutdoor||rawIndoor||rawSeaLit||rawDynamicSail||rawWorld||rawSkinned||rawWd
                        modernLighting&&outdoorSkyLightingReady()&&
                        (rawSeaLit||rawWorld||rawSkinned||rawDynamicSail);
  if(seaOutdoor){
-  const simd_float4 seaSkyTint=rawDynamicSail?simd_make_float4(.72f,.74f,.78f,1.f):simd_make_float4(.46f,.48f,.52f,1.f);
+  // The hull BRDF already accounts for sky reflectance and wet absorption.
+  const bool hull=shipDeck.active()&&landTexture&&shipDeck.role(landTexture->diagnosticLabel)>=2u;
+  const simd_float4 seaSkyTint=hull?simd_make_float4(1.f,1.f,1.f,1.f):
+      rawDynamicSail?simd_make_float4(.72f,.74f,.78f,1.f):simd_make_float4(.46f,.48f,.52f,1.f);
   raw.materialAmbient=raw.diffuseFromColor?seaSkyTint:(materialDiffuse*seaSkyTint);
   raw.materialSkyAmbient=seaSkyTint;
   raw.ambientFromColor=0;
@@ -2989,7 +3005,12 @@ if(priorSeaSun&&!(raw.lightMask&1u)){const auto sun=landShadow.traversalSunSnaps
  if(rawDynamicSail&&modernLit&&rs[storm_render::RenderLighting]&&!landShadow.locationActive&&
     !worldMapModelRole&&!offscreenPointCasterDepth&&target==back&&zbuffer==depth){
   static const bool enabled=[](){const char*mode=std::getenv("STORM_METAL_SAIL_TRANSMISSION");return !mode||std::strcmp(mode,"0")!=0;}();
-  if(enabled)raw.sailEye=simd_make_float4(cameraWorld.xyz,.26f);
+  if(enabled){
+   raw.sailEye=simd_make_float4(cameraWorld.xyz,.26f);
+   // ShipSail authors distinct ambient and directional coefficients.
+   // The generic sea tint would apply the weak direct response to both.
+   if(seaOutdoor){raw.materialSkyAmbient=materialAmbient;raw.authoredAlpha&=~8u;}
+  }
  }
  if((rainBody.x>0.f||rainBody.y>0.f)&&(rawSkinned||(rawSkinnedLayout&&dynamicSource))) {
   raw.bodyRain=rainBody;raw.sailEye=simd_make_float4(cameraWorld.xyz,0.f);

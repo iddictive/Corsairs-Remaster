@@ -135,31 +135,6 @@ float seaOrdinaryRange(constant SeaU& u) {
     float range=0.f;for(uint i=0;i<count;++i)range+=u.vc[226+i].z+u.vc[226+i].w;
     return range;
 }
-// Directional subsurface scattering on the simulated wave, after the peak /
-// light / view model in The Technical Art of Sea of Thieves (SIGGRAPH 2018).
-// Evaluated at vertices: no extra ocean pass, texture or per-pixel light loop.
-float3 seaSwellBody(float3 deep,SeaInput v,constant SeaU& u,float3 viewToEye) {
-    float range=seaOrdinaryRange(u);
-    if(range<=.001f||u.weatherFoam.w<=0.f)return deep;
-    float3 incident=pow(saturate(u.weatherFoam.rgb),float3(2.2f));
-    float3 eye=seaNormalize(viewToEye),n=seaNormalize(v.n);
-    float3 light=u.pc[31].xyz;
-    float back=saturate(dot(-eye,light));
-    // On a backlit swell, light travels through the crest into the face
-    // turned toward the viewer. Overcast/no direct light retains sky fill.
-    float lee=saturate(.5f-1.7f*dot(n.xz,light.xz));
-    float daylight=saturate(u.pc[31].w);
-    // The calm preset reaches 4.65 units of combined ordinary range, so a
-    // low range threshold still lit its repeated short crests turquoise.
-    // Require both a real swell and a thick, high crest. Keep the ordinary
-    // normal, reflected sky and weak broad body scatter at every sea state.
-    float high=smoothstep(.48f,.69f,v.ordinaryHeight/range)*saturate(v.ordinaryActive);
-    float opticalCrest=min(smoothstep(4.7f,9.5f,range),smoothstep(3.4f,6.5f,v.ordinaryHeight));
-    float crest=high*opticalCrest;
-    float weight=crest*(.15f+daylight*(.16f+.80f*back*back)*lee);
-    return deep*float3(.73f,.83f,.92f)+incident*(float3(.003f,.034f,.070f)+
-           float3(.009f,.225f,.215f)*weight);
-}
 SeaO seaBase(SeaInput v,constant SeaU& u,thread float& logicalClipZ) {
     SeaO o;
     // m4x4 uses four constant rows; sea.cpp explicitly transposes the WVP.
@@ -195,6 +170,7 @@ SeaO seaBase(SeaInput v,constant SeaU& u,thread float& logicalClipZ) {
     o.t4.x=seaOrdinaryRange(u); // unused legacy interpolator: physical wave range for modern facets
     o.t4.y=saturate(v.ordinaryHeight/max(o.t4.x,.001f))*saturate(v.ordinaryActive);
     o.t4.z=v.wakeTurbulence;
+    o.t4.w=saturate(v.ordinaryActive);
     return o;
 }
 void seaColors(thread SeaO& o,SeaInput v,constant SeaU& u) {
@@ -658,10 +634,40 @@ float3 weatherBoundedReflection(float3 value,constant SeaU&u) {
     float ceiling=u.weatherWater.w;
     return value*min(1.f,ceiling/max(valueY,.0001f));
 }
-float4 modernSeaMaterial(SeaO o,constant SeaU& u,float3 normal,float3 eye,float3 reflection) {
+// The native height atlas is positive (mean .46), not signed displacement.
+// Colour the water column, not the reflected ship or transmitted seabed.
+float3 seaSwellBody(SeaO o,constant SeaU& u,float3 n,float3 eye,float sunVis) {
+    const float wave=smoothstep(.5f,5.f,o.t4.x)*o.t4.w;
+    if(wave<=0.f||u.weatherFoam.w<=0.f)return o.waterBody;
+    const float h=o.t4.y;
+    const float exposure=smoothstep(.31f,.58f,h);
+    const float crest=smoothstep(.45f,.65f,h)*smoothstep(1.5f,5.f,h*o.t4.x);
+    const float3 light=seaNormalize(dot(u.solarDirectionBlend.xyz,u.solarDirectionBlend.xyz)>.25f
+                                   ?u.solarDirectionBlend.xyz:u.pc[31].xyz);
+    const float back=saturate(dot(-eye,light));
+    const float lee=saturate(.5f-2.f*dot(n.xz,light.xz));
+    const float direct=saturate(u.pc[31].w)*sunVis*(1.f-.75f*saturate(u.seaOpticsParams.z));
+    const float3 spectrum=u.solarSpectrum.w>0.f?u.solarSpectrum.rgb:float3(1.f);
+    const float3 incident=modernSeaLinear(saturate(u.weatherFoam.rgb));
+    // White water gives the incident sky level. The sheltered face returns
+    // more blue than green; a thin backlit ridge also passes green light.
+    float3 deep=o.waterBody*mix(float3(.50f,.58f,.79f),float3(.95f,1.09f,1.06f),exposure);
+    float3 fill=float3(.002f,.024f,.058f)*(.24f+.76f*exposure);
+    float3 through=float3(.012f,.26f,.21f)*crest*(.12f+direct*spectrum*(.23f+back*back)*(.24f+.76f*lee));
+    return mix(o.waterBody,deep+incident*(fill+through),wave);
+}
+// Part of the sky seen by a tilted facet is masked by the next swell.
+// Keep the true grazing horizon and resolved reflected geometry intact.
+float seaSkyReturn(SeaO o,float3 eye,float3 normal,float fresnel,float geometry) {
+    float wave=smoothstep(.5f,6.f,o.t4.x)*o.t4.w;
+    float horizon=smoothstep(.025f,.16f,abs(eye.y));
+    float blocked=1.f-smoothstep(-.10f,.24f,2.f*dot(normal,eye)*normal.y-eye.y);
+    return fresnel*(1.f-wave*horizon*blocked*(1.f-geometry)*.68f);
+}
+float4 modernSeaMaterial(SeaO o,constant SeaU& u,float3 normal,float3 eye,float3 reflection,float geometry=0.f) {
     float facing=saturate(dot(normal,eye));
     float grazing=1.f-facing,g2=grazing*grazing;
-    float fresnel=.02037f+.97963f*g2*g2*grazing;
+    float fresnel=seaSkyReturn(o,eye,normal,.02037f+.97963f*g2*g2*grazing,geometry);
     float3 body=o.waterBody*(.72f+.28f*saturate(normal.y));
     // A bounded surface transmission lobe: no invented seabed/keel distance.
     // It vanishes at the horizon, preserving the reflecting opaque silhouette.
@@ -940,7 +946,7 @@ float4 modernSeaDepthComposite(SeaO o,constant SeaU&u,float3 normal,float3 env,f
     // True grazing horizon assist keeps distant silhouettes intact while letting
     // wave facets modulate Fresnel naturally on near and mid-range water.
     float3 macroN=seaNormalize(o.surfaceNormal);
-    float fresnel=modernSeaWaveFresnel(normal,macroN,eye,o.viewToEye.y);
+    float fresnel=seaSkyReturn(o,eye,normal,modernSeaWaveFresnel(normal,macroN,eye,o.viewToEye.y),reflectedGeometry);
     float3 transmission=float3(0),transmitted=float3(0);
     float3 body=o.waterBody*(.72f+.28f*saturate(normal.y));
     float coastDist=2400.f;
@@ -1053,7 +1059,7 @@ float2 seaDetailToWorld(float2 slope){return float2(.8f*slope.x+.6f*slope.y,-.6f
 // screen overlay. Bending the primary train with a crossing train produces
 // compressed crest facets and wider troughs as the sun/camera move. Work in
 // world space after the native origin rebase and use its periodic wave clocks.
-float2 modernSeaShortSlope(SeaO o,constant SeaU& u,texture3d<float> bump,sampler sampleState,float envelope,SeaFootprint fp) {
+float2 modernSeaShortSlope(SeaO o,constant SeaU& u,texture3d<float> bump,sampler sampleState,float envelope,SeaFootprint fp,bool planar=false) {
     if(o.t4.x<=.001f||!u.bumpIsVolume||u.vc[2].w!=1.f)return float2(0.f);
     // Anchor fine short slopes strictly to world coordinates (zero surfaceNormal.xz
     // displacement) so passing swells never whip ripples across tiles. Compute
@@ -1070,10 +1076,12 @@ float2 modernSeaShortSlope(SeaO o,constant SeaU& u,texture3d<float> bump,sampler
     if(signal<=0.f||envelope<=0.f)return float2(0.f);
     float2 phase=modernSeaBumpPhases(o,u);
     float3 n1=bump.sample(sampleState,float3(uv1,fract(phase.y+.471f)),gradient3d(float3(dx1,0.f),float3(dy1,0.f))).bgr*2.f-1.f;
-    float2 w1=float2(c1*n1.x+s1*n1.z,-s1*n1.x+c1*n1.z)/max(n1.y,.38f);
+    // SimpleSea duplicates Z into G and stretches XZ before normalizing.
+    // Its G is not the vertical component and cannot divide the gradient.
+    float2 w1=float2(c1*n1.x+s1*n1.z,-s1*n1.x+c1*n1.z)*(planar?.10f:1.f/max(n1.y,.38f));
 
     float3 n2=bump.sample(sampleState,float3(uv2,fract(1.f-phase.x+.613f)),gradient3d(float3(dx2,0.f),float3(dy2,0.f))).bgr*2.f-1.f;
-    float2 w2=float2(c2*n2.x+s2*n2.z,-s2*n2.x+c2*n2.z)/max(n2.y,.38f);
+    float2 w2=float2(c2*n2.x+s2*n2.z,-s2*n2.x+c2*n2.z)*(planar?.10f:1.f/max(n2.y,.38f));
     float w2Fade=1.f-smoothstep(.045f,.24f,fp.aniso);
 
     float rough=smoothstep(.4f,8.f,o.t4.x);
@@ -1107,6 +1115,19 @@ float2 modernSeaCapillarySlope(SeaO o,constant SeaU& u,float envelope,SeaFootpri
     float2 slopeLocal=float2(c35*sl.x+s35*sl.y,-s35*sl.x+c35*sl.y);
     return (windDir*slopeLocal.x+crossDir*slopeLocal.y)*windScale;
 }
+// Bridge the long mesh swell and the sub-metre normal atlas with elongated
+// wind waves. Differentiate the advected height field in its own basis, so
+// no repeating sine fronts or camera-relative UV shifts enter reflections.
+float2 modernSeaWindSlope(SeaO o,constant SeaU& u,float envelope,SeaFootprint fp) {
+    float resolved=1.f-smoothstep(.48f,2.1f,fp.aniso);
+    float strength=envelope*o.t4.w*resolved*smoothstep(.5f,4.f,o.t4.x);
+    if(strength<=.001f||seaUnderSurface(o,u))return float2(0.f);
+    float2 wind=modernSeaWindDir(u),across=float2(-wind.y,wind.x);
+    float2 p=float2(dot(o.worldXZ,wind)*.38f-u.seaOpticsParams.x*.49f,dot(o.worldXZ,across)*.16f);
+    float3 wave=seaGradNoiseD(p);
+    float steepness=mix(.032f,.088f,saturate(u.seaOpticsParams.y))*(1.f+.38f*wave.x);
+    return (wind*wave.y+across*(.16f/.38f)*wave.z)*(strength*steepness);
+}
 float3 modernSeaApplyShortSlope(float3 n,float2 slope) {
     return seaNormalize(float3(n.x+slope.x*n.y,n.y,n.z+slope.y*n.y));
 }
@@ -1135,7 +1156,7 @@ float3 modernSeaCubeNormal(SeaO o,constant SeaU& u,texture2d<float> flat,texture
     float3 n=seaCubeFacetNormal(o,coarseRaw,fineRaw,envelope,fp);
     float2 shortSlope=modernSeaShortSlope(o,u,bump,sampleState,envelope,fp);
     float2 capSlope=modernSeaCapillarySlope(o,u,envelope,fp);
-    float2 combinedMicro=shortSlope+capSlope;
+    float2 combinedMicro=shortSlope+capSlope+modernSeaWindSlope(o,u,envelope,fp);
     if(any(combinedMicro!=float2(0.f)))n=modernSeaApplyShortSlope(n,combinedMicro);
     float3 macroN=seaNormalize(o.surfaceNormal);
     float3 avgNormal=.45f*macroN+.55f*n;
@@ -1598,27 +1619,12 @@ float4 sea2ModernColor(SeaO o,constant SeaU& u,array<texture2d<float>,8> t,textu
     }
     float3 macroN=seaNormalize(o.surfaceNormal);
     float fresnel=modernSeaWaveFresnel(n,macroN,eye,o.viewToEye.y);
-    // Continuous fragment-level wave-crest subsurface scattering (above-water only).
     const float dynSunLen2=dot(u.solarDirectionBlend.xyz,u.solarDirectionBlend.xyz);
     const float pcSunLen2=dot(u.pc[31].xyz,u.pc[31].xyz);
     const float daylight=saturate(u.pc[31].w);
     const float3 specTint=u.solarSpectrum.w>0.f?u.solarSpectrum.rgb:float3(1.f);
     const float storm=saturate(u.seaOpticsParams.z);
-    if(o.t4.x>.6f&&u.weatherFoam.w>0.f) {
-        float3 sssLightDir=(dynSunLen2>.25f)?(u.solarDirectionBlend.xyz*rsqrt(dynSunLen2))
-                         :((pcSunLen2>.25f)?(u.pc[31].xyz*rsqrt(pcSunLen2)):float3(0.f,1.f,0.f));
-        float sssGate=smoothstep(.6f,5.5f,o.t4.x);
-        float crestMask=smoothstep(.26f,.86f,o.t4.y)*saturate(1.f-macroN.y+.35f);
-        float forwardAlign=pow(saturate(dot(-eye,sssLightDir)),3.0f);
-        float lee=saturate(.5f-1.2f*dot(macroN.xz,sssLightDir.xz));
-        float bodyLuma=dot(o.waterBody,float3(.2126f,.7152f,.0722f));
-        float ambientFill=.10f*saturate(bodyLuma*12.f);
-        float sssStrength=sssGate*crestMask*(ambientFill+daylight*(.26f+.85f*forwardAlign)*(.45f+.55f*lee)*mix(.16f,1.f,sunVis))*mix(1.f,.38f,storm);
-        float3 incident=modernSeaLinear(saturate(u.weatherFoam.rgb));
-        float3 sssTint=mix(float3(.014f,.21f,.23f),float3(.036f,.34f,.30f)*specTint,forwardAlign);
-        o.waterBody+=incident*sssTint*sssStrength;
-    }
-    o.waterBody*=mix(.62f,1.f,sunVis);
+    o.waterBody=seaSwellBody(o,u,n,eye,sunVis)*mix(.62f,1.f,sunVis);
     // Preserve crisp micro-facet reflections on calm seas while keeping violent
     // storm wave reflections coherent.
     const SeaFootprint fp=modernSeaFootprint(o.worldXZ);
@@ -1678,7 +1684,7 @@ float4 sea2ModernColor(SeaO o,constant SeaU& u,array<texture2d<float>,8> t,textu
     if(u.depthRefractionEnabled)return seaWaterHalo(modernSeaDepthComposite(o,u,n,env,sheen,scene,sceneDepth,coastTex,cell,localTransport,sunVis,cubeSample.a),o,u,localTransport.a);
     // SunRoad fallback when depth refraction is disabled (e.g. sea_probe).
     float2 foamDx=dfdx(o.worldXZ),foamDy=dfdy(o.worldXZ);
-    float4 material=modernSeaMaterial(o,u,n,eye,env);
+    float4 material=modernSeaMaterial(o,u,n,eye,env,cubeSample.a);
     SeaFoamResult foam=modernSeaEvaluateFoam(o,u,macroN,eye,viewDist,false,0.f,2400.f,cell,foamDx,foamDy);
     foam.color*=mix(.72f,1.f,sunVis);
     if(foam.alpha>0.f) {
@@ -1815,7 +1821,8 @@ float4 sea3ModernColor(SeaO o,constant SeaU& u,array<texture2d<float>,8> t,textu
     const float envelope=modernSeaRippleEnvelope(o,u,fp);
     float3 n=modernSeaNormal(o,coarse,detail,envelope);
     float2 perturb=(coarse.xz*.25f+detail.xz*.06f)*envelope;
-    float2 shortSlope=modernSeaShortSlope(o,u,bump,s[0],envelope,fp)+modernSeaCapillarySlope(o,u,envelope,fp);
+    float2 shortSlope=modernSeaShortSlope(o,u,bump,s[0],envelope,fp,!seaUnderSurface(o,u))
+                     +modernSeaCapillarySlope(o,u,envelope,fp)+modernSeaWindSlope(o,u,envelope,fp);
     if(any(shortSlope!=float2(0.f))){
         float3 shortNormal=modernSeaApplyShortSlope(n,shortSlope);
         perturb+=shortNormal.xz-n.xz;
@@ -1859,6 +1866,8 @@ float4 sea3ModernColor(SeaO o,constant SeaU& u,array<texture2d<float>,8> t,textu
         if(u.depthRefractionEnabled)return seaWaterHalo(modernUnderDepthComposite(o,u,optics,env,sun,scene,sceneDepth),o,u,localTransport.a);
         return seaWaterHalo(float4(saturate(modernSeaDisplay(optics.tirColor*optics.refl+modernSeaLinear(env)*optics.trans+modernSeaLinear(sun))),0.f),o,u);
     }
+    float3 eye=seaNormalize(o.viewToEye);
+    o.waterBody=seaSwellBody(o,u,n,eye,visibility);
     float3 rawEnv=t[1].sample(s[1],screenUV+o.surfaceNormal.xz+seaBumpOffset(perturb,u.bump1)).rgb;
     float envLuma=dot(rawEnv,float3(.2126f,.7152f,.0722f));
     float envDamp=mix(.82f,.62f,smoothstep(.16f,.62f,envLuma));
@@ -1866,7 +1875,7 @@ float4 sea3ModernColor(SeaO o,constant SeaU& u,array<texture2d<float>,8> t,textu
     float3 sun=t[3].sample(s[3],screenUV+seaBumpOffset(perturb,u.bump3)).rgb;
     sun=modernSeaDisplay(modernSeaLinear(sun)*spec*visibility*.42f);
     if(u.depthRefractionEnabled)return seaWaterHalo(modernSeaDepthComposite(o,u,n,env,sun,scene,sceneDepth,coastTex,.58f*samples.coarse.a+.42f*samples.fine.a,localTransport),o,u,localTransport.a);
-    float4 material=modernSeaMaterial(o,u,n,seaNormalize(o.viewToEye),env);
+    float4 material=modernSeaMaterial(o,u,n,eye,env);
     // Preserve the previous linear-space sun energy without the redundant
     // display -> linear round trip, and without attenuating sun by water transmission.
     float3 withSun=modernSeaDisplay(material.rgb+modernSeaLinear(sun));

@@ -24,6 +24,7 @@ struct alignas(16) FXAAUniforms {
     simd_float4 texel_quality_threshold{};
     // x = minimum contrast threshold, y = FXAA enabled, z = scene LUT, w = tone map.
     simd_float4 minimum_enabled_padding{};
+    uint32_t hasLens = 0;
 };
 
 inline FXAAUniforms fxaaUniforms(NSUInteger width, NSUInteger height,
@@ -48,6 +49,7 @@ using namespace metal;
 struct FXAAUniforms {
     float4 texel_quality_threshold;
     float4 minimum_enabled_padding;
+    uint hasLens;
 };
 
 struct FXAAVertex {
@@ -108,8 +110,12 @@ float4 seaPostFinish(float4 graded, float2 uv, float gradeMode) {
 // Existing assets and blends use display-encoded RGB. Decode the peak for
 // Narkowicz's ACES fit and use one gain to keep the hue of bright highlights.
 // Keep the authored toe (especially night scenes) and alpha intact.
-float4 finishScene(float4 c, texture3d<float> lut, sampler linearClamp, float2 uv,
+float4 finishScene(float4 c, texture3d<float> lut, texture2d<float> lens, sampler linearClamp, float2 uv,
                    constant FXAAUniforms &uniforms) {
+    if (uniforms.hasLens) {
+        float3 energy = lens.sample(linearClamp, uv).rgb;
+        c.rgb = sqrt(max(c.rgb, 0.f) * max(c.rgb, 0.f) + energy);
+    }
     if (uniforms.minimum_enabled_padding.w > .5f) {
         c.rgb = clamp(c.rgb, 0.f, 16.f);
         const float peak = max(c.r, max(c.g, c.b));
@@ -124,6 +130,7 @@ float4 finishScene(float4 c, texture3d<float> lut, sampler linearClamp, float2 u
 fragment float4 fxaa_fs(FXAAVertex input [[stage_in]],
                texture2d<float, access::sample> scene [[texture(0)]],
                texture3d<float, access::sample> colorLUT [[texture(1)]],
+               texture2d<float> lens [[texture(2)]],
                sampler pointClamp [[sampler(0)]],
                sampler linearClamp [[sampler(1)]],
                constant FXAAUniforms &uniforms [[buffer(0)]]) {
@@ -133,7 +140,7 @@ fragment float4 fxaa_fs(FXAAVertex input [[stage_in]],
     const float minimumThreshold = uniforms.minimum_enabled_padding.x;
     const float4 center = scene.sample(pointClamp, input.uv);
     if (uniforms.minimum_enabled_padding.y < .5f)
-        return finishScene(center, colorLUT, linearClamp, input.uv, uniforms);
+        return finishScene(center, colorLUT, lens, linearClamp, input.uv, uniforms);
 
     const float lumaN  = MSLLuma(scene.sample(pointClamp, input.uv + float2(0, -texel.y)).rgb);
     const float lumaS  = MSLLuma(scene.sample(pointClamp, input.uv + float2(0,  texel.y)).rgb);
@@ -149,8 +156,19 @@ fragment float4 fxaa_fs(FXAAVertex input [[stage_in]],
                                                lumaSW, lumaSE);
     const float span = range.maximum - range.minimum;
     const float threshold = max(minimumThreshold, range.maximum * edgeThreshold);
-    if (span < threshold)
-        return finishScene(center, colorLUT, linearClamp, input.uv, uniforms);
+    if (span < threshold) {
+        float4 result = center;
+        // Reuse the resolved neighbourhood for fine material contrast. Do
+        // not sharpen silhouettes, flat sky, or invent new extrema.
+        if (uniforms.minimum_enabled_padding.z > 1.5f) {
+            float detail = lumaC - .25f * (lumaN + lumaS + lumaW + lumaE);
+            float gain = .55f * smoothstep(.008f, .04f, span) *
+                         (1.f - smoothstep(.6f * threshold, threshold, span));
+            float y = clamp(lumaC + detail * gain, range.minimum, range.maximum);
+            result.rgb *= 1.f + (y - lumaC) / max(lumaC, .06f);
+        }
+        return finishScene(result, colorLUT, lens, linearClamp, input.uv, uniforms);
+    }
 
     // The luma gradient chooses the edge normal.  Samples on that direction
     // reconstruct the edge while preserving texture detail along the edge.
@@ -178,7 +196,7 @@ fragment float4 fxaa_fs(FXAAVertex input [[stage_in]],
     const float lumaB = MSLLuma(rgbB);
     const float3 reconstructed = (lumaB < range.minimum || lumaB > range.maximum)
                                      ? rgbA : rgbB;
-    return finishScene(float4(reconstructed, center.a), colorLUT, linearClamp, input.uv, uniforms);
+    return finishScene(float4(reconstructed, center.a), colorLUT, lens, linearClamp, input.uv, uniforms);
 }
 )MSL";
 
@@ -255,7 +273,7 @@ struct FXAAPass {
     // gradeMode: 0 = off, 1 = interior scene LUT, 2 = dramatic cold sea LUT.
     bool encode(id<MTLCommandBuffer> command, id<MTLTexture> source,
                 id<MTLTexture> destination, bool enabled = true,
-                unsigned gradeMode = 0u, bool toneMap = false) {
+                unsigned gradeMode = 0u, bool toneMap = false, id<MTLTexture> lens = nil) {
         if (!command || !source || !destination || source == destination ||
             source.width != destination.width || source.height != destination.height ||
             (source.pixelFormat != destination.pixelFormat &&
@@ -283,6 +301,7 @@ struct FXAAPass {
             return false;
 
         FXAAUniforms uniforms = fxaaUniforms(source.width, source.height, enabled);
+        uniforms.hasLens = (gradeMode == 2u && lens != nil);
         uniforms.minimum_enabled_padding.z = float(gradeMode);
         uniforms.minimum_enabled_padding.w = toneMap ? 1.f : 0.f;
         MTLRenderPassDescriptor *pass = [MTLRenderPassDescriptor renderPassDescriptor];
@@ -294,6 +313,7 @@ struct FXAAPass {
         if (!encoder) return false;
         [encoder setRenderPipelineState:output];
         [encoder setFragmentTexture:source atIndex:0];
+        [encoder setFragmentTexture:(uniforms.hasLens ? lens : source) atIndex:2];
         [encoder setFragmentTexture:(gradeMode == 2u ? seaColorLUT : colorLUT) atIndex:1];
         [encoder setFragmentSamplerState:pointClamp atIndex:0];
         [encoder setFragmentSamplerState:linearClamp atIndex:1];

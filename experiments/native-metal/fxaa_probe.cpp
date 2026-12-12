@@ -2,6 +2,7 @@
 #import <Metal/Metal.h>
 
 #include "fxaa.hpp"
+#include "sea_lens.hpp"
 
 #include <algorithm>
 #include <array>
@@ -108,6 +109,53 @@ void copyHudColumn(id<MTLCommandQueue> queue, id<MTLTexture> destination,
     wait(command);
 }
 
+// An illuminated sky, a dark sail to the right of the sun, and one hot
+// reflection over a dark deck. Compare final pixels, not pipeline presence.
+void verifySeaLens(id<MTLCommandQueue> queue) {
+    constexpr unsigned w = 257, h = 129;
+    storm_metal::FXAAPass pass;
+    storm_metal::SeaLens lens;
+    need(pass.initialize(queue.device, MTLPixelFormatBGRA8Unorm), "sea resolve");
+    auto scene = makeTexture(queue.device, w, h, MTLPixelFormatRGBA16Float);
+    auto target = makeTexture(queue.device, w, h, MTLPixelFormatBGRA8Unorm);
+    auto depth = makeTexture(queue.device, w, h, MTLPixelFormatDepth32Float);
+    std::vector<_Float16> rgb(w*h*4);
+    std::vector<float> z(w*h);
+    auto render = [&](bool shafts, bool bloom, bool reverse, bool covered) {
+        for (unsigned y=0; y<h; ++y) for (unsigned x=0; x<w; ++x) {
+            bool clear = y<96 && !(x>134 && x<155 && y>55 && y<74) &&
+                         !(covered && x>116 && x<141 && y>52 && y<77);
+            int i = int(y*w+x);
+            z[i] = clear ? (reverse ? 0.f : 1.f) : .5f;
+            float c = clear ? .75f : (x>115 && x<140 && y>104 && y<119 ? 2.f : .1f);
+            rgb[4*i]=rgb[4*i+1]=rgb[4*i+2]=c;
+            rgb[4*i+3]=.5f;
+        }
+        [scene replaceRegion:MTLRegionMake2D(0,0,w,h) mipmapLevel:0 withBytes:rgb.data() bytesPerRow:w*8];
+        [depth replaceRegion:MTLRegionMake2D(0,0,w,h) mipmapLevel:0 withBytes:z.data() bytesPerRow:w*4];
+        auto command = [queue commandBuffer];
+        auto u = storm_metal::SeaLensInput::make({.5f,.5f,1,0},{1,.8f,.6f},1,0,2,bloom,shafts);
+        auto light = lens.encode(command,scene,depth,u,reverse);
+        need(bool(light)==(shafts||bloom), "optional sea lighting");
+        need(pass.encode(command,scene,target,false,2,true,light), "sea composite");
+        wait(command);
+        return download(target);
+    };
+    const auto off=render(false,false,false,false);
+    const auto rays=render(true,false,false,false);
+    const auto hidden=render(true,false,false,true);
+    const auto glow=render(false,true,false,false);
+    need(rays.pixels==render(true,false,true,false).pixels, "sea optics depth convention");
+    auto change=[&](const Image& image, int x, int y) {
+        const auto p=image.at(x,y);
+        need(p[3]==off.at(x,y)[3], "lens preserves alpha");
+        return int(p[2])-off.at(x,y)[2];
+    };
+    need(change(rays,92,64)>change(rays,164,64) && change(rays,92,64)>0, "sail interrupts sunlight");
+    need(change(hidden,92,64)==0, "fully occluded sun");
+    need(change(glow,112,112)>0 && change(glow,20,112)==0, "bounded specular bloom");
+}
+
 void verifySceneRange(id<MTLCommandQueue> queue) {
     storm_metal::FXAAPass pass;
     need(pass.initialize(queue.device, MTLPixelFormatBGRA8Unorm), "display output");
@@ -142,6 +190,7 @@ int main() {
         id<MTLCommandQueue> queue = [device newCommandQueue];
         need(queue != nil, "Metal command queue");
         verifySceneRange(queue);
+        verifySeaLens(queue);
 
         NSError *error = nil;
         storm_metal::FXAAPass pass;

@@ -81,25 +81,23 @@ inline id<MTLTexture> makeSeaColorLUT(id<MTLDevice> device) {
     constexpr simd_float3 kLuma{0.2126f, 0.7152f, 0.0722f};
     return bakeSceneColorLUT3D(device, [&](simd_float3 c) {
         const float luma = simd_dot(c, kLuma);
-        // Anchored filmic S-curve: keep shadows readable so hulls, stone forts, and
-        // night scenes match open-sky water reflections without crushing to black.
-        const float shadowPull = .018f * smooth(.012f, .19f, luma) * (1.f - smooth(.22f, .52f, luma));
-        const float midPush = .034f * smooth(.48f, .78f, luma) * (1.f - smooth(.86f, 1.f, luma));
-        const float shoulder = .024f * smooth(.85f, 1.f, luma) * (1.f - luma);
-        const float value = std::clamp(luma - shadowPull + midPush - shoulder, 0.f, 1.f);
-
-        // Deep-shadow charcoal-slate vs sunlit ivory highlights; keep midtones strictly neutral
-        // so white clouds, sunlit stone walls, and skies stay clean rather than blue-washed.
-        const float deepShadow = smooth(.015f, .10f, luma) * (1.f - smooth(.16f, .36f, luma));
+        // The HDR shoulder is already resolved. Open the toe where dark
+        // paint and sail folds live; keep true black and bright cloud detail.
+        const float toe = .034f * smooth(.018f, .17f, luma) * (1.f - smooth(.18f, .44f, luma));
+        const float contrast = .021f * smooth(.49f, .76f, luma) * (1.f - smooth(.81f, 1.f, luma));
+        const float value = luma + toe + contrast;
+        const float deepShadow = smooth(.025f, .13f, luma) * (1.f - smooth(.17f, .39f, luma));
         const float sunlitHigh = smooth(.56f, .92f, luma) * (1.f - luma);
-        const float shadeMask = 1.f - smooth(.12f, .46f, luma);
-        const float greenExcess = std::clamp((c.g - std::max(c.r, c.b)) / std::max(luma, .06f), 0.f, 1.f);
-
-        const float saturation = .96f - .08f * shadeMask - .09f * greenExcess;
+        // Recover colour in low-chroma timber and water without boosting
+        // already saturated flags or painting chartreuse patches on rock.
+        const float spread = std::max({c.r,c.g,c.b}) - std::min({c.r,c.g,c.b});
+        const float green = std::max(0.f,c.g - std::max(c.r,c.b));
+        const float vibrance = smooth(.02f,.15f,luma)*(1.f-smooth(.12f,.42f,spread));
+        const float saturation = 1.f + .15f*vibrance - .18f*smooth(.02f,.14f,green);
         simd_float3 chroma = (c - luma) * saturation;
 
         const simd_float3 split =
-            deepShadow * simd_make_float3(-.008f, -.001f, .011f) +
+            deepShadow * simd_make_float3(-.004f, .001f, .006f) +
             sunlitHigh * simd_make_float3(.014f, .006f, -.014f);
         chroma += split - simd_dot(split, kLuma);
 

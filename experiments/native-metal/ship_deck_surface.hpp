@@ -292,6 +292,14 @@ float shipSurfaceVariance(float3 n) {
     return min(.20f,.25f*(dot(dx,dx)+dot(dy,dy)));
 }
 
+// Integrate the rough sea return over the fraction of the surface's
+// cosine lobe below the horizon. Photo SH already includes a 12% bounce.
+constant float3 shipSeaReflectance=float3(.24f,.37f,.52f);
+float3 shipSeaBounce(float3 overhead,float up,bool photo) {
+    float3 fraction=shipSeaReflectance*saturate(.5f-.5f*up);
+    return overhead*max(fraction-(photo?.12f/1.12f:0.f),0.f);
+}
+
 float3 shipSurfaceLight(float3 diffuse,float3 f0,float roughness,float variance,float film,bool deck,
                         float3 n,float3 geometric,float3 eye,float3 directSun,float visibility,
                         constant ShipDeckSurface &s) {
@@ -305,7 +313,10 @@ float3 shipSurfaceLight(float3 diffuse,float3 f0,float roughness,float variance,
     // Broader lobes see less directional contrast, not a second sky below
     // the water. Keep the horizon soft even in the sharpest liquid film.
     float horizon=smoothstep(-.13f-alpha,.10f+alpha,elevation);
-    float3 env=mix(sky,s.skyLight.rgb,alpha)*mix(float3(.24f,.37f,.52f),float3(1.f),horizon);
+    // Below the horizon a glancing reflection sees almost the same sky
+    // reflected in water, not the colour of the depths at normal incidence.
+    float seaMirror=deck ? 0.f : powr(1.f-saturate(-elevation),5.f);
+    float3 env=mix(sky,s.skyLight.rgb,alpha)*mix(shipSeaReflectance,float3(1.f),mix(horizon,1.f,seaMirror));
     float3 edge=max(float3(1.f-sqrt(alpha)),f0);
     float3 fresnel=f0+(edge-f0)*powr(1.f-nv,5.f);
     float3 light=diffuse*diffuse*(1.f-fresnel)+env*env*fresnel;
@@ -361,7 +372,9 @@ float3 shipHullShade(float3 rgb,float3 base,float3 root,float3 worldNormal,float
     float damp=max(belt,s.rainWater.x*exposed);
     float variance=shipSurfaceVariance(geometric);
     float3 n=shipTimberNormal(root,geometric,value,metal ? .55f : film);
-    float mask=smoothstep(.0f,.12f,dot(geometric,eye))*smoothstep(.012f,.14f,value)*
+    // Dark pigment absorbs diffuse light but not the finish's sky reflection.
+    // Keep atlas voids black without masking the sheen on tarred boards.
+    float mask=smoothstep(.0f,.12f,dot(geometric,eye))*smoothstep(.006f,.065f,value)*
                smoothstep(-1.5f,-.12f,above)*(1.f-saturate(charred));
     if(mask<=0.f)return rgb;
 
@@ -370,7 +383,9 @@ float3 shipHullShade(float3 rgb,float3 base,float3 root,float3 worldNormal,float
     float polish=smoothstep(.09f,.76f,value);
     float roughness=metal ? mix(.52f,.34f,polish)-.05f*film : mix(.66f-.10f*polish,.285f,film);
     float3 f0=metal ? mix(float3(.043f),base*base,polish) : float3(mix(.035f,.022f,film));
-    float3 diffuse=rgb*(metal ? mix(.94f,.49f,polish) : 1.f-.22f*damp);
+    float worldUp=dot(n,shipSurfaceNormal(float3(0,1,0),s));
+    float3 bounce=shipSeaBounce(s.skyLight.rgb,worldUp,s.skyLight.w>.5f);
+    float3 diffuse=(rgb+base*bounce)*(metal ? mix(.94f,.49f,polish) : 1.f-.22f*damp);
     float3 lit=shipSurfaceLight(diffuse,f0,roughness,variance,film,false,n,geometric,eye,directSun,visibility,s);
     return mix(rgb,lit,mask);
 }
