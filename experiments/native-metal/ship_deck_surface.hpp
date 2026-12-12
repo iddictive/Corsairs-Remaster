@@ -5,10 +5,12 @@
 #include <cstdint>
 #include <cstring>
 #include <simd/simd.h>
+#include <span>
 #include <string_view>
 #include "engine/src/libs/ship/include/ship_deck_wetness.hpp"
 #include "engine/src/libs/ship/include/ship_deck_catalog.hpp"
 #include "authored_sea_fill.hpp"
+#include "ship_wood_surface_profiles.hpp"
 
 namespace storm_metal {
 
@@ -17,7 +19,7 @@ struct ShipDeckSurfaceUniform {
     simd_float4 eyeRoot, sunRoot, upWorld;
     // Four pairs: (x,y,z,wet), (radius,flowX,flowZ,film).
     simd_float4 patch[8];
-    simd_uint4 counts; // patch count, admitted timber role, reserved, reserved
+    simd_uint4 counts; // patch count, surface role, reserved, reserved
     simd_float4 rainGrid, rainWater, skyLight;
     float roof[storm::ship::deck_wetness::RainSurface::samples];
     simd_float4 xWorld; // W = sky yaw; Y axis is upWorld.
@@ -34,6 +36,7 @@ class ShipDeckDrawScope {
     simd_float4x4 absoluteToRoot{};
     ShipDeckSurfaceUniform material{};
     std::string_view texture; // Points at the stock catalog, never a caller buffer.
+    std::span<const storm_ship_wood::Surface> timber;
 
     static bool finite(simd_float4 value) {
         return std::isfinite(value.x) && std::isfinite(value.y) &&
@@ -54,11 +57,24 @@ class ShipDeckDrawScope {
 
 public:
     bool begin(const float *rootWorld, const char *modelName, const storm::ship::deck_wetness::Patch *patches, uint32_t count,
-               const storm::ship::deck_wetness::RainSurface *rain) {
+               const storm::ship::deck_wetness::RainSurface *rain, bool modernHull, float waterline) {
         // Only a successfully opened scope may be ended by its caller.
-        if (!texture.empty() || !rootWorld || !modelName || (count && !patches)) return false;
+        if (active() || !rootWorld || !modelName || (count && !patches)) return false;
         const auto expected = shipDeckTextureForModel(modelName);
-        if (expected.empty()) return false;
+        // Only SHIP supplies the bare root name. Walkable location GMs and
+        // legacy rain draws retain the deck-only path.
+        std::span<const storm_ship_wood::Surface> hull;
+        if (modernHull && std::isfinite(waterline)) {
+            const auto &catalog = storm_ship_wood::surfaces;
+            auto first = std::find_if(std::begin(catalog),std::end(catalog),
+                [&](const auto &row){ return shipDeckCaseEqual(modelName,row.model); });
+            if (first != std::end(catalog)) {
+                auto last = std::find_if(first+1,std::end(catalog),
+                    [&](const auto &row){ return row.model != first->model; });
+                hull = {first,last};
+            }
+        }
+        if (expected.empty() && hull.empty()) return false;
 
         simd_float4x4 root;
         std::memcpy(&root, rootWorld, sizeof(root));
@@ -73,8 +89,8 @@ public:
 
         material = {};
         material.upWorld = up;
+        material.upWorld.w = hull.empty() ? 0.f : waterline;
         material.xWorld = unitDirection(root.columns[0]);
-        material.counts.y = 1;
         for (uint32_t i = 0; i < std::min(count,4u); ++i) {
             const auto &p=patches[i];
             simd_float4 hit={p.x,p.y,p.z,p.wet},shape={p.radius,p.flowX,p.flowZ,p.film};
@@ -93,21 +109,36 @@ public:
         }
         absoluteToRoot = inverse;
         texture = expected;
+        timber = hull;
         return true;
     }
 
-    bool active() const { return !texture.empty(); }
+    bool active() const { return !texture.empty() || !timber.empty(); }
 
-    void end() { texture = {}; }
+    void end() { texture = {}; timber = {}; }
 
-    bool admits(std::string_view textureName) const {
-        return shipDeckTextureMatches(textureName, texture);
+    uint32_t role(std::string_view name) const {
+        if (shipDeckTextureMatches(name,texture)) return 1;
+        for (const auto &row : timber)
+            if (shipDeckTextureMatches(name,row.texture)) return 2;
+        if (timber.empty()) return 0;
+        const auto model = timber.front().model;
+        // Dedicated hardware and relief atlases, not yellow pixels on paint.
+        if ((model=="manowar1" || model=="battleship1" || model=="santisima1") &&
+            (shipDeckTextureMatches(name,"metalu2.tga") || shipDeckTextureMatches(name,"metalu5.tga"))) return 3;
+        if ((model=="corvette_quest1" || model=="corvette_quest_o1") &&
+            shipDeckTextureMatches(name,"metalu4.tga")) return 3;
+        if ((model=="eastindiaman1" || model=="warship1") && shipDeckTextureMatches(name,"aop metal.tga")) return 3;
+        if (model=="santisima1" && (shipDeckTextureMatches(name,"verziehrung.tga") ||
+            shipDeckTextureMatches(name,"verziehrung2.tga") || shipDeckTextureMatches(name,"verziehrung_heck.tga"))) return 3;
+        return 0;
     }
 
     ShipDeckSurfaceUniform uniform(const simd_float4x4 &absoluteModel, simd_float4 absoluteEye,
-                                   simd_float4 worldToSun) const {
-        if (texture.empty() || !finite(absoluteModel) || !finite(absoluteEye)) return {};
+                                   simd_float4 worldToSun, uint32_t role) const {
+        if (!active() || !finite(absoluteModel) || !finite(absoluteEye)) return {};
         auto result = material;
+        result.counts.y = role;
         result.fromModel = simd_mul(absoluteToRoot,absoluteModel);
         absoluteEye.w = 1.f;
         worldToSun.w = 0.f;
@@ -230,13 +261,85 @@ float3 deckReflectedSky(float3 reflectedRoot,constant ShipDeckSurface &s) {
     return mix(low,high,v-float(lo/12u));
 }
 
-float3 shipDeckShade(float3 rgb, float3 localPosition, float3 worldNormal,
-                     float3 directSun, float sunVisibility, constant ShipDeckSurface &surface) {
+// Resolve only the fine slope from the already filtered base map. Colour
+// boundaries aren't displacement: cap their tilt and fade at minification.
+float3 shipTimberNormal(float3 p, float3 n, float value, float film) {
+    float3 dx=dfdx(p), dy=dfdy(p);
+    float3 a=cross(dy,n), b=cross(n,dx);
+    float det=dot(dx,a);
+    float3 gradient=(dfdx(value)*a+dfdy(value)*b)*sign(det);
+    float footprint2=max(dot(dx,dx),dot(dy,dy));
+    float relief=(1.f-smoothstep(.0025f,.09f,footprint2))*mix(.005f,.002f,film);
+    float3 slope=gradient*relief;
+    slope*=rsqrt(max(det*det+100.f*dot(slope,slope),1.e-14f));
+    n-=slope;
+    return n*rsqrt(max(dot(n,n),1.e-8f));
+}
+
+float3 shipHullShade(float3 rgb,float3 base,float3 root,float3 worldNormal,float3 directSun,
+                     float visibility,float charred,constant ShipDeckSurface &s) {
+    float3 zAxis=cross(s.xWorld.xyz,s.upWorld.xyz);
+    float3 n=float3(dot(worldNormal,s.xWorld.xyz),dot(worldNormal,s.upWorld.xyz),dot(worldNormal,zAxis));
+    float3 eye=s.eyeRoot.xyz-root;
+    eye*=rsqrt(max(dot(eye,eye),1.e-8f));
+    n*=rsqrt(max(dot(n,n),1.e-8f));
+    float facing=dot(n,eye);
+    const bool metal=s.counts.y==3u;
+    float value=dot(base,float3(.2126f,.7152f,.0722f));
+    // The salt-wet belt follows the loaded draft, not the camera, the
+    // instantaneous wave crest or a fixed horizontal plane in world space.
+    float above=root.y-s.upWorld.w;
+    float belt=1.f-smoothstep(-.12f,1.35f,above);
+    float exposed=smoothstep(-.56f,.32f,n.y);
+    float film=mix(belt,1.f,s.rainWater.y*exposed);
+    float damp=max(belt,s.rainWater.x*exposed);
+    if(!metal) n=shipTimberNormal(root,n,value,film);
+    float variance=dot(dfdx(n),dfdx(n))+dot(dfdy(n),dfdy(n));
+    float mask=smoothstep(.0f,.12f,facing)*smoothstep(.012f,.14f,value)*
+               smoothstep(-1.5f,-.12f,above)*(1.f-saturate(charred));
+    if(mask<=0.f)return rgb;
+
+    // Average the rough lobe toward the weather fill. The lower hemisphere
+    // sees dark water, not a second sky. No extra cube pass or texture fetch.
+    float nv=saturate(dot(n,eye));
+    float3 ray=reflect(-eye,n);
+    float elevation=ray.x*s.xWorld.y+ray.y*s.upWorld.y+ray.z*zAxis.y;
+    float roughness=metal ? mix(.48f,.30f,value) : mix(.56f,.27f,film);
+    float alpha2=min(1.f,powr(roughness,4.f)+min(.20f,variance*.22f));
+    float3 env=mix(deckReflectedSky(ray,s),s.skyLight.rgb,roughness*roughness);
+    env*=mix(float3(.24f,.37f,.52f),float3(1.f),smoothstep(-.55f,.15f,elevation));
+    float3 f0=metal ? base*base*.78f : float3(mix(.035f,.022f,film));
+    float3 fresnel=f0+(1.f-f0)*powr(1.f-nv,5.f)*(1.f-roughness);
+    float3 reflection=env*env*fresnel*(metal ? .74f : mix(.64f,1.f,film));
+    float nl=saturate(dot(n,s.sunRoot.xyz));
+    if(nl>0.f && visibility>0.f) {
+        float3 h=eye+s.sunRoot.xyz;
+        h*=rsqrt(max(dot(h,h),1.e-8f));
+        float nh=saturate(dot(n,h));
+        float d=1.f+nh*nh*(alpha2-1.f);
+        float ggx=alpha2/(3.14159265f*d*d);
+        float a=sqrt(alpha2);
+        float v=.5f/max(.001f,mix(2.f*nl*nv,nl+nv,a));
+        float3 spec=f0+(1.f-f0)*powr(1.f-saturate(dot(h,eye)),5.f);
+        float3 sun=max(directSun,float3(0.f))*visibility;
+        float3 highlight=sun*sun*spec*(ggx*v);
+        reflection+=highlight/(1.f+highlight);
+    }
+    // The fixed-function pass works in encoded UNORM. Combine the existing
+    // lit paint and reflected radiance in approximately linear light.
+    float3 diffuse=rgb*(metal ? .90f : 1.f-.22f*damp);
+    return mix(rgb,sqrt(diffuse*diffuse*(1.f-fresnel)+reflection),mask);
+}
+
+float3 shipSurfaceShade(float3 rgb, float3 base, float3 localPosition, float3 worldNormal,
+                        float3 directSun, float sunVisibility, float charred, constant ShipDeckSurface &surface) {
+    float3 root = (surface.fromModel * float4(localPosition,1.f)).xyz;
+    if (surface.counts.y >= 2u)
+        return shipHullShade(rgb,base,root,worldNormal,directSun,sunVisibility,charred,surface);
     if (surface.counts.y != 1u) return rgb;
     // Root-up rotates with the hull; a same-texture rail stays unaffected.
     float up = dot(worldNormal, surface.upWorld.xyz);
     float facing = smoothstep(.58f,.90f,up);
-    float3 root = (surface.fromModel * float4(localPosition,1.f)).xyz;
 
     // The ship's long axis is Z. These wavelengths describe grain groups
     // (about 15 cm and 4 cm across), not a second set of painted board seams.

@@ -138,6 +138,6 @@ inline void advance(Cell &cell, Patch &patch, float dt, float flux, float slopeX
 #ifdef STORM_METAL_RENDERER_CONSUMERS
 extern "C" bool StormMetalBeginShipDeckSurface(void* device, const float* rootWorld, const char* modelName,
                                               const storm::ship::deck_wetness::Patch* patches, uint32_t count,
-                                              const storm::ship::deck_wetness::RainSurface* rain);
+                                              const storm::ship::deck_wetness::RainSurface* rain, float waterline = 0.f);
 extern "C" void StormMetalEndShipDeckSurface(void* device);
 #endif

@@ -128,8 +128,19 @@ O rawLitVertex(float3 local,float3 sourceNormal,float4 authored,float4 authoredS
                ndotl+r.sailEye.w*reverse*reverse,front);
  }
  float3 contribution=attenuation*diffuse.rgb*r.lightDiffuse[n].rgb*response;lighting+=attenuation*ambient.rgb*r.lightAmbient[n].rgb+contribution;if(vertexSpecular&&r.specularEnable&&r.materialPower>0.&&ndotl>0.){float3 eye=r.localViewer?normalize(vertexToEye):normalize(r.cameraPosition.xyz),halfway=normalize(direction+eye);specularLighting+=attenuation*specularMaterial.rgb*r.lightSpecular[n].rgb*pow(max(0.,dot(normal,halfway)),r.materialPower);}if(n==0)direct=contribution;}
- // Roll off only the lit canvas highlights, before clipping loses folds.
+ // ShipSail multiplies even the emblem by the dye at the last stage.
+ // Fibre sheen reflects the sky before light enters the dyed threads:
+ // carry it separately through the existing post-texture specular channel.
  if(r.sailEye.w>0.f) {
+  float3 toEye=r.sailEye.xyz-worldPosition;
+  float cosine=dot(normal,toEye)*rsqrt(max(dot(toEye,toEye),1.e-8f));
+  float grazing=1.f-saturate(cosine*cosine);
+  float3 visible=normal*clamp(cosine*8.f,-1.f,1.f);
+  float3 sky=r.sceneAmbient.rgb+skyIrradiance(visible,r.skyLight);
+  float dye=max(u.factor.r,max(u.factor.g,u.factor.b));
+  float fibre=mix(.21f,.055f,smoothstep(.22f,.92f,dye));
+  specularLighting+=sky*(.016f+fibre*grazing*grazing);
+  // Roll off only the lit canvas highlights, before clipping loses folds.
   float peak=max(lighting.r,max(lighting.g,lighting.b));
   float excess=max(0.f,peak-.68f);
   float gain=peak>.68f?(.68f+excess/(1.f+excess*3.15f))/peak:1.f;
@@ -238,27 +249,28 @@ float4 shadeFixedFunction(O v,constant U& u,array<texture2d<float>,8> t,array<sa
   }
  }
 #ifdef STORM_METAL_SHIP_FIRE_SURFACE
- ShipFireEvaluation fire=shipFireEvaluate(v.localPosition,v.landNormal,u.shipFire);float4 burn=fire.surface;float3 fireLighting=fire.irradiance,fireAlbedo=1;v.specular.rgb*=1.f-burn.x*.97f;
+ ShipFireEvaluation fire=shipFireEvaluate(v.localPosition,v.landNormal,u.shipFire);float4 burn=fire.surface;float3 fireLighting=fire.irradiance;v.specular.rgb*=1.f-burn.x*.97f;
  v.c.rgb*=1.f-burn.x*.25f;
 #else
  const float4 burn=0;
 #endif
  const uint stageLimit=is_function_constant_defined(ffpStageCount)?ffpStageCount:8u;
- float4 current=v.c,temporary=0;float baseAlpha=1.f;float2 uv[4]={v.uv01.xy,v.uv01.zw,v.uv23.xy,v.uv23.zw};
+ float4 current=v.c,temporary=0;float baseAlpha=1.f;float3 baseColor=1.f;float2 uv[4]={v.uv01.xy,v.uv01.zw,v.uv23.xy,v.uv23.zw};
  #pragma unroll
  for(uint i=0;i<8;i++){if(i>=stageLimit)break;Stage st=ffpStaticStage(i,u.stages[i]);if(st.color.x==1)break;uint generated=st.coord>>16;uint source=st.coord&65535;float4 coordinate=float4(source<4?uv[source]:float2(0),0,1);if(generated==1)coordinate=float4(v.cameraNormal,1);else if(generated==2)coordinate=float4(v.cameraPosition,1);else if(generated==3)coordinate=float4(v.cameraReflection,1);if(st.transformFlags)coordinate=st.transform*coordinate;uint components=st.transformFlags&15;if((st.transformFlags&256)&&components>=2&&components<=4)coordinate.xyz/=coordinate[components-1];float4 tex=st.textured==2?cubes[i].sample(sam[i],coordinate.xyz):st.textured==1?(st.stochastic?antiTilingSampleNatural(t[i],sam[i],coordinate.xy,0x4b32524fu+st.stochastic):t[i].sample(sam[i],coordinate.xy)):float4(1);if(generated==3&&u.surfaceLight.w<0.f)tex.rgb*=v.c.rgb;
  if(i==0)baseAlpha=tex.a;
 #ifdef STORM_METAL_SHIP_FIRE_SURFACE
- if(i==0){tex.rgb=shipFireMaterialAlbedo(tex.rgb,burn,(u.shipFire.fromModel*float4(v.localPosition,1)).xyz);fireAlbedo=tex.rgb;}
+ if(i==0)tex.rgb=shipFireMaterialAlbedo(tex.rgb,burn,(u.shipFire.fromModel*float4(v.localPosition,1)).xyz);
 #endif
+ if(i==0)baseColor=tex.rgb;
  float4 a=arg(st.color.y,v.c,current,tex,u.factor,v.specular,temporary,st.constantColor),b=arg(st.color.z,v.c,current,tex,u.factor,v.specular,temporary,st.constantColor),c=arg(st.color.w,v.c,current,tex,u.factor,v.specular,temporary,st.constantColor);float4 result=op(st.color.x,a,b,c,v.c,tex,u.factor,current);if(st.alpha.x!=1){a=arg(st.alpha.y,v.c,current,tex,u.factor,v.specular,temporary,st.constantColor);b=arg(st.alpha.z,v.c,current,tex,u.factor,v.specular,temporary,st.constantColor);c=arg(st.alpha.w,v.c,current,tex,u.factor,v.specular,temporary,st.constantColor);result.a=op(st.alpha.x,a,b,c,v.c,tex,u.factor,current).a;}else result.a=current.a;result=clamp(result,0.0f,1.0f);if(st.result==5)temporary=result;else current=result;}
  // The alpha combiner is independent from the cutout's physical depth.
  // Legacy flora must not acquire opaque card depth from a detail/lighting
  // stage; use the already sampled base alpha from this exact fragment.
  if(u.alphaTest){const float alpha=u.baseCoverage?baseAlpha:current.a;bool pass=true;switch(u.alphaTest){case 1:pass=false;break;case 2:pass=alpha<u.alphaRef;break;case 3:pass=alpha==u.alphaRef;break;case 4:pass=alpha<=u.alphaRef;break;case 5:pass=alpha>u.alphaRef;break;case 6:pass=alpha!=u.alphaRef;break;case 7:pass=alpha>=u.alphaRef;break;}if(!pass)discard_fragment();}if(u.specularEnable)current.rgb=clamp(current.rgb+v.specular.rgb,0.,1.);if(u.surfaceLight.w>0.)current.rgb*=u.surfaceLight.rgb;
- if(deck)current.rgb=shipDeckShade(current.rgb,v.localPosition,v.landNormal,v.directSun,deckSun,*deck);
+ if(deck)current.rgb=shipSurfaceShade(current.rgb,baseColor,v.localPosition,v.landNormal,v.directSun,deckSun,burn.x,*deck);
 #ifdef STORM_METAL_SHIP_FIRE_SURFACE
- current.rgb+=fireLighting*fireAlbedo*(1.f-burn.x*.25f)+float3(2.2f,.55f,.03f)*burn.w;
+ current.rgb+=fireLighting*baseColor*(1.f-burn.x*.25f)+float3(2.2f,.55f,.03f)*burn.w;
 #endif
  const float3 transmission=airTransmission(u.fogParams,v.fog,v.p.xy,u.viewport);
  current.rgb=throughAir(current.rgb,fogColor,transmission,u.fogParams.w);
@@ -1991,11 +2003,12 @@ storm_render::Result applyStateLegacy(uint64_t shaderKey,id<MTLLibrary> shaderLi
   }
   // Ship::Realize admits only its hull. Keep the normal FFP variants and
   // uploads for every other material, shadows, UI, cloth and unlit passes.
-  if(shipDeck.active()&&target==back&&zbuffer==depth&&
+  const bool shipSurfacePass=shipDeck.active()&&target==back&&zbuffer==depth&&
      !landShadow.prepass.inPass&&!offscreenPointCasterDepth&&!interfaceBackSceneActive&&
      materialLibrary&&sameNS(pixelName,@"fs_landlit")&&
      (sameNS(vertexName,@"vs_landraw")||sameNS(vertexName,@"vs_landlit"))&&
-     boundTextures[0].flat&&shipDeck.admits(boundTextures[0].flat->diagnosticLabel)){
+     boundTextures[0].flat;
+  if(const auto shipSurfaceRole=shipSurfacePass ? shipDeck.role(boundTextures[0].flat->diagnosticLabel) : 0u){
    simd_float4x4 model,view;
    if(authoredWorldValid)model=authoredWorld;
    else{std::memcpy(&model,&matrices[storm_render::TransformWorld],sizeof(model));model.columns[3].xyz-=landShadow.worldOrigin;}
@@ -2005,7 +2018,7 @@ storm_render::Result applyStateLegacy(uint64_t shaderKey,id<MTLLibrary> shaderLi
    if(enabled[0]&&lights[0].Type==storm_render::LightKind::Directional){
     const auto&dir=lights[0].Direction;toSun={-dir.x,-dir.y,-dir.z,0};
    }
-   auto surface=shipDeck.uniform(model,eye,toSun);
+   auto surface=shipDeck.uniform(model,eye,toSun,shipSurfaceRole);
    surface.skyLight=color(rs[storm_render::RenderAmbient])*.64f+color(rs[storm_render::RenderFogColor])*.36f;
    surface.skyLight.w=deckSkyReady ? 1.f : 0.f;
    if(deckSkyReady){surface.xWorld.w=deckSkyYaw;std::copy(deckSkyBins.begin(),deckSkyBins.end(),surface.skyBins);}
@@ -2979,6 +2992,7 @@ if(priorSeaSun&&!(raw.lightMask&1u)){const auto sun=landShadow.traversalSunSnaps
  auto rawIndices=transientIndices?sailIndexUpload.slice.buffer:residentBuffer(ib->bytes,ib->cacheIdentity,ib->cacheRevision);if(!rawVertices||!rawIndices)return storm_render::result::outOfMemory;
  if(rawVisible){const bool chartLand=rawWdmModel&&worldMapModelRole==2u;auto stateResult=applyState((rawSkinned?0x1900ull:0x1800ull)|(unlitRawModel?1ull:0ull)|(chartLand?2ull:0ull),library,rawSkinned?@"vs_skinned":@"vs_landraw",chartLand?@"fs_chart":unlitRawModel?@"fs":@"fs_landlit");if(storm_render::failed(stateResult))return stateResult;++telemetryReceiverDraws;}
  u=prepareFixedFunction(rawVisible);
+ if(raw.sailEye.w>0.f)u.specularEnable=1u;
  auto lighting=landShadow.sampling(worldMatrix);lighting.flags.z=preserveAuthoredStatic?2u:0u;
  if(!offscreenPointCasterDepth)populateReceiverLamps(lighting,worldMatrix,rawMin,rawMax,lightDiffuse);
  NSUInteger rawVertexOffset=offset,rawIndexOffset=NSUInteger(static_cast<const uint8_t*>(indices)-ib->bytes.data());int32_t rawBaseVertex=base;
@@ -3627,14 +3641,14 @@ extern "C" void StormMetalEndRainBody(void*pointer) {
  if(pointer)static_cast<Device*>(static_cast<storm_render::Device*>(pointer))->rainBody={};
 }
 extern "C" bool StormMetalBeginShipDeckSurface(void*pointer,const float*world,const char*model,const storm::ship::deck_wetness::Patch*patches,uint32_t count,
-                                            const storm::ship::deck_wetness::RainSurface*rain){
+                                            const storm::ship::deck_wetness::RainSurface*rain,float waterline){
  if(!pointer)return false;
  auto*d=static_cast<Device*>(static_cast<storm_render::Device*>(pointer));
  const bool rainActive=rain&&rain->invX>0.f&&rain->invZ>0.f&&(rain->liquid>0.f||rain->damp>0.f);
  // Legacy lighting keeps its original dry deck and only admits a real
  // surface film or retained moisture. Modern lighting keeps its grain/spray.
  const bool bound=storm_metal::shipDeckSurfaceEnabled()&&(d->modernLighting||rainActive)&&d->target==d->back&&d->zbuffer==d->depth&&
-        d->shipDeck.begin(world,model,d->modernLighting?patches:nullptr,d->modernLighting?count:0,rain);
+        d->shipDeck.begin(world,model,d->modernLighting?patches:nullptr,d->modernLighting?count:0,rain,d->modernLighting,waterline);
  if(bound&&rainActive&&d->deckFilmFrame!=d->captureTick){
   d->tourFilm=rain->liquid;d->tourDamp=rain->damp;d->deckFilmFrame=d->captureTick;
  }
