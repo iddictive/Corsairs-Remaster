@@ -369,7 +369,7 @@ GEOM::GEOM(const char *fname, const char *lightname, GEOM_SERVICE &_srv, int32_t
     for (char& c : islandPath) c = c == '\\' ? '/' : char(std::tolower(static_cast<unsigned char>(c)));
     const char* islandMode = std::getenv("STORM_METAL_ISLAND_GEOMETRY");
     const bool captureIsland = island_geometry::islandModelPath(islandPath);
-    const bool refineIsland = islandMode && !std::strcmp(islandMode,"1") && captureIsland;
+    const bool refineIsland = captureIsland && (!islandMode || std::strcmp(islandMode,"0")!=0);
     std::vector<RDF_TRIANGLE> islandTriangles;
     std::vector<std::vector<uint8_t>> islandVertices;
 #endif
@@ -796,15 +796,15 @@ GEOM::GEOM(const char *fname, const char *lightname, GEOM_SERVICE &_srv, int32_t
             }
         }
         storm_metal::weatherTerrain.capture(static_cast<GEOS *>(this),faces);
-        if(refineIsland){islandAppearanceFaces=faces;islandAppearanceIndices=std::move(faceColourIndices);}
         islandDraws.resize(rhead.nobjects);
-        size_t changedFaces=0,outputTriangles=0;
+        size_t inputTriangles=0,outputTriangles=0;
         for(int o=0;refineIsland && o<rhead.nobjects;o++) {
             std::vector<island_geometry::Face> objectFaces;for(const auto& face:faces)if(face.object==o)objectFaces.push_back(face);
             if(objectFaces.empty())continue;
             island_geometry::Surface surface(objectFaces);
-            bool changed=false;for(const auto& face:objectFaces)if(surface.refine(face).size()>3){changed=true;changedFaces++;}
-            if(!changed)continue;
+            if(std::none_of(objectFaces.begin(),objectFaces.end(),[&](const auto&f){
+                return surface.splitEdge(f.v[0],f.v[1])||surface.splitEdge(f.v[1],f.v[2])||surface.splitEdge(f.v[2],f.v[0]);
+            }))continue;
             const auto& original=vbuff[object[o].vertex_buff];
             bool valid=true;
             for(const auto& chunk:island_geometry::chunks(surface,objectFaces,o)) {
@@ -819,9 +819,15 @@ GEOM::GEOM(const char *fname, const char *lightname, GEOM_SERVICE &_srv, int32_t
                 srv.UnlockVertexBuffer(draw.vb);srv.UnlockIndexBuffer(draw.ib);islandDraws[o].push_back(draw);
             }
             if(!valid){for(const auto&draw:islandDraws[o]){srv.ReleaseVertexBuffer(draw.vb);srv.ReleaseIndexBuffer(draw.ib);}islandDraws[o].clear();}
-            else {islandRenderHorizontalMargin=16;for(const auto&draw:islandDraws[o])outputTriangles+=draw.triangles;}
+            else {islandRenderHorizontalMargin=16;inputTriangles+=objectFaces.size();for(const auto&draw:islandDraws[o])outputTriangles+=draw.triangles;}
         }
-        if(islandRenderHorizontalMargin>0)std::fprintf(stderr,"[StormMetal] island PN terrain geometry %s: %zu curved faces, %zu triangles in replaced opaque terrain objects; authored vertical envelope and BSP retained\n",fname,changedFaces,outputTriangles);
+        if(islandRenderHorizontalMargin>0){
+            for(size_t i=0;i<faces.size();++i)if(!islandDraws[faces[i].object].empty()){
+                islandAppearanceFaces.push_back(faces[i]);
+                islandAppearanceIndices.push_back(faceColourIndices[i]);
+            }
+            std::fprintf(stderr,"[StormMetal] island PN terrain geometry %s: %zu -> %zu triangles; authored vertical envelope and BSP retained\n",fname,inputTriangles,outputTriangles);
+        }
     }
 #endif
 #ifdef STORM_METAL_SHIP_HULL_DAMAGE

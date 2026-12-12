@@ -15,7 +15,6 @@ launch_installed() {
     [[ -x "$bundle/Contents/MacOS/metal-engine" ]] || { echo "Installed game is missing; run run.sh --stage-only first." >&2; exit 1; }
     export STORM_USERDATA="$root/.cache/userdata"
     export STORM_METAL_MODERN_EFFECTS="${STORM_METAL_MODERN_EFFECTS:-1}"
-    export STORM_METAL_ISLAND_GEOMETRY="${STORM_METAL_ISLAND_GEOMETRY:-0}"
     export STORM_METAL_PROFILE="${STORM_METAL_PROFILE:-1}"
     export STORM_METAL_ROCKK2="${STORM_METAL_ROCKK2:-0}"
     export STORM_TRACE_DECK_WALK="${STORM_TRACE_DECK_WALK:-1}"

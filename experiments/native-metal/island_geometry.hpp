@@ -6,7 +6,7 @@
 #include <cstdint>
 #include <cstring>
 #include <cstdio>
-#include <map>
+#include <unordered_map>
 #include <string>
 #include <string_view>
 #include <vector>
@@ -25,7 +25,8 @@ inline bool refinableTerrainTexture(std::string_view value){
     const std::string stem=textureStem(value);
     // These are opaque continuous island surfaces.  An island GM can also
     // contain towns, reefs and alpha-tested foliage; those keep authored draws.
-    return stem=="jungle_gray" || stem=="rockk1" || stem=="rockk2" || stem=="rockk3";
+    return stem=="jungle_gray" || stem=="jungle1" || stem=="rockk1" || stem=="rockk2" ||
+           stem=="rockk3" || stem=="rockk4" || stem=="rockk5";
 }
 inline bool islandModelPath(std::string_view value){
     std::string path(value);for(char&c:path){if(c=='\\')c='/';else c=char(std::tolower(static_cast<unsigned char>(c)));}
@@ -52,16 +53,51 @@ struct Vertex {
 };
 static_assert(sizeof(Vertex)==60,"RDF static vertex prefix and UV layout");
 struct Face {std::array<Vertex,3> v;int object,material;};
-struct Group {P sum{},normal{};int material=-1;bool boundary=false,hard=false;std::vector<P> normals;};
+struct Group {P sum{},normal{};float altitude=1.e10f;int material=-1;bool boundary=false,hard=false;};
 struct Surface {
-    std::map<P,Group> groups;
-    std::map<std::pair<P,P>,unsigned> edgeCount;
-    explicit Surface(const std::vector<Face>& faces){
-        for(const auto&f:faces){
-            for(const auto&v:f.v){auto&g=groups[v.p];g.sum=add(g.sum,unit(v.n));g.normals.push_back(unit(v.n));if(g.material==-1)g.material=f.material;else if(g.material!=f.material)g.material=-2;}
-            for(unsigned i=0;i<3;i++){P a=f.v[i].p,b=f.v[(i+1)%3].p;if(b<a)std::swap(a,b);++edgeCount[{a,b}];}
+    struct KeyHash {
+        size_t operator()(const P& point)const {
+            // Float equality treats both signs of zero as the same seam.
+            size_t hash=0;
+            for(float v:point) hash=(hash ^ std::hash<float>{}(v))*0x9e3779b185ebca87ull;
+            return hash^(hash>>32);
         }
-        for(auto&entry:groups){auto&g=entry.second;g.normal=unit(g.sum);for(P n:g.normals)if(dot(n,g.normal)<.75f)g.hard=true;g.normals.clear();}
+        size_t operator()(const std::pair<P,P>& edge)const {
+            return (*this)(edge.first)*0x9e3779b185ebca87ull ^ (*this)(edge.second);
+        }
+        size_t operator()(const std::array<uint32_t,15>& key)const {
+            size_t hash=0;
+            for(auto word:key) hash=(hash^word)*0x9e3779b185ebca87ull;
+            return hash^(hash>>32);
+        }
+    };
+    std::unordered_map<P,Group,KeyHash> groups;
+    explicit Surface(const std::vector<Face>& faces){
+        std::unordered_map<std::pair<P,P>,unsigned,KeyHash> edgeCount;
+        groups.reserve(faces.size());
+        edgeCount.reserve(faces.size()*2);
+        for(const auto&f:faces){
+            for(const auto&v:f.v){auto&g=groups[v.p];g.sum=add(g.sum,unit(v.n));if(g.material==-1)g.material=f.material;else if(g.material!=f.material)g.material=-2;}
+            // A long edge may border a sliver. Cap shared displacement by
+            // the thinnest incident triangle, not edge length alone.
+            float altitude=1.e10f;
+            for(unsigned i=0;i<3;i++){
+                P a=f.v[i].p,b=f.v[(i+1)%3].p,c=f.v[(i+2)%3].p;
+                auto ac=sub(c,a),ab=unit(sub(b,a));
+                altitude=std::min(altitude,length(sub(ac,mul(ab,dot(ac,ab)))));
+                if(b<a)std::swap(a,b);
+                ++edgeCount[{a,b}];
+            }
+            for(const auto& v:f.v){
+                auto& group=groups.at(v.p);
+                group.altitude=std::min(group.altitude,altitude);
+            }
+        }
+        for(auto&entry:groups)entry.second.normal=unit(entry.second.sum);
+        for(const auto&f:faces)for(const auto&v:f.v){
+            auto& g=groups.at(v.p);
+            if(dot(unit(v.n),g.normal)<.75f)g.hard=true;
+        }
         for(const auto&e:edgeCount)if(e.second!=2){groups[e.first.first].boundary=true;groups[e.first.second].boundary=true;}
     }
     P midpoint(const Vertex&a,const Vertex&b)const{
@@ -75,7 +111,7 @@ struct Surface {
         // Cubic PN Bezier edge at t=.5. Shared endpoint normals make this
         // exactly the same geometric point on both sides of a UV seam.
         P delta=mul(sub(mul(gb.normal,dot(edge,gb.normal)),mul(ga.normal,dot(edge,ga.normal))),.125f);
-        float d=length(delta),limit=std::min(16.f,extent*.0625f);if(d>limit)delta=mul(delta,limit/d);
+        float d=length(delta),limit=std::min({16.f,extent*.0625f,.12f*ga.altitude,.12f*gb.altitude});if(d>limit)delta=mul(delta,limit/d);
         P curved=add(straight,delta);
         // Refinement may smooth a silhouette but must never make an island
         // taller or deeper than its authored vertical envelope.
@@ -84,7 +120,8 @@ struct Surface {
     }
     bool splitEdge(const Vertex&a,const Vertex&b)const{
         const P straight=mul(add(a.p,b.p),.5f);
-        return length(sub(midpoint(a,b),straight))>=.05f;
+        // Keep the triangle budget for ridges with visible angular error.
+        return length(sub(midpoint(a,b),straight))>=std::max(2.f,.025f*length(sub(a.p,b.p)));
     }
     Vertex middle(const Vertex&a,const Vertex&b)const{
         Vertex v{};v.p=midpoint(a,b);v.n=unit(add(groups.at(a.p).normal,groups.at(b.p).normal));
@@ -93,7 +130,13 @@ struct Surface {
         return v;
     }
     std::vector<Vertex> refine(const Face&f)const{
-        const auto&a=f.v[0];const auto&b=f.v[1];const auto&c=f.v[2];
+        auto smooth=[this](Vertex v){
+            const auto&g=groups.at(v.p);
+            if(!g.hard&&!g.boundary&&g.material>=0&&v.p[1]>32.f&&dot(v.n,g.normal)>.93f&&length(sub(v.n,g.normal))>.0001f)
+                v.n=g.normal;
+            return v;
+        };
+        const Vertex a=smooth(f.v[0]),b=smooth(f.v[1]),c=smooth(f.v[2]);
         const unsigned mask=(splitEdge(a,b)?1u:0u)|(splitEdge(b,c)?2u:0u)|(splitEdge(c,a)?4u:0u);
         if(mask==0)return {a,b,c};
         // Split ownership belongs to the undirected edge, never to a face-wide
@@ -113,7 +156,8 @@ struct Surface {
 };
 struct Chunk {std::vector<Vertex> vertices;std::vector<uint16_t> indices;};
 inline std::vector<Chunk> chunks(const Surface&surface,const std::vector<Face>&faces,int object){
-    std::vector<Chunk> result;std::map<std::array<uint32_t,15>,uint16_t> lookup;
+    std::vector<Chunk> result;std::unordered_map<std::array<uint32_t,15>,uint16_t,Surface::KeyHash> lookup;
+    lookup.reserve(std::min<size_t>(60000,faces.size()));
     for(const auto&f:faces)if(f.object==object){auto refined=surface.refine(f);for(size_t i=0;i<refined.size();i+=3){
         if(result.empty()||result.back().vertices.size()+3>60000){result.emplace_back();lookup.clear();}
         auto&chunk=result.back();for(size_t j=i;j<i+3;j++){std::array<uint32_t,15> key;std::memcpy(key.data(),&refined[j],60);auto found=lookup.find(key);if(found==lookup.end()){uint16_t index=static_cast<uint16_t>(chunk.vertices.size());chunk.vertices.push_back(refined[j]);lookup.emplace(key,index);chunk.indices.push_back(index);}else chunk.indices.push_back(found->second);}

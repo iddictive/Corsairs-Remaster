@@ -92,7 +92,6 @@ def build_launch_environment(user_dir: Path, inherited: dict[str, str]) -> dict[
     env["STORM_USERDATA"] = str((user_dir / "userdata").resolve())
     env.setdefault("STORM_QUIET_CLIENT", "1")
     env.setdefault("STORM_METAL_MODERN_EFFECTS", "1")
-    env.setdefault("STORM_METAL_ISLAND_GEOMETRY", "0")
     env.setdefault("STORM_METAL_PROFILE", "0")
     env.setdefault("STORM_METAL_ROCKK2", "0")
     env.setdefault("STORM_TRACE_DECK_WALK", "0")

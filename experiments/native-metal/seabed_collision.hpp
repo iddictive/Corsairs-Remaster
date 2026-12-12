@@ -5,6 +5,7 @@
 #include "world_cut_geometry.hpp"
 #include <array>
 #include <map>
+#include <unordered_map>
 #include <memory>
 #include <set>
 #include <functional>
@@ -20,20 +21,22 @@ inline std::map<std::pair<entid_t,int>,std::shared_ptr<Entry>> entries;
 struct EntryMru { entid_t id=0; int n=-1; GEOS *geo=nullptr; uint64_t generation=0, revision=0; const Entry *entry=nullptr; };
 struct ModelMru { entid_t id=0; Entity *entity=nullptr; MODEL *model=nullptr; };
 inline std::array<EntryMru, 8> entryMru{};
-inline std::array<ModelMru, 8> modelMru{};
-inline size_t entryMruCursor = 0, modelMruCursor = 0;
+// A coastal sweep visits all resident models in the same order for
+// every hull point. A smaller ring thrashes once nine regions are live.
+inline std::unordered_map<entid_t,ModelMru> modelMru;
+inline size_t entryMruCursor = 0;
 inline std::set<std::pair<entid_t,int>> reportedFailures;
 inline std::set<entid_t> reportedGroundFailures;
-inline void release(entid_t id) {std::lock_guard guard(mutex);for(auto &m:entryMru)if(m.id==id)m={};for(auto &m:modelMru)if(m.id==id)m={};reportedGroundFailures.erase(id);auto it=entries.lower_bound({id,0});while(it!=entries.end()&&it->first.first==id)it=entries.erase(it);auto failure=reportedFailures.lower_bound({id,0});while(failure!=reportedFailures.end()&&failure->first==id)failure=reportedFailures.erase(failure);}
+inline void release(entid_t id) {std::lock_guard guard(mutex);for(auto &m:entryMru)if(m.id==id)m={};modelMru.erase(id);reportedGroundFailures.erase(id);auto it=entries.lower_bound({id,0});while(it!=entries.end()&&it->first.first==id)it=entries.erase(it);auto failure=reportedFailures.lower_bound({id,0});while(failure!=reportedFailures.end()&&failure->first==id)failure=reportedFailures.erase(failure);}
 // Caller holds mutex for the whole query, including re-entrant engine calls.
 inline MODEL *resolveModelLocked(entid_t id) {
     if (!id) return nullptr;
     auto *raw = core.GetEntityPointer(id);
     if (!raw) return nullptr;
-    for (const auto &m : modelMru)
-        if (m.id == id && m.entity == raw) return m.model;
+    auto &m = modelMru[id];
+    if (m.entity == raw) return m.model;
     auto *model = dynamic_cast<MODEL *>(raw);
-    modelMru[modelMruCursor++ & 7u] = {id, raw, model};
+    m = {id, raw, model};
     return model;
 }
 inline const Entry *getLocked(entid_t id,int n,NODE *node) {
@@ -51,7 +54,9 @@ inline const Entry *getLocked(entid_t id,int n,NODE *node) {
     reportedFailures.erase({id,n});
     auto next=std::make_shared<Entry>();next->geo=g;next->generation=gen;next->revision=rev;g->GetInfo(next->bounds);std::vector<storm_ship_hull::Bounds> boxes;
     for(const auto &o:*input.original)for(const auto&t:o.second){auto b=storm_ship_hull::Bounds{t[0].position,t[0].position};for(int k=1;k<3;k++)b=storm_ship_hull::merge(b,{t[k].position,t[k].position});next->triangles.push_back(t);next->objects.push_back(o.first);boxes.push_back(b);}
-    next->index.build(boxes);slot=next;
+    next->index.build(boxes);
+    for (auto &m : entryMru) if (m.id==id && m.n==n) m={};
+    slot=next;
     entryMru[entryMruCursor++ & 7u]={id,n,g,gen,rev,slot.get()};
     return slot.get();
 }
@@ -86,6 +91,38 @@ inline bool segmentIntersectsAabb(const V &a,const V &b,const GEOS::INFO &bounds
     return slab(a.x,b.x-a.x,minX,maxX)&&slab(a.y,b.y-a.y,minY,maxY)&&slab(a.z,b.z-a.z,minZ,maxZ);
 }
 inline V local(CMatrix &m,CVECTOR p){CVECTOR q;m.MulToInv(p,q);return {q.x,q.y,q.z};}
+// Every wet contour ray lies in a horizontal rectangle. Transform its
+// corners once per node, preserving the same padded local bounds as trace.
+// Do not use the land box: underwater skirts can extend beyond it.
+inline void filterWaterline(std::vector<entid_t> &models, CVECTOR a, CVECTOR b, float radius) {
+    const float x0=std::min(a.x,b.x)-radius, x1=std::max(a.x,b.x)+radius;
+    const float z0=std::min(a.z,b.z)-radius, z1=std::max(a.z,b.z)+radius;
+    std::lock_guard guard(mutex);
+    std::vector<NODE*> active;
+    std::erase_if(models,[&](entid_t id){
+        auto *model=resolveModelLocked(id);
+        if (!model) return false;
+        active.clear();
+        nodes(model->GetNode(0),true,active);
+        for (auto *node : active) {
+            if (node->geo->HasWorldCuts()) return false;
+            GEOS::INFO box{};
+            node->geo->GetInfo(box);
+            auto &m=node->glob_mtx;
+            const auto p=local(m,{x0,0.f,z0}), q=local(m,{x0,0.f,z1});
+            const auto r=local(m,{x1,0.f,z0}), s=local(m,{x1,0.f,z1});
+            auto outside=[](float center,float size,float u,float v,float w,float t){
+                if (!std::isfinite(size) || size<0.f) return false;
+                const float pad=.5f*size+2.f;
+                return std::max({u,v,w,t})<center-pad || std::min({u,v,w,t})>center+pad;
+            };
+            if (!outside(box.boxcenter.x,box.boxsize.x,p.x,q.x,r.x,s.x) &&
+                !outside(box.boxcenter.y,box.boxsize.y,p.y,q.y,r.y,s.y) &&
+                !outside(box.boxcenter.z,box.boxsize.z,p.z,q.z,r.z,s.z)) return false;
+        }
+        return true;
+    });
+}
 // A query may produce a legacy hit while still being incomplete: a node that
 // fell back to native geometry can lack BSP and hide a nearer intersection.
 enum class GroundRayState { hit, clear, unavailable };
@@ -104,7 +141,6 @@ inline ModelTrace traceModelLocked(entid_t id, CVECTOR a, CVECTOR b, TRIANGLE &h
     float best=initial;
     bool unavailable=false;
     std::vector<uint32_t> candidates;
-    candidates.reserve(64);
     for(int n=0;n<int(totalActive);n++){auto*node=activeData[n];
         auto &m=node->glob_mtx;
         const auto x=local(m,a), y=local(m,b);
@@ -147,13 +183,16 @@ inline void reportGroundUnavailable(entid_t id) {
     if (reportedGroundFailures.insert(id).second)
         core.Trace("Seabed ground query unavailable for model %llu; retaining previous ground depth", (unsigned long long)id);
 }
-inline float trace(ISLAND_BASE *island,CVECTOR a,CVECTOR b,TRIANGLE &hit) {
-    std::lock_guard guard(mutex);float best=2.f;if(!island)return best;
-    for(auto id:island->GetSeabedModels()) {
+inline float trace(const std::vector<entid_t> &models,CVECTOR a,CVECTOR b,TRIANGLE &hit) {
+    std::lock_guard guard(mutex);float best=2.f;
+    for(auto id:models) {
         const auto result=traceModelLocked(id,a,b,hit,best,true);
         best=result.fraction;
     }
     return best;
+}
+inline float trace(ISLAND_BASE *island,CVECTOR a,CVECTOR b,TRIANGLE &hit) {
+    return island?trace(island->GetSeabedModels(),a,b,hit):2.f;
 }
 inline thread_local std::function<bool(const GEOS::VERTEX*,int)> *clipCallback=nullptr;
 inline bool forwardPolygon(const GEOS::VERTEX *v,int n){return clipCallback?(*clipCallback)(v,n):true;}

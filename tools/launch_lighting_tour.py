@@ -350,7 +350,6 @@ def main() -> None:
     env["STORM_METAL_DYNAMIC_LIGHTING"] = "1"
     env["STORM_METAL_LIGHT_SHAFTS"] = "1"
     env["STORM_METAL_SHADOW_QUALITY"] = "2"
-    env["STORM_METAL_ISLAND_GEOMETRY"] = "0"
     env["STORM_METAL_ROCKK2"] = "0"
     env["STORM_METAL_DYNAMIC_NO_COL"] = "1" if no_col else "0"
     prev_dyld = env.get("DYLD_LIBRARY_PATH", "")

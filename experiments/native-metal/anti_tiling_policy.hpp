@@ -34,11 +34,10 @@ inline bool matchesAuthoredTexture(std::string_view label, std::string_view auth
 
 inline Kind kindForLabel(std::string_view label) {
     const auto name = basename(label);
-    // floorU3 is irregular, weathered field stone; Sandtile and the three
-    // rockK2 aliases are non-directional terrain materials.  The helper only
-    // changes repeated sampling of these existing diffuse images.
+    // Jungle ground cover is the repeated opaque island surface, not
+    // the alpha-tested vegetation atlas on top of it.
     for (const auto eligible : {"floorU3.tga", "Sandtile.tga", "rockA2.tga",
-                                "rockB2.tga", "rockC2.tga"}) {
+                                "rockB2.tga", "rockC2.tga", "jungle1.tga", "jungle_gray.tga"}) {
         if (matchesAuthoredTexture(name, eligible)) return Kind::naturalDiffuse;
     }
     // Deliberately absent: cobbleM1/town_cob (fan-pattern paving), tileU2

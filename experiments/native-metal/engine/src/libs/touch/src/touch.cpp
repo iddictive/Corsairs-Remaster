@@ -473,6 +473,19 @@ BOOL TOUCH::IsIntersectIsland(int32_t idx, IslandContact &contact)
     const float sinAng[2] = {sinf(ship->TP[0].vAng.y), sinf(ship->TP[1].vAng.y)};
     bool found = false;
     unsigned contacts = 0;
+#ifdef STORM_METAL_SHIP_HULL_DAMAGE
+    // Membership is fixed during this synchronous sweep. The trace still
+    // checks each live entity, generation and collision revision.
+    auto seabeds = pIslandBase->GetSeabedModels();
+    if (wet && seabeds.size() > 1) {
+        float radius2 = 0.f;
+        for (int i = 0; i < count; ++i) {
+            const auto &p = ship->vCoastContour[i];
+            radius2 = std::max(radius2, p.x*p.x + p.z*p.z);
+        }
+        seabed_collision::filterWaterline(seabeds, ship->TP[0].vPos, ship->TP[1].vPos, std::sqrt(radius2));
+    }
+#endif
     for (int point = 0; point < count; ++point)
 #ifdef STORM_METAL_SHIP_HULL_DAMAGE
         for (int level = 0; level < (wet ? 1 : 4); ++level)
@@ -522,7 +535,7 @@ BOOL TOUCH::IsIntersectIsland(int32_t idx, IslandContact &contact)
             }
 #ifdef STORM_METAL_SHIP_HULL_DAMAGE
             TRIANGLE seabedTriangle;
-            const float seabedTime=seabed_collision::trace(pIslandBase,ends[0],ends[1],seabedTriangle);
+            const float seabedTime=seabed_collision::trace(seabeds,ends[0],ends[1],seabedTriangle);
             if(std::isfinite(seabedTime)&&seabedTime>=0.f&&seabedTime<=1.f&&(!exact||seabedTime<time)) {
                 time=seabedTime;exact=true;
                 normal=-((seabedTriangle.vrt[1]-seabedTriangle.vrt[0])^(seabedTriangle.vrt[2]-seabedTriangle.vrt[0]));
@@ -559,7 +572,7 @@ BOOL TOUCH::IsIntersectIsland(int32_t idx, IslandContact &contact)
                         bool seabedClear=true;
 #ifdef STORM_METAL_SHIP_HULL_DAMAGE
                         TRIANGLE retreatTriangle;
-                        seabedClear=seabed_collision::trace(pIslandBase,previous,next,retreatTriangle)>1.f;
+                        seabedClear=seabed_collision::trace(seabeds,previous,next,retreatTriangle)>1.f;
 #endif
                         retreat = std::isfinite(crossing) && crossing > 1.f && seabedClear &&
                             pIslandBase->GetGroundDepth(next.x, next.z, next.y, depth) &&

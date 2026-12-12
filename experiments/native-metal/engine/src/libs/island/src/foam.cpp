@@ -95,7 +95,18 @@ void CoastFoam::Realize(uint32_t Delta_Time)
     pSea = static_cast<SEA_BASE *>(core.GetEntityPointer(core.GetEntityId("sea")));
     if (!pSea || !pSea->HasActiveSurface()) return;
 
-    RefreshCoastDepth(Delta_Time);
+    CVECTOR camera, angles;
+    float perspective;
+    rs->GetCamera(camera, angles, perspective);
+    // Warm the shore cache before the first strip enters draw range. Never
+    // spend five terrain rays a frame on every distant island in the atlas.
+    const float warm = fMaxFoamDistance + 600.f;
+    if (std::any_of(aFoams.begin(), aFoams.end(), [&](const Foam *foam) {
+        return !foam->aWorkParts.empty() && ~(foam->aWorkParts.front().v[0] - camera) <= warm * warm;
+    }))
+        RefreshCoastDepth(Delta_Time);
+    else
+        coastDepthRetryMs = coastDepthRetryMs > Delta_Time ? coastDepthRetryMs - Delta_Time : 0;
 
     auto fDeltaTime = static_cast<float>(Delta_Time) * 0.001f;
     storm_render::Viewport vp;
@@ -116,6 +127,9 @@ void CoastFoam::Realize(uint32_t Delta_Time)
     for (int32_t i = 0; i < aFoams.size(); i++)
     {
         auto pF = aFoams[i];
+        if (pF->aWorkParts.empty() ||
+            sqrtf(~(pF->aWorkParts.front().v[0] - camera)) > fMaxFoamDistance || IsClipped(pF))
+            continue;
 
         if (pF->Type == FOAM_TYPE_1)
             ExecuteFoamType1(pF, fDeltaTime);
@@ -445,19 +459,6 @@ void CoastFoam::InitNewFoam(Foam *pF)
 void CoastFoam::ExecuteFoamType2(Foam *pF, float fDeltaTime)
 {
     const int32_t iLen = pF->aWorkParts.size();
-    if (!iLen)
-        return;
-
-    CVECTOR vCamPos, vCamAng;
-    float fPerspective;
-    rs->GetCamera(vCamPos, vCamAng, fPerspective);
-
-    const auto fDistance = sqrtf(~(pF->aWorkParts[0].v[0] - vCamPos));
-    if (fDistance > fMaxFoamDistance)
-        return;
-
-    if (IsClipped(pF))
-        return;
 
     dwNumPenasExecuted++;
 
@@ -580,10 +581,6 @@ bool CoastFoam::IsClipped(Foam *pF)
     if (!pF)
         return true;
 
-    float fPerspective;
-    CVECTOR vCamPos, vCamAng;
-    rs->GetCamera(vCamPos, vCamAng, fPerspective);
-
     CVECTOR vP[4];
     uint32_t dwPlanesPoints[4];
     const uint32_t dwSize = pF->aFoamParts.size();
@@ -621,19 +618,6 @@ bool CoastFoam::IsClipped(Foam *pF)
 void CoastFoam::ExecuteFoamType1(Foam *pF, float fDeltaTime)
 {
     const int32_t iLen = pF->aWorkParts.size();
-    if (!iLen)
-        return;
-
-    CVECTOR vCamPos, vCamAng;
-    float fPerspective;
-    rs->GetCamera(vCamPos, vCamAng, fPerspective);
-
-    const auto fDistance = sqrtf(~(pF->aWorkParts[0].v[0] - vCamPos));
-    if (fDistance > fMaxFoamDistance)
-        return;
-
-    if (IsClipped(pF))
-        return;
 
     auto *pFV = static_cast<FoamVertex *>(rs->LockVertexBuffer(iVBuffer, storm_render::lock::discard));
     auto *pI = static_cast<uint16_t *>(rs->LockIndexBuffer(iIBuffer, storm_render::lock::discard));

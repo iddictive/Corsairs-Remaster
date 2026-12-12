@@ -360,7 +360,6 @@ class IsolatedStartupRoot:
         env["STORM_QUIET_CLIENT"] = "0"
         env["STORM_METAL_PROFILE"] = "1"
         env["STORM_METAL_MODERN_EFFECTS"] = "1"
-        env["STORM_METAL_ISLAND_GEOMETRY"] = "0"
         env["STORM_METAL_ROCKK2"] = "0"
         env["STORM_CONTROL_TRACE"] = "1"
         env["STORM_METAL_FRAME_TRACE"] = str(self.frame_trace_path.resolve())

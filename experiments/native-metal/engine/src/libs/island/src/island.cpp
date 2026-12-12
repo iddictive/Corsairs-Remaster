@@ -13,6 +13,7 @@
 #include "math_inlines.h"
 #include "model_distance_blend.h"
 #include "shared/messages.h"
+#include "shared/sea_camera_medium.hpp"
 #include "shared/sea_ai/script_defines.h"
 #include "tga.h"
 #include <cstdio>
@@ -643,7 +644,13 @@ void ISLAND::Realize(uint32_t Delta_Time)
             static_cast<MODEL *>(ent)->mtx = mOld;
         }
         pRS->SetLight(0, &ltold);
+#ifdef STORM_METAL_RENDERER_CONSUMERS
+        // The upper part of the detached seabed is still visible coast.
+        // It must not revert to unlit daytime colours below the rock mesh.
+        pRS->SetRenderState(storm_render::RenderLighting, true);
+#else
         pRS->SetRenderState(storm_render::RenderLighting, dynamicLightsOn);
+#endif
         pRS->SetRenderState(storm_render::RenderDepthWrite, true);
     }
     pRS->SetRenderState(storm_render::RenderFogDensity, oldFogDensity);
@@ -664,11 +671,18 @@ void ISLAND::Realize(uint32_t Delta_Time)
         auto *pSeaBed = static_cast<MODEL *>(core.GetEntityPointer(seabed_id));
         if (pSeaBed)
         {
-            // Prevent shoreline Z-fighting between island and seabed geometry
-            pRS->SetRenderState(storm_render::RenderDepthWrite, FALSE);
 #ifdef STORM_METAL_RENDERER_CONSUMERS
+            // Above water the overlapping shoreline skirt is colour-only.
+            // Below it the authored shelf must occlude the later ocean floor
+            // and contribute the actual distance to the underwater medium.
+            const bool submerged = storm::sea_camera_medium::depth() > 0.f;
+            pRS->SetRenderState(storm_render::RenderDepthWrite, submerged);
+            auto bedPose = pSeaBed->mtx;
+            pSeaBed->mtx = bedPose * mTemp;
             storm_model::RealizeWithDistanceBlend(*pSeaBed, Delta_Time, distanceBlend);
+            pSeaBed->mtx = bedPose;
 #else
+            pRS->SetRenderState(storm_render::RenderDepthWrite, FALSE);
             pSeaBed->ProcessStage(Stage::realize, Delta_Time);
 #endif
             pRS->SetRenderState(storm_render::RenderDepthWrite, TRUE);

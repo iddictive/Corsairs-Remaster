@@ -159,7 +159,11 @@ struct IslandForestState
         for(const auto&c:candidates){
             const auto&r=placement.roots[c.index];
             const auto seed=hash(identity^c.index);
-            float presence=1.f-smooth(VisibleRange*.85f,VisibleRange,c.distance);
+            // Fade against the actual draw budget too. Otherwise the
+            // (N+1)th tree pops when the frustum crosses a dense grove.
+            const float edge=candidates.size()==MaximumVisible ?
+                std::min(VisibleRange,candidates.back().distance) : VisibleRange;
+            float presence=1.f-smooth(edge*.75f,std::max(edge,1.f),c.distance);
             if(revealAge<1.2f){
                 const float start=.55f*float(seed>>24)/255.f;
                 presence*=smooth(start,start+.65f,revealAge);
@@ -168,7 +172,8 @@ struct IslandForestState
             // screen pixel. An admitted tree owns only its actual leaf mask.
             const float threshold=(float(seed&65535u)+.5f)/65536.f;
             if(presence<=threshold)continue;
-            const unsigned variant=seed%VariantCount,lod=c.distance<NearRange?0u:1u;
+            const float nearEnd=NearRange*(.85f+.30f*float((seed>>16)&255u)/255.f);
+            const unsigned variant=seed%VariantCount,lod=c.distance<nearEnd?0u:1u;
             visible[variant][lod].push_back(r);
         }
         const float wind[]={windX,windZ,force};
@@ -966,13 +971,12 @@ void Grass::RenderBlock(const CVECTOR &camPos, const PLANE *plane, int32_t numPl
     const float cz = m_fDataScale * (startZ + (mz + 0.5f) * GRASS_BLK_DST);
     const float dist = (cx - camPos.x) * (cx - camPos.x) + (cz - camPos.z) * (cz - camPos.z);
     const float linearDistance = sqrtf(dist);
-    // Stable 1/4 block selection is the far-field density LOD. It references
-    // only authored blocks and never invents vegetation outside the .grs map.
-    if (linearDistance > m_fMaxVisibleDist &&
-        ((static_cast<uint32_t>(mx) * 73856093u ^ static_cast<uint32_t>(mz) * 19349663u) & 3u) != 0u)
-        return;
-    // Range limitation
-    const float visibilityAlpha = GrassVisibilityAlpha(linearDistance, m_fFrameVisibleDist, GRASS_BLK_DST * m_fDataScale);
+    // Preserve the far-field 1/4 budget. Thin the other blocks BEFORE
+    // the cutoff instead of dropping three quarters of the grass at once.
+    const bool sparse = ((static_cast<uint32_t>(mx)*73856093u ^
+                          static_cast<uint32_t>(mz)*19349663u) & 3u) == 0u;
+    const float end = sparse ? m_fFrameVisibleDist : m_fMaxVisibleDist;
+    const float visibilityAlpha = GrassVisibilityAlpha(linearDistance, end, GRASS_BLK_DST * m_fDataScale);
     if (visibilityAlpha <= 0.0f)
         return;
     // Defining visibility
@@ -989,10 +993,10 @@ void Grass::RenderBlock(const CVECTOR &camPos, const PLANE *plane, int32_t numPl
     // if(kLod < 0.0f) kLod = 0.0f;
     if (kLod < m_fMinGrassLod)
         kLod = m_fMinGrassLod;
-    // Beyond the original near range submit only the sparsest authored LOD.
-    // This is a hard negative budget on CPU traversal and Metal instances.
-    if (linearDistance > m_fMaxVisibleDist && kLod < 0.7501f)
-        kLod = 0.7501f;
+    if (m_fFrameVisibleDist > m_fMaxVisibleDist && m_fMaxVisibleDist > 0.f) {
+        const float t=std::clamp((linearDistance/m_fMaxVisibleDist-.68f)/.32f,0.f,1.f);
+        kLod=std::max(kLod,.7501f*t*t*(3.f-2.f*t));
+    }
     if (kLod > 1.0f)
         kLod = 1.0f;
     // Determine the characters that fall into the current block

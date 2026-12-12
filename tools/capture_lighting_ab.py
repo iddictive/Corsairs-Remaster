@@ -62,15 +62,14 @@ def create_program_overlay(run_dir: Path, loc_id: str, locator: str, hour: int, 
         text = seadogs_bytes.decode("cp1251", errors="replace")
         enc = "cp1251"
 
-    # Set target clock before WeatherInit() so day/night weather matches the requested hour
-    weather_needle = "WeatherInit();"
-    if weather_needle not in text:
-        raise RuntimeError("Could not locate WeatherInit() in seadogs.c")
-    text = text.replace(weather_needle, f"SetCurrentTime({hour}, 0);\n\tWeatherInit();", 1)
-
+    # Match the load-from-save branch, not a new game's first WeatherInit.
     needle = 'LoadMainCharacterInFirstLocation(mainchar.location,"", mainchar.location.from_sea);'
     if needle not in text:
         raise RuntimeError("Could not locate LoadMainCharacterInFirstLocation in seadogs.c")
+    bind = text.rfind("WeatherInit();", 0, text.index(needle))
+    if bind < 0:
+        raise RuntimeError("Missing pre-load WeatherInit()")
+    text = text[:bind] + f"SetCurrentTime({hour}, 0);\n\t" + text[bind:]
     lock_weather_line = ""
     if weather_preset:
         lock_weather_line = (
@@ -166,7 +165,6 @@ def capture_one(
         env["STORM_METAL_DYNAMIC_LIGHTING"] = "1"
         env["STORM_METAL_LIGHT_SHAFTS"] = "1"
         env["STORM_METAL_SHADOW_QUALITY"] = "2"
-        env["STORM_METAL_ISLAND_GEOMETRY"] = "0"
         env["STORM_METAL_ROCKK2"] = "0"
         env["STORM_METAL_PROFILE"] = "1"
         env["STORM_METAL_CAPTURE_PNG"] = str(out_png)
