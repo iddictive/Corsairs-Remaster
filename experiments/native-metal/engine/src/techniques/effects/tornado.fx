@@ -93,10 +93,11 @@ technique TornadoDebris
     {
         Lighting = true;
         AlphaTestEnable = false;
-        AlphaBlendEnable = false;
+        AlphaBlendEnable = true;
+        ZWriteEnable = false;
         SrcBlend = srcalpha;
         DestBlend = invsrcalpha;
-        ColorArg1[0] = tfactor;
+        ColorArg1[0] = diffuse;
         ColorArg2[0] = texture;
         ColorOp[0] = modulate;
         AlphaArg1[0] = texture;

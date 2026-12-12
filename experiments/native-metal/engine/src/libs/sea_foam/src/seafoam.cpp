@@ -957,7 +957,7 @@ void SEAFOAM::CollectBowSpray(tShipFoamInfo &ship, uint32_t dt)
         state.motionTracked=dt<=300 && std::isfinite(position.x) && std::isfinite(position.z);
     }
     if (!state.active.empty())
-        bow_spray::append(state, visibility, bow_spray::lightTints(sprayAmbient,spraySun,waterToEye),
+        bow_spray::append(state, visibility, sea_spray::lightTints(sprayAmbient,spraySun,waterToEye),
                          sprayBatch);
 }
 
@@ -1011,6 +1011,7 @@ void SEAFOAM::DrawSurfaceRipples(uint32_t delta)
     };
     std::array<Vertex, surfaceRippleCapacity * (side - 1) * (side - 1) * 6> vertices;
     uint32_t count = 0;
+    const auto tint = sea_spray::current(*renderer).water;
     for (auto &ring : surfaceRipples)
     {
         if (!ring.active) continue;
@@ -1023,7 +1024,7 @@ void SEAFOAM::DrawSurfaceRipples(uint32_t delta)
         ring.age += delta;
         const float r = ring.radius * (.58f + 1.7f * t);
         const float fade = std::min(1.f, t * 12.f) * (1.f - t) * (1.f - t);
-        const auto color = (static_cast<uint32_t>(fade * 142.f) << 24) | 0x00ffffffu;
+        const auto color = (static_cast<uint32_t>(fade * 142.f) << 24) | tint;
         if (!(color >> 24)) continue;
 
         std::array<Vertex, side * side> grid;

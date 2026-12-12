@@ -9,6 +9,7 @@
 //============================================================================================
 
 #include "tornado_particles.h"
+#include "shared/sea_spray_light.hpp"
 #include "entity.h"
 #include "core.h"
 #include "metal_particle_bridge.h"
@@ -101,7 +102,7 @@ void TornadoParticles::Update(float dltTime)
     // Particles near the ground
     for (int32_t i = 0; i < sizeof(groundPrt) / sizeof(GroundParticle); i++)
     {
-        auto k = pillarPrt[i].k;
+        auto k = groundPrt[i].k;
         // Particle lifetime
         groundPrt[i].dt += dltTime * 0.3f;
         groundPrt[i].t += k * dltTime * groundPrt[i].dt;
@@ -169,19 +170,23 @@ void TornadoParticles::Update(float dltTime)
 
 void TornadoParticles::Draw(VDX9RENDER *rs)
 {
+    CVECTOR eye, angles;
+    float perspective;
+    rs->GetCamera(eye, angles, perspective);
+    const auto light = sea_spray::current(*rs, eye - CVECTOR(pillar.GetX(0.f), 0.f, pillar.GetZ(0.f)));
     rs->GetTransform(storm_render::TransformView, camMtx);
     rs->SetTransform(storm_render::TransformView, CMatrix());
     rs->SetTransform(storm_render::TransformWorld, CMatrix());
     rs->TextureSet(0, txtPillarPrts);
-    DrawParticles(rs, pillarPrt, sizeof(pillarPrt) / sizeof(PillarParticle), sizeof(PillarParticle), -1,
+    DrawParticles(rs, pillarPrt, sizeof(pillarPrt) / sizeof(PillarParticle), sizeof(PillarParticle), light.mist,
                   "TornadoPillarParticles");
     rs->TextureSet(0, txtGroundPrts);
-    DrawParticles(rs, groundPrt, sizeof(groundPrt) / sizeof(GroundParticle), sizeof(GroundParticle), -1,
+    DrawParticles(rs, groundPrt, sizeof(groundPrt) / sizeof(GroundParticle), sizeof(GroundParticle), light.water,
                   "TornadoGroundParticles");
     rs->SetTransform(storm_render::TransformView, camMtx);
 }
 
-inline void TornadoParticles::DrawParticles(VDX9RENDER *rs, void *prts, int32_t num, int32_t size, int32_t texture,
+inline void TornadoParticles::DrawParticles(VDX9RENDER *rs, void *prts, int32_t num, int32_t size, uint32_t tint,
                                             const char *tech)
 {
 #ifdef STORM_METAL_PARTICLE_BRIDGE
@@ -198,7 +203,7 @@ inline void TornadoParticles::DrawParticles(VDX9RENDER *rs, void *prts, int32_t 
         sprite.center[2] = pos.z;
         sprite.halfSize = parts->size * 0.5f;
         sprite.angle = parts->angle;
-        sprite.color = (static_cast<int32_t>(parts->alpha * galpha) << 24) | 0x00ffffff;
+        sprite.color = (static_cast<uint32_t>(std::clamp(parts->alpha * galpha, 0.f, 255.f)) << 24) | tint;
         sprite.uv[2] = 1.0f;
         sprite.uv[3] = 1.0f;
         sprites.push_back(sprite);
@@ -222,7 +227,7 @@ inline void TornadoParticles::DrawParticles(VDX9RENDER *rs, void *prts, int32_t 
         const auto size = parts->size * 0.5f;
         const auto sn = sinf(parts->angle);
         const auto cs = cosf(parts->angle);
-        const auto color = (static_cast<int32_t>(parts->alpha * galpha) << 24) | 0x00ffffff;
+        const auto color = (static_cast<uint32_t>(std::clamp(parts->alpha * galpha, 0.f, 255.f)) << 24) | tint;
         auto *quad = vertices + n * 4;
         quad[0] = {pos + CVECTOR(size * (-cs + sn), size * (sn + cs), 0.0f), static_cast<uint32_t>(color), 0.0f, 0.0f};
         quad[1] = {pos + CVECTOR(size * (-cs - sn), size * (sn - cs), 0.0f), static_cast<uint32_t>(color), 0.0f, 1.0f};

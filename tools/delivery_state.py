@@ -27,10 +27,11 @@ from sea_chart_albedo import TEXTURE as CHART_LAND_TEXTURE
 
 RECEIPT = ".delivery-state.json"
 ENGINE = "@engine"
-TECHNIQUES = ("ship/Rope.fx", "ship/Vant.fx", "ship/Flag.fx", "_dev/ship.fx", "weather/SunGlow.fx", "worldmap/worldmap.fx", "butterfly.fx", "sink.fx", "effects/maineffects.fx", "splash.fx", "ai/balls.fx")
+TECHNIQUES = ("ship/Rope.fx", "ship/Vant.fx", "ship/Flag.fx", "_dev/ship.fx", "weather/SunGlow.fx", "worldmap/worldmap.fx", "butterfly.fx", "sink.fx", "effects/maineffects.fx", "effects/tornado.fx", "splash.fx", "ai/balls.fx")
 # Frozen admission for installations created before receipts. New deliveries
 # record their predecessor automatically; do not extend these lists per release.
 LEGACY_TECHNIQUES = {
+    "effects/tornado.fx": {"a19dfd12fd0336db7f066961416ae11575a9f11e72aab0294055c9bac09346af"},
     "ai/balls.fx": {"c2d1f0174e8182712d00f87715030d33cb7e5b59cc97811237cb350fa7f38adb"},
     "splash.fx": {"6e82008a5b9c069c06e10f9e0bf20479bb449d0329d8b2f57270e3557bdd4224"},
     "butterfly.fx": {"7eb02244a628723bf9382a9fe90cf3cd692619ff101d55b465aad49e1f4802db"},

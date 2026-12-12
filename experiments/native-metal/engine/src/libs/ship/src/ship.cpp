@@ -2028,6 +2028,16 @@ void SHIP::ExecuteShipFire(uint32_t deltaTime)
     bool thermal=false,damagedCloth=false;
     for (std::size_t i=0;i<shipFire.count;++i) {
         auto &c=shipFire.cells[i];
+        // Test live sources every tick, not on the 250 ms heat clock. A
+        // crest may pass entirely between two thermal steps. Dousing does
+        // not repair char, restore fuel or discard pending cloth damage.
+        if (pSea && (c.heat>.0001f || c.visualIntensity>.001f)) {
+            const auto world=*GetMatrix()*CVECTOR(c.x,c.y,c.z);
+            if (world.y < pSea->WaveXZ(world.x,world.z)) {
+                c.heat=c.visualHeat=c.visualIntensity=0.f;
+                fireStateDirty=true;
+            }
+        }
         const float intensity=c.intensity();
         c.visualIntensity+=(intensity-c.visualIntensity)*(intensity>c.visualIntensity?rise:fall);
         c.visualHeat+=(c.heat-c.visualHeat)*(c.heat>c.visualHeat?rise:fall);
@@ -2036,6 +2046,7 @@ void SHIP::ExecuteShipFire(uint32_t deltaTime)
     }
     if (!thermal && firePendingHull==0.f && firePendingCrew==0.f) {
         if (fireRunning) {
+            for (auto &place:aFirePlaces) if (place.isActive()) place.Stop();
             if (auto *state=GetACharacter()->FindAClass(GetACharacter(),"Ship.FireState")) {
                 state->SetAttributeUseDword("active",0);state->SetAttributeUseFloat("duty",0.f);
                 state->SetAttributeUseFloat("intensity",0.f);state->SetAttributeUseFloat("heat",0.f);
@@ -2069,10 +2080,6 @@ void SHIP::ExecuteShipFire(uint32_t deltaTime)
         context.windX=cy*fireWind.x-sy*fireWind.z;context.windZ=sy*fireWind.x+cy*fireWind.z;
         if (!context.enabled) { state->SetAttributeUseFloat("duty",0.f);continue; }
         fireStateDirty|=ReconcileFireSails();
-        if (pSea) for (std::size_t i=0;i<shipFire.count;++i) {
-            auto &c=shipFire.cells[i];const CVECTOR world=*GetMatrix()*CVECTOR(c.x,c.y,c.z);
-            if (world.y<pSea->WaveXZ(world.x,world.z)-.25f) c.heat=std::max(0.f,c.heat-.16f);
-        }
         const auto output=shipFire.step(context);
         fireStateDirty=true;
         state->SetAttributeUseDword("active",output.active);state->SetAttributeUseFloat("duty",output.duty);
@@ -2156,8 +2163,8 @@ std::vector<StormMetalShipFirePoint> SHIP::ShipFirePoints(bool hullSurface) cons
 #endif
             if (!IsHullPositionRetained(local)) return false;
         }
-        // Receiver heat/char survive immersion; flame/smoke/embers require an
-        // exposed source on the current presented ship pose and wave surface.
+        // Also clip the current rendered pose between simulation updates.
+        // Permanent char belongs to the hull even under water.
         if (hullSurface || !pSea) return true;
         const CVECTOR world=model->mtx*local;
         return world.y>=pSea->WaveXZ(world.x,world.z);

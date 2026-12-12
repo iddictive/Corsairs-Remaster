@@ -53,7 +53,7 @@ class Debris
     // Encapsulation
     // --------------------------------------------------------------------------------------------
   private:
-    void AddModel(const char *modelNamem, float prt, float spd);
+    void AddModel(const char *modelName, float prt, float spd, const char *texturePath="Tornado\\");
     void NormalazedModels();
     MODEL *SelectModel(float &maxSpd);
     bool IsShip();

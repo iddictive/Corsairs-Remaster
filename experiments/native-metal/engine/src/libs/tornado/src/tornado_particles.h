@@ -70,7 +70,7 @@ class TornadoParticles
     // --------------------------------------------------------------------------------------------
   private:
     void EnsureBuffers(VDX9RENDER *rs);
-    void DrawParticles(VDX9RENDER *rs, void *prts, int32_t num, int32_t size, int32_t texture, const char *tech);
+    void DrawParticles(VDX9RENDER *rs, void *prts, int32_t num, int32_t size, uint32_t tint, const char *tech);
     static float GetRand(float r, float dev = 0.5f); // dev = 0..1, return 0..r
 
   private:

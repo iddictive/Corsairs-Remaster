@@ -1,3 +1,4 @@
+#include "shared/sea_spray_light.hpp"
 #include "t_splash.h"
 #include "ball_splash_defines.h"
 #include "core.h"
@@ -30,22 +31,8 @@ uint32_t TSplash::processCount = 0;
 uint32_t TSplash::topIndex = 0;
 uint32_t TSplash::topIndex2 = 0;
 
-uint32_t ambientColor = 0;
-//--------------------------------------------------------------------
-uint32_t Desaturate(uint32_t _color, float _k)
-{
-    auto r = (_color >> 16) & 0xFF;
-    auto g = (_color >> 8) & 0xFF;
-    auto b = (_color)&0xFF;
-    const auto grayed = (r + g + b) / 3;
+static uint32_t splashTint = 0;
 
-    r = static_cast<uint32_t>(grayed * _k + r * (1.f - _k));
-    g = static_cast<uint32_t>(grayed * _k + g * (1.f - _k));
-    b = static_cast<uint32_t>(grayed * _k + b * (1.f - _k));
-    return (r << 16) | (g << 8) | b;
-}
-
-//--------------------------------------------------------------------
 TSplash::TSplash() : enabled(false), time(0)
 {
 }
@@ -79,7 +66,6 @@ TSplash::~TSplash()
 //--------------------------------------------------------------------
 void TSplash::Initialize(INIFILE *_ini, storm_render::Device *_device, SEA_BASE *_sea, VDX9RENDER *_renderer)
 {
-    ambientColor = 0;
     sea = _sea;
     if (!renderer)
         renderer = _renderer;
@@ -158,14 +144,7 @@ void TSplash::Start(const CVECTOR &_pos, const CVECTOR &_dir)
     distortDivider = rand(SPLASH_DISTORT_DIVIDER) + 10.0f;
 
     height = randUpper(VPLANES_HEIGHT);
-    auto a = 0.f;
     width2 = randUpper(VPLANES_WIDTH / 2.f);
-
-    if (!ambientColor)
-    {
-        renderer->GetRenderState(storm_render::RenderAmbient, &ambientColor);
-        ambientColor = Desaturate(ambientColor, 1.0f);
-    }
 }
 
 //--------------------------------------------------------------------
@@ -206,6 +185,7 @@ bool TSplash::Process(uint32_t _dTime)
     RDTSC_B(ticksLock);
     if (startRender)
     {
+        splashTint = sea_spray::current(*renderer).water;
         startVertices = static_cast<GRID_VERTEX *>(renderer->LockVertexBuffer(vBuffer));
         startRender = false;
     }
@@ -230,7 +210,7 @@ bool TSplash::Process(uint32_t _dTime)
     else
         alpha = static_cast<uint32_t>(255.f -
                                       dt * 255.f / (SPLASH_FADE_TIME - SPLASH_FRAMES_COUNT * SPLASH_FRAME_DELAY / 2));
-    alpha = (alpha << 24) | (0x00FFFFFF & ambientColor);
+    alpha = (alpha << 24) | splashTint;
 
     // fill vertices
     for (z = 0; z < GRID_STEPS; ++z)
@@ -291,6 +271,7 @@ bool TSplash::Process2(uint32_t _dTime)
     RDTSC_B(ticksLock);
     if (startRender)
     {
+        splashTint = sea_spray::current(*renderer).mist;
         startVertices2 = static_cast<GRID_VERTEX2 *>(renderer->LockVertexBuffer(vBuffer2));
         startRender = false;
     }
@@ -305,7 +286,7 @@ bool TSplash::Process2(uint32_t _dTime)
         u = 1.f - dU;
 
     auto alpha = static_cast<uint32_t>((static_cast<float>(time % SPLASH_FRAME_DELAY) / SPLASH_FRAME_DELAY) * 0xFF);
-    alpha = (alpha << 24) | (0x00FFFFFF & ambientColor);
+    alpha = (alpha << 24) | splashTint;
 
     auto a = 0.f;
     auto dx = VPLANES_WIDTH / 2.f;

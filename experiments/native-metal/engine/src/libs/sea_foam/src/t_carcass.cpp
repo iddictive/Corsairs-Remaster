@@ -1,3 +1,4 @@
+#include "shared/sea_spray_light.hpp"
 #include "t_carcass.h"
 
 #include "math_inlines.h"
@@ -99,6 +100,7 @@ void TCarcass::RebuildIndexes(uint16_t *_iBuffer)
 //--------------------------------------------------------------------
 void TCarcass::RebuildLevels(tCarcassVertex *_vBuffer, bool _firstDraw, uint32_t _dTime)
 {
+    const auto tint = sea_spray::current(*renderer).water;
     tCarcassVertex *tempVertex;
     float lengthK;
 
@@ -142,7 +144,7 @@ void TCarcass::RebuildLevels(tCarcassVertex *_vBuffer, bool _firstDraw, uint32_t
                 auto a = 3.f * speedA * sqrtf(levelA) * (1.f - measureK);
                 if (a > 1.f)
                     a = 1.f;
-                tempVertex->color = (static_cast<uint32_t>(a * 0xFF) << 24) | 0x00FFFFFF;
+                tempVertex->color = (static_cast<uint32_t>(a * 0xFF) << 24) | tint;
                 tempVertex->u = lengthK * (1.f - levelK);
                 tempVertex->v =
                     1.f - static_cast<float>(measurePoint) / (measure.pointsCount - 1) + tempVertex->u * V_DIAGONAL_K;
@@ -150,7 +152,7 @@ void TCarcass::RebuildLevels(tCarcassVertex *_vBuffer, bool _firstDraw, uint32_t
             else
             {
                 tempVertex->color =
-                    (static_cast<uint32_t>(speedA * sqrtf(levelA) * (1.f - measureK) * 0xFF) << 24) | 0x00FFFFFF;
+                    (static_cast<uint32_t>(speedA * sqrtf(levelA) * (1.f - measureK) * 0xFF) << 24) | tint;
                 const auto dv = fmodf(_dTime * vSpeed, 1.f);
                 const auto du = fmodf(_dTime * uSpeed, 1.f);
                 tempVertex->u = tempVertex->u + du;

@@ -40,7 +40,7 @@ void Debris::Init()
 {
     AddModel("Tornado\\palka01", 500, 1.5f);
     AddModel("Tornado\\palka02", 400, 1.7f);
-    AddModel("Tornado\\palka03", 100, 1.0f);
+    AddModel("Tornado\\palka03", 100, 1.0f, ""); // Items.tga lives at the texture root
     AddModel("Tornado\\palka04", 500, 1.1f);
     AddModel("Tornado\\palka05", 25, 0.9f);
     AddModel("Tornado\\Flotsam1", 5, 0.6f);
@@ -130,7 +130,7 @@ void Debris::Update(float dltTime)
         if (fly[i].y < 3.0f)
             fly[i].alpha *= fly[i].y / 3.0f;
         if (fly[i].y > h * 0.5f)
-            fly[i].alpha *= (fly[i].y - h * 0.5f) / (h * 0.75f - h * 0.5f);
+            fly[i].alpha *= (h * .75f - fly[i].y) / (h * .25f);
         if (fly[i].alpha < 0.0f)
             fly[i].alpha = 0.0f;
     }
@@ -138,6 +138,9 @@ void Debris::Update(float dltTime)
 
 void Debris::Draw(VDX9RENDER *rs)
 {
+    if (!flyCounter) return;
+    uint32_t previous;
+    rs->GetRenderState(storm_render::RenderTextureFactor, &previous);
     for (int32_t i = 0; i < flyCounter; i++)
     {
         // Model position
@@ -149,14 +152,15 @@ void Debris::Draw(VDX9RENDER *rs)
         for (int32_t a = 0; a < 3; a++)
             for (int32_t b = 0; b < 3; b++)
                 fly[i].mdl->mtx.m[a][b] *= fly[i].scale;
-        rs->SetRenderState(storm_render::RenderTextureFactor, (static_cast<int32_t>(fly[i].alpha * galpha) << 24) | 0xffffff);
+        rs->SetRenderState(storm_render::RenderTextureFactor, (static_cast<uint32_t>(fly[i].alpha * galpha) << 24) | 0xffffff);
         fly[i].mdl->ProcessStage(Entity::Stage::realize, 10);
     }
+    rs->SetRenderState(storm_render::RenderTextureFactor, previous);
 }
 
-void Debris::AddModel(const char *modelName, float prt, float spd)
+void Debris::AddModel(const char *modelName, float prt, float spd, const char *texturePath)
 {
-    if (numModels > std::size(mdl))
+    if (numModels >= std::size(mdl))
         return;
     // Create a model
     entid_t id;
@@ -169,11 +173,15 @@ void Debris::AddModel(const char *modelName, float prt, float spd)
     auto *gs = static_cast<VGEOMETRY *>(core.GetService("geometry"));
     if (!gs)
         return;
-    gs->SetTexturePath("Tornado\\");
+    gs->SetTexturePath(texturePath);
     // Loading
     try
     {
-        core.Send_Message(id, "ls", MSG_MODEL_LOAD_GEO, modelName);
+        if (!core.Send_Message(id, "ls", MSG_MODEL_LOAD_GEO, modelName)) {
+            gs->SetTexturePath("");
+            core.EraseEntity(id);
+            return;
+        }
     }
     catch (...)
     {
