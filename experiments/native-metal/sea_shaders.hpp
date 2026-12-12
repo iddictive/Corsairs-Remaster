@@ -1658,14 +1658,13 @@ float3 seaLampRadiance(SeaO o,constant SeaU& u,float3 n,float3 eye,float varianc
         if(nl<=0.f)continue;
         float major=max(max(abs(d.x),abs(d.y)),abs(d.z));
         float vis=samplePoint(maps[i],-d,major,radius,.75f);
-        float falloff=(1.f-smoothstep(.63f,1.f,dist/radius))/
-            max(dot(u.lampFalloff[i].xyz,float3(1.f,dist,d2)),.01f);
+        float falloff=localIrradiance(d2,radius,u.lampFalloff[i].xyz);
         float3 h=seaNormalize(eye+l);
         float f=modernSeaFresnel(dot(eye,h));
         float rough=sqrt(.016f+.048f*saturate(variance)+.012f*u.seaOpticsParams.z);
         float peak=seaGGXDistribution(saturate(dot(n,h)),rough);
         float spec=f*peak*.13f*smoothstep(0.f,.18f,nl);
-        sum+=modernSeaLinear(u.lampColor[i].rgb)*(falloff*vis*(.008f*nl+spec));
+        sum+=u.lampColor[i].rgb*u.lampColor[i].rgb*(falloff*vis*(.008f*nl+spec));
     }
     return sum/(1.f+sum*2.f);
 }

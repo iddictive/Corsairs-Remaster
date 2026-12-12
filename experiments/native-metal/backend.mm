@@ -781,7 +781,7 @@ void preparePointCasterInfluences(){
  // eligible sources beyond the eight cube slots, so an admitted source can
  // consume a complete prior-frame caster set after a camera turn.
  const simd_float3 planes[]={simd_normalize(simd_make_float3(projection.columns[0].x,0,1)),simd_normalize(simd_make_float3(-projection.columns[0].x,0,1)),simd_normalize(simd_make_float3(0,-projection.columns[1].y,1)),simd_normalize(simd_make_float3(0,projection.columns[1].y,1))};
- for(unsigned i=0;i<lightingScene.authoredCount()&&pointCasterInfluenceCount<pointCasterInfluences.size();++i){const auto&source=lightingScene.authoredLight(i);if(!source.enabled||source.type!=uint32_t(storm_render::LightKind::Point)||source.positionRange.w<=.1f||(source.diffuse.x<=0&&source.diffuse.y<=0&&source.diffuse.z<=0))continue;const auto camera=simd_mul(viewMatrix,simd_make_float4(source.positionRange.xyz,1.f)).xyz;bool visible=true;for(const auto&plane:planes)if(simd_dot(plane,camera)<-source.positionRange.w){visible=false;break;}if(visible)pointCasterInfluences[pointCasterInfluenceCount++]=simd_make_float4(source.positionRange.xyz-landShadow.worldOrigin,source.positionRange.w);}
+ for(unsigned i=0;i<lightingScene.authoredCount()&&pointCasterInfluenceCount<pointCasterInfluences.size();++i){const auto&source=lightingScene.relativeLight(i,landShadow.worldOrigin);if(!source.enabled||source.type!=uint32_t(storm_render::LightKind::Point)||source.positionRange.w<=.1f||(source.diffuse.x<=0&&source.diffuse.y<=0&&source.diffuse.z<=0))continue;const auto camera=simd_mul(viewMatrix,simd_make_float4(source.positionRange.xyz,1.f)).xyz;bool visible=true;for(const auto&plane:planes)if(simd_dot(plane,camera)<-source.positionRange.w){visible=false;break;}if(visible)pointCasterInfluences[pointCasterInfluenceCount++]=simd_make_float4(source.positionRange.xyz-landShadow.worldOrigin,source.positionRange.w);}
 }
 bool authoredGeometryEmitter=false;
 struct SubmissionSlice {id<MTLBuffer> buffer=nil;NSUInteger offset=0,length=0;};
@@ -1718,7 +1718,7 @@ flushPendingClear();finish();if(!prepareLocalWeather())return;if(!command)comman
   fprintf(stderr,"[StormMetal] Reset backbuffer %ux%u\n",pp->width,pp->height);return storm_render::result::ok;
  }storm_render::Result BeginScene()override{return prepareSceneFrame()?storm_render::result::ok:storm_render::result::failure;}storm_render::Result EndScene()override{finish(true);return storm_render::result::ok;}
  void reportDiagnostics(){if(!profile.enabled||(++diagnosticTick&127u)!=0u)return;const auto&o=landShadow.worldOrigin;const auto&p=landShadow.prepass;simd_float4x4 view;memcpy(&view,&matrices[storm_render::TransformView],64);simd_float4x4 inverse=simd_inverse(view);simd_float3 camera=inverse.columns[3].xyz;simd_float3 aim=simd_mul(inverse,simd_make_float4(0.f,0.f,1.f,0.f)).xyz;float aimLength=simd_length(aim);if(aimLength>1e-5f)aim/=aimLength;float pitch=asin(std::clamp(aim.y,-1.f,1.f))*57.2957795f;unsigned complete=0;for(unsigned i=0;i<p.pointCount;i++)complete+=p.points[i].faces==63;fprintf(stderr,"[StormMetal] diag: origin=(%.1f,%.1f,%.1f) camRel=(%.2f,%.2f,%.2f) focus=(%.1f,%.1f,%.1f) indoor=%d active=%d applied=%d sun=%u lamps=%u complete=%u caster=%u openings=%llu shaftFrames=%llu tier=%u aimY=%.2f pitch=%.1f draws=%llu verts=%llu uploadMB=%.1f legacy3D=%llu legacyShadow=%llu\n",o.x,o.y,o.z,camera.x,camera.y,camera.z,p.focus.x,p.focus.y,p.focus.z,landShadow.indoor?1:0,landShadow.locationActive?1:0,landShadow.applied?1:0,p.sunValid,p.pointCount,complete,p.casterDraws,(unsigned long long)lightShaftMeshes.size(),(unsigned long long)lightShafts.encodedFrames(),lightShafts.budget().tier(),aim.y,pitch,profile.draws,profile.vertices,profile.bytes/1048576.0,profile.legacy3DDraws,profile.legacyShadowDraws);}
- void publishTelemetry(){if(!StormMetalTelemetryEnabled())return;captureTelemetryCamera(false);StormMetalTelemetryBeginLights(lightingScene.authoredCount(),landShadow.prepass.pointId);for(unsigned i=0;i<lightingScene.authoredCount();i++){const auto&light=lightingScene.authoredLight(i);float positionRange[4],color[4];memcpy(positionRange,&light.positionRange,sizeof(positionRange));memcpy(color,&light.diffuse,sizeof(color));const auto id=lightingScene.authoredId(i);StormMetalTelemetryLight(i,id,positionRange,color,id==landShadow.prepass.pointId,landShadow.shadowSlot(id)!=0);}unsigned complete=0;for(unsigned i=0;i<landShadow.prepass.pointCount;i++)complete+=landShadow.prepass.points[i].faces==63;StormMetalTelemetryShadows(landShadow.prepass.casterDraws,landShadow.prepass.casterVertices,telemetryReceiverDraws,telemetryCasterRejects,telemetryReceiverRejects,landShadow.prepass.pointCount,complete,landShadow.prepass.failed,landShadow.applied);StormMetalTelemetryPublish(telemetryFrame++);}
+ void publishTelemetry(){if(!StormMetalTelemetryEnabled())return;captureTelemetryCamera(false);StormMetalTelemetryBeginLights(lightingScene.authoredCount(),landShadow.prepass.pointId);for(unsigned i=0;i<lightingScene.authoredCount();i++){const auto&light=lightingScene.relativeLight(i,landShadow.worldOrigin);float positionRange[4],color[4];memcpy(positionRange,&light.positionRange,sizeof(positionRange));memcpy(color,&light.diffuse,sizeof(color));const auto id=lightingScene.authoredId(i);StormMetalTelemetryLight(i,id,positionRange,color,id==landShadow.prepass.pointId,landShadow.shadowSlot(id)!=0);}unsigned complete=0;for(unsigned i=0;i<landShadow.prepass.pointCount;i++)complete+=landShadow.prepass.points[i].faces==63;StormMetalTelemetryShadows(landShadow.prepass.casterDraws,landShadow.prepass.casterVertices,telemetryReceiverDraws,telemetryCasterRejects,telemetryReceiverRejects,landShadow.prepass.pointCount,complete,landShadow.prepass.failed,landShadow.applied);StormMetalTelemetryPublish(telemetryFrame++);}
  // Sequence captures sample the graded back buffer before HUD compositing.
  // The ordinary single-frame diagnostic still includes the player interface.
  uint64_t captureTick=1,joinedPhotoFrame=~uint64_t(0);
@@ -1965,10 +1965,11 @@ storm_render::Result Present()override {if(!hudSceneSnapshotReady&&!shipFireScen
     }
    }
    for(unsigned i=0;i<lightingScene.authoredCount()&&count<64;i++){
-    const auto& source=lightingScene.authoredLight(i);
+    const auto& source=lightingScene.relativeLight(i,landShadow.worldOrigin);
     LandShadow::PointLight lamp{source.positionRange,source.diffuse,source.attenuation};
     const float position[]={lamp.positionRange.x,lamp.positionRange.y,lamp.positionRange.z};
     if(!storm_metal::sphereIntersectsBounds(position,lamp.positionRange.w,receiver))continue;
+    lamp.color.w=source.returnFraction;
     sampling.lamps[count]=lamp;
     sampling.lamps[count++].attenuation.w=float(landShadow.shadowSlot(lightingScene.authoredId(i)));
    }
@@ -1977,10 +1978,11 @@ storm_render::Result Present()override {if(!hudSceneSnapshotReady&&!shipFireScen
     if(!enabled[li]||source.Type!=storm_render::LightKind::Point||landShadow.prepass.lightIds[li])continue;
     const float position[]={source.Position.x,source.Position.y,source.Position.z};
     if(!storm_metal::sphereIntersectsBounds(position,source.Range,receiver))continue;
-    sampling.lamps[count++]={{source.Position.x,source.Position.y,source.Position.z,source.Range},lightDiffuse[li],{source.Attenuation0,source.Attenuation1,source.Attenuation2,0}};
+    sampling.lamps[count++]={{source.Position.x,source.Position.y,source.Position.z,source.Range},simd_make_float4(lightDiffuse[li].xyz,0.f),{source.Attenuation0,source.Attenuation1,source.Attenuation2,0}};
    }
   }else if(selectedFallback&&landShadow.selectedLampValid){
    sampling.lamps[count]=landShadow.selectedLamp;
+   sampling.lamps[count].color.w=0.f;
    sampling.lamps[count++].attenuation.w=landShadow.prepass.pointValid?1.f:0.f;
   }
   sampling.flags.w=count;
@@ -2393,7 +2395,7 @@ storm_render::Result applyStateLegacy(uint64_t shaderKey,id<MTLLibrary> shaderLi
     const unsigned slot=landShadow.shadowSlot(lightingScene.authoredId(i));
     if(!slot)continue;
     const auto&point=landShadow.prepass.points[slot-1];
-    const auto&source=lightingScene.authoredLight(i);
+    const auto&source=lightingScene.relativeLight(i,landShadow.worldOrigin);
     const auto fromEye=point.position-eye;
     if(!source.enabled||!point.map)continue;
     const unsigned k=uniforms.lampCount++;
@@ -4004,7 +4006,7 @@ extern "C" bool StormMetalBeginOffscreenPointCaster(void*pointer,const float*cen
   if(!frame.pointCount&&!d->landShadow.pendingPoint.valid)return false;
   const simd_float3 c=simd_make_float3(center[0],center[1],center[2])+d->landShadow.worldOrigin;bool intersects=false;
   if(frame.pointCount){for(unsigned i=0;i<frame.pointCount;++i){const auto&p=frame.points[i];const float reach=p.range+std::max(radius,0.f);intersects|=simd_length_squared(p.position-c)<=reach*reach;}}
-  else{for(unsigned i=0;i<d->lightingScene.authoredCount();++i){const auto&p=d->lightingScene.authoredLight(i).positionRange;const float reach=p.w+std::max(radius,0.f);intersects|=simd_length_squared(p.xyz-c)<=reach*reach;}}
+  else{for(unsigned i=0;i<d->lightingScene.authoredCount();++i){const auto&p=d->lightingScene.relativeLight(i,d->landShadow.worldOrigin).positionRange;const float reach=p.w+std::max(radius,0.f);intersects|=simd_length_squared(p.xyz-c)<=reach*reach;}}
   // Snapshot centers are absolute; camera rebasing cannot change admission.
   for(unsigned i=0;!intersects&&i<d->pointCasterInfluenceCount;++i){const auto&p=d->pointCasterInfluences[i];const float reach=p.w+std::max(radius,0.f);intersects=simd_length_squared(p.xyz-simd_make_float3(center[0],center[1],center[2]))<=reach*reach;}
   if(!intersects)return false;
@@ -4060,11 +4062,25 @@ extern "C" bool StormMetalOutdoorPointShadowReady(void*pointer){if(!pointer)retu
 extern "C" void StormMetalShadowLamp(void*pointer,const storm_render::Light*light){if(!pointer||!light)return;auto&l=static_cast<Device*>(static_cast<storm_render::Device*>(pointer))->landShadow;auto p=sm::relativeLightPosition({light->Position.x,light->Position.y,light->Position.z},l.worldOrigin);l.selectedLamp={{p.x,p.y,p.z,light->Range},{light->Diffuse.r,light->Diffuse.g,light->Diffuse.b,1},{light->Attenuation0,light->Attenuation1,light->Attenuation2,0}};l.selectedLampValid=light->Type==storm_render::LightKind::Point;}
 extern "C" bool StormMetalBeginShadowFrame(void*pointer,uint64_t scene,uint64_t generation,const float*focus){if(!pointer)return false;auto*d=static_cast<Device*>(static_cast<storm_render::Device*>(pointer));d->pointCasterInfluenceCount=0;if(d->landShadow.prepass.scene!=scene)d->authoredWorldValid=false;return d->landShadow.beginFrame(scene,generation,focus);}
 extern "C" void StormMetalBeginSceneLights(void*pointer){if(pointer)static_cast<Device*>(static_cast<storm_render::Device*>(pointer))->lightingScene.beginAuthoredLights();}
+static bool publishSceneLight(void*pointer,uint64_t id,const storm_render::Light*light,float returnFraction){
+ if(!pointer||!light||!id||light->Type!=storm_render::LightKind::Point||light->Range<=.1f)return false;
+ auto&scene=static_cast<Device*>(static_cast<storm_render::Device*>(pointer))->lightingScene;
+ if(!scene.authoredCatalog())scene.beginAuthoredLights();
+ storm_metal::SceneLight source{};
+ source.type=uint32_t(storm_render::LightKind::Point);
+ source.positionRange={light->Position.x,light->Position.y,light->Position.z,light->Range};
+ source.diffuse={light->Diffuse.r,light->Diffuse.g,light->Diffuse.b,1};
+ source.ambient={light->Ambient.r,light->Ambient.g,light->Ambient.b,1.f};
+ source.returnFraction=returnFraction;
+ source.attenuation={light->Attenuation0,light->Attenuation1,light->Attenuation2,0};
+ source.enabled=true;
+ return scene.appendAuthoredLight(id,source);
+}
 extern "C" bool StormMetalSceneLight(void*pointer,uint64_t id,const storm_render::Light*light){
- if(!pointer||!light||!id)return false;auto*d=static_cast<Device*>(static_cast<storm_render::Device*>(pointer));auto&l=d->landShadow;
- if(light->Type!=storm_render::LightKind::Point||light->Range<=.1f)return false;
- if(!d->lightingScene.authoredCatalog()) d->lightingScene.beginAuthoredLights();
- auto p=sm::relativeLightPosition({light->Position.x,light->Position.y,light->Position.z},l.worldOrigin);storm_metal::SceneLight source{};source.type=uint32_t(storm_render::LightKind::Point);source.positionRange={p.x,p.y,p.z,light->Range};source.diffuse={light->Diffuse.r,light->Diffuse.g,light->Diffuse.b,1};source.ambient={light->Ambient.r,light->Ambient.g,light->Ambient.b,1};source.attenuation={light->Attenuation0,light->Attenuation1,light->Attenuation2,0};source.enabled=true;return d->lightingScene.appendAuthoredLight(id,source);
+ return publishSceneLight(pointer,id,light,0.f);
+}
+extern "C" bool StormMetalSceneLantern(void*pointer,uint64_t id,const storm_render::Light*light){
+ return publishSceneLight(pointer,id,light,.075f);
 }
 extern "C" bool StormMetalShadowPassMatrices(void*pointer,float*outView,float*outProjection){
  if(!pointer||!outView||!outProjection)return false;auto*d=static_cast<Device*>(static_cast<storm_render::Device*>(pointer));if(!d->landShadow.prepass.inPass)return false;

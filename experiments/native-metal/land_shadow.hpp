@@ -375,7 +375,7 @@ float4 shadeLand(O v,constant U&u,constant LandSampling&s,array<texture2d<float>
    if(hasFar)sun=mix(sun,1.,smoothstep(216.,264.,focusDistance));
   }
  }
- float3 catalogLighting=0,catalogReference=0,catalogRemoved=0;
+ float3 catalogLighting=0,catalogReference=0,catalogRemoved=0,lanternEnergy=0;
  if(s.flags.w && any(v.landDiffuse!=float3(0))) {
   // Every shadowed lamp owns its own cube and its own occluded fraction.
   // One cube sampled for every lamp lit a whole interior from the first
@@ -391,17 +391,21 @@ float4 shadeLand(O v,constant U&u,constant LandSampling&s,array<texture2d<float>
    if(distanceSquared>=range*range)continue;
    float distance=sqrt(distanceSquared);
    if(distance>=range)continue;
-   float rangeRatio=distance/range;
-   float rangeWindow=clamp(1.f-rangeRatio*rangeRatio,0.f,1.f);
-   float attenuation=(rangeWindow*rangeWindow)/max(.0001,lamp.attenuation.x+lamp.attenuation.y*distance+lamp.attenuation.z*distance*distance);
-   float3 contribution=v.landDiffuse*lamp.color.rgb*max(0.,dot(normal,delta/max(distance,.0001)))*attenuation;
+   float attenuation=localIrradiance(distanceSquared,range,lamp.attenuation.xyz);
+   float cosine=max(0.f,dot(normal,delta/max(distance,.0001f)));
+   float3 contribution=v.landDiffuse*lamp.color.rgb*cosine*attenuation;
    float lampVisibility=1.;
    if(needsPoint && slot>=1u&&slot<=8u) {
     float major=max(abs(delta.x),max(abs(delta.y),abs(delta.z)));
     float weight=clamp(s.pointWeights[(slot-1u)/4u][(slot-1u)%4u],0.,1.);
     lampVisibility=(major>.1&&distance<range)?mix(1.,samplePoint(pointMaps[slot-1u],-delta,major,range,.75f),weight):1.;
    }
-   catalogLighting+=contribution*lampVisibility;
+   if(lamp.color.w>0.f){
+    // COLOR1 contains legacy shading, not the reflectance of a second
+    // light. Accumulate irradiance before modulating the actual albedo.
+    float incidence=cosine*lampVisibility+lamp.color.w;
+    lanternEnergy+=lamp.color.rgb*lamp.color.rgb*(incidence*attenuation);
+   }else catalogLighting+=contribution*lampVisibility;
    if(s.flags.z&2u){catalogReference+=contribution;catalogRemoved+=contribution*(1-lampVisibility);}
   }
  }
@@ -413,6 +417,7 @@ float4 shadeLand(O v,constant U&u,constant LandSampling&s,array<texture2d<float>
   float3 removed=v.directSun*(1-sun)+catalogRemoved;
   v.c.rgb*=1-clamp(removed/reference,0.,1.);
  } else v.c.rgb=max(float3(0),v.c.rgb-v.directSun*(1-sun)+catalogLighting);
+ if(any(lanternEnergy>0.f))v.c.rgb=sqrt(v.c.rgb*v.c.rgb+lanternEnergy);
  return shadeFixedFunction(v,u,t,sam,cubes,fogColor,deck,sun,&s);
 }
 fragment float4 fs_landlit(O v [[stage_in]],constant U&u [[buffer(1)]],constant LandSampling&s [[buffer(2)]],array<texture2d<float>,8>t [[texture(0)]],array<sampler,8>sam [[sampler(0)]],array<texturecube<float>,8>cubes [[texture(8)]],depth2d<float>sunNear [[texture(16)]],depth2d<float>sunFar [[texture(17)]],array<depthcube<float>,8>pointMaps [[texture(18)]]){return shadeLand(v,u,s,t,sam,cubes,sunNear,sunFar,pointMaps,u.fogColor.rgb);}

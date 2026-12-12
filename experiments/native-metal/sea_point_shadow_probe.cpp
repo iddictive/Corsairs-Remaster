@@ -32,5 +32,13 @@ int main() {
     need(storm_metal::sea_point_shadow::selectUnique(slots, 8, bounded) == 1 &&
              bounded[0].id == 101,
          "bounded registry order is deterministic");
+    LightSnapshot fleet[] = {slots[0], slots[2]};
+    fleet[0].position[2] = -400;
+    for (float side : {-1.f, 1.f}) {
+        fleet[1].position[2] = side * 60.f;
+        need(storm_metal::sea_point_shadow::selectUnique(fleet, 2, bounded) == 1 &&
+                 bounded[0].id == 202,
+             "a distant ship submitted first cannot displace a closer lamp on either side");
+    }
     std::puts("PASS sea point-shadow light selection preserves ids and excludes inactive sources");
 }

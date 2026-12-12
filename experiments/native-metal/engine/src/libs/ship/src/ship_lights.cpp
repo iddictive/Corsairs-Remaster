@@ -4,6 +4,7 @@
 #ifdef STORM_METAL_DYNAMIC_LIGHTING_BRIDGE
 extern "C" bool StormMetalSceneLight(void*, uint64_t, const storm_render::Light*);
 extern "C" void StormMetalSetLightIdentity(void*, unsigned, uint64_t);
+extern "C" bool StormMetalSceneLantern(void*, uint64_t, const storm_render::Light*);
 extern "C" bool StormMetalModernLighting(void*);
 #endif
 
@@ -226,13 +227,14 @@ void ShipLights::ConfigureIllumination(ShipLight &light, const LightType &type, 
     if (modernLightingMode)
     {
         // The stock yellow recipe has a singular 1/d falloff at the wick.
-        // Keep its range and oscillator, but give the flame a finite core.
-        const float power = type.cLightColor.r;
+        // Keep the oscillator, with a finite core and an inverse-square tail.
+        const float power = 2.2f * type.cLightColor.r;
+        light.Light.Range = type.fRange * 1.6f;
         light.baseLightColor = {power, .59f * power, .24f * power, 1.f};
         light.Light.Diffuse = {power, .59f * power, .24f * power, 1.f};
         light.Light.Attenuation0 = 1.f;
-        light.Light.Attenuation1 = .16f;
-        light.Light.Attenuation2 = .035f;
+        light.Light.Attenuation1 = 0.f;
+        light.Light.Attenuation2 = .12f;
     }
 }
 
@@ -558,7 +560,9 @@ void ShipLights::SetLights(VAI_OBJBASE *pObject)
         if (!aLights[i].bCoronaOnly &&
             aLights[i].Light.Type == storm_render::LightKind::Point && aLights[i].Light.Range > 0.1f)
         {
-            StormMetalSceneLight(pRS->GetNativeDevice(), aLights[i].metalId, &aLights[i].Light);
+            const auto publish = modernLightingMode && !aLights[i].bDynamicLight
+                ? StormMetalSceneLantern : StormMetalSceneLight;
+            publish(pRS->GetNativeDevice(), aLights[i].metalId, &aLights[i].Light);
         }
 #endif
 

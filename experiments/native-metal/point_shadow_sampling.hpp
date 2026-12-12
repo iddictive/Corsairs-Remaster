@@ -3,6 +3,12 @@ namespace storm_metal::point_shadow {
 inline constexpr const char* SamplingMSL = R"MSL(
 #include <metal_stdlib>
 using namespace metal;
+// Lamp strength is incident energy, not display brightness. The range
+// window only tapers the tail; the finite source core bounds close-ups.
+float localIrradiance(float d2,float range,float3 falloff) {
+ float edge=saturate(1.f-d2/(range*range));
+ return edge*edge/max(.0001f,falloff.x+falloff.y*sqrt(d2)+falloff.z*d2);
+}
 float samplePoint(depthcube<float> map,float3 ray,float receiverMajor,float far,float radius) {
  constexpr sampler comparison(coord::normalized,address::clamp_to_edge,filter::linear,compare_func::less_equal);
  float3 direction=ray/max(receiverMajor,.00001f),a=abs(direction);
