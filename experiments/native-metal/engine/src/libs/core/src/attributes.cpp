@@ -112,7 +112,7 @@ ATTRIBUTES::LegacyProxy ATTRIBUTES::GetThisAttr() const
 
 void ATTRIBUTES::SetName(const std::string_view &new_name)
 {
-    nameCode_ = stringCodec_.Convert(new_name.data());
+    SetNameCode(stringCodec_.Convert(new_name.data()));
 }
 
 void ATTRIBUTES::SetValue(const char *new_value)
@@ -145,7 +145,7 @@ size_t ATTRIBUTES::GetAttributesNum() const
 ATTRIBUTES * ATTRIBUTES::GetAttributeClass(const std::string_view &name) const
 {
     for (const auto &attribute : attributes_)
-        if (storm::iEquals(name, attribute->GetThisName()))
+        if (name.size() == attribute->nameLength_ && storm::iEquals(name, attribute->GetThisName()))
             return attribute.get();
     return nullptr;
 }
@@ -186,10 +186,8 @@ ATTRIBUTES::LegacyProxy ATTRIBUTES::GetAttribute(size_t n) const
 
 ATTRIBUTES::LegacyProxy ATTRIBUTES::GetAttribute(const std::string_view &name) const
 {
-    for (const auto &attribute : attributes_)
-        if (storm::iEquals(name, attribute->GetThisName())) {
-            return attribute->value_;
-        }
+    if (auto *attribute = GetAttributeClass(name))
+        return attribute->value_;
     return {};
 }
 
@@ -473,6 +471,7 @@ uint32_t ATTRIBUTES::GetThisNameCode() const noexcept
 void ATTRIBUTES::SetNameCode(uint32_t n) noexcept
 {
     nameCode_ = n;
+    nameLength_ = static_cast<uint32_t>(std::string_view(GetThisName()).size());
 }
 
 VSTRING_CODEC & ATTRIBUTES::GetStringCodec() const noexcept

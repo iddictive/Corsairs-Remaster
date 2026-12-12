@@ -92,6 +92,8 @@ private:
 
     VSTRING_CODEC &stringCodec_;
     uint32_t nameCode_{};
+    // Reject mismatches in the child scan without decoding every interned name.
+    uint32_t nameLength_{static_cast<uint32_t>(std::string_view(GetThisName()).size())};
     std::optional<std::string> value_;
     std::vector<std::unique_ptr<ATTRIBUTES>> attributes_;
     ATTRIBUTES *parent_{nullptr};
