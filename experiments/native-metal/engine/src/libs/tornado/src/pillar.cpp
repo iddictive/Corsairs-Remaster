@@ -13,6 +13,7 @@
 #include <chrono>
 
 #include "c_vector.h"
+#include "island_base.h"
 #include "storm_assert.h"
 
 //============================================================================================
@@ -76,10 +77,11 @@ Pillar::~Pillar()
 {
 }
 
-void Pillar::Update(float dltTime)
+bool Pillar::Update(float dltTime, ISLAND_BASE *island)
 {
-    x += dx * dltTime;
-    z += dz * dltTime;
+    if (!water.place(island, x, z))
+        return false;
+    water.drift(island, dltTime, x, z, dx, dz);
     phaseX += dltTime * 0.1f;
     if (phaseX > 2.0f * TRND_PI)
         phaseX -= 2.0f * TRND_PI;
@@ -110,9 +112,10 @@ void Pillar::Update(float dltTime)
         section[i].x = GetX(kHeight * TRND_HEIGHT);
         section[i].z = GetZ(kHeight * TRND_HEIGHT);
     }
+    return true;
 }
 
-void Pillar::FillVertexBuffer(Vertex *buffer)
+void Pillar::FillVertexBuffer(Vertex *buffer, uint32_t tint)
 {
     for (int32_t i = 0; i < TRND_NUMSEC; i++)
     {
@@ -123,7 +126,7 @@ void Pillar::FillVertexBuffer(Vertex *buffer)
             buffer->y = s.y;
             buffer->z = s.z + s.radius * segment[j].z;
             const auto alpha = static_cast<int32_t>(s.alpha * galpha * 0.2f);
-            buffer->color = (alpha << 24) | 0x32323f;
+            buffer->color = (alpha << 24) | tint;
         }
     }
 }
@@ -188,14 +191,14 @@ float Pillar::GetRaduis(float y)
 float Pillar::GetX(float y)
 {
     const auto kH = y / TRND_HEIGHT;
-    return x + (10.0f + (1.0f - kH) * 110.0f) * sinf(phaseX + kH * (2.0f + 1.3f * sinf(-phaseX3))) +
+    return x + (10.0f + (1.0f - kH) * tornado_track::sway) * sinf(phaseX + kH * (2.0f + 1.3f * sinf(-phaseX3))) +
            1.0f * sinf(16.0f * kH - phaseX2);
 }
 
 float Pillar::GetZ(float y)
 {
     const auto kH = y / TRND_HEIGHT;
-    return z + (10.0f + (1.0f - kH) * 110.0f) * sinf(phaseZ + kH * (2.0f + 1.3f * sinf(-phaseZ3))) +
+    return z + (10.0f + (1.0f - kH) * tornado_track::sway) * sinf(phaseZ + kH * (2.0f + 1.3f * sinf(-phaseZ3))) +
            1.2f * sinf(20.0f * kH - phaseZ2);
 }
 

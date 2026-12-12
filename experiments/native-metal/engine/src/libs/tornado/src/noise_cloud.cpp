@@ -10,7 +10,7 @@
 
 #include "noise_cloud.h"
 #include "metal_particle_bridge.h"
-#include "shared/sea_spray_light.hpp"
+#include <algorithm>
 #include <vector>
 
 //============================================================================================
@@ -129,15 +129,26 @@ void NoiseCloud::Update(float dltTime)
     }
 }
 
-void NoiseCloud::Draw(VDX9RENDER *rs)
+void NoiseCloud::Draw(VDX9RENDER *rs, uint32_t mist)
 {
+    // trncloud already has dark shading (alpha-weighted RGB ~96/95/90).
+    // Compensate that albedo once, and keep the overlapping puffs translucent.
+    const auto cloudColor = [this, mist](const Rect &item) {
+        uint32_t color = uint32_t(item.alpha * galpha * .095f) << 24;
+        const float gain = (.55f + .38f * item.light) * (255.f / 94.f);
+        for (unsigned shift : {0u, 8u, 16u})
+        {
+            const float channel = float((mist >> shift) & 255u);
+            color |= uint32_t(std::min(255.f, channel * gain)) << shift;
+        }
+        return color;
+    };
 #ifdef STORM_METAL_PARTICLE_BRIDGE
     std::vector<StormMetalParticleSprite> sprites;
     sprites.reserve(sizeof(rect) / sizeof(Rect));
     rs->TextureSet(0, texture);
     // A horizontal sheet degenerates into a dark knife edge at sea level.
     // Grow overlapping puffs out of the funnel, with their lower edges aloft.
-    const auto mist = sea_spray::current(*rs).mist;
     for (const auto &item : rect)
     {
         const float spread = item.r / TRND_CLDRADIUS;
@@ -149,12 +160,7 @@ void NoiseCloud::Draw(VDX9RENDER *rs)
         sprite.center[2] = pillar.Z() + radius * cosf(item.a);
         sprite.halfSize = size;
         sprite.angle = item.angle;
-        sprite.color = uint32_t(item.alpha * galpha * .21f) << 24;
-        for (unsigned shift : {0u, 8u, 16u})
-        {
-            const float channel = float((mist >> shift) & 255u);
-            sprite.color |= uint32_t(channel * (.55f + .38f * item.light)) << shift;
-        }
+        sprite.color = cloudColor(item);
         sprite.uv[2] = 1.0f;
         sprite.uv[3] = 1.0f;
         sprites.push_back(sprite);
@@ -181,9 +187,7 @@ void NoiseCloud::Draw(VDX9RENDER *rs)
                     pillar.Z() + rect[i].r * cosf(rect[i].a));
         auto *quad = vertices + i * 4;
         // Colour
-        const auto clr = rect[i].light * 200.0f;
-        const auto color = (static_cast<int32_t>(clr * 1.0f) << 16) | (static_cast<int32_t>(clr * 0.95f) << 8) |
-                           static_cast<int32_t>(clr * 0.9f) | (static_cast<int32_t>(rect[i].alpha * galpha * 0.4f) << 24);
+        const auto color = cloudColor(rect[i]);
         quad[0] = {pos + CVECTOR(size * (-cs + sn), 0.0f, size * (sn + cs)), static_cast<uint32_t>(color), 0.0f, 0.0f};
         quad[1] = {pos + CVECTOR(size * (-cs - sn), 0.0f, size * (sn - cs)), static_cast<uint32_t>(color), 0.0f, 1.0f};
         quad[2] = {pos + CVECTOR(size * (cs + sn), 0.0f, size * (-sn + cs)), static_cast<uint32_t>(color), 1.0f, 0.0f};

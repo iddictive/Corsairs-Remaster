@@ -9,7 +9,6 @@
 //============================================================================================
 
 #include "tornado_particles.h"
-#include "shared/sea_spray_light.hpp"
 #include "entity.h"
 #include "core.h"
 #include "metal_particle_bridge.h"
@@ -168,20 +167,16 @@ void TornadoParticles::Update(float dltTime)
     }
 }
 
-void TornadoParticles::Draw(VDX9RENDER *rs)
+void TornadoParticles::Draw(VDX9RENDER *rs, uint32_t mist, uint32_t water)
 {
-    CVECTOR eye, angles;
-    float perspective;
-    rs->GetCamera(eye, angles, perspective);
-    const auto light = sea_spray::current(*rs, eye - CVECTOR(pillar.GetX(0.f), 0.f, pillar.GetZ(0.f)));
     rs->GetTransform(storm_render::TransformView, camMtx);
     rs->SetTransform(storm_render::TransformView, CMatrix());
     rs->SetTransform(storm_render::TransformWorld, CMatrix());
     rs->TextureSet(0, txtPillarPrts);
-    DrawParticles(rs, pillarPrt, sizeof(pillarPrt) / sizeof(PillarParticle), sizeof(PillarParticle), light.mist,
+    DrawParticles(rs, pillarPrt, sizeof(pillarPrt) / sizeof(PillarParticle), sizeof(PillarParticle), mist,
                   "TornadoPillarParticles");
     rs->TextureSet(0, txtGroundPrts);
-    DrawParticles(rs, groundPrt, sizeof(groundPrt) / sizeof(GroundParticle), sizeof(GroundParticle), light.water,
+    DrawParticles(rs, groundPrt, sizeof(groundPrt) / sizeof(GroundParticle), sizeof(GroundParticle), water,
                   "TornadoGroundParticles");
     rs->SetTransform(storm_render::TransformView, camMtx);
 }

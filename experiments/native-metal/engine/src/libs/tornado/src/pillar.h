@@ -11,10 +11,12 @@
 #pragma once
 
 #include "vma.hpp"
+#include "tornado_track.hpp"
 
 #define TRND_PI 3.141592654f
 
 struct CVECTOR;
+class ISLAND_BASE;
 
 class Pillar
 {
@@ -47,9 +49,9 @@ class Pillar
     Pillar();
     virtual ~Pillar();
 
-    void Update(float dltTime);
+    bool Update(float dltTime, ISLAND_BASE *island);
     void SetPreviewOrigin(float originX, float originZ) { x = originX; z = originZ; }
-    void FillVertexBuffer(Vertex *buffer);
+    void FillVertexBuffer(Vertex *buffer, uint32_t tint);
     void FillIndexBuffer(uint16_t *buffer);
 
     int32_t GetNumVerteces();
@@ -73,6 +75,7 @@ class Pillar
   private:
     Section section[24];
     Segment segment[16];
+    tornado_track::Water water;
     float x, z;
     float dx, dz;
     float phaseX, phaseZ;

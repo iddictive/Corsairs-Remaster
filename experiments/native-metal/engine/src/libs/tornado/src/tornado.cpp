@@ -13,8 +13,15 @@
 #include "tornado.h"
 #include "entity.h"
 #include "core.h"
+#include "island_base.h"
+#include "shared/sea_spray_light.hpp"
 
 CREATE_CLASS(Tornado)
+
+static ISLAND_BASE *currentIsland()
+{
+    return static_cast<ISLAND_BASE *>(core.GetEntityPointer(core.GetEntityId("island")));
+}
 
 // ============================================================================================
 // Construction, destruction
@@ -67,6 +74,8 @@ bool Tornado::Init()
     if (previewOnly)
         pillar.SetPreviewOrigin(AttributesPointer->GetAttributeAsFloat("PreviewX", 0.0f),
                                AttributesPointer->GetAttributeAsFloat("PreviewZ", 0.0f));
+    if (!pillar.Update(0.f, currentIsland()))
+        return false;
 
     // DX9 render
     rs = static_cast<VDX9RENDER *>(core.GetService("dx9render"));
@@ -106,7 +115,12 @@ bool Tornado::Init()
 void Tornado::Execute(uint32_t delta_time)
 {
     const auto dltTime = delta_time * 0.001f * 1.0f;
-    pillar.Update(dltTime);
+    if (!pillar.Update(dltTime, currentIsland()))
+    {
+        core.Event("TornadoDelete");
+        core.EraseEntity(GetId());
+        return;
+    }
     particles.Update(dltTime);
     noiseCloud.Update(dltTime);
     debris.Update(dltTime);
@@ -140,19 +154,23 @@ void Tornado::Realize(uint32_t delta_time)
     // World identity matrix
     rs->SetTransform(storm_render::TransformWorld, CMatrix());
     // The clouds
-    noiseCloud.Draw(rs);
+    CVECTOR eye, angles;
+    float perspective;
+    rs->GetCamera(eye, angles, perspective);
+    const auto light = sea_spray::current(*rs, eye - CVECTOR(pillar.GetX(0.f), 0.f, pillar.GetZ(0.f)));
+    noiseCloud.Draw(rs, light.mist);
     // Pillar
     auto *vrt = static_cast<Pillar::Vertex *>(rs->LockVertexBuffer(vb));
     if (!vrt)
         return;
     rs->TextureSet(0, -1);
-    pillar.FillVertexBuffer(vrt);
+    pillar.FillVertexBuffer(vrt, light.mist);
     rs->UnLockVertexBuffer(vb);
     rs->SetFVF(storm_render::vertexFormat::xyz | storm_render::vertexFormat::diffuse);
     rs->DrawIndexedPrimitiveNoVShader(storm_render::PrimitiveTriangleList, vb, sizeof(Pillar::Vertex), ib, 0, pillar.GetNumVerteces(), 0,
                                       pillar.GetNumTriangles(), "TornadoPillar");
     // Particle systems
-    particles.Draw(rs);
+    particles.Draw(rs, light.mist, light.water);
     static const bool tour = std::getenv("STORM_METAL_CAPTURE_FRAMES") != nullptr;
     static unsigned draws = 0;
     if (tour && ++draws == 10) std::fprintf(stderr, "[TourTornado] active\n");

@@ -58,7 +58,7 @@ class TornadoParticles
     void SetSea();
 
     void Update(float dltTime);
-    void Draw(VDX9RENDER *rs);
+    void Draw(VDX9RENDER *rs, uint32_t mist, uint32_t water);
 
     int32_t txtPillarPrts;
     int32_t txtGroundPrts;
