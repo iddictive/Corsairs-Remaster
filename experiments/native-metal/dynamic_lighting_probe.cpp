@@ -27,7 +27,11 @@ extern "C" void StormMetalEndOffscreenPointCaster(void*);
 extern "C" bool StormMetalRenderPointShadowCube(void*,uint64_t,const float*,float);
 extern "C" uint64_t StormMetalPointShadowGpuCullDispatches(void*);
 extern "C" bool StormMetalApplyGraphicsSettings(void*,uint32_t,uint32_t);
-int main(){setenv("STORM_METAL_DYNAMIC_LIGHTING","1",1);setenv("STORM_METAL_MODERN_LIGHTING","1",1);SDL_Init(SDL_INIT_VIDEO);auto*w=SDL_CreateWindow("Weapon FFP contract",0,0,64,64,SDL_WINDOW_METAL|SDL_WINDOW_HIDDEN);need(w,"window");storm_render::Presentation p{};p.width=p.height=64;p.colorFormat=storm_render::AssetFormat::A8R8G8B8;storm_render::Device*d=nullptr;need(storm_render::succeeded(storm_render::createMetalDevice(w, &p, &d)),"device");
+int main(){
+ // The town fixture contrasts COLOR1 with an explicit zero material. The
+ // no-COL renderer intentionally overrides both with the same neutral surface.
+ setenv("STORM_METAL_DYNAMIC_NO_COL","0",1);
+ setenv("STORM_METAL_DYNAMIC_LIGHTING","1",1);setenv("STORM_METAL_MODERN_LIGHTING","1",1);SDL_Init(SDL_INIT_VIDEO);auto*w=SDL_CreateWindow("Weapon FFP contract",0,0,64,64,SDL_WINDOW_METAL|SDL_WINDOW_HIDDEN);need(w,"window");storm_render::Presentation p{};p.width=p.height=64;p.colorFormat=storm_render::AssetFormat::A8R8G8B8;storm_render::Device*d=nullptr;need(storm_render::succeeded(storm_render::createMetalDevice(w, &p, &d)),"device");
  storm_render::Texture*t=nullptr;d->CreateTexture(2, 2, 1, 0, storm_render::AssetFormat::A8R8G8B8, &t);storm_render::LockedRect l{};t->LockRect(0,&l,nullptr,0);for(int y=0;y<2;y++)for(int x=0;x<2;x++)((uint32_t*)((char*)l.pBits+y*l.Pitch))[x]=0xff204060;t->UnlockRect(0);
 
  storm_render::Matrix identity{};identity._11=identity._22=identity._33=identity._44=1;storm_render::Matrix projection=identity;projection._11=projection._22=1.f/16;projection._33=1.f/32;d->SetTransform(storm_render::TransformWorld,&identity);d->SetTransform(storm_render::TransformView,&identity);d->SetTransform(storm_render::TransformProjection,&projection);d->SetRenderState(storm_render::RenderCullMode,storm_render::CullNone);
