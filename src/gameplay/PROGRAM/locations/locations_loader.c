@@ -1148,8 +1148,8 @@ void LocLoadShips(ref Location)
 		if (iShipType == SHIP_NOTUSED) continue;
 		iShips[locNumShips] = i; 
 		Characters[i].curshipnum = locNumShips;
-		locNumShips++;
 		iShipsType[locNumShips] = 1;
+		locNumShips++;
 		Characters[i].Ship.Stopped = true; // boal fix
 	}
 
@@ -1159,15 +1159,13 @@ void LocLoadShips(ref Location)
 	int iCurNumOtherShips = 0;
 	for(int n = 0; n < locNumShips; n++)
 	{
-		bool bContinue = false;
-		//switch(iShipsType[locNumShips]) <--- такое было написано сивардом :)
 		switch(iShipsType[n])
 		{
 			case 0:
 				if (iCurNumShips >= iNumShips) 
 				{ 
 					Trace("LocLoadShips: need (ships): " + iCurNumShips + ", but max_num_ships: " + iNumShips);
-					bContinue = true; 
+					continue;
 				}
 				locator = GetAttributeN(locator_ships, iCurNumShips);
 				iCurNumShips++;
@@ -1176,14 +1174,13 @@ void LocLoadShips(ref Location)
 				if (iCurNumOtherShips >= iNumOtherShips) 
 				{ 
 					Trace("LocLoadShips: need (ships_other): " + iCurNumOtherShips + ", but max_num_ships_other: " + iNumOtherShips);
-					bContinue = true; 
+					continue;
 				}
 				locator = GetAttributeN(locator_otherships, iCurNumOtherShips);
 				iCurNumOtherShips++;
 			break;
 		}
-		if (bContinue) continue;
-		
+
 		if (CreateEntity(&locShips[n], "ship") == 0) break;
 		//if (iShips[n] == 0) Log_info("Bad index");
 		ref rCharacter = GetCharacter(iShips[n]);

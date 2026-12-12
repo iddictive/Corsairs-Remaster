@@ -1870,7 +1870,10 @@ void Ship_BortReloadEvent()
 
 void Ship_ClearBortsReloadedEvent(aref aCharacter)
 {
-	if (sti(aCharacter.index) == nMainCharacterIndex) iBortReloadGeneration++;
+	if (CheckAttribute(aCharacter, "index"))
+	{
+		if (sti(aCharacter.index) == nMainCharacterIndex) iBortReloadGeneration++;
+	}
 	aCharacter.Tmp.BortsReloaded.Event = false;
 	aCharacter.Tmp.BortsReloaded.cannonl = false; 
 	aCharacter.Tmp.BortsReloaded.cannonr = false; 
@@ -3257,27 +3260,27 @@ void Ship_ApplyCrewHitpoints(ref rOurCharacter, float fCrewHP)
 
 void Ship_ApplyHullHitpoints(ref rOurCharacter, float fHP, int iKillStatus, int iKillerCharacterIndex)
 {
-	Ship_ApplyHullHitpointsInternal(rOurCharacter, fHP, iKillStatus, iKillerCharacterIndex, false, false, false);
+	Ship_ApplyHullHitpointsInternal(rOurCharacter, fHP, iKillStatus, iKillerCharacterIndex, false, false, false, false);
 }
 
 void Ship_ApplyProjectileHullHitpoints(ref target, float damage, int owner, bool betrayal)
 {
-	Ship_ApplyHullHitpointsInternal(target, damage, KILL_BY_BALL, owner, false, false, betrayal);
+	Ship_ApplyHullHitpointsInternal(target, damage, KILL_BY_BALL, owner, false, false, betrayal, true);
 }
 
 void Ship_ApplyCollisionHitpoints(ref rOurCharacter, float fHP, int iKillStatus, int iKillerCharacterIndex)
 {
-	Ship_ApplyHullHitpointsInternal(rOurCharacter, fHP, iKillStatus, iKillerCharacterIndex, true, false, false);
+	Ship_ApplyHullHitpointsInternal(rOurCharacter, fHP, iKillStatus, iKillerCharacterIndex, true, false, false, false);
 }
 
 void Ship_ApplyStructuralHullFailure(ref rOurCharacter, int iKillStatus, int iKillerCharacterIndex)
 {
-	Ship_ApplyHullHitpointsInternal(rOurCharacter, stf(rOurCharacter.Ship.HP), iKillStatus, iKillerCharacterIndex, false, true, false);
+	Ship_ApplyHullHitpointsInternal(rOurCharacter, stf(rOurCharacter.Ship.HP), iKillStatus, iKillerCharacterIndex, false, true, false, false);
 }
 
 void Ship_ApplyProjectileStructuralHullFailure(ref target, int owner, bool betrayal)
 {
-	Ship_ApplyHullHitpointsInternal(target, stf(target.Ship.HP), KILL_BY_BALL, owner, false, true, betrayal);
+	Ship_ApplyHullHitpointsInternal(target, stf(target.Ship.HP), KILL_BY_BALL, owner, false, true, betrayal, true);
 }
 
 float Ship_HullDamageMultiplier(ref rOurCharacter, int iKillerCharacterIndex)
@@ -3295,7 +3298,7 @@ float Ship_HullDamageMultiplier(ref rOurCharacter, int iKillerCharacterIndex)
 	return 1.0 + fPlus - fMinus;
 }
 
-void Ship_ApplyHullHitpointsInternal(ref rOurCharacter, float fHP, int iKillStatus, int iKillerCharacterIndex, bool collision, bool structuralFailure, bool surrenderBetrayal)
+void Ship_ApplyHullHitpointsInternal(ref rOurCharacter, float fHP, int iKillStatus, int iKillerCharacterIndex, bool collision, bool structuralFailure, bool surrenderBetrayal, bool wreckFlash)
 {
 	if (LAi_IsImmortal(rOurCharacter) || SeaPhonk_ProtectsShip(rOurCharacter)) { return; }
 
@@ -3341,7 +3344,7 @@ void Ship_ApplyHullHitpointsInternal(ref rOurCharacter, float fHP, int iKillStat
 		if (WdmHarbourAshore() && IsCompanion(rOurCharacter)) rOurCharacter.Ship.HP = 0.0;
 		if (GreatRecipe_ClaimHullDefeat(rOurCharacter)) return;
 		if (surrenderBetrayal) Ship_SurrenderBetrayalSunk(rOurCharacter);
-		ShipDead(sti(rOurCharacter.index), iKillStatus, iKillerCharacterIndex);
+		ShipDeadWithPresentation(sti(rOurCharacter.index), iKillStatus, iKillerCharacterIndex, wreckFlash);
 		if (sti(rOurCharacter.Ship.Type) == SHIP_NOTUSED) return;
 	}
 	
@@ -3368,6 +3371,11 @@ void Ship_AddCharacterExp(ref rCharacter, int iExpQuantity)
 
 
 void ShipDead(int iDeadCharacterIndex, int iKillStatus, int iKillerCharacterIndex)
+{
+	ShipDeadWithPresentation(iDeadCharacterIndex, iKillStatus, iKillerCharacterIndex, false);
+}
+
+void ShipDeadWithPresentation(int iDeadCharacterIndex, int iKillStatus, int iKillerCharacterIndex, bool wreckFlash)
 {
     ref rDead, rKillerCharacter, rBaseShip, rKillerBaseShip, sld;
     rDead = GetCharacter(iDeadCharacterIndex);
@@ -3536,22 +3544,12 @@ void ShipDead(int iDeadCharacterIndex, int iKillStatus, int iKillerCharacterInde
 		Log_SetStringToLog(sSunkString);
 	}
 
- 	if (rand(10) >= 6) // глупое условие... это всё классы :)  && sti(rBaseShip.Class) <= 6)
-	{ 
-		bool bDetonate = false;
-		switch (iKillStatus)
-		{
-			case KILL_BY_BALL:	
-				bDetonate = true; 
-			break;
-			/*case KILL_BY_SPY:	
-				bDetonate = true; 
-			break;  */ // идет вылет, если второй раз рекурсию Ship_Detonate делать
-		}
-		if (bDetonate) 
-		{ 
-			Ship_Detonate(rDead, true, false); 
-		}
+	// The existing wreck effect scales its footprint and burst count by
+	// hull and ship class. Never trigger a second death from the effect.
+	bool incidentalBurst = rand(10) >= 6;
+	if (iKillStatus == KILL_BY_BALL && (wreckFlash || incidentalBurst || SeaPhonk_HasUnlimitedAmmo(rDead)))
+	{
+		Ship_Detonate(rDead, true, false);
 	}
 
 	// set attributes for sinking effect
@@ -3940,7 +3938,7 @@ void Ship_HullHitEvent()
 	else
 	{ 
 		fHP = fDistanceDamageMultiply * fCannonDamageMultiply * stf(rBall.DamageHull);
-		Ship_ApplyProjectileHullHitpoints(rOurCharacter, fHP, iBallCharacterIndex, surrenderBetrayal);
+		Ship_ApplyHullHitpointsInternal(rOurCharacter, fHP, KILL_BY_BALL, iBallCharacterIndex, false, false, surrenderBetrayal, false);
 		// boal  check skill -->
 		if (!isOurCompanion && IsCompanion(rBallCharacter))
 		{
@@ -3991,11 +3989,11 @@ void Ship_HullHitEvent()
 		}
 	}
 
-	if (bSeriousBoom == true) 
-	{ 
-		if (rOurCharacter.id == pchar.id || rand(2) == 1)
+	if (bSeriousBoom == true)
+	{
+		if (!CheckAttribute(rOurCharacter, "Ship.Sink") && (rOurCharacter.id == pchar.id || rand(2) == 1))
 		{
-			Ship_Serious_Boom(x, y, z); 
+			Ship_Serious_Boom(x, y, z);
 		}
 		if (iBallType == GOOD_BOMBS) fTmpCannonDamage *= 1.5;
 		else fTmpCannonDamage *= 6.0;

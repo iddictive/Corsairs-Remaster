@@ -115,7 +115,6 @@ aref GetCurrentWeather()
 
 void CreateWeatherEnvironment()
 {
-    DelEventHandler("frame","Whr_OnWindChange");
     // Presets supply asset names and location metadata; native WEATHER owns conditions.
     if (isEntity(&Weather)) SendMessage(&Weather,"l",1464336389);
     int iHour = MakeInt(GetHour());
@@ -210,7 +209,7 @@ void Whr_UpdateWeather()
 //	WeatherInit();
 
 	CreateWeatherEnvironment();
-	MoveWeatherToLayers(sNewExecuteLayer, sNewRealizeLayer);
+	MoveWeatherToLayers(sti(sNewExecuteLayer), sti(sNewRealizeLayer));
 }
 
 void Whr_LoadNextWeather(int nPlus)
@@ -254,7 +253,7 @@ void Whr_LoadNextWeather(int nPlus)
 		Whr_RequestWeather(toggledRain, toggledStorm, Whr_GetFloat(&Weathers[toggledWeather], "Wind.Speed"), -1.0, Whr_GetLong(&Weathers[toggledWeather], "Tornado"), true);
 	}
 	CreateWeatherEnvironment();
-	MoveWeatherToLayers(sNewExecuteLayer, sNewRealizeLayer);
+	MoveWeatherToLayers(sti(sNewExecuteLayer), sti(sNewRealizeLayer));
 
 	aref	aCurWeather = GetCurrentWeather();
 	Weather.Time.time = GetTime();
