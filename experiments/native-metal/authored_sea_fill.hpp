@@ -152,9 +152,10 @@ inline AuthoredSeaFill seaFillSnapshot(const std::array<AuthoredSeaFill,4>& sets
     }
     // Match the actual visible (Sky.Color-tinted) sky brightness rather than
     // crushing daylight/sunset islands & hulls down to legacy Sun.Ambient.
-    if (!(budget>0.f && skyY>0.f)) return {};
+    if (!(budget>0.f && skyY>=0.f)) return {};
     const float targetEnergy=std::max(budget,skyY*.85f);
-    const float gain=.85f*std::min(1.f,targetEnergy/skyY);
+    const float exposure=skyY>targetEnergy?targetEnergy/skyY:1.f;
+    const float gain=.85f*exposure;
     for (auto& band:out.sh) for (float& v:band) v*=gain;
     // Open-ocean horizon bounce lifts vertical hulls & coastal forts without
     // inventing a light floor at night (proportional to tinted sky energy).
@@ -163,16 +164,20 @@ inline AuthoredSeaFill seaFillSnapshot(const std::array<AuthoredSeaFill,4>& sets
         const int step=int(std::round(v*2048.f));
         v=float(step)/2048.f; // keep sub-code-value motion out of the CPU vertex cache
     }
-    // Hand back energy the photograph did not supply. In particular, a near-
-    // black photo must not remove most of the useful night/storm weather fill.
+    // The clear-night palette includes a visibility boost, not a second
+    // sky. Returning its full deficit on a black panorama lights the shore
+    // like dawn. Keep some diffuse adaptation; moonlight, lamps and the
+    // storm palette (including lightning) have their own energy.
     float allocated=0.f;
     for (int k=0;k<3;++k) allocated+=Y[k]*(out.sh[0][k]+out.sh[2][k]);
-    if (allocated<=0.f) return {};
-    out.ambientRemainder=std::round(std::clamp(1.f-allocated/targetEnergy,.22f,1.f)*2048.f)/2048.f;
+    const float residual=std::clamp(1.f-allocated/targetEnergy,.22f,1.f);
+    const float clearNight=phase.z*(1.f-std::clamp(storm,0.f,1.f));
+    const float adapted=residual*(1.f-.70f*clearNight*residual);
+    out.ambientRemainder=std::round(adapted*2048.f)/2048.f;
     out.yaw=yaw;
     // Keep the photographic contrast without allowing a daylight plate to
     // turn into a self-lit night reflection under a dark weather tint.
-    for (auto &bin:out.radiance) for(float &v:bin) v*=std::min(1.f,targetEnergy/skyY);
+    for (auto &bin:out.radiance) for(float &v:bin) v*=exposure;
     out.valid=true;
     return out;
 }

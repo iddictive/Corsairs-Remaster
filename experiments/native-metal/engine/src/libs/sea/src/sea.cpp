@@ -917,53 +917,7 @@ void SEA::SampleOrdinaryWaves(float x, float z, float &height, CVECTOR *normal, 
     } else {
         for (size_t i = 0; i < weatherWaveSampleCount; ++i) sample(weatherWaveSamples[i]);
     }
-    // Two non-negative analytical long-wavelength swell octaves outside the profile loop
-    // preserve total [0, range] bounds and identical WaveXZ/SSE_WaveXZ physics & mesh.
-    if (totalRange > 1.e-5f) {
-        constexpr float kTwoPi = 6.28318530718f;
-        constexpr float kLen1 = 55.0f, kLen2 = 109.0f;
-        constexpr float k1 = kTwoPi / kLen1, k2 = kTwoPi / kLen2;
-        constexpr float kCrossC = 0.5299193f, kCrossS = 0.8480481f; // ~58 deg cross-swell
-        const float d1x = waveWindDirX, d1z = waveWindDirZ;
-        const float d2x = kCrossC * d1x - kCrossS * d1z;
-        const float d2z = kCrossS * d1x + kCrossC * d1z;
-        constexpr float kSwellMean = 0.424413f; // mean of (0.5 + 0.5 * cos)^1.5
-        const float swellShare = 0.16f * std::clamp(totalRange / 2.0f, 0.25f, 1.0f);
-        const float phase1 = k1 * (d1x * x + d1z * z) - swellPhase1;
-        const float phase2 = k2 * (d2x * x + d2z * z) - swellPhase2;
-        // The mesh needs both values. Height-only queries still pay for cosine alone.
-        const auto swellCosine = [normal](float phase, float &sine) {
-            if (!normal) return cosf(phase);
-#if defined(__APPLE__)
-            float cosine;
-            __sincosf(phase, &sine, &cosine);
-            return cosine;
-#else
-            sine = sinf(phase);
-            return cosf(phase);
-#endif
-        };
-        float sin1 = 0.f, sin2 = 0.f;
-        const float cos1 = swellCosine(phase1, sin1), cos2 = swellCosine(phase2, sin2);
-        const float u1 = std::max(0.f, 0.5f + 0.5f * cos1);
-        const float u2 = std::max(0.f, 0.5f + 0.5f * cos2);
-        const float r1 = std::sqrt(u1), r2 = std::sqrt(u2);
-        const float fade1 = (effectiveStep > 0.f) ? (1.f - smoothstepLocal(0.35f * kLen1, 0.90f * kLen1, effectiveStep)) : 1.f;
-        const float fade2 = (effectiveStep > 0.f) ? (1.f - smoothstepLocal(0.35f * kLen2, 0.90f * kLen2, effectiveStep)) : 1.f;
-        const float val1 = kSwellMean + (u1 * r1 - kSwellMean) * fade1;
-        const float val2 = kSwellMean + (u2 * r2 - kSwellMean) * fade2;
-        const float swellAmp = swellShare * totalRange;
-        height = height * (1.f - swellShare) + swellAmp * (0.45f * val1 + 0.55f * val2);
-        if (normal) {
-            const float dVal1 = -0.75f * r1 * sin1 * fade1;
-            const float dVal2 = -0.75f * r2 * sin2 * fade2;
-            const float dSwellDx = swellAmp * (0.45f * dVal1 * k1 * d1x + 0.55f * dVal2 * k2 * d2x);
-            const float dSwellDz = swellAmp * (0.45f * dVal1 * k1 * d1z + 0.55f * dVal2 * k2 * d2z);
-            const float ny = std::max(normal->y, 1.e-4f);
-            normal->x = normal->x * (1.f - swellShare) - dSwellDx * ny;
-            normal->z = normal->z * (1.f - swellShare) - dSwellDz * ny;
-        }
-    }
+    swell.blend(x, z, effectiveStep, totalRange, height, normal);
 }
 
 // Ordinary waves have a positive mean displacement. Dropping it at
@@ -1683,48 +1637,43 @@ void SEA::Realize(uint32_t dwDeltaTime)
         }
     }
     {
-        CMatrix mCurView, mCurIView;
-        rs->GetTransform(storm_render::TransformView, mCurView);
-        mCurIView = mCurView;
-        mCurIView.Transposition();
-        const CVECTOR camWorld = mCurIView.Pos();
         if (!waveWindInitialized) {
             waveWindAngle = liveWindAngle;
             waveWindDirX = sinf(waveWindAngle);
             waveWindDirZ = cosf(waveWindAngle);
+            swell.turn(waveWindDirX, waveWindDirZ, 0.f, 0.f);
             waveWindInitialized = true;
         } else if (liveWindAngle != waveWindAngle && std::isfinite(liveWindAngle)) {
             const float prevX = waveWindDirX, prevZ = waveWindDirZ;
             waveWindAngle = liveWindAngle;
             waveWindDirX = sinf(waveWindAngle);
             waveWindDirZ = cosf(waveWindAngle);
-            // Compensate world-rotation phase at camera so turning wind never spins waves.
+            // Preserve phase under the flagship, not under an orbiting or
+            // zooming camera. This is the pivot of a wind change only:
+            // translating the hull must never tow the water along with it.
+            CVECTOR pivot(0.f);
+            for (const auto id : core.GetEntityIds("ship")) {
+                auto *ship = static_cast<SHIP_BASE *>(core.GetEntityPointer(id));
+                auto *character = ship ? ship->GetACharacter() : nullptr;
+                if (!character || !character->GetAttributeAsDword("MainCharacter", 0)) continue;
+                const auto p = ship->GetPos();
+                if (std::isfinite(p.x) && std::isfinite(p.z)) pivot = p;
+                break;
+            }
             constexpr float c1 = 0.79863551f, s1 = 0.60181502f;
             const float prevC2 = prevZ * c1 - prevX * s1, prevS2 = prevX * c1 + prevZ * s1;
             const float newC2 = waveWindDirZ * c1 - waveWindDirX * s1, newS2 = waveWindDirX * c1 + waveWindDirZ * s1;
-            vMove1.x -= ((waveWindDirZ - prevZ) * camWorld.x - (waveWindDirX - prevX) * camWorld.z);
-            vMove1.z -= ((waveWindDirX - prevX) * camWorld.x + (waveWindDirZ - prevZ) * camWorld.z);
-            vMove2.x -= ((newC2 - prevC2) * camWorld.x - (newS2 - prevS2) * camWorld.z);
-            vMove2.z -= ((newS2 - prevS2) * camWorld.x + (newC2 - prevC2) * camWorld.z);
-            constexpr float kTwoPi = 6.28318530718f;
-            constexpr float k1 = kTwoPi / 55.0f, k2 = kTwoPi / 109.0f;
-            constexpr float kCrossC = 0.5299193f, kCrossS = 0.8480481f;
-            const float prevD2x = kCrossC * prevX - kCrossS * prevZ, prevD2z = kCrossS * prevX + kCrossC * prevZ;
-            const float newD2x = kCrossC * waveWindDirX - kCrossS * waveWindDirZ, newD2z = kCrossS * waveWindDirX + kCrossC * waveWindDirZ;
-            swellPhase1 = std::fmod(swellPhase1 + k1 * ((waveWindDirX - prevX) * camWorld.x + (waveWindDirZ - prevZ) * camWorld.z), kTwoPi);
-            swellPhase2 = std::fmod(swellPhase2 + k2 * ((newD2x - prevD2x) * camWorld.x + (newD2z - prevD2z) * camWorld.z), kTwoPi);
-            if (swellPhase1 < 0.f) swellPhase1 += kTwoPi;
-            if (swellPhase2 < 0.f) swellPhase2 += kTwoPi;
+            vMove1.x -= ((waveWindDirZ - prevZ) * pivot.x - (waveWindDirX - prevX) * pivot.z);
+            vMove1.z -= ((waveWindDirX - prevX) * pivot.x + (waveWindDirZ - prevZ) * pivot.z);
+            vMove2.x -= ((newC2 - prevC2) * pivot.x - (newS2 - prevS2) * pivot.z);
+            vMove2.z -= ((newS2 - prevS2) * pivot.x + (newC2 - prevC2) * pivot.z);
+            swell.turn(waveWindDirX, waveWindDirZ, pivot.x, pivot.z);
         }
     }
     if (waveDeltaTime > 0.f && std::isfinite(waveDeltaTime)) {
         constexpr double kSeaPhaseWrap = 6283.185307179586;
         seaPhaseSeconds = std::fmod(seaPhaseSeconds + double(waveDeltaTime), kSeaPhaseWrap);
-        constexpr float kTwoPi = 6.28318530718f;
-        constexpr float kOmega1 = 0.65f * 1.0585f;
-        constexpr float kOmega2 = 0.65f * 0.7520f;
-        swellPhase1 = std::fmod(swellPhase1 + kOmega1 * waveDeltaTime, kTwoPi);
-        swellPhase2 = std::fmod(swellPhase2 + kOmega2 * waveDeltaTime, kTwoPi);
+        swell.advance(waveDeltaTime);
     }
     const float speed1 = std::hypot(vMoveSpeed1.x, vMoveSpeed1.z);
     const float speed2 = std::hypot(vMoveSpeed2.x, vMoveSpeed2.z);

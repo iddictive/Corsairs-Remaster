@@ -5,6 +5,15 @@
 
 namespace storm_metal::shadow_quality {
 
+// Both water and opaque receivers must leave the near map before *any*
+// light-space axis runs out. Their filter kernels can differ.
+inline constexpr const char* cascadeMSL=R"MSL(
+static inline float farSunWeight(float4 nearCoord) {
+    float3 q=nearCoord.xyz/max(nearCoord.w,.00001f);
+    return smoothstep(.75f,.875f,max(max(abs(q.x),abs(q.y)),abs(2.f*q.z-1.f)));
+}
+)MSL";
+
 enum class Tier : unsigned { Low = 0, Medium = 1, High = 2 };
 
 struct Settings {

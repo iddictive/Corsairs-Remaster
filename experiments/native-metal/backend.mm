@@ -130,22 +130,14 @@ O rawLitVertex(float3 local,float3 sourceNormal,float4 authored,float4 authoredS
                ndotl+r.sailEye.w*reverse*reverse,front);
  }
  float3 contribution=attenuation*diffuse.rgb*r.lightDiffuse[n].rgb*response;lighting+=attenuation*ambient.rgb*r.lightAmbient[n].rgb+contribution;if(vertexSpecular&&r.specularEnable&&r.materialPower>0.&&ndotl>0.){float3 eye=r.localViewer?normalize(vertexToEye):normalize(r.cameraPosition.xyz),halfway=normalize(direction+eye);specularLighting+=attenuation*specularMaterial.rgb*r.lightSpecular[n].rgb*pow(max(0.,dot(normal,halfway)),r.materialPower);}if(n==0)direct=contribution;}
- // ShipSail multiplies even the emblem by the dye at the last stage.
- // Fibre sheen reflects the sky before light enters the dyed threads:
- // carry it separately through the existing post-texture specular channel.
+ // Keep the entire cloth response upstream of ShipSail's final dye.
+ // A post-texture sky lobe would bleach dark canvas at grazing angles.
  if(r.sailEye.w>0.f) {
   float3 toEye=r.sailEye.xyz-worldPosition;
   float cosine=dot(normal,toEye)*rsqrt(max(dot(toEye,toEye),1.e-8f));
-  float grazing=1.f-saturate(cosine*cosine);
   float3 visible=normal*clamp(cosine*8.f,-1.f,1.f);
-  float3 sky=skyIrradiance(visible,r.skyLight);
-  float3 bounce=shipSeaBounce(skyIrradiance(float3(0,1,0),r.skyLight),visible.y,!(r.authoredAlpha&16u));
-  // Replace the single-sided SH term; direct light stays in the shadow path.
-  lighting+=skyAlbedo*(sky+bounce-skyIrradiance(normal,r.skyLight));
-  sky+=r.sceneAmbient.rgb;
-  float dye=max(u.factor.r,max(u.factor.g,u.factor.b));
-  float fibre=mix(.29f,.055f,smoothstep(.22f,.92f,dye));
-  specularLighting+=sky*(.035f+fibre*grazing);
+  // Replace the single-sided sky term; direct light stays in the shadow path.
+  lighting+=skyAlbedo*(skyIrradiance(visible,r.skyLight)-skyIrradiance(normal,r.skyLight));
   // Roll off only the lit canvas highlights, before clipping loses folds.
   float peak=max(lighting.r,max(lighting.g,lighting.b));
   float excess=max(0.f,peak-.68f);
@@ -2974,10 +2966,7 @@ if(rawOutdoor||rawIndoor||rawSeaLit||rawDynamicSail||rawWorld||rawSkinned||rawWd
                        modernLighting&&outdoorSkyLightingReady()&&
                        (rawSeaLit||rawWorld||rawSkinned||rawDynamicSail);
  if(seaOutdoor){
-  // The hull BRDF already accounts for sky reflectance and wet absorption.
-  const bool hull=shipDeck.active()&&landTexture&&shipDeck.role(landTexture->diagnosticLabel)>=2u;
-  const simd_float4 seaSkyTint=hull?simd_make_float4(1.f,1.f,1.f,1.f):
-      rawDynamicSail?simd_make_float4(.72f,.74f,.78f,1.f):simd_make_float4(.46f,.48f,.52f,1.f);
+  const simd_float4 seaSkyTint=rawDynamicSail?simd_make_float4(.72f,.74f,.78f,1.f):simd_make_float4(.46f,.48f,.52f,1.f);
   raw.materialAmbient=raw.diffuseFromColor?seaSkyTint:(materialDiffuse*seaSkyTint);
   raw.materialSkyAmbient=seaSkyTint;
   raw.ambientFromColor=0;
@@ -3015,7 +3004,7 @@ if(priorSeaSun&&!(raw.lightMask&1u)){const auto sun=landShadow.traversalSunSnaps
  if((rainBody.x>0.f||rainBody.y>0.f)&&(rawSkinned||(rawSkinnedLayout&&dynamicSource))) {
   raw.bodyRain=rainBody;raw.sailEye=simd_make_float4(cameraWorld.xyz,0.f);
  }
- const bool captureRawShadow=!riggingMaterialDraw&&rs[storm_render::RenderDepthWrite]&&(offscreenPointCasterDepth||rawSeaShadow||(traversalCapture&&(rawWorld||rawDynamicSail||rawSkinned))||(landShadow.locationActive&&prepassLit&&(rawOutdoor||rawIndoor||rawSkinned)));
+ const bool captureRawShadow=!riggingMaterialDraw&&rs[storm_render::RenderDepthWrite]&&((offscreenPointCasterDepth&&landShadow.locationActive)||rawSeaShadow||(traversalCapture&&(rawWorld||rawDynamicSail||rawSkinned))||(landShadow.locationActive&&prepassLit&&(rawOutdoor||rawIndoor||rawSkinned)));
  // The shared view gate also consumes the bounds of non-casting rigging.
  raw.worldMapLighting=rawWdmModel?worldMapModelRole:0u;
  const bool needRawBounds=boundIndexed;
@@ -3101,7 +3090,6 @@ if(priorSeaSun&&!(raw.lightMask&1u)){const auto sun=landShadow.traversalSunSnaps
   auto sun=-raw.lightDirection[0].xyz;
   if(simd_length_squared(sun)>1.e-8f)u.terrainSun=simd_make_float4(simd_normalize(sun),landTexture->reliefHeight);
  }
- if(raw.sailEye.w>0.f)u.specularEnable=1u;
  auto lighting=landShadow.sampling(worldMatrix);lighting.flags.z=preserveAuthoredStatic?2u:0u;
  if(!offscreenPointCasterDepth)populateReceiverLamps(lighting,worldMatrix,rawMin,rawMax,lightDiffuse);
  NSUInteger rawVertexOffset=offset,rawIndexOffset=NSUInteger(static_cast<const uint8_t*>(indices)-ib->bytes.data());int32_t rawBaseVertex=base;
@@ -3120,7 +3108,8 @@ if(priorSeaSun&&!(raw.lightMask&1u)){const auto sun=landShadow.traversalSunSnaps
   const bool useColorAlpha=!strictIslandCoverage&&raw.hasColor&&(!rs[storm_render::RenderLighting]||(rs[storm_render::RenderVertexColor]&&rs[storm_render::RenderDiffuseMaterialSource]==storm_render::MaterialSourceDiffuseColor));packet.registryUseColorAlpha=useColorAlpha;packet.skinPalette=rawSkinned?skinningPalette:nil;packet.skinPaletteOffset=rawSkinned?skinningPaletteOffset:0;packet.boneCount=rawSkinned?skinningBoneCount:0;if(rawSkinned&&skinningPalette&&skinningBoneCount)packet.registryKey.poseState=currentSkinningPoseHash();packet.rawCaster={raw.stride,raw.colorOffset,raw.uvOffset,raw.hasColor,uint32_t(useColorAlpha),uint32_t(raw.uvCount!=0),strictIslandCoverage?1.f:materialDiffuse.w};
   auto&receiver=packet.rawReceiver;receiver.world=worldMatrix;receiver.materialDiffuse=raw.materialDiffuse;receiver.materialAmbient=raw.materialAmbient;receiver.materialEmissive=raw.materialEmissive;receiver.sceneAmbient=raw.sceneAmbient;std::copy(std::begin(raw.skyLight),std::end(raw.skyLight),receiver.skyLight);receiver.stride=raw.stride;receiver.normalOffset=raw.normalOffset;receiver.colorOffset=raw.colorOffset;receiver.hasColor=raw.hasColor;receiver.lightMask=raw.lightMask;receiver.directionalMask=raw.directionalMask;receiver.spotMask=raw.spotMask;receiver.diffuseFromColor=raw.diffuseFromColor;receiver.ambientFromColor=raw.ambientFromColor;receiver.receiverEnabled=!raw.unlit;for(unsigned li=0;li<8;li++){receiver.lightDiffuse[li]=enabled[li]?lightDiffuse[li]:simd_make_float4(0);receiver.lightAmbient[li]=enabled[li]?lightAmbient[li]:simd_make_float4(0);receiver.lightDirection[li]=raw.lightDirection[li];receiver.lightPositionRange[li]=raw.lightPositionRange[li];receiver.lightAttenuation[li]=raw.lightAttenuation[li];receiver.lightIds[li]=landShadow.prepass.lightIds[li];}
   packet.receiverVisible=rawVisible;
-  if(offscreenPointCasterDepth)landShadow.registerPacket(packet);else landShadow.append(packet,num);
+  if(offscreenPointCasterDepth&&landShadow.locationActive)landShadow.registerPacket(packet);
+  else landShadow.append(packet,num);
  }
  return storm_render::result::ok;
 }
@@ -3955,6 +3944,15 @@ extern "C" bool StormMetalSetShipAuxiliaryDetail(void*pointer,bool visible){
 extern "C" bool StormMetalBeginOffscreenPointCaster(void*pointer,const float*center,float radius){
  if(!pointer||!center)return false;auto*d=static_cast<Device*>(static_cast<storm_render::Device*>(pointer));
  if(!d->landShadow.shipAuxiliaryDetail)return false;
+ // Both node and submesh frustum rejects enter this capture-only scope.
+ // At sea the same depth-writing materials feed the current sun maps, not
+ // the persistent location lamp registry. Never collect reflection faces.
+ if(!d->landShadow.locationActive){
+  if(!d->landShadow.collecting()||d->landShadow.overBudget||d->target!=d->back||d->zbuffer!=d->depth||
+     d->worldMapModelRole||d->interfaceBackSceneActive||d->hudSceneSnapshotReady)return false;
+  if(!d->landShadow.intersectsSeaSunVolume(d->shadowCameraWorld(),simd_make_float3(center[0],center[1],center[2]),radius))return false;
+  ++d->offscreenPointCasterDepth;return true;
+ }
  if(!d->landShadow.locationLightingReady())return false;
  {
   const auto&frame=d->landShadow.prepass;

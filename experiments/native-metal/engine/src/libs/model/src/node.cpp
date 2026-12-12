@@ -586,8 +586,8 @@ void NODER::Draw(float inheritedDistanceBlend)
 
             // draw geos
 #ifdef STORM_METAL_DYNAMIC_LIGHTING_BRIDGE
-            // Off-camera geometry contributes only to the lamp cube registry;
-            // the normal scene traversal still owns its pose and lifetime.
+            // Off-camera geometry casts into sea sun maps or location lamp
+            // cubes without submitting a scene color draw.
             geo->Draw(captureOnly ? nullptr : &TViewPlane[0], captureOnly ? 0 : 4, geoMaterialFunc);
 #else
             geo->Draw(&TViewPlane[0], 4, geoMaterialFunc);

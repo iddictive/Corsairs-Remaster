@@ -12,6 +12,7 @@
 #include "sea_geomorph.h"
 #include "sea_shaders.hpp"
 #include "sea_ship_wake.hpp"
+#include "sea_swell.hpp"
 #include "sky_fog.hpp"
 
 namespace {
@@ -226,10 +227,8 @@ int runCpuInvariants() {
 
     // 3. Swell (0.5 + 0.5*cos)^1.5 bounds & mean
     {
-        auto smoothstepLocal = [](float edge0, float edge1, float val) {
-            const float t = std::clamp((val - edge0) / std::max(edge1 - edge0, 1.e-5f), 0.f, 1.f);
-            return t * t * (3.f - 2.f * t);
-        };
+        SeaSwell swell;
+        struct Slope { float x, y, z; };
         double sum = 0.0;
         const int M = 100000;
         for (int i = 0; i < M; ++i) {
@@ -237,22 +236,29 @@ int runCpuInvariants() {
             double u = std::max(0.0, 0.5 + 0.5 * std::cos(phi));
             sum += u * std::sqrt(u);
         }
-        constexpr float kSwellMean = 0.424413f;
-        double meanErr = std::abs(sum / M - kSwellMean);
+        double meanErr = std::abs(sum / M - SeaSwell::mean);
         int outOfBounds = 0;
         for (float totalRange : {0.5f, 2.0f, 10.0f, 73.0f}) {
             for (float hFrac : {0.0f, 0.25f, 0.5f, 0.75f, 1.0f}) {
                 for (float effStep : {0.f, 1.f, 10.f, 30.f, 60.f, 120.f, 200.f}) {
                     for (int p = 0; p < 16; ++p) {
-                        constexpr float kLen1 = 55.0f, kLen2 = 109.0f;
-                        const float swellShare = 0.16f * std::clamp(totalRange / 2.0f, 0.25f, 1.0f);
-                        const float u1 = std::max(0.f, 0.5f + 0.5f * std::cos(p * 0.4f));
-                        const float u2 = std::max(0.f, 0.5f + 0.5f * std::cos(p * 0.7f + 1.1f));
-                        const float fade1 = (effStep > 0.f) ? (1.f - smoothstepLocal(0.35f * kLen1, 0.90f * kLen1, effStep)) : 1.f;
-                        const float fade2 = (effStep > 0.f) ? (1.f - smoothstepLocal(0.35f * kLen2, 0.90f * kLen2, effStep)) : 1.f;
-                        const float val1 = kSwellMean + (u1 * std::sqrt(u1) - kSwellMean) * fade1;
-                        const float val2 = kSwellMean + (u2 * std::sqrt(u2) - kSwellMean) * fade2;
-                        const float h = (totalRange * hFrac) * (1.f - swellShare) + (swellShare * totalRange) * (0.45f * val1 + 0.55f * val2);
+                        const float x = 13.f * p, z = 57.f - p;
+                        const float base = totalRange * hFrac;
+                        auto heightAt = [&](float px, float pz) {
+                            float h = base;
+                            swell.blend(px, pz, effStep, totalRange, h, static_cast<Slope *>(nullptr));
+                            return h;
+                        };
+                        const float h = heightAt(x,z);
+                        swell.turn(std::sin(p*.7f), std::cos(p*.7f), x, z);
+                        float mesh = base;
+                        Slope n{0,1,0};
+                        swell.blend(x, z, effStep, totalRange, mesh, &n);
+                        const float dx = (heightAt(x+.1f,z)-heightAt(x-.1f,z))*5.f;
+                        const float dz = (heightAt(x,z+.1f)-heightAt(x,z-.1f))*5.f;
+                        if (!(std::abs(mesh-h)<.0001f && std::abs(dx+n.x)<.0002f && std::abs(dz+n.z)<.0002f))
+                            ++outOfBounds;
+                        swell.advance(.16f);
                         if (!std::isfinite(h) || h < -1e-6f || h > totalRange + 1e-5f) ++outOfBounds;
                     }
                 }
@@ -567,6 +573,40 @@ fragment float4 probe_short_slope_fs(SeaO o [[stage_in]],
         } else {
             std::printf("PASS Sea2+SunRoad specular-aligned: dyn0=%.4f dyn1=%.4f (0 > 1.0)\n", maxComb, maxDyn);
         }
+    }
+
+    // A storm can erase the island's contrast without clearing its depth.
+    // Compare otherwise identical water pixels against the empty sky cube.
+    {
+        SeaUniform u;
+        initBaseUniforms(u, W, H, simd_make_float3(0.f, 8.f, -20.f), simd_make_float3(0.f, 0.f, 20.f));
+        u.reflectionCameraOffset.w = 63.f;
+        u.reflectionGeometryMask = 63u;
+        u.vc[238].x = 16000.f;
+        const auto patch = makePatch(-40.f, -5.f, 40.f, 60.f);
+        auto contrast = [&](float distance, float extinction) {
+            u.airExtinction = extinction;
+            std::vector<float> depths(16*16, distance);
+            std::vector<float> coarse(4*4*2, distance);
+            for (int f = 0; f < 6; ++f) {
+                [reflDepthCube replaceRegion:MTLRegionMake2D(0,0,16,16) mipmapLevel:0 slice:f
+                                   withBytes:depths.data() bytesPerRow:16*4 bytesPerImage:0];
+                [reflCoarseCube replaceRegion:MTLRegionMake2D(0,0,4,4) mipmapLevel:0 slice:f
+                                    withBytes:coarse.data() bytesPerRow:4*8 bytesPerImage:0];
+            }
+            auto sky = renderQuad(psoSea2, u, patch, bgCube, coastTex);
+            auto land = renderQuad(psoSea2, u, patch, darkCube, coastTex);
+            float peak = 0.f;
+            for (size_t i = 0; i < sky.size(); ++i)
+                peak = std::max(peak, std::abs(sky[i].y - land[i].y));
+            return peak;
+        };
+        const float clear = contrast(9000.f, .00004f);
+        const float near = contrast(250.f, .00030f);
+        const float hidden = contrast(9000.f, .00030f);
+        const bool ok = clear > .01f && near > .01f && hidden < 1.f/255.f;
+        std::printf("%s reflected contrast: clear %.4f near %.4f hidden %.4f\n", ok?"PASS":"FAIL", clear, near, hidden);
+        if (!ok) ++failures;
     }
 
     // 3. coastSpec.w = 1 vs 0 & OOB worldXZ

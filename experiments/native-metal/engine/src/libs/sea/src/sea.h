@@ -10,6 +10,7 @@
 #include "shared/sea_tsunami.hpp"
 #include "shared/sea_nuclear_wave.hpp"
 #include "sea_ship_wake.hpp"
+#include "sea_swell.hpp"
 #include "sea_impact_wave.hpp"
 #include <array>
 #include <vector>
@@ -112,7 +113,7 @@ class SEA : public SEA_BASE
     void AdvanceShipWake(float seconds);
     void ApplyShipWake(float x, float z, float &height, CVECTOR *normal, float *turbulence = nullptr) const;
     double seaPhaseSeconds = 0.0;
-    float swellPhase1 = 0.f, swellPhase2 = 0.f;
+    SeaSwell swell;
     float waveWindAngle = 0.f;
     float waveWindDirX = 0.f, waveWindDirZ = 1.f;
     bool waveWindInitialized = false;

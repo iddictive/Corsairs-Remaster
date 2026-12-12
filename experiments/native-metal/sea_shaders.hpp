@@ -1,6 +1,7 @@
 #pragma once
 #include "cloud_visibility_msl.hpp"
 #include "sky_fog.hpp"
+#include "shadow_quality.hpp"
 #include <cstdint>
 #include <cstddef>
 #include <string>
@@ -72,7 +73,7 @@ static_assert(offsetof(SeaUniform,reflectionFaceOffsets)==5040 &&
 
 // Slots 0..7 retain 2D texture bindings; slot 8 is the original bump volume
 // (stage 0 or stage 4 for foam), and slot 9 is the original stage-3 cube map.
-inline const std::string seaShaderSourceStorage=std::string(antiTilingMSL)+storm_metal::cloudVisibilityMSL+storm_metal::skyFogMSL+R"MSL(
+inline const std::string seaShaderSourceStorage=std::string(antiTilingMSL)+storm_metal::cloudVisibilityMSL+storm_metal::skyFogMSL+storm_metal::shadow_quality::cascadeMSL+R"MSL(
 #include <metal_stdlib>
 using namespace metal;
 struct SeaU {
@@ -640,13 +641,16 @@ float3 seaSwellBody(SeaO o,constant SeaU& u,float3 n,float3 eye,float sunVis) {
     const float wave=smoothstep(.5f,5.f,o.t4.x)*o.t4.w;
     if(wave<=0.f||u.weatherFoam.w<=0.f)return o.waterBody;
     const float h=o.t4.y;
-    const float exposure=smoothstep(.31f,.58f,h);
-    const float crest=smoothstep(.45f,.65f,h)*smoothstep(1.5f,5.f,h*o.t4.x);
+    // Broad storm swells are thick even high up the face. Do not turn a
+    // fixed height contour into a strip of luminous translucent water.
+    const float storm=saturate(u.seaOpticsParams.z);
+    const float exposure=mix(smoothstep(.31f,.58f,h),.5f,.48f*storm);
+    const float crest=smoothstep(.45f,.65f,h)*smoothstep(1.5f,5.f,h*o.t4.x)*(1.f-.70f*storm);
     const float3 light=seaNormalize(dot(u.solarDirectionBlend.xyz,u.solarDirectionBlend.xyz)>.25f
                                    ?u.solarDirectionBlend.xyz:u.pc[31].xyz);
     const float back=saturate(dot(-eye,light));
     const float lee=saturate(.5f-2.f*dot(n.xz,light.xz));
-    const float direct=saturate(u.pc[31].w)*sunVis*(1.f-.75f*saturate(u.seaOpticsParams.z));
+    const float direct=saturate(u.pc[31].w)*sunVis*(1.f-.75f*storm);
     const float3 spectrum=u.solarSpectrum.w>0.f?u.solarSpectrum.rgb:float3(1.f);
     const float3 incident=modernSeaLinear(saturate(u.weatherFoam.rgb));
     // White water gives the incident sky level. The sheltered face returns
@@ -820,10 +824,12 @@ SeaFoamResult modernSeaEvaluateFoam(SeaO o,constant SeaU& u,float3 macroN,float3
         // and swell. Select the upper tail of the blended surface, not 100%.
         float energy=smoothstep(1.8f,13.f,o.t4.x);
         float steep=smoothstep(.002f,.048f,1.f-macroN.y);
-        float threshold=.567f-.04f*energy-.020f*storm;
-        float crest=smoothstep(threshold,threshold+.085f,o.t4.y);
-        crestPot=crest*(.76f+.24f*steep)*smoothstep(1.8f,5.f,o.t4.x)
-                  *mix(.43f,.72f,energy)*mix(1.f,1.12f,storm);
+        // High water alone does not imply a breaker. On a large swell,
+        // concentrated whitecaps occur on steep faces in gusty patches.
+        float threshold=.567f-.031f*energy;
+        float crest=smoothstep(threshold,threshold+.10f,o.t4.y);
+        crestPot=crest*(.55f+.45f*steep)*smoothstep(1.8f,5.f,o.t4.x)
+                  *mix(.43f,.68f,energy)*mix(1.f,1.06f,storm);
     }
     if(u.stride>=64u&&u.vc[240].x>.5f) {
         wakePot=smoothstep(.03f,.52f,o.t4.z)*.90f;
@@ -840,9 +846,16 @@ SeaFoamResult modernSeaEvaluateFoam(SeaO o,constant SeaU& u,float3 macroN,float3
     float2 fuv1=float2(fuv.x*2.25f+f0*.85f,fuv.y*2.45f-f0*.65f)+float2(3.7f,-2.3f);
     float f1=saturate(.5f+.5f*seaGradNoiseD(fuv1).x);
     float fbmFroth=saturate(f0*.58f+f1*.42f);
+    float footprint=max(length(foamDx),length(foamDy));
+    if(crestPot>.001f) {
+        float2 packet=float2(pw.x*.028f-u.seaOpticsParams.x*.092f,pw.y*.061f);
+        float breaking=smoothstep(-.27f,.28f,seaGradNoiseD(packet).x);
+        // Filter unresolved froth toward a low mean, never a dotted line
+        // on the silhouette. Shore, contact and wake coverage stay separate.
+        crestPot*=mix(.50f,1.f,breaking)*mix(1.f,.12f,smoothstep(.45f,2.8f,footprint));
+    }
     float effPotential=max(max(surfPot,contactPot),crestPot)*distFade;
     float pattern=mix(fbmFroth,cell,.18f);
-    float footprint=max(length(foamDx),length(foamDy));
     float feather=clamp(.09f+footprint*.22f,.09f,.45f);
     float edge=mix(.82f,.36f,saturate(effPotential));
     float lacy=smoothstep(edge-feather,edge+feather,pattern);
@@ -886,12 +899,11 @@ float seaSampleSunShadow(SeaO o,constant SeaU& u,depth2d<float> sunNear,depth2d<
     if(u.seaShadowSpec.x<.5f)return 1.f;
     float4 nearCoord=u.sunWorld[0]*float4(o.worldPos,1.f);
     float4 farCoord=u.sunWorld[1]*float4(o.worldPos,1.f);
-    float2 q=abs(nearCoord.xy/max(nearCoord.w,.00001f));
-    float extent=max(max(q.x,q.y),abs(2.f*nearCoord.z/max(nearCoord.w,.00001f)-1.f));
+    float farWeight=farSunWeight(nearCoord);
     float lit=1.f;
-    if(extent<=.75f)lit=seaSunShadowSample(sunNear,nearCoord,u.seaShadowSpec.y);
-    else if(extent>=.875f)lit=seaSunShadowSample(sunFar,farCoord,u.seaShadowSpec.y);
-    else lit=mix(seaSunShadowSample(sunNear,nearCoord,u.seaShadowSpec.y),seaSunShadowSample(sunFar,farCoord,u.seaShadowSpec.y),smoothstep(.75f,.875f,extent));
+    if(farWeight<=0.f)lit=seaSunShadowSample(sunNear,nearCoord,u.seaShadowSpec.y);
+    else if(farWeight>=1.f)lit=seaSunShadowSample(sunFar,farCoord,u.seaShadowSpec.y);
+    else lit=mix(seaSunShadowSample(sunNear,nearCoord,u.seaShadowSpec.y),seaSunShadowSample(sunFar,farCoord,u.seaShadowSpec.y),farWeight);
     return mix(lit,1.f,smoothstep(u.seaShadowSpec.z,u.seaShadowSpec.w,length(o.worldPos.xz-u.sunFocusSplits.xz)));
 }
 // Reuse the incident rays and spectral transmission computed for the
@@ -1293,19 +1305,29 @@ inline float3 seaSampleFilteredCube(texturecube<float> color,float3 dir,float fi
     }
     return result;
 }
-// Filter visibility, not depth: interpolating a mast with zero sky depth
-// would create a fictitious foreground occluder at the silhouette.
+inline float seaReflectionExtinction(constant SeaU& u) {
+    return u.fogEnabled?(u.airExtinction>0.f?u.airExtinction:.69314718f*max(0.f,u.vc[1].w)):0.f;
+}
+// Fogged terrain still writes depth. Let it override the water's own fog
+// only while the reflected path carries contrast (50% to 10% transmission).
+constant float seaOpaqueOpticalDepth=2.3025851f;
+inline float seaReflectionVisibility(float extinction,float distance) {
+    return 1.f-smoothstep(.69314718f,seaOpaqueOpticalDepth,extinction*distance);
+}
 inline float seaReflectionLocality(float depth,float fineWidth) {
     // Only resolved objects should exclude the sky lobe and receive the
     // local shadow approximation. Distant captures already carry aerial light.
     return 1.f-smoothstep(2.f,6.f,2.f*depth/fineWidth);
 }
-inline float2 seaReflectionCoverage(float depth,float minValidR,float range,float fineWidth) {
+// Filter visibility, not depth: interpolating a mast with zero sky depth
+// would create a fictitious foreground occluder at the silhouette.
+inline float2 seaReflectionCoverage(float depth,float minValidR,float range,float fineWidth,float extinction) {
     if(depth<=0.f)return float2(0.f);
     float visible=smoothstep(minValidR*.85f,minValidR,depth);
     // Match the terrain's outer-quarter horizon fade. Replacement sky
     // comes from this face, not a constant clear colour.
     if(range>0.f)visible*=1.f-smoothstep(.75f*range,range,depth);
+    visible*=seaReflectionVisibility(extinction,depth);
     return float2(visible*seaReflectionLocality(depth,fineWidth),1.f-visible);
 }
 inline float4 seaResolveFarCubeSample(float3 infRay,float minValidR,float fineWidth,uint mask,constant SeaU& u,
@@ -1322,10 +1344,11 @@ inline float4 seaResolveFarCubeSample(float3 infRay,float minValidR,float fineWi
     float2 f=fract((float2(dot(p,du),dot(p,dv))+1.f)*(.5f*fineWidth)-.5f);
     du*=2.f/fineWidth;dv*=2.f/fineWidth;
     p-=du*f.x+dv*f.y;
-    float2 a=seaReflectionCoverage(radialDepth.sample(depthSampler,p,level(0.f)).r,minValidR,u.vc[238].x,fineWidth);
-    float2 b=seaReflectionCoverage(radialDepth.sample(depthSampler,p+du,level(0.f)).r,minValidR,u.vc[238].x,fineWidth);
-    float2 c=seaReflectionCoverage(radialDepth.sample(depthSampler,p+dv,level(0.f)).r,minValidR,u.vc[238].x,fineWidth);
-    float2 e=seaReflectionCoverage(radialDepth.sample(depthSampler,p+du+dv,level(0.f)).r,minValidR,u.vc[238].x,fineWidth);
+    float extinction=seaReflectionExtinction(u);
+    float2 a=seaReflectionCoverage(radialDepth.sample(depthSampler,p,level(0.f)).r,minValidR,u.vc[238].x,fineWidth,extinction);
+    float2 b=seaReflectionCoverage(radialDepth.sample(depthSampler,p+du,level(0.f)).r,minValidR,u.vc[238].x,fineWidth,extinction);
+    float2 c=seaReflectionCoverage(radialDepth.sample(depthSampler,p+dv,level(0.f)).r,minValidR,u.vc[238].x,fineWidth,extinction);
+    float2 e=seaReflectionCoverage(radialDepth.sample(depthSampler,p+du+dv,level(0.f)).r,minValidR,u.vc[238].x,fineWidth,extinction);
     float2 coverage=mix(mix(a,b,f.x),mix(c,e,f.x),f.y);
     float offshore=(1.f-coverage.x)*(1.f-smoothstep(.08f,.20f,abs(infRay.y)));
     if(offshore>0.f) {
@@ -1499,6 +1522,7 @@ float4 seaSampleCubeReflection(SeaO o,constant SeaU&u,float3 ray,float fresnel,f
                 float shift=angle*(r0/bestD)*(.5f*fineWidth);
                 hitWeight*=mix(smoothstep(.5f,2.f,shift),1.f,local);
                 if(u.vc[238].x>0.f)hitWeight*=1.f-smoothstep(.75f*maxDist,maxDist,bestD);
+                hitWeight*=seaReflectionVisibility(seaReflectionExtinction(u),viewDist+r0*hitF/(1.f-hitF));
                 if(hitWeight>0.f) {
                     float3 hitColor=seaSampleFilteredCube(color,seaClampMissingLowerCubeRay(bestDir,mask,color),fineWidth,roughness,1.f-local);
                     if(hitWeight>=.999f)return float4(hitColor,local);
@@ -1523,10 +1547,17 @@ float3 modernSeaCubeReflection(SeaO o,constant SeaU&u,float3 ray,float fresnel,f
 float seaRoadVisibility(constant SeaU& u,bool dynamic) {
     return u.vc[237].w>.5f?saturate(dynamic?u.vc[237].y:u.vc[237].x):1.f;
 }
+// Both the authored road billboard and the analytical glints reflect the
+// same light. A valid direction is not evidence of daylight radiance.
+float seaRoadEnergy(constant SeaU& u) {
+    if(u.seaOpticsParams.w<=0.f)return 1.f;
+    float source=saturate(u.pc[31].w);
+    return mix(source,1.f,smoothstep(.12f,.38f,source));
+}
 // Under magnification a single cube texel can cover the entire ship. Resolve
 // the reflected ray against the immutable pre-water scene, not the current
 // render target. A clipped or occluded ray keeps its off-screen cube capture.
-float4 seaMagnifiedReflection(SeaO o,constant SeaU& u,float3 ray,float zoom,
+float4 seaMagnifiedReflection(SeaO o,constant SeaU& u,float3 ray,float zoom,float viewDist,
                               texture2d<float> scene,depth2d<float> depth,
                               texturecube<float> color,texturecube<float> radialDepth,
                               thread float &confidence) {
@@ -1543,20 +1574,26 @@ float4 seaMagnifiedReflection(SeaO o,constant SeaU& u,float3 ray,float zoom,
     float invSpanZ=viewZ/u.projection[3].z;
     constexpr sampler linearScene(coord::normalized,address::clamp_to_edge,filter::linear);
     float2 lo=u.viewport.xy,hi=lo+u.viewport.zw;
+    float extinction=seaReflectionExtinction(u);
+    // Clip to the same optical limit before probing: a veiled island must
+    // not win the search ahead of a nearer sail. Path = eye to water plus
+    // viewZ * t / (end.w * (1 - t)) along the reflected ray.
+    float remaining=max(seaOpaqueOpticalDepth-extinction*viewDist,0.f)*end.w;
+    float limit=remaining/(remaining+extinction*viewZ);
     float previous=-1.f,hidden=1.f;
     bool clearEnd=false;
     for(uint i=0;i<=6u;++i) {
         float2 probe=o.position.xy+delta*(float(i)/6.f);
         if(any(probe<lo)||any(probe>=hi))break;
         float z=depth.read(uint2(probe));
-        if(seaSceneClearDepth(z,u)){clearEnd=i==6u;continue;}
+        float t=1.f-(z-farZ)*invSpanZ;
+        if(seaSceneClearDepth(z,u)||t>=limit){clearEnd=i==6u;continue;}
         if(z==previous)continue;
         previous=z;
-        float t=1.f-(z-farZ)*invSpanZ;
         // Reproject once on a receding shore. Validate at the final sample;
         // never read a nearer sail as the terrain behind it.
         for(uint pass=0;pass<2u;++pass) {
-            if(t<0.f||t>=1.f)break;
+            if(t<0.f||t>=limit)break;
             // Keep a linear colour footprint on the dry side of contact.
             float2 pixel=o.position.xy+delta*max(t,1.f/span);
             float2 border=min(pixel-lo,hi-pixel);
@@ -1571,7 +1608,9 @@ float4 seaMagnifiedReflection(SeaO o,constant SeaU& u,float3 ray,float zoom,
             }
             if(error>2.f)break;
             confidence=zoom*smoothstep(0.f,6.f,min(border.x,border.y))*(1.f-smoothstep(.5f,2.f,error));
-            return float4(scene.sample(linearScene,pixel*u.sceneSize.zw,level(0.f)).rgb,1.f);
+            float path=viewDist+viewZ*t/(end.w*(1.f-t));
+            return float4(scene.sample(linearScene,pixel*u.sceneSize.zw,level(0.f)).rgb,
+                          seaReflectionVisibility(extinction,path));
         }
     }
     // An intervening ship can hide the shore in the scene but not in the
@@ -1585,6 +1624,7 @@ float4 seaMagnifiedReflection(SeaO o,constant SeaU& u,float3 ray,float zoom,
             float4 error=abs(radialDepth.gather(nearest,hit.p,component::x)/hit.r-1.f);
             float closest=min(min(error.x,error.y),min(error.z,error.w));
             confidence=zoom*(1.f-smoothstep(.04f,.12f,closest));
+            confidence*=seaReflectionVisibility(extinction,viewDist+distance);
             return float4(color.sample(linearScene,hit.p,level(0.f)).rgb,1.f);
         }
     }
@@ -1647,7 +1687,7 @@ float4 sea2ModernColor(SeaO o,constant SeaU& u,array<texture2d<float>,8> t,textu
         // horizon strip. Resolve it from the same lit scene as the telescope.
         float horizon=(1.f-smoothstep(.018f,.045f,abs(eye.y)))*smoothstep(2.f,7.f,magnification);
         float zoom=max(horizon,smoothstep(8.f,24.f,magnification))*smoothstep(60.f,160.f,viewDist);
-        if(zoom>0.f)screenSample=seaMagnifiedReflection(o,u,ray,zoom,scene,sceneDepth,reflection,reflectionDepth,screenWeight);
+        if(zoom>0.f)screenSample=seaMagnifiedReflection(o,u,ray,zoom,viewDist,scene,sceneDepth,reflection,reflectionDepth,screenWeight);
     }
     float4 cubeSample=screenWeight>=1.f?screenSample:seaSampleCubeReflection(o,u,ray,fresnel,viewDist,reflection,reflectionDepth,reflectionBackground,reflectionDepthCoarse,s[3],reflRoughness);
     // Both sources already contain lit, fogged material. A luminance-based
@@ -1766,7 +1806,8 @@ float4 seaSunModernColor(SeaO o,constant SeaU& u,array<texture2d<float>,8> t,tex
     // One sun-road face is refreshed per frame. Never leak an older
     // disc while the current reflection source is completely hidden.
     float liveRoad=u.vc[237].w>.5f?smoothstep(0.f,.04f,u.vc[237].y):1.f;
-    float3 legacyLinear=modernSeaLinear(mix(sunRoad.rgb,softRoad,.75f))*spec*sunFresnel*visibility*liveRoad;
+    float roadEnergy=seaRoadEnergy(u);
+    float3 legacyLinear=modernSeaLinear(mix(sunRoad.rgb,softRoad,.75f)*roadEnergy)*spec*sunFresnel*visibility*liveRoad;
     legacyLinear=legacyLinear/(1.f+legacyLinear*1.25f);
     // Physically-based two-lobe wind-anisotropic GGX ocean sun/moon specular
     // (crisp glitter core + warm shimmering corridor) active in both dynamic_sky=0
@@ -1778,7 +1819,7 @@ float4 seaSunModernColor(SeaO o,constant SeaU& u,array<texture2d<float>,8> t,tex
     visibility*=seaRoadVisibility(u,hasDynSun);
     if((hasDynSun||hasPcSun)&&visibility>.001f) {
         const float3 sunDir=(hasDynSun?u.solarDirectionBlend.xyz:u.pc[31].xyz)*rsqrt(hasDynSun?dynLen2:pcLen2);
-        const float radianceScale=hasDynSun?1.f:saturate(u.pc[31].w);
+        const float radianceScale=roadEnergy*(hasDynSun?1.f:saturate(u.pc[31].w));
         const float sunElev=smoothstep(-.015f,.08f,sunDir.y);
         if(sunElev>0.f) {
             sunActive=sunElev*radianceScale;
@@ -1789,9 +1830,9 @@ float4 seaSunModernColor(SeaO o,constant SeaU& u,array<texture2d<float>,8> t,tex
             const float seaRough=saturate(max(u.seaOpticsParams.z,smoothstep(.5f,10.f,o.t4.x)*.65f));
             const float distRough=smoothstep(.30f,3.80f,fp.aniso);
             const float roughMix=saturate(seaRough*.40f+distRough*.35f+toksvigVar*.55f);
-            const float alphaCore0=mix(.018f,.052f,roughMix);
+            const float alphaCore0=mix(.073f,mix(.018f,.052f,roughMix),roadEnergy);
             const float alphaBroad0=mix(.082f,.21f,roughMix);
-            const float2 windDir=dot(u.vc[224].xy,u.vc[224].xy)>1.e-6f?normalize(u.vc[224].xy):float2(.82f,.57f);
+            const float2 windDir=modernSeaWindDir(u);
             const float3 T=seaNormalize(float3(windDir.x,0.f,windDir.y)-n*dot(float3(windDir.x,0.f,windDir.y),n));
             const float3 B=cross(n,T);
             const float hx=dot(halfVec,T),hy=dot(halfVec,B);
@@ -1873,7 +1914,7 @@ float4 sea3ModernColor(SeaO o,constant SeaU& u,array<texture2d<float>,8> t,textu
     float envDamp=mix(.82f,.62f,smoothstep(.16f,.62f,envLuma));
     float3 env=weatherBoundedReflection(rawEnv*envDamp,u);
     float3 sun=t[3].sample(s[3],screenUV+seaBumpOffset(perturb,u.bump3)).rgb;
-    sun=modernSeaDisplay(modernSeaLinear(sun)*spec*visibility*.42f);
+    sun=modernSeaDisplay(modernSeaLinear(sun*seaRoadEnergy(u))*spec*visibility*.42f);
     if(u.depthRefractionEnabled)return seaWaterHalo(modernSeaDepthComposite(o,u,n,env,sun,scene,sceneDepth,coastTex,.58f*samples.coarse.a+.42f*samples.fine.a,localTransport),o,u,localTransport.a);
     float4 material=modernSeaMaterial(o,u,n,eye,env);
     // Preserve the previous linear-space sun energy without the redundant

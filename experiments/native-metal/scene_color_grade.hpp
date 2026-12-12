@@ -81,19 +81,13 @@ inline id<MTLTexture> makeSeaColorLUT(id<MTLDevice> device) {
     constexpr simd_float3 kLuma{0.2126f, 0.7152f, 0.0722f};
     return bakeSceneColorLUT3D(device, [&](simd_float3 c) {
         const float luma = simd_dot(c, kLuma);
-        // The HDR shoulder is already resolved. Open the toe where dark
-        // paint and sail folds live; keep true black and bright cloud detail.
-        const float toe = .034f * smooth(.018f, .17f, luma) * (1.f - smooth(.18f, .44f, luma));
-        const float contrast = .021f * smooth(.49f, .76f, luma) * (1.f - smooth(.81f, 1.f, luma));
-        const float value = luma + toe + contrast;
+        // The materials already receive sky fill. Anchor the ends and
+        // increase midtone separation instead of lifting the shadows again.
+        const float value = luma + .19f*luma*(1.f-luma)*(luma-.42f);
         const float deepShadow = smooth(.025f, .13f, luma) * (1.f - smooth(.17f, .39f, luma));
         const float sunlitHigh = smooth(.56f, .92f, luma) * (1.f - luma);
-        // Recover colour in low-chroma timber and water without boosting
-        // already saturated flags or painting chartreuse patches on rock.
-        const float spread = std::max({c.r,c.g,c.b}) - std::min({c.r,c.g,c.b});
-        const float green = std::max(0.f,c.g - std::max(c.r,c.b));
-        const float vibrance = smooth(.02f,.15f,luma)*(1.f-smooth(.12f,.42f,spread));
-        const float saturation = 1.f + .15f*vibrance - .18f*smooth(.02f,.14f,green);
+        const float shade = 1.f-smooth(.035f,.29f,luma);
+        const float saturation = .99f-.24f*shade;
         simd_float3 chroma = (c - luma) * saturation;
 
         const simd_float3 split =
