@@ -638,6 +638,7 @@ float Whr_NativeValue(int field)
 }
 void Whr_RequestWeather(float rain, float storm, float wind, float seconds, bool tornado, bool locked)
 {
+    if (!tornado) WhrStopWeatherTornado();
     if (isEntity(&Weather)) SendMessage(&Weather,"lffffll",1464336387,rain,storm,wind,seconds,tornado,locked);
 }
 void Whr_RequestWeatherPreset(int index)
@@ -652,6 +653,7 @@ void Whr_NativeChanged()
 {
     bool rain=GetEventData();
     bool storm=GetEventData();
+    if (!storm && bWeatherIsStorm) WhrStopWeatherTornado();
     bWeatherIsRain=rain; bWeatherIsStorm=storm; bCurWeatherStorm=storm;
     if (bSeaActive) {
         bStorm=storm;

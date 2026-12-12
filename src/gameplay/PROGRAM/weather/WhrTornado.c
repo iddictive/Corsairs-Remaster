@@ -4,6 +4,10 @@ void WhrDeleteTornadoEnvironment()
     if (isEntity(&Tornado)) DeleteClass(&Tornado);
     DeleteAttribute(&Tornado,"");
 }
+void WhrStopWeatherTornado()
+{
+    if (CheckAttribute(&Tornado,"WeatherOwned")) WhrDeleteTornadoEnvironment();
+}
 void WhrCreateTornadoEnvironment()
 {
     // Creation is requested by native meteorology, not by an hourly preset.
@@ -14,6 +18,7 @@ void Whr_NativeTornado()
     float seconds=GetEventData();
     if (!bSeaActive || bAbordageStarted) return;
     if (isEntity(&Tornado)) return;
+    Tornado.WeatherOwned = 1;
     Tornado.x=10000.0; Tornado.z=10000.0;
     CreateEntity(&Tornado,"Tornado");
     SendMessage(&Tornado,"f",seconds);
@@ -31,6 +36,7 @@ bool Whr_DebugTornado()
     }
     if (!CheckAttribute(pchar,"Ship.Pos.x") || !CheckAttribute(pchar,"Ship.Pos.z") ||
         !CheckAttribute(pchar,"Ship.Ang.y")) return false;
+    DeleteAttribute(&Tornado,"WeatherOwned");
     Tornado.Preview = 1;
     Tornado.PreviewX = stf(pchar.Ship.Pos.x) + 850.0 * sin(stf(pchar.Ship.Ang.y));
     Tornado.PreviewZ = stf(pchar.Ship.Pos.z) + 850.0 * cos(stf(pchar.Ship.Ang.y));

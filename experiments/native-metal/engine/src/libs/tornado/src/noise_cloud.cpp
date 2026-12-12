@@ -10,6 +10,7 @@
 
 #include "noise_cloud.h"
 #include "metal_particle_bridge.h"
+#include "shared/sea_spray_light.hpp"
 #include <vector>
 
 //============================================================================================
@@ -134,19 +135,26 @@ void NoiseCloud::Draw(VDX9RENDER *rs)
     std::vector<StormMetalParticleSprite> sprites;
     sprites.reserve(sizeof(rect) / sizeof(Rect));
     rs->TextureSet(0, texture);
+    // A horizontal sheet degenerates into a dark knife edge at sea level.
+    // Grow overlapping puffs out of the funnel, with their lower edges aloft.
+    const auto mist = sea_spray::current(*rs).mist;
     for (const auto &item : rect)
     {
-        const auto colorValue = item.light * 200.0f;
+        const float spread = item.r / TRND_CLDRADIUS;
+        const float radius = item.r * .44f;
+        const float size = item.size * (.21f + .24f * spread);
         StormMetalParticleSprite sprite{};
-        sprite.center[0] = pillar.X() + item.r * sinf(item.a);
-        sprite.center[1] = pillar.GetHeight();
-        sprite.center[2] = pillar.Z() + item.r * cosf(item.a);
-        sprite.halfSize = item.size;
+        sprite.center[0] = pillar.X() + radius * sinf(item.a);
+        sprite.center[1] = pillar.GetHeight() + spread * 230.f + size * .32f * sinf(item.a * 3.f + item.angle);
+        sprite.center[2] = pillar.Z() + radius * cosf(item.a);
+        sprite.halfSize = size;
         sprite.angle = item.angle;
-        sprite.color = (static_cast<int32_t>(colorValue) << 16) |
-                       (static_cast<int32_t>(colorValue * 0.95f) << 8) |
-                       static_cast<int32_t>(colorValue * 0.9f) |
-                       (static_cast<int32_t>(item.alpha * galpha * 0.4f) << 24);
+        sprite.color = uint32_t(item.alpha * galpha * .21f) << 24;
+        for (unsigned shift : {0u, 8u, 16u})
+        {
+            const float channel = float((mist >> shift) & 255u);
+            sprite.color |= uint32_t(channel * (.55f + .38f * item.light)) << shift;
+        }
         sprite.uv[2] = 1.0f;
         sprite.uv[3] = 1.0f;
         sprites.push_back(sprite);
@@ -155,7 +163,7 @@ void NoiseCloud::Draw(VDX9RENDER *rs)
         do
         {
             StormMetalDrawParticleSprites(rs->GetNativeDevice(), sprites.data(), sprites.size(),
-                                          StormMetalParticleWorldXZ, StormMetalParticleStraightAlpha);
+                                          StormMetalParticleCameraXY, StormMetalParticleStraightAlpha);
         } while (rs->TechniqueExecuteNext());
     return;
 #endif
