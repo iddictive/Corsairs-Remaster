@@ -14,6 +14,10 @@ Refine sea ripples and reflections in `experiments/native-metal/sea_shaders.hpp`
 
 ## Acceptance Criteria
 
+- [ ] Reopened: follow a patch of decaying foam through a crest, turn and stop. Check both ribbons along and across waves, including triangle interiors, not just row vertices. No holes or hovering foam; keep hull and land occlusion.
+
+Run `python3 docs/evidence/sea-wake-20261212/replay.py` from repo root. At 30 m range the 18 m strip in light breeze (yaw 0.73 rad) dipped below the sampled surface at 26/65,536 cell centres, up to 6.7 cm, versus zero on flat water. This isolates vertical interpolation. Compare displaced water depth with foam coverage in consecutive Metal frames before choosing a fix.
+
 - [ ] Same daylight shore at normal and maximum zoom: no bright seam, magnified blocks or missing reflected ships. Haze over land and its reflection should agree.
 - [ ] Orbit the moving ship at normal and high speed: stable shadow and waterline, continuous wake, sparse breaking crests but no foam blanket in calm water.
 - [ ] Keep the same patch of deck and sea in view as the fort exits the frame. Its shadow must not switch off.

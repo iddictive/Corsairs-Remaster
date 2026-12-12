@@ -3,7 +3,7 @@ id: CW-02
 title: Fix SeaMorphGrid mosaic artifacts in flight and angled plasticine wave sheen
 status: backlog
 owner: sea-renderer
-updated_at: 2026-12-04
+updated_at: 2026-12-12
 source: player-voice-feedback-20261204
 evidence: Observed dynamically while flying over ocean mesh and viewing waves at grazing angles
 ---
@@ -16,6 +16,10 @@ Diagnose and fix visible ocean LOD / geomorph instability and repetitive surface
 3. **Grazing plasticine wave sheen:** residual diagonal repeating deformation and glossy plasticine highlights at shallow viewing angles (`sea_shaders.hpp`).
 
 ## Acceptance Criteria
+
+- [ ] Compare the same patch of calm water and light breeze through multiple phases. Check slopes separately from fine ripples and final reflections: no regular rows or loss of small highlights.
+
+[CPU replay](../../evidence/sea-wake-20261212/replay.py) on the first atlas frame found calm slope correlations of 0.021 / 0.840 / 0.027 at 56 / 64 / 72 m along the second layer axis. Light breeze shifts the peak to 85.3 m. These are not screen-space periods.
 
 - [ ] Smooth CDLOD geomorph & fragment mip/normal fade while flying fast along water (zero visible moving detail bands or band-gap stripes ahead of camera).
 - [ ] Clean stable filtered sea shading at high camera altitudes (zero pixelated grid breakup / crumbling mosaic).
