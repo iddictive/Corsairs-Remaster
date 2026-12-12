@@ -10,6 +10,12 @@ inline float marineAerosol(float density) {
     return std::isfinite(density)&&density>0.f ? density*6.f : 0.f;
 }
 
+// World up in camera space, then eye altitude above mean sea level.
+inline simd_float4 airEye(const simd_float4x4& inverseView,simd_float3 origin) {
+    return {inverseView.columns[0].y,inverseView.columns[1].y,inverseView.columns[2].y,
+            inverseView.columns[3].y-origin.y};
+}
+
 struct SkyFogDraw {
     simd_float4x4 worldFromClip;
     simd_float4 viewport;
@@ -32,16 +38,27 @@ inline const char* skyFogMSL=R"MSL(
 #include <metal_stdlib>
 using namespace metal;
 struct SkyFogDraw {float4x4 worldFromClip;float4 viewport,options;float4x4 volumeClipFromWorld;float4 volumeCameraRange,volumeAngles,depthConvention;};
+constant float3 molecularExtinction=float3(5.8e-6f,13.5e-6f,33.1e-6f);
+// Integrate the sea-spray profile (1+h/H)^-2 along the view segment.
+// The mean is the product of the reciprocal endpoint factors, even
+// on horizontal rays. Rain leaves a deeper, well-mixed component.
+float marineColumn(float aerosol,float eyeY,float endY) {
+    float rain=saturate((aerosol-30.e-6f)/240.e-6f);
+    float H=mix(200.f,420.f,rain);
+    float marine=(H*H)/((H+max(eyeY,0.f))*(H+max(endY,0.f)));
+    return aerosol*mix(marine,1.f,mix(.40f,.75f,rain));
+}
 // Outdoor exponential modes carry inverse focal lengths in the otherwise
 // unused start/end slots. Shadow replay consumes the same radial path.
-float3 airTransmission(float4 fog,float z,float2 pixel,float4 viewport) {
+float3 airTransmission(float4 fog,float z,float2 pixel,float4 viewport,float4 eye) {
     if(fog.w==0.f)return float3(1.f);
     if(fog.w==3.f)return float3(saturate((fog.y-z)/max(.0001f,fog.y-fog.x)));
-    float3 extinction=float3(5.8e-6f,13.5e-6f,33.1e-6f);
+    float3 extinction=molecularExtinction;
     if(fog.w<0.f){
         float2 slope=((pixel-viewport.xy)/viewport.zw*2.f-1.f)*fog.xy;
+        float endY=eye.w+z*dot(float3(slope.x,-slope.y,1.f),eye.xyz);
+        extinction+=marineColumn(fog.z,eye.w,endY);
         z*=sqrt(1.f+dot(slope,slope));
-        extinction+=fog.z;
     }else{
         float storm=smoothstep(.0001f,.02f,fog.z);
         extinction=extinction*.45f+fog.z*mix(.45f,1.f,storm);
@@ -50,7 +67,7 @@ float3 airTransmission(float4 fog,float z,float2 pixel,float4 viewport) {
     return exp(abs(fog.w)==2.f?-tau*tau:-tau);
 }
 float3 throughAir(float3 color,float3 air,float3 transmission,float mode) {
-    // Approximate linear-light transport in the UNORM scene, as for water.
+    // Approximate linear-light transport in scene gamma, as for water.
     if(mode<0.f)return sqrt(max(mix(air*air,color*color,transmission),0.f));
     return mix(air,color,transmission);
 }

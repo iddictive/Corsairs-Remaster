@@ -102,7 +102,7 @@ struct Surface final:storm_render::Surface,ResourceParent{
 struct Texture final:storm_render::Texture,ResourceParent{
  storm_render::Result  GetDevice(storm_render::Device**out)override{return getOwner(out);}
  const uint64_t cacheIdentity=nextBufferIdentity();uint64_t cacheRevision=0;
- std::vector<Surface*>levels;uint32_t lod=0;uint32_t rockK2Variant=0;bool weatherWaterEffect=false,clampBackdropV=false,antiTiling=false,islandFoliage=false;std::string diagnosticLabel;mutable int8_t meaningfulAlphaCache=-1;mutable int8_t coverageMaskCache=-1;
+ std::vector<Surface*>levels;uint32_t lod=0;uint32_t rockK2Variant=0;bool weatherWaterEffect=false,clampBackdropV=false,antiTiling=false,islandFoliage=false;float reliefHeight=0.f;std::string diagnosticLabel;mutable int8_t meaningfulAlphaCache=-1;mutable int8_t coverageMaskCache=-1;
  Texture(id<MTLDevice>dev,uint32_t w,uint32_t h,uint32_t count,uint32_t usage,storm_render::AssetFormat fmt){unsigned max=1;for(unsigned n=std::max(w,h);n>1;n>>=1)max++;count=count?std::min(count,max):max;
   auto*d=[MTLTextureDescriptor texture2DDescriptorWithPixelFormat:MTLPixelFormatRGBA8Unorm width:w height:h mipmapped:count>1];d.mipmapLevelCount=count;d.storageMode=MTLStorageModeShared;d.usage=MTLTextureUsageShaderRead|MTLTextureUsageRenderTarget;id<MTLTexture>texture=[dev newTextureWithDescriptor:d];
   for(unsigned i=0;i<count;i++){auto*s=new Surface(dev,std::max(1u,w>>i),std::max(1u,h>>i),fmt);s->gpu=texture;s->mip=i;s->desc.Usage=usage;levels.push_back(s);}

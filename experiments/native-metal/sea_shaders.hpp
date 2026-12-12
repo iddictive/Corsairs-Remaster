@@ -47,6 +47,29 @@ inline const char* seaPixelFunction(SeaShaderKind k) {
 
 // Direct transcription of RESOURCE/techniques/weather/sea_shaders.h.
 // Positions/normals/UVs are the ORIGINAL CPU-generated animated SeaVertex mesh.
+// One host layout for the renderer and the offline water probe.
+struct SeaUniform {
+    simd_float4 vc[256], pc[32], fogColor, bump1, bump3;
+    uint32_t stride, fogEnabled, bumpIsVolume;
+    float airExtinction;
+    simd_float4x4 inverseProjection, projection, viewMatrix;
+    simd_float4 viewport, sceneSize;
+    uint32_t depthRefractionEnabled, sceneReverseZ, cameraMedium, depthPad2;
+    simd_float4 waterIrradiance, weatherWater, weatherFoam, solarDirectionBlend;
+    simd_float4 sunScreen, solarSpectrum, reflectionCameraOffset, logicalClipZRow;
+    simd_float4 reflectionFaceOffsets[6];
+    uint32_t reflectionGeometryMask, hdr, reflectionPad1, reflectionPad2;
+    simd_float4 coastSpec, seaOpticsParams;
+    simd_float4x4 sunWorld[2];
+    simd_float4 sunFocusSplits, seaShadowSpec;
+};
+static_assert(offsetof(SeaUniform,reflectionFaceOffsets)==5040 &&
+              offsetof(SeaUniform,reflectionGeometryMask)==5136 &&
+              offsetof(SeaUniform,coastSpec)==5152 &&
+              offsetof(SeaUniform,seaOpticsParams)==5168 &&
+              offsetof(SeaUniform,sunWorld)==5184 &&
+              sizeof(SeaUniform)==5344);
+
 // Slots 0..7 retain 2D texture bindings; slot 8 is the original bump volume
 // (stage 0 or stage 4 for foam), and slot 9 is the original stage-3 cube map.
 inline const std::string seaShaderSourceStorage=std::string(antiTilingMSL)+storm_metal::cloudVisibilityMSL+storm_metal::skyFogMSL+R"MSL(
@@ -57,7 +80,7 @@ struct SeaU {
     uint stride; uint fogEnabled; uint bumpIsVolume; float airExtinction;
     float4x4 inverseProjection; float4x4 projection; float4x4 viewMatrix;
     float4 viewport; float4 sceneSize;
-    uint depthRefractionEnabled; uint sceneReverseZ; uint depthPad1; uint depthPad2;
+    uint depthRefractionEnabled; uint sceneReverseZ; uint cameraMedium; uint depthPad2;
     float4 waterIrradiance; // RGB: actual weather ambient + enabled directional light; W: validity
     float4 weatherWater;    // RGB: display-space palette; W: broad reflection luminance ceiling/validity
     float4 weatherFoam;     // RGB: display-space palette; alpha remains texture/authored
@@ -67,7 +90,7 @@ struct SeaU {
     float4 reflectionCameraOffset; // main camera minus capture origin; W: current valid faces
     float4 logicalClipZRow; // forward WVP row 2, supplied separately for reverse-Z draws
     float4 reflectionFaceOffsets[6]; // main camera minus per-face capture origin; W: face has geometry
-    uint reflectionGeometryMask; uint reflectionPad0; uint reflectionPad1; uint reflectionPad2;
+    uint reflectionGeometryMask; uint hdr; uint reflectionPad1; uint reflectionPad2;
     float4 coastSpec;
     float4 seaOpticsParams;
     float4x4 sunWorld[2];
@@ -147,9 +170,11 @@ SeaO seaBase(SeaInput v,constant SeaU& u,thread float& logicalClipZ) {
     o.surfaceNormal=v.n;o.viewToEye=u.vc[23].xyz-v.p.xyz;
     // Spray can shorten visibility at the surface, but never clear the air
     // between it and the eye. Retain authored sea units (base-2 density).
-    if(u.airExtinction>0.f&&u.depthPad1!=1u)
-        o.fog=exp(-length(o.viewToEye)*max(u.airExtinction,.69314718f*u.vc[1].w));
-    else o.fog=exp2(-logicalClipZ*u.vc[1].w);
+    if(u.airExtinction>0.f&&u.cameraMedium!=1u) {
+        float aerosol=u.airExtinction-molecularExtinction.y;
+        float air=molecularExtinction.y+marineColumn(aerosol,u.vc[23].y,v.p.y);
+        o.fog=exp(-length(o.viewToEye)*max(air,.69314718f*u.vc[1].w));
+    } else o.fog=exp2(-logicalClipZ*u.vc[1].w);
     o.eventMaterial=v.eventMaterial;o.nuclearMaterial=v.nuclearMaterial;o.worldXZ=v.p.xz+u.vc[241].xy;
     o.worldPos=v.p.xyz;
     o.fogColor=u.fogColor.rgb;
@@ -442,10 +467,10 @@ float2 modernSeaProfileSubstrate(SeaO o,constant SeaU& u) {
     return o.worldXZ+o.surfaceNormal.xz*(3.f*u.vc[247].y-5.3f);
 }
 bool seaUnderSurface(SeaO o,constant SeaU&u) {
-    // Only use underwater optics when the camera itself is submerged (depthPad1==1).
+    // Only use underwater optics when the camera itself is submerged (cameraMedium==1).
     // Never classify tall above-water wave walls (e.g. tsunami crests above camera.y)
-    // as underwater; depthPad1==2 preserves the legacy viewToEye.y<0 path for isolated fixtures.
-    return u.depthPad1==1u||(u.depthPad1==2u&&o.viewToEye.y<0.f);
+    // as underwater; cameraMedium==2 preserves the legacy viewToEye.y<0 path for isolated fixtures.
+    return u.cameraMedium==1u||(u.cameraMedium==2u&&o.viewToEye.y<0.f);
 }
 float4 seaFoamModernColor(SeaO o,constant SeaU& u,array<texture2d<float>,8> t,array<sampler,8> s,texture3d<float> heights) {
     const uint profiles=modernSeaProfileCount(u);
@@ -1659,13 +1684,13 @@ float4 seaSunModernColor(SeaO o,constant SeaU& u,array<texture2d<float>,8> t,tex
             const float dBroad=seaAnisoGGXDistribution(ndh,hx,hy,alphaBroad0*anisoRatio,alphaBroad0/anisoRatio);
             const float shadowMask=smoothstep(0.f,.14f,ndl)*smoothstep(0.f,.08f,ndv);
             float3 rawGlint=spec*((dCore*.0028f+dBroad*.0036f)*shadowMask*sunElev*radianceScale*sunFresnel*visibility);
-            ggxSun=rawGlint/(1.f+rawGlint*1.65f);
+            ggxSun=rawGlint/(1.f+rawGlint*(u.hdr?.24f:1.65f));
         }
     }
     sunRoad.rgb=modernSeaDisplay(legacyLinear*(1.f-sunActive))+pow(max(ggxSun,float3(0.f)),float3(1.f/1.45f));
     // The water body already contributes fog scattering. This additive pass
     // only transmits solar radiance; adding the fog color creates a second veil.
-    sunRoad=saturate(sunRoad);
+    sunRoad=clamp(sunRoad,float4(0.f),float4(float3(u.hdr?4.f:1.f),1.f));
     if(u.fogEnabled)sunRoad.rgb*=saturate(o.fog);
     return sunRoad;
 }

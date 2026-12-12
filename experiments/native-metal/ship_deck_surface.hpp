@@ -123,9 +123,17 @@ public:
             if (shipDeckTextureMatches(name,row.texture)) return 2;
         if (timber.empty()) return 0;
         const auto model = timber.front().model;
+        // Dedicated rail and trim draws outside the structural shell catalog.
+        if (model=="manowar1" || model=="battleship1" || model=="santisima1") {
+            if (shipDeckTextureMatches(name,"woodgrainu2.tga") ||
+                shipDeckTextureMatches(name,model=="santisima1" ? "woodgrainu1.tga" : "woodgrainu3.tga") ||
+                (model=="manowar1" && shipDeckTextureMatches(name,"wood_red.tga"))) return 2;
+            if (shipDeckTextureMatches(name,"metalu2.tga") || shipDeckTextureMatches(name,"metalu5.tga")) return 3;
+        }
+        if ((model=="brigqeen1" && shipDeckTextureMatches(name,"d_wood.tga")) ||
+            (model=="warship1" && shipDeckTextureMatches(name,"aopwood2.tga")) ||
+            (model=="caracca1" && shipDeckTextureMatches(name,"woodre1.tga"))) return 2;
         // Dedicated hardware and relief atlases, not yellow pixels on paint.
-        if ((model=="manowar1" || model=="battleship1" || model=="santisima1") &&
-            (shipDeckTextureMatches(name,"metalu2.tga") || shipDeckTextureMatches(name,"metalu5.tga"))) return 3;
         if ((model=="corvette_quest1" || model=="corvette_quest_o1") &&
             shipDeckTextureMatches(name,"metalu4.tga")) return 3;
         if ((model=="eastindiaman1" || model=="warship1") && shipDeckTextureMatches(name,"aop metal.tga")) return 3;
@@ -200,13 +208,6 @@ float shipDeckFrequency(float phase) {
     return 1.f - smoothstep(.65f,2.5f,fwidth(phase));
 }
 
-float shipDeckGlint(float3 halfVector, float3 surfaceNormal, float2 spread) {
-    float lift = max(.08f,dot(halfVector,surfaceNormal));
-    float2 tangent = (halfVector.xz-surfaceNormal.xz) / lift;
-    float2 spreadTangent = tangent / spread;
-    return exp2(-dot(spreadTangent,spreadTangent));
-}
-
 // Hash one event, not every fragment of every possible neighboring ring.
 uint deckEventBits(uint h) {
     h ^= h >> 16; h *= 0x7feb352du;
@@ -252,13 +253,17 @@ float3 deckReflectedSky(float3 reflectedRoot,constant ShipDeckSurface &s) {
     if(s.skyLight.w<.5f)return s.skyLight.rgb;
     float3 zAxis=cross(s.xWorld.xyz,s.upWorld.xyz);
     float3 d=reflectedRoot.x*s.xWorld.xyz+reflectedRoot.y*s.upWorld.xyz+reflectedRoot.z*zAxis;
+    // Azimuth is undefined at the pole (or a coincident eye). Collapse
+    // the last patch smoothly instead of sampling twelve radial wedges.
+    float radius2=dot(d.xz,d.xz);
+    if(radius2<1.e-8f)return s.skyLight.rgb;
     float angle=(atan2(d.z,d.x)+s.xWorld.w)*(.5f/3.14159265f);
     float u=fract(angle)*12.f-.5f;int i=int(floor(u));float fx=fract(u);
     uint a=uint((i+12)%12), b=(a+1u)%12u;
     float v=clamp(d.y*3.f-.5f,0.f,2.f);uint lo=min(uint(v),1u)*12u;
     float3 low=mix(deckSkyBin(lo+a,s),deckSkyBin(lo+b,s),fx);
     float3 high=mix(deckSkyBin(lo+12u+a,s),deckSkyBin(lo+12u+b,s),fx);
-    return mix(low,high,v-float(lo/12u));
+    return mix(s.skyLight.rgb,mix(low,high,v-float(lo/12u)),smoothstep(0.f,.075f,radius2));
 }
 
 // Resolve only the fine slope from the already filtered base map. Colour
@@ -276,59 +281,98 @@ float3 shipTimberNormal(float3 p, float3 n, float value, float film) {
     return n*rsqrt(max(dot(n,n),1.e-8f));
 }
 
+float3 shipSurfaceNormal(float3 world, constant ShipDeckSurface &s) {
+    float3 n=float3(dot(world,s.xWorld.xyz),dot(world,s.upWorld.xyz),dot(world,cross(s.xWorld.xyz,s.upWorld.xyz)));
+    return n*rsqrt(max(dot(n,n),1.e-8f));
+}
+
+float shipSurfaceVariance(float3 n) {
+    // Differentiate the geometric normal, never the gradient-derived relief.
+    float3 dx=dfdx(n), dy=dfdy(n);
+    return min(.20f,.25f*(dot(dx,dx)+dot(dy,dy)));
+}
+
+float3 shipSurfaceLight(float3 diffuse,float3 f0,float roughness,float variance,float film,bool deck,
+                        float3 n,float3 geometric,float3 eye,float3 directSun,float visibility,
+                        constant ShipDeckSurface &s) {
+    float nv=saturate(dot(n,eye));
+    float alpha=roughness*roughness;
+    float alpha2=min(1.f,alpha*alpha+variance);
+    alpha=sqrt(alpha2);
+    float3 ray=reflect(-eye,n);
+    float elevation=ray.x*s.xWorld.y+ray.y*s.upWorld.y+ray.z*cross(s.xWorld.xyz,s.upWorld.xyz).y;
+    float3 sky=deckReflectedSky(ray,s);
+    // Broader lobes see less directional contrast, not a second sky below
+    // the water. Keep the horizon soft even in the sharpest liquid film.
+    float horizon=smoothstep(-.13f-alpha,.10f+alpha,elevation);
+    float3 env=mix(sky,s.skyLight.rgb,alpha)*mix(float3(.24f,.37f,.52f),float3(1.f),horizon);
+    float3 edge=max(float3(1.f-sqrt(alpha)),f0);
+    float3 fresnel=f0+(edge-f0)*powr(1.f-nv,5.f);
+    float3 light=diffuse*diffuse*(1.f-fresnel)+env*env*fresnel;
+
+    float nl=saturate(dot(n,s.sunRoot.xyz));
+    if (nl>0.f && nv>0.f && visibility>0.f && any(directSun>0.f)) {
+        // Light 0 also represents moonlight and diffuse storm light. In
+        // those presets broaden the source rather than putting the entire
+        // weather key into a pinprick. Its footprint stretches at grazing.
+        float cosine=max(.22f,dot(geometric,s.sunRoot.xyz));
+        float3 sun=max(directSun,float3(0.f));
+        float key=dot(sun,float3(.2126f,.7152f,.0722f))/cosine;
+        float spread=mix(.045f,.0025f,smoothstep(.10f,.45f,key));
+        alpha2=min(1.f,alpha2+spread/cosine);
+        float3 h=eye+s.sunRoot.xyz;
+        h*=rsqrt(max(dot(h,h),1.e-8f));
+        float nh=saturate(dot(n,h));
+        float d=1.f+nh*nh*(alpha2-1.f);
+        if (deck) {
+            // Wider across the fibres than along them. Reciprocal axis
+            // scales preserve the projected GGX lobe's integrated energy.
+            float3 across=normalize(float3(n.y,-n.x,0.f));
+            float2 slope=float2(dot(h,across),dot(h,cross(across,n)));
+            float stretch=mix(1.9f,1.16f,film);
+            d=nh*nh*alpha2+dot(slope*slope,float2(1.f/stretch,stretch));
+        }
+        float ggx=alpha2/(3.14159265f*d*d);
+        float gv=nl*sqrt(nv*nv*(1.f-alpha2)+alpha2);
+        float gl=nv*sqrt(nl*nl*(1.f-alpha2)+alpha2);
+        float smith=.5f/max(.001f,gv+gl);
+        float3 spec=f0+(1.f-f0)*powr(1.f-saturate(dot(h,eye)),5.f);
+        // directSun is the encoded FFP diffuse contribution, already
+        // multiplied by the vertex cosine. Remove one copy on squaring
+        // and apply shadow visibility once in linear light. Preserve HDR.
+        light+=sun*sun*spec*(saturate(visibility)*ggx*smith*min(1.f,nl/cosine)/cosine);
+    }
+    return sqrt(light);
+}
+
 float3 shipHullShade(float3 rgb,float3 base,float3 root,float3 worldNormal,float3 directSun,
                      float visibility,float charred,constant ShipDeckSurface &s) {
-    float3 zAxis=cross(s.xWorld.xyz,s.upWorld.xyz);
-    float3 n=float3(dot(worldNormal,s.xWorld.xyz),dot(worldNormal,s.upWorld.xyz),dot(worldNormal,zAxis));
+    float3 geometric=shipSurfaceNormal(worldNormal,s);
     float3 eye=s.eyeRoot.xyz-root;
     eye*=rsqrt(max(dot(eye,eye),1.e-8f));
-    n*=rsqrt(max(dot(n,n),1.e-8f));
-    float facing=dot(n,eye);
     const bool metal=s.counts.y==3u;
     float value=dot(base,float3(.2126f,.7152f,.0722f));
     // The salt-wet belt follows the loaded draft, not the camera, the
     // instantaneous wave crest or a fixed horizontal plane in world space.
     float above=root.y-s.upWorld.w;
     float belt=1.f-smoothstep(-.12f,1.35f,above);
-    float exposed=smoothstep(-.56f,.32f,n.y);
+    float exposed=smoothstep(-.56f,.32f,geometric.y);
     float film=mix(belt,1.f,s.rainWater.y*exposed);
     float damp=max(belt,s.rainWater.x*exposed);
-    if(!metal) n=shipTimberNormal(root,n,value,film);
-    float variance=dot(dfdx(n),dfdx(n))+dot(dfdy(n),dfdy(n));
-    float mask=smoothstep(.0f,.12f,facing)*smoothstep(.012f,.14f,value)*
+    float variance=shipSurfaceVariance(geometric);
+    float3 n=shipTimberNormal(root,geometric,value,metal ? .55f : film);
+    float mask=smoothstep(.0f,.12f,dot(geometric,eye))*smoothstep(.012f,.14f,value)*
                smoothstep(-1.5f,-.12f,above)*(1.f-saturate(charred));
     if(mask<=0.f)return rgb;
 
-    // Average the rough lobe toward the weather fill. The lower hemisphere
-    // sees dark water, not a second sky. No extra cube pass or texture fetch.
-    float nv=saturate(dot(n,eye));
-    float3 ray=reflect(-eye,n);
-    float elevation=ray.x*s.xWorld.y+ray.y*s.upWorld.y+ray.z*zAxis.y;
-    float roughness=metal ? mix(.48f,.30f,value) : mix(.56f,.27f,film);
-    float alpha2=min(1.f,powr(roughness,4.f)+min(.20f,variance*.22f));
-    float3 env=mix(deckReflectedSky(ray,s),s.skyLight.rgb,roughness*roughness);
-    env*=mix(float3(.24f,.37f,.52f),float3(1.f),smoothstep(-.55f,.15f,elevation));
-    float3 f0=metal ? base*base*.78f : float3(mix(.035f,.022f,film));
-    float3 fresnel=f0+(1.f-f0)*powr(1.f-nv,5.f)*(1.f-roughness);
-    float3 reflection=env*env*fresnel*(metal ? .74f : mix(.64f,1.f,film));
-    float nl=saturate(dot(n,s.sunRoot.xyz));
-    if(nl>0.f && visibility>0.f) {
-        float3 h=eye+s.sunRoot.xyz;
-        h*=rsqrt(max(dot(h,h),1.e-8f));
-        float nh=saturate(dot(n,h));
-        float d=1.f+nh*nh*(alpha2-1.f);
-        float ggx=alpha2/(3.14159265f*d*d);
-        float a=sqrt(alpha2);
-        float v=.5f/max(.001f,mix(2.f*nl*nv,nl+nv,a));
-        float3 spec=f0+(1.f-f0)*powr(1.f-saturate(dot(h,eye)),5.f);
-        float3 sun=max(directSun,float3(0.f))*visibility;
-        float3 highlight=sun*sun*spec*(ggx*v);
-        reflection+=highlight/(1.f+highlight);
-    }
-    // The fixed-function pass works in encoded UNORM. Combine the existing
-    // lit paint and reflected radiance in approximately linear light.
-    float3 diffuse=rgb*(metal ? .90f : 1.f-.22f*damp);
-    return mix(rgb,sqrt(diffuse*diffuse*(1.f-fresnel)+reflection),mask);
+    // The hardware atlases include rough oxides and burnished edges. Keep
+    // their coloured reflection under rain; only the finish gets smoother.
+    float polish=smoothstep(.09f,.76f,value);
+    float roughness=metal ? mix(.52f,.34f,polish)-.05f*film : mix(.66f-.10f*polish,.285f,film);
+    float3 f0=metal ? mix(float3(.043f),base*base,polish) : float3(mix(.035f,.022f,film));
+    float3 diffuse=rgb*(metal ? mix(.94f,.49f,polish) : 1.f-.22f*damp);
+    float3 lit=shipSurfaceLight(diffuse,f0,roughness,variance,film,false,n,geometric,eye,directSun,visibility,s);
+    return mix(rgb,lit,mask);
 }
 
 float3 shipSurfaceShade(float3 rgb, float3 base, float3 localPosition, float3 worldNormal,
@@ -338,8 +382,11 @@ float3 shipSurfaceShade(float3 rgb, float3 base, float3 localPosition, float3 wo
         return shipHullShade(rgb,base,root,worldNormal,directSun,sunVisibility,charred,surface);
     if (surface.counts.y != 1u) return rgb;
     // Root-up rotates with the hull; a same-texture rail stays unaffected.
-    float up = dot(worldNormal, surface.upWorld.xyz);
-    float facing = smoothstep(.58f,.90f,up);
+    float3 geometric=shipSurfaceNormal(worldNormal,surface);
+    float facing=smoothstep(.58f,.90f,geometric.y);
+    float variance=shipSurfaceVariance(geometric);
+    float value=dot(base,float3(.2126f,.7152f,.0722f));
+    float3 relief=shipTimberNormal(root,geometric,value,0.f);
 
     // The ship's long axis is Z. These wavelengths describe grain groups
     // (about 15 cm and 4 cm across), not a second set of painted board seams.
@@ -350,7 +397,7 @@ float3 shipSurfaceShade(float3 rgb, float3 base, float3 localPosition, float3 wo
     float bandFade = shipDeckFrequency(bandPhase), poreFade = shipDeckFrequency(porePhase);
     float band = sin(bandPhase)*bandFade, pores = sin(porePhase)*poreFade;
     float footprint=max(fwidth(root.x),fwidth(root.z));
-    if (facing <= 0.f) return rgb;
+    if (facing <= 0.f || charred>=1.f) return rgb;
 
     float2 wave = shipDeckWetness(root,surface);
     float open=deckRainExposure(root,surface);
@@ -367,7 +414,7 @@ float3 shipSurfaceShade(float3 rgb, float3 base, float3 localPosition, float3 wo
     // hull-anchored hollows large enough to survive a normal gameplay view.
     float hollow=.5f+.28f*sin(root.x*2.9f+sin(root.z*.65f))+.22f*sin(root.x*6.4f+root.z*.27f);
     // Dry ridges break up the reflection before a continuous sheet forms.
-    float pooling=smoothstep(.24f,.84f,hollow+.36f*film-.10f*band-.035f*pores);
+    float pooling=smoothstep(.24f,.84f,hollow+.36f*film-.025f*band-.015f*pores);
     float channel=film*mix(.12f,1.f,pooling);
     float wood = 1.f + facing*((.044f + .024f*moisture)*band + .022f*pores);
     // Absorbed rain still reads as timber between shallow rivulets, rather
@@ -377,38 +424,24 @@ float3 shipSurfaceShade(float3 rgb, float3 base, float3 localPosition, float3 wo
     float stain=(1.f-(1.f-wave.x)*(1.f-rainStain))*facing;
     float3 result = rgb * wood * mix(float3(1.f),float3(.45f,.50f,.55f),stain);
 
-    // Only the existing visible directional sun is allowed to add a glint.
-    // Dry fibers broaden the reflection across the grain; the film forms a
-    // tighter footprint and smooths the apparent grain-normal tilt.
-    float3 delta = surface.eyeRoot.xyz-root;
-    float3 eye = delta * rsqrt(max(dot(delta,delta),.000001f));
-    // A water film also reflects the broad outdoor sky on an overcast day.
-    // Fresnel grows at grazing incidence. No sky/emissive floor at night;
-    // absorbed water stays dark after the specular film drains.
-    float3 wetNormal=normalize(float3(.030f*cos(bandPhase)*bandFade+ripple.x,1.f,ripple.y));
-    if(channel>0.f && eye.y>0.f) {
-        float grazing=1.f-saturate(dot(eye,wetNormal));
-        float fresnel=(.022f+.978f*grazing*grazing*grazing*grazing*grazing)*channel*smoothstep(0.f,.035f,eye.y);
-        float3 reflected=deckReflectedSky(reflect(-eye,wetNormal),surface);
-        // Storm uses encoded UNORM color. Blend approximately in light, not
-        // between two gamma-coded values: a sky glint must survive dark wood.
-        result=sqrt(mix(result*result,reflected*reflected,saturate(fresnel)));
+    // The sampled board relief and dry fibres follow the actual camber.
+    // Pooled water levels the high-frequency relief but retains drop slopes.
+    float3 delta=surface.eyeRoot.xyz-root;
+    float3 eye=delta*rsqrt(max(dot(delta,delta),1.e-8f));
+    float groove=.045f*cos(bandPhase)*bandFade+.018f*cos(porePhase)*poreFade;
+    float3 dry=relief+float3(groove,0.f,0.f);
+    float3 pool=mix(geometric,relief,.4f)+float3(ripple.x,0.f,ripple.y);
+    float3 n=normalize(mix(dry,pool,channel));
+    float filmRoughness=.265f+.10f*saturate(11.f*length(relief-geometric));
+    float roughness=mix(.68f-.075f*moisture+.04f*band,filmRoughness,channel);
+    float3 f0=float3(mix(.035f,.022f,channel));
+    float coverage=facing*smoothstep(.015f,.13f,value);
+    if (coverage>0.f) {
+        float3 lit=shipSurfaceLight(result,f0,roughness,variance,channel,true,n,geometric,eye,
+                                    directSun,sunVisibility,surface);
+        result=mix(result,lit,coverage);
     }
-    float sunUp = surface.sunRoot.y;
-    float daylight = min(saturate(sunUp*13.f),saturate(eye.y*18.f)) * saturate(sunVisibility);
-    if (daylight <= 0.f) return result;
-    float3 sum = eye + surface.sunRoot.xyz;
-    float3 halfVector = sum * rsqrt(max(dot(sum,sum),.000001f));
-    float grooveSlope = (.045f*cos(bandPhase)*bandFade + .018f*cos(porePhase)*poreFade);
-    float3 dryNormal = normalize(float3(grooveSlope,1.f,0.f));
-    float dryGlint = .047f * shipDeckGlint(halfVector,dryNormal,float2(.46f,.24f));
-    float fineCoverage = max(bandFade,poreFade);
-    float2 wetSpread = mix(float2(.18f,.14f),float2(.12f,.075f),fineCoverage);
-    float rim = 1.f-saturate(dot(eye,halfVector));
-    float fresnel = .24f + .44f*rim*rim;
-    float wetGlint = fresnel * shipDeckGlint(halfVector,wetNormal,wetSpread);
-    float highlight = mix(dryGlint,wetGlint,channel) * daylight * facing;
-    return result + max(directSun,float3(0.f)) * highlight;
+    return mix(rgb,result,(1.f-saturate(charred))*smoothstep(0.f,.10f,dot(eye,geometric)));
 }
 )MSL";
 

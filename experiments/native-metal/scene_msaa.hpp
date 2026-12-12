@@ -14,9 +14,9 @@ struct SceneMSAA {
  uint64_t passes=0,seeds=0;
  void invalidate(bool c=true,bool d=true){if(c)colorValid=false;if(d)depthValid=false;}
  bool prepare(id<MTLDevice>device,id<MTLTexture>c,id<MTLTexture>d,unsigned count){
-  if(!device||!c||!d||c.width!=d.width||c.height!=d.height||c.pixelFormat!=MTLPixelFormatBGRA8Unorm||d.pixelFormat!=MTLPixelFormatDepth32Float||![device supportsTextureSampleCount:count])return false;
+  if(!device||!c||!d||c.width!=d.width||c.height!=d.height||(c.pixelFormat!=MTLPixelFormatBGRA8Unorm&&c.pixelFormat!=MTLPixelFormatRGBA16Float)||d.pixelFormat!=MTLPixelFormatDepth32Float||![device supportsTextureSampleCount:count])return false;
   if(resolvedColor==c&&resolvedDepth==d&&samples==count&&color&&depth)return true;
-  if(samples!=count||!seedPipeline[0]){
+  if(samples!=count||!seedPipeline[0]||resolvedColor.pixelFormat!=c.pixelFormat){
    const char*source=R"MSL(
     #include <metal_stdlib>
     using namespace metal;

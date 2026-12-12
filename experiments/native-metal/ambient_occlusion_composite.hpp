@@ -1,15 +1,90 @@
 #pragma once
 #import <Metal/Metal.h>
 #include "ambient_occlusion.hpp"
-#include <vector>
+
 namespace storm_metal {
-inline constexpr const char*ambientCompositeSource=R"MSL(
+
+inline constexpr const char* ambientCompositeSource = R"MSL(
 #include <metal_stdlib>
-using namespace metal;struct V{float4 p[[position]];float2 uv;};
-vertex V ao_comp_vs(uint i[[vertex_id]]){float2 q=float2((i<<1)&2,i&2);return{float4(q*float2(2,-2)+float2(-1,1),0,1),q};}
-fragment half4 ao_comp_fs(V v[[stage_in]],texture2d<half>scene[[texture(0)]],texture2d<float>ao[[texture(1)]],constant float&cap[[buffer(0)]],sampler s[[sampler(0)]]){half4 c=scene.sample(s,v.uv);half aoVal=half(ao.sample(s,v.uv).r);half obstruction=1.h-aoVal;half3 proportional=c.rgb*mix(1.h,aoVal,.58h);half3 capped=c.rgb-half3(half(cap))*obstruction;return half4(max(proportional,capped),c.a);}
+using namespace metal;
+
+vertex float4 ao_comp_vs(uint i [[vertex_id]]) {
+    float2 q = float2((i << 1) & 2, i & 2);
+    return float4(q * float2(2, -2) + float2(-1, 1), 0, 1);
+}
+
+fragment half4 ao_comp_fs(float4 position [[position]],
+                          texture2d<half, access::read> scene [[texture(0)]],
+                          texture2d<float, access::read> lighting [[texture(1)]],
+                          constant float& cap [[buffer(0)]]) {
+    uint2 q = uint2(position.xy);
+    half4 c = scene.read(q);
+    float4 light = lighting.read(q);
+    float3 color = float3(c.rgb);
+    // Retain the ambient-only darkening budget; direct highlights and alpha
+    // survive. With no material buffer use receiver colour as a bounded
+    // diffuse reflectance proxy, not a constant additive light floor.
+    float3 shaded = color - min(color * .58f, cap) * (1.f - light.r);
+    if (any(light.gba > 0.f)) {
+        float3 incident = light.gba * light.gba;
+        float3 linear = pow(max(shaded, 0.f), 2.2f) + incident * saturate(color);
+        shaded = pow(linear, 1.f / 2.2f);
+    }
+    return half4(half3(shaded), c.a);
+}
 )MSL";
-struct AmbientOcclusionComposite{sm::AmbientOcclusionPass pass;id<MTLRenderPipelineState>pipeline=nil;id<MTLSamplerState>sampler=nil;id<MTLTexture>coverage=nil;bool ready=false;
- bool prepare(id<MTLDevice>d,NSUInteger w,NSUInteger h,MTLPixelFormat f){NSError*e=nil;if(!ready){if(!pass.initialize(d,&e))return false;auto l=[d newLibraryWithSource:[NSString stringWithUTF8String:ambientCompositeSource] options:nil error:&e];if(!l)return false;auto p=[MTLRenderPipelineDescriptor new];p.vertexFunction=[l newFunctionWithName:@"ao_comp_vs"];p.fragmentFunction=[l newFunctionWithName:@"ao_comp_fs"];p.colorAttachments[0].pixelFormat=f;pipeline=[d newRenderPipelineStateWithDescriptor:p error:&e];auto sd=[MTLSamplerDescriptor new];sd.minFilter=sd.magFilter=MTLSamplerMinMagFilterLinear;sd.sAddressMode=sd.tAddressMode=MTLSamplerAddressModeClampToEdge;sampler=[d newSamplerStateWithDescriptor:sd];ready=pipeline&&sampler;}if(!ready)return false;if(!coverage||coverage.width!=w||coverage.height!=h){auto td=[MTLTextureDescriptor texture2DDescriptorWithPixelFormat:MTLPixelFormatR8Unorm width:w height:h mipmapped:NO];td.storageMode=MTLStorageModeShared;td.usage=MTLTextureUsageShaderRead;coverage=[d newTextureWithDescriptor:td];std::vector<uint8_t>opaque(w*h,255);[coverage replaceRegion:MTLRegionMake2D(0,0,w,h) mipmapLevel:0 withBytes:opaque.data() bytesPerRow:w];}return coverage!=nil;}
- bool encode(id<MTLDevice>d,id<MTLCommandBuffer>c,id<MTLTexture>depth,id<MTLTexture>scene,id<MTLTexture>target,simd_float4x4 inverseProjection,float cap,float radius=.85f,float intensity=1.15f,float distanceRadiusSlope=0.f,id<MTLTexture>surfaceDepth=nil,float bias=.035f){if(!prepare(d,target.width,target.height,target.pixelFormat))return false;auto ao=pass.encode(c,depth,coverage,inverseProjection,radius,intensity,false,distanceRadiusSlope,surfaceDepth,bias);if(!ao)return false;auto p=[MTLRenderPassDescriptor renderPassDescriptor];p.colorAttachments[0].texture=target;p.colorAttachments[0].loadAction=MTLLoadActionDontCare;p.colorAttachments[0].storeAction=MTLStoreActionStore;auto r=[c renderCommandEncoderWithDescriptor:p];[r setRenderPipelineState:pipeline];[r setFragmentTexture:scene atIndex:0];[r setFragmentTexture:ao atIndex:1];[r setFragmentBytes:&cap length:sizeof(cap) atIndex:0];[r setFragmentSamplerState:sampler atIndex:0];[r drawPrimitives:MTLPrimitiveTypeTriangle vertexStart:0 vertexCount:3];[r endEncoding];return true;}
-};}
+
+struct AmbientOcclusionComposite {
+    sm::AmbientOcclusionPass pass;
+    id<MTLLibrary> library = nil;
+    id<MTLRenderPipelineState> pipeline = nil;
+    MTLPixelFormat pipelineFormat = MTLPixelFormatInvalid;
+
+    bool prepare(id<MTLDevice> device, NSUInteger width, NSUInteger height, MTLPixelFormat format) {
+        if (!width || !height) return false;
+        NSError* error = nil;
+        if (!library) {
+            if (!pass.initialize(device, &error)) return false;
+            library = [device newLibraryWithSource:[NSString stringWithUTF8String:ambientCompositeSource]
+                                           options:nil error:&error];
+            if (!library) return false;
+        }
+        if (!pipeline || pipelineFormat != format) {
+            auto descriptor = [MTLRenderPipelineDescriptor new];
+            descriptor.vertexFunction = [library newFunctionWithName:@"ao_comp_vs"];
+            descriptor.fragmentFunction = [library newFunctionWithName:@"ao_comp_fs"];
+            descriptor.colorAttachments[0].pixelFormat = format;
+            pipeline = [device newRenderPipelineStateWithDescriptor:descriptor error:&error];
+            if (!pipeline) return false;
+            pipelineFormat = format;
+        }
+        return true;
+    }
+
+    bool encode(id<MTLDevice> device, id<MTLCommandBuffer> command, id<MTLTexture> depth,
+                id<MTLTexture> scene, id<MTLTexture> target, simd_float4x4 inverseProjection,
+                float cap, float radius = .85f, float intensity = 1.15f, float distanceRadiusSlope = 0.f,
+                id<MTLTexture> surfaceDepth = nil, float bias = .035f, bool reverseZ = false) {
+        if (!scene || !target || scene == target || scene.width != target.width || scene.height != target.height ||
+            !prepare(device, target.width, target.height, target.pixelFormat))
+            return false;
+        auto lighting = pass.encode(command, depth, nil, inverseProjection, radius, intensity, reverseZ,
+                                    distanceRadiusSlope, surfaceDepth, bias, scene);
+        if (!lighting) return false;
+        auto descriptor = [MTLRenderPassDescriptor renderPassDescriptor];
+        descriptor.colorAttachments[0].texture = target;
+        descriptor.colorAttachments[0].loadAction = MTLLoadActionDontCare;
+        descriptor.colorAttachments[0].storeAction = MTLStoreActionStore;
+        auto encoder = [command renderCommandEncoderWithDescriptor:descriptor];
+        if (!encoder) return false;
+        [encoder setRenderPipelineState:pipeline];
+        [encoder setFragmentTexture:scene atIndex:0];
+        [encoder setFragmentTexture:lighting atIndex:1];
+        [encoder setFragmentBytes:&cap length:sizeof(cap) atIndex:0];
+        [encoder drawPrimitives:MTLPrimitiveTypeTriangle vertexStart:0 vertexCount:3];
+        [encoder endEncoding];
+        return true;
+    }
+};
+
+} // namespace storm_metal

@@ -53,7 +53,7 @@ struct LandShadow {
  struct Packet {
   id<MTLBuffer> vertices,indices,fraction;NSUInteger vertexOffset,indexOffset,fractionOffset,count;
   MTLPrimitiveType primitive;MTLCullMode cull;simd_float4x4 world,mvp;MTLViewport viewport;
-  id<MTLTexture> alphaTexture;id<MTLSamplerState> sampler;float alphaRef;bool alphaTest;uint32_t alphaFunc;float modulation;simd_float4 fogColor,fogParams;
+  id<MTLTexture> alphaTexture;id<MTLSamplerState> sampler;float alphaRef;bool alphaTest;uint32_t alphaFunc;float modulation;simd_float4 fogColor,fogParams,airEye;
   bool raw=false;MTLIndexType indexType=MTLIndexTypeUInt32;NSInteger baseVertex=0;RawCasterUniform rawCaster{};RawReceiverUniform rawReceiver{};
   bool casterEnabled=true,receiverVisible=true,reverseZ=false;
   storm_metal::point_shadow::Key registryKey{};unsigned registryStride=0,registryUvOffset=0,registryColorOffset=0;storm_metal::point_shadow::Bounds registryBounds{},registryLocalBounds{};simd_float4x4 authoredWorld{};bool authoredWorldValid=false,registryUseColorAlpha=false;id<MTLBuffer> skinPalette=nil;NSUInteger skinPaletteOffset=0;unsigned boneCount=0;
@@ -66,7 +66,7 @@ struct LandShadow {
    std::isfinite(b.maximum.x)&&std::isfinite(b.maximum.y)&&std::isfinite(b.maximum.z)&&
    simd_all(b.maximum>=b.minimum)&&simd_any(b.maximum>b.minimum);
  }
- struct Uniform {simd_float4x4 mvp,lightWorld;simd_float4 parameters,fogColor,fogParams,shadowTexel;simd_float4x4 lightWorldFar;};
+ struct Uniform {simd_float4x4 mvp,lightWorld;simd_float4 parameters,fogColor,fogParams,shadowTexel;simd_float4x4 lightWorldFar;simd_float4 airEye;};
  struct DirectLighting {simd_float4 sun,point,normal,diffuse;};
  struct PointLight {simd_float4 positionRange,color,attenuation;};
 struct Sampling {simd_float4x4 sunWorld[2],world;simd_float4 point,sunFocusSplits,shadowTexel;simd_uint4 flags;PointLight lamps[64]{};simd_float4 pointSlots[8]{};simd_float4 pointWeights[2]{};};
@@ -92,6 +92,7 @@ struct Sampling {simd_float4x4 sunWorld[2],world;simd_float4 point,sunFocusSplit
  unsigned scope=0;size_t convertedVertices=0;std::vector<Packet> packets;storm_metal::point_shadow::Registry pointRegistry;
  // CPU-only scratch, reused between frames. No new GPU resource-lifetime rules.
  std::vector<Uniform> fallbackUniforms;
+ MTLPixelFormat receiverColorFormat=MTLPixelFormatInvalid,receiverDepthFormat=MTLPixelFormatInvalid;
  id<MTLTexture> map,farMap;id<MTLLibrary> library;id<MTLRenderPipelineState> caster,rawCaster,skinnedCaster,receiver,rawReceiver,skinnedReceiver,rawPointReceiver,skinnedPointReceiver;id<MTLDepthStencilState> writeDepth,equalDepth;
  LandShadow():LandShadow([]{auto*mode=std::getenv("STORM_METAL_DYNAMIC_LIGHTING");return mode&&std::strcmp(mode,"1")==0;}(),storm_metal::shadow_quality::settingsFromEnvironment()){}
  LandShadow(bool nextEnabled,storm_metal::shadow_quality::Settings nextQuality):quality(nextQuality),sunShadowResolution(nextQuality.sunResolution),pointShadowResolution(nextQuality.pointResolution),enabled(nextEnabled){
@@ -170,7 +171,7 @@ struct Sampling {simd_float4x4 sunWorld[2],world;simd_float4 point,sunFocusSplit
   simd_float3 sourcePosition={positionOrRay[0],positionOrRay[1],positionOrRay[2]};
   const simd_float3 receiverPosition=sourcePosition+worldOrigin;
   simd_float4x4 view,projection{};
-  if(!prepare(device,MTLPixelFormatBGRA8Unorm,MTLPixelFormatDepth32Float))return false;
+  if(!prepareCasters(device))return false;
   if(kind==1){
    unsigned slot=0;while(slot<prepass.pointCount&&prepass.points[slot].lightId!=lightId)++slot;
    if(slot==prepass.pointCount){if(slot>=8||face!=0||!lightId)return false;++prepass.pointCount;prepass.points[slot].lightId=lightId;}
@@ -226,9 +227,10 @@ struct Sampling {simd_float4x4 sunWorld[2],world;simd_float4 point,sunFocusSplit
 #include <metal_stdlib>
 using namespace metal;
 struct V {packed_float4 p,c,uv01,uv23,specular,cameraNormal,cameraPosition;};
-struct U {float4x4 mvp,lightWorld;float4 parameters,fogColor,fogParams,shadowTexel;float4x4 lightWorldFar;};
+struct U {float4x4 mvp,lightWorld;float4 parameters,fogColor,fogParams,shadowTexel;float4x4 lightWorldFar;float4 airEye;};
 struct RawCasterU {uint stride,colorOffset,uvOffset,hasColor,useColorAlpha,hasUV;float materialAlpha;};
-struct SkinU {uint boneCount;uint3 padding;};
+// Match SkinUniform's 16 bytes: uint3 would align the padding to byte 16.
+struct SkinU {uint boneCount;uint padding[3];};
 struct RawReceiverU {float4x4 world;float4 materialDiffuse,materialAmbient,materialEmissive,sceneAmbient;float4 skyLight[4];float4 lightDiffuse[8],lightAmbient[8],lightDirection[8],lightPositionRange[8],lightAttenuation[8];uint stride,normalOffset,colorOffset,hasColor,lightMask,directionalMask,diffuseFromColor,ambientFromColor;};
 struct O {float4 p [[position]],shadow,shadowFar,sunShadow,sunShadowFar;float3 direct,total,pointDirect0,pointDirect1,pointDirect2,pointDirect3,pointDirect4,pointDirect5,pointDirect6,pointDirect7;float2 uv;float alpha,fog;};
 void setPointDirect(thread O&o,uint n,float3 value){switch(n){case 0:o.pointDirect0=value;break;case 1:o.pointDirect1=value;break;case 2:o.pointDirect2=value;break;case 3:o.pointDirect3=value;break;case 4:o.pointDirect4=value;break;case 5:o.pointDirect5=value;break;case 6:o.pointDirect6=value;break;default:o.pointDirect7=value;break;}}
@@ -288,7 +290,7 @@ static inline float evaluateSunCascades(depth2d<float> nearMap,depth2d<float> fa
 }
 float4 airShadowLoss(O o,float3 original,float3 shadowed,constant U&u,constant SkyFogDraw&fogDraw,
                      texture2d<float>field,texture3d<float>volume){
- float3 t=airTransmission(u.fogParams,o.fog,o.p.xy,fogDraw.viewport);
+ float3 t=airTransmission(u.fogParams,o.fog,o.p.xy,fogDraw.viewport,u.airEye);
  float3 air=skyFogColor(o.p.xy,u.fogColor.rgb,fogDraw,field);
  float3 lit=throughAir(original,air,t,u.fogParams.w);
  float3 shaded=throughAir(shadowed,air,t,u.fogParams.w);
@@ -403,7 +405,7 @@ float4 shadeLand(O v,constant U&u,constant LandSampling&s,array<texture2d<float>
   float3 removed=v.directSun*(1-sun)+catalogRemoved;
   v.c.rgb*=1-clamp(removed/reference,0.,1.);
  } else v.c.rgb=max(float3(0),v.c.rgb-v.directSun*(1-sun)+catalogLighting);
- return shadeFixedFunction(v,u,t,sam,cubes,fogColor,deck,sun);
+ return shadeFixedFunction(v,u,t,sam,cubes,fogColor,deck,sun,&s);
 }
 fragment float4 fs_landlit(O v [[stage_in]],constant U&u [[buffer(1)]],constant LandSampling&s [[buffer(2)]],array<texture2d<float>,8>t [[texture(0)]],array<sampler,8>sam [[sampler(0)]],array<texturecube<float>,8>cubes [[texture(8)]],depth2d<float>sunNear [[texture(16)]],depth2d<float>sunFar [[texture(17)]],array<depthcube<float>,8>pointMaps [[texture(18)]]){return shadeLand(v,u,s,t,sam,cubes,sunNear,sunFar,pointMaps,u.fogColor.rgb);}
 fragment AimReceiverO fs_landlit_aim(O v [[stage_in]],constant U&u [[buffer(1)]],constant LandSampling&s [[buffer(2)]],constant uint2&identity [[buffer(7)]],array<texture2d<float>,8>t [[texture(0)]],array<sampler,8>sam [[sampler(0)]],array<texturecube<float>,8>cubes [[texture(8)]],depth2d<float>sunNear [[texture(16)]],depth2d<float>sunFar [[texture(17)]],array<depthcube<float>,8>pointMaps [[texture(18)]]){return {shadeLand(v,u,s,t,sam,cubes,sunNear,sunFar,pointMaps,u.fogColor.rgb),v.p.z,identity};}
@@ -428,19 +430,33 @@ fragment AimReceiverO fs_deck_skyfog_aim(STORM_DECK_INPUT,STORM_DECK_MAPS,STORM_
 
 
 )MSL";
- bool prepare(id<MTLDevice>device,MTLPixelFormat colorFormat,MTLPixelFormat depthFormat){
-  if(caster&&rawCaster&&skinnedCaster&&receiver&&rawReceiver&&skinnedReceiver&&rawPointReceiver&&skinnedPointReceiver)return true;NSError*error=nil;library=[device newLibraryWithSource:[NSString stringWithUTF8String:(std::string(storm_metal::skyFogMSL)+storm_metal::skyIrradianceMSL+storm_metal::point_shadow::SamplingMSL+source).c_str()] options:nil error:&error];if(!library){fprintf(stderr,"[StormMetal] shadow library: %s\n",error.localizedDescription.UTF8String);return false;}
+ // A depth-only pass has no scene color format. Keep its maps alive when
+ // the receiving scene changes between SDR and extended range.
+ bool prepareCasters(id<MTLDevice>device){
+  if(caster&&rawCaster&&skinnedCaster&&map&&farMap&&writeDepth&&equalDepth)return true;
+  NSError*error=nil;library=[device newLibraryWithSource:[NSString stringWithUTF8String:(std::string(storm_metal::skyFogMSL)+storm_metal::skyIrradianceMSL+storm_metal::point_shadow::SamplingMSL+source).c_str()] options:nil error:&error];if(!library){fprintf(stderr,"[StormMetal] shadow library: %s\n",error.localizedDescription.UTF8String);return false;}
   auto td=[MTLTextureDescriptor texture2DDescriptorWithPixelFormat:MTLPixelFormatDepth32Float width:sunShadowResolution height:sunShadowResolution mipmapped:NO];td.storageMode=MTLStorageModePrivate;td.usage=MTLTextureUsageRenderTarget|MTLTextureUsageShaderRead;map=[device newTextureWithDescriptor:td];farMap=[device newTextureWithDescriptor:td];
   auto p=[MTLRenderPipelineDescriptor new];p.vertexFunction=[library newFunctionWithName:@"land_caster"];p.fragmentFunction=[library newFunctionWithName:@"land_cutout"];p.depthAttachmentPixelFormat=MTLPixelFormatDepth32Float;caster=[device newRenderPipelineStateWithDescriptor:p error:&error];
   p=[MTLRenderPipelineDescriptor new];p.vertexFunction=[library newFunctionWithName:@"land_raw_caster"];p.fragmentFunction=[library newFunctionWithName:@"land_cutout"];p.depthAttachmentPixelFormat=MTLPixelFormatDepth32Float;rawCaster=[device newRenderPipelineStateWithDescriptor:p error:&error];
   p.vertexFunction=[library newFunctionWithName:@"land_skinned_caster"];skinnedCaster=[device newRenderPipelineStateWithDescriptor:p error:&error];
-  p=[MTLRenderPipelineDescriptor new];p.vertexFunction=[library newFunctionWithName:@"land_receiver"];p.fragmentFunction=[library newFunctionWithName:@"land_shadow"];p.depthAttachmentPixelFormat=depthFormat;p.colorAttachments[0].pixelFormat=colorFormat;p.colorAttachments[0].blendingEnabled=YES;p.colorAttachments[0].sourceRGBBlendFactor=MTLBlendFactorZero;p.colorAttachments[0].destinationRGBBlendFactor=MTLBlendFactorOneMinusSourceColor;p.colorAttachments[0].sourceAlphaBlendFactor=MTLBlendFactorZero;p.colorAttachments[0].destinationAlphaBlendFactor=MTLBlendFactorOne;receiver=[device newRenderPipelineStateWithDescriptor:p error:&error];
+  auto ds=[MTLDepthStencilDescriptor new];ds.depthCompareFunction=MTLCompareFunctionLessEqual;ds.depthWriteEnabled=YES;writeDepth=[device newDepthStencilStateWithDescriptor:ds];ds=[MTLDepthStencilDescriptor new];ds.depthCompareFunction=MTLCompareFunctionEqual;ds.depthWriteEnabled=NO;equalDepth=[device newDepthStencilStateWithDescriptor:ds];
+  if(caster&&rawCaster&&skinnedCaster&&map&&farMap&&writeDepth&&equalDepth)return true;
+  fprintf(stderr,"[StormMetal] shadow casters: %s\n",error.localizedDescription.UTF8String);return false;
+ }
+ bool prepare(id<MTLDevice>device,MTLPixelFormat colorFormat,MTLPixelFormat depthFormat){
+  if(!prepareCasters(device))return false;
+  if(colorFormat==receiverColorFormat&&depthFormat==receiverDepthFormat&&receiver&&rawReceiver&&skinnedReceiver&&rawPointReceiver&&skinnedPointReceiver)return true;
+  NSError*error=nil;
+  auto p=[MTLRenderPipelineDescriptor new];p.vertexFunction=[library newFunctionWithName:@"land_receiver"];p.fragmentFunction=[library newFunctionWithName:@"land_shadow"];p.depthAttachmentPixelFormat=depthFormat;p.colorAttachments[0].pixelFormat=colorFormat;p.colorAttachments[0].blendingEnabled=YES;p.colorAttachments[0].sourceRGBBlendFactor=MTLBlendFactorZero;p.colorAttachments[0].destinationRGBBlendFactor=MTLBlendFactorOneMinusSourceColor;p.colorAttachments[0].sourceAlphaBlendFactor=MTLBlendFactorZero;p.colorAttachments[0].destinationAlphaBlendFactor=MTLBlendFactorOne;receiver=[device newRenderPipelineStateWithDescriptor:p error:&error];
   p.vertexFunction=[library newFunctionWithName:@"land_raw_receiver"];rawReceiver=[device newRenderPipelineStateWithDescriptor:p error:&error];
   p.vertexFunction=[library newFunctionWithName:@"land_skinned_receiver"];skinnedReceiver=[device newRenderPipelineStateWithDescriptor:p error:&error];
   p.vertexFunction=[library newFunctionWithName:@"land_raw_points_receiver"];p.fragmentFunction=[library newFunctionWithName:@"land_point_shadow"];rawPointReceiver=[device newRenderPipelineStateWithDescriptor:p error:&error];
   p.vertexFunction=[library newFunctionWithName:@"land_skinned_points_receiver"];skinnedPointReceiver=[device newRenderPipelineStateWithDescriptor:p error:&error];
-  auto ds=[MTLDepthStencilDescriptor new];ds.depthCompareFunction=MTLCompareFunctionLessEqual;ds.depthWriteEnabled=YES;writeDepth=[device newDepthStencilStateWithDescriptor:ds];ds=[MTLDepthStencilDescriptor new];ds.depthCompareFunction=MTLCompareFunctionEqual;ds.depthWriteEnabled=NO;equalDepth=[device newDepthStencilStateWithDescriptor:ds];
-  if(!caster||!rawCaster||!skinnedCaster||!receiver||!rawReceiver||!skinnedReceiver||!rawPointReceiver||!skinnedPointReceiver||!map||!farMap)fprintf(stderr,"[StormMetal] shadow pipeline: %s\n",error.localizedDescription.UTF8String);return caster&&rawCaster&&skinnedCaster&&receiver&&rawReceiver&&skinnedReceiver&&rawPointReceiver&&skinnedPointReceiver&&map&&farMap;
+  if(!receiver||!rawReceiver||!skinnedReceiver||!rawPointReceiver||!skinnedPointReceiver){
+   fprintf(stderr,"[StormMetal] shadow receivers: %s\n",error.localizedDescription.UTF8String);return false;
+  }
+  receiverColorFormat=colorFormat;receiverDepthFormat=depthFormat;
+  return true;
  }
  void draw(id<MTLRenderCommandEncoder>e,const Packet&p){if(p.indices)[e drawIndexedPrimitives:p.primitive indexCount:p.count indexType:p.indexType indexBuffer:p.indices indexBufferOffset:p.indexOffset instanceCount:1 baseVertex:p.baseVertex baseInstance:0];else [e drawPrimitives:p.primitive vertexStart:0 vertexCount:p.count];}
  // Encoder-local state cache: never reuse it across encoders or external
@@ -507,7 +523,7 @@ fragment AimReceiverO fs_deck_skyfog_aim(STORM_DECK_INPUT,STORM_DECK_MAPS,STORM_
  simd_float4x4 nearLight=makeCascade(NearSunCoverage,SunDepthOffset,SunDepthEnvelope,nearCenter),farLight=makeCascade(farCoverage,farDepthOffset,farDepthEnv,farCenter);
  cachedNearLight=nearLight;cachedFarLight=farLight;cachedSunFocus=focus;
  fallbackUniforms.resize(packets.size());
- for(size_t i=0;i<packets.size();++i){const auto&p=packets[i];fallbackUniforms[i]=Uniform{p.mvp,simd_mul(nearLight,p.world),{p.modulation,float(p.alphaTest),p.alphaRef,float(p.alphaFunc)},p.fogColor,p.fogParams,{1.f/float(sunShadowResolution),1.f/float(pointShadowResolution),0,0},simd_mul(farLight,p.world)};}
+ for(size_t i=0;i<packets.size();++i){const auto&p=packets[i];fallbackUniforms[i]=Uniform{p.mvp,simd_mul(nearLight,p.world),{p.modulation,float(p.alphaTest),p.alphaRef,float(p.alphaFunc)},p.fogColor,p.fogParams,{1.f/float(sunShadowResolution),1.f/float(pointShadowResolution),0,0},simd_mul(farLight,p.world),p.airEye};}
  auto renderDepthCascade=[&](id<MTLTexture>targetMap,simd_float4x4 cascadeLight,float cascadeDepthEnv){
   auto pass=[MTLRenderPassDescriptor renderPassDescriptor];pass.depthAttachment.texture=targetMap;pass.depthAttachment.loadAction=MTLLoadActionClear;pass.depthAttachment.storeAction=MTLStoreActionStore;pass.depthAttachment.clearDepth=1;
   auto e=[command renderCommandEncoderWithDescriptor:pass];[e setDepthStencilState:writeDepth];[e setFrontFacingWinding:MTLWindingClockwise];[e setViewport:MTLViewport{0,0,double(sunShadowResolution),double(sunShadowResolution),0,1}];[e setDepthBias:0 slopeScale:1 clamp:0];
@@ -569,7 +585,7 @@ fragment AimReceiverO fs_deck_skyfog_aim(STORM_DECK_INPUT,STORM_DECK_MAPS,STORM_
  auto e=[command renderCommandEncoderWithDescriptor:pass];[e setDepthStencilState:equalDepth];[e setFrontFacingWinding:MTLWindingClockwise];for(unsigned slot=0;slot<8;slot++)[e setFragmentTexture:prepass.points[slot].map atIndex:slot];[e setFragmentTexture:map atIndex:8];[e setFragmentTexture:farMap atIndex:9];DrawBindings bindings;bool drew=false;
  for(size_t i=0;i<packets.size();++i){const auto&p=packets[i];if(!canReceivePoints(p))continue;const auto&source=p.rawReceiver;PointReceiverUniform points{};points.sunEnabled=sunLight!=nullptr&&fallbackUniforms.size()==packets.size();points.sunWorld=points.sunEnabled?fallbackUniforms[i].lightWorld:matrix_identity_float4x4;points.sunWorldFar=points.sunEnabled?fallbackUniforms[i].lightWorldFar:matrix_identity_float4x4;points.shadowTexel={1.f/float(sunShadowResolution),1.f/float(pointShadowResolution),0,0};
   for(unsigned selected=0;selected<lightCount;selected++){const auto&light=lights[selected];const unsigned cubeSlot=shadowSlot(light.lightId);if(!cubeSlot)continue;unsigned sourceSlot=0;while(sourceSlot<8&&(!(source.lightMask&(1u<<sourceSlot))||source.lightIds[sourceSlot]!=light.lightId))++sourceSlot;if(sourceSlot==8)continue;const auto snapshot=source.lightPositionRange[sourceSlot];if(snapshot.w<=.1f||simd_length(snapshot.xyz-light.position)>.001f||std::abs(snapshot.w-light.range)>.001f)continue;if(std::isfinite(snapshot.x)&&std::isfinite(snapshot.y)&&std::isfinite(snapshot.z)&&std::isfinite(snapshot.w)&&knownRegistryBounds(p)&&!storm_metal::point_shadow::LifecycleModel::intersects(p.registryBounds,snapshot.xyz,snapshot.w))continue;points.pointMask|=1u<<sourceSlot;points.cubeSlots[sourceSlot]=cubeSlot;points.positionRange[sourceSlot]=snapshot;points.weights[sourceSlot]=prepass.points[cubeSlot-1].weight;}
-  if(!points.pointMask&&!points.sunEnabled)continue;Uniform u{p.mvp,p.world,{0,0,0,0},p.fogColor,p.fogParams,{1.f/float(sunShadowResolution),1.f/float(pointShadowResolution),0,0},matrix_identity_float4x4};bindings.common(e,p,p.skinPalette?skinnedPointReceiver:rawPointReceiver);bindings.view(e,p,fogEnvironment,localFog,localVolume);[e setVertexBytes:&source length:sizeof(source) atIndex:3];[e setVertexBytes:&points length:sizeof(points) atIndex:6];if(p.skinPalette){SkinUniform skin{p.boneCount,{0,0,0}};bindings.skin(e,p);[e setVertexBytes:&skin length:sizeof(skin) atIndex:5];}[e setVertexBytes:&u length:sizeof(u) atIndex:1];[e setFragmentBytes:&u length:sizeof(u) atIndex:1];[e setFragmentBytes:&points length:sizeof(points) atIndex:6];draw(e,p);drew=true;
+  if(!points.pointMask&&!points.sunEnabled)continue;Uniform u{p.mvp,p.world,{0,0,0,0},p.fogColor,p.fogParams,{1.f/float(sunShadowResolution),1.f/float(pointShadowResolution),0,0},matrix_identity_float4x4,p.airEye};bindings.common(e,p,p.skinPalette?skinnedPointReceiver:rawPointReceiver);bindings.view(e,p,fogEnvironment,localFog,localVolume);[e setVertexBytes:&source length:sizeof(source) atIndex:3];[e setVertexBytes:&points length:sizeof(points) atIndex:6];if(p.skinPalette){SkinUniform skin{p.boneCount,{0,0,0}};bindings.skin(e,p);[e setVertexBytes:&skin length:sizeof(skin) atIndex:5];}[e setVertexBytes:&u length:sizeof(u) atIndex:1];[e setFragmentBytes:&u length:sizeof(u) atIndex:1];[e setFragmentBytes:&points length:sizeof(points) atIndex:6];draw(e,p);drew=true;
   }
   [e endEncoding];applied|=drew;return drew;
  }

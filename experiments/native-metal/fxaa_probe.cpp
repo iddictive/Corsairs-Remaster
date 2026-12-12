@@ -34,9 +34,9 @@ struct Image {
 };
 
 id<MTLTexture> makeTexture(id<MTLDevice> device, NSUInteger width,
-                            NSUInteger height) {
+                            NSUInteger height, MTLPixelFormat format = MTLPixelFormatRGBA8Unorm) {
     MTLTextureDescriptor *descriptor =
-        [MTLTextureDescriptor texture2DDescriptorWithPixelFormat:MTLPixelFormatRGBA8Unorm
+        [MTLTextureDescriptor texture2DDescriptorWithPixelFormat:format
                                                            width:width
                                                           height:height
                                                        mipmapped:NO];
@@ -108,6 +108,31 @@ void copyHudColumn(id<MTLCommandQueue> queue, id<MTLTexture> destination,
     wait(command);
 }
 
+void verifySceneRange(id<MTLCommandQueue> queue) {
+    storm_metal::FXAAPass pass;
+    need(pass.initialize(queue.device, MTLPixelFormatBGRA8Unorm), "display output");
+    auto scene = makeTexture(queue.device, 4, 1, MTLPixelFormatRGBA16Float);
+    auto display = makeTexture(queue.device, 4, 1, MTLPixelFormatBGRA8Unorm);
+    const _Float16 ramp[][4] = {{0,0,0,0}, {1,.5,0,.25}, {2,1,0,.5}, {3,1.5,0,1}};
+    [scene replaceRegion:MTLRegionMake2D(0,0,4,1) mipmapLevel:0 withBytes:ramp bytesPerRow:sizeof(ramp)];
+    auto command = [queue commandBuffer];
+    need(pass.encode(command, scene, display, false, 0, true), "HDR resolve without FXAA");
+    wait(command);
+    auto mapped = download(display);
+    int last = -1;
+    for (int i = 0; i < 4; ++i) {
+        auto p = mapped.at(i, 0);
+        need(p[2] > last && p[0] == 0 && std::abs(p[2] - 2*p[1]) <= 1, "highlight steps and hue");
+        need(p[3] == std::lround(255.f*ramp[i][3]), "tone curve never modifies alpha");
+        last = p[2];
+    }
+    command = [queue commandBuffer];
+    need(pass.encode(command, display, scene, false) && pass.encode(command, scene, display, false),
+         "seed and resolve an unlit scene");
+    wait(command);
+    need(download(display).pixels == mapped.pixels, "no second grade on unlit pixels");
+}
+
 } // namespace
 
 int main() {
@@ -116,6 +141,7 @@ int main() {
         need(device != nil, "Metal device");
         id<MTLCommandQueue> queue = [device newCommandQueue];
         need(queue != nil, "Metal command queue");
+        verifySceneRange(queue);
 
         NSError *error = nil;
         storm_metal::FXAAPass pass;

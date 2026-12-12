@@ -39,6 +39,8 @@ struct SkyVertex
 int main()
 {
     setenv("STORM_METAL_DYNAMIC_SKY", "1", 1);
+    // Isolate atmospheric transport from time-of-day panorama relighting.
+    setenv("STORM_METAL_MODERN_LIGHTING", "0", 1);
     need(SDL_Init(SDL_INIT_VIDEO) == 0, SDL_GetError());
     auto *window = SDL_CreateWindow("Dynamic sky bridge", 0, 0, 32, 32, SDL_WINDOW_HIDDEN | SDL_WINDOW_METAL);
     need(window != nullptr, SDL_GetError());
@@ -120,13 +122,18 @@ int main()
         {{ 3.f, -1.f, .5f}, 0xffff00ff, {}, {}},
         {{-1.f,  3.f, .5f}, 0xffff00ff, {}, {}},
     };
-    const auto skyPixel = [&](bool dynamic, float hour) {
+    struct SkyPixels {
+        uint32_t clear, horizon;
+        bool operator==(const SkyPixels &) const = default;
+    };
+    constexpr uint32_t weatherFog = 0xff315273u;
+    const auto skyPixels = [&](bool dynamic, float hour) {
         device->Present();
         device->Clear(storm_render::clear::color | storm_render::clear::depth, 0, 1.f);
         device->BeginScene();
         if (dynamic)
             need(StormMetalBeginDynamicSky(device, hour, 0.f, .7f, .8f, .4f, 9.f, .16f,
-                                          0.f, 1.f, 0.f, 0xff315273u), "draw-time sky scope");
+                                          0.f, 1.f, 0.f, weatherFog), "draw-time sky scope");
         need(storm_render::succeeded(device->DrawPrimitiveUP(
                  storm_render::PrimitiveTriangleList, 1, triangle, sizeof(SkyVertex))), "SKY-format draw");
         if (dynamic) StormMetalEndDynamicSky(device);
@@ -134,17 +141,31 @@ int main()
         need(storm_render::succeeded(device->GetRenderTargetData(target, readback)), "sky pixel readback");
         storm_render::LockedRect lock{};
         need(storm_render::succeeded(readback->LockRect(&lock, nullptr, storm_render::lock::readOnly)), "sky read lock");
-        uint32_t pixel = 0;
-        std::memcpy(&pixel, static_cast<const char *>(lock.pBits) + 16 * lock.Pitch + 16 * 4, 4);
+        const auto sample = [&](int row) {
+            uint32_t pixel = 0;
+            std::memcpy(&pixel, static_cast<const char *>(lock.pBits) + row * lock.Pitch + 16 * 4, 4);
+            return pixel & 0x00ffffffu;
+        };
+        // With this identity projection the centre ray grazes the horizon
+        // (|sin elevation| ~.062); row 8 is outside its weather blend.
+        const SkyPixels pixels{sample(8), sample(16)};
         readback->UnlockRect();
-        return pixel & 0x00ffffffu;
+        return pixels;
     };
-    const auto authored = skyPixel(false, 12.f), day = skyPixel(true, 12.f), night = skyPixel(true, 23.f);
-    std::printf("SKY pixels authored=%06x day=%06x night=%06x\n", authored, day, night);
-    need(authored == 0x00ff00ffu, "authored SKY control retains vertex colour");
-    need(day == authored && night == authored, "atmosphere scope preserves authored pixels without a visible medium");
+    const auto authored = skyPixels(false, 12.f), day = skyPixels(true, 12.f), night = skyPixels(true, 23.f);
+    std::printf("SKY clear/horizon authored=%06x/%06x day=%06x/%06x night=%06x/%06x\n",
+                authored.clear, authored.horizon, day.clear, day.horizon, night.clear, night.horizon);
+    need(authored == SkyPixels{0xff00ffu, 0xff00ffu}, "authored SKY control retains vertex colour");
+    need(day.clear == authored.clear && night.clear == authored.clear,
+         "atmosphere scope preserves authored pixels without a visible medium");
     need(day == night, "hour changes cannot replace original texture pixels with analytic sky colour");
-    need(skyPixel(false, 23.f) == authored, "ending SKY scope preserves ordinary unlit draws");
+    for (unsigned shift = 0; shift < 24; shift += 8) {
+        const auto channel = [shift](uint32_t rgb) { return int((rgb >> shift) & 255u); };
+        const int rim = channel(day.horizon);
+        need((rim - channel(authored.horizon)) * (rim - channel(weatherFog)) < 0,
+             "grazing SKY blends each authored channel towards weather fog");
+    }
+    need(skyPixels(false, 23.f) == authored, "ending SKY scope preserves ordinary unlit draws");
     readback->Release();
     target->Release();
 

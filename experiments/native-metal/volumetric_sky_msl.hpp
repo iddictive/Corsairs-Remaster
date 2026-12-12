@@ -797,6 +797,16 @@ kernel void sky_authored_air(texture2d<float,access::write> output [[texture(0)]
     float weatherWeight=mix(.18f,.46f,orientation.x);
     float airWeight=(1.f-weatherWeight)*(1.f-depression*depression)/(1.f+24.f*depression*depression);
     float3 air=mix(weather.horizonFog.rgb,scattered,airWeight);
+    // Broad aerosol phase across the horizon, not a second sun disc. The
+    // horizontal dipole vanishes at zenith and redistributes existing light
+    // from the cool anti-solar side to the sunward air in linear energy.
+    if(weather.panoramaLight.w>.5f) {
+        float3 sun=weather.sunDirection_hour.xyz;
+        float direct=weather.panoramaLight.x*(1.f-orientation.x)*smoothstep(-.12f,.04f,sun.y);
+        float path=airWeight/(1.f+64.f*rise*rise);
+        float phase=dot(horizontal,sun.xz)*direct*path*saturate(incident.a);
+        air*=sqrt(1.f+phase*float3(.48f,.34f,.19f));
+    }
     output.write(float4(air,0),pixel);
 }
 kernel void sky_fog_environment(texture2d<float,access::write> output [[texture(0)]],

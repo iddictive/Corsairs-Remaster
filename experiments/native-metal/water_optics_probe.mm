@@ -16,42 +16,6 @@
 
 namespace {
 
-struct SeaUHost {
-    simd_float4 vc[256];
-    simd_float4 pc[32];
-    simd_float4 fogColor;
-    simd_float4 bump1;
-    simd_float4 bump3;
-    uint32_t stride;
-    uint32_t fogEnabled;
-    uint32_t bumpIsVolume;
-    uint32_t padding;
-    simd_float4x4 inverseProjection;
-    simd_float4x4 projection;
-    simd_float4x4 viewMatrix;
-    simd_float4 viewport;
-    simd_float4 sceneSize;
-    uint32_t depthRefractionEnabled;
-    uint32_t sceneReverseZ;
-    uint32_t depthPad1;
-    uint32_t depthPad2;
-    simd_float4 waterIrradiance;
-    simd_float4 weatherWater;
-    simd_float4 weatherFoam;
-    simd_float4 solarDirectionBlend;
-    simd_float4 sunScreen;
-    simd_float4 solarSpectrum;
-    simd_float4 reflectionCameraOffset;
-    simd_float4 logicalClipZRow;
-    simd_float4 reflectionFaceOffsets[6];
-    uint32_t reflectionGeometryMask;
-    uint32_t reflectionPad0;
-    uint32_t reflectionPad1;
-    uint32_t reflectionPad2;
-    simd_float4 coastSpec;
-    simd_float4 seaOpticsParams;
-};
-
 struct SeaVertexHost {
     float x, y, z;
     float nx, ny, nz;
@@ -86,7 +50,7 @@ simd_float4x4 makeLookAtLH(simd_float3 eye, simd_float3 target, simd_float3 up) 
     return m;
 }
 
-void initBaseUniforms(SeaUHost& u, int W, int H, simd_float3 camPos, simd_float3 targetPos) {
+void initBaseUniforms(SeaUniform& u, int W, int H, simd_float3 camPos, simd_float3 targetPos) {
     std::memset(&u, 0, sizeof(u));
     u.stride = 64;
     u.fogEnabled = 1;
@@ -98,7 +62,7 @@ void initBaseUniforms(SeaUHost& u, int W, int H, simd_float3 camPos, simd_float3
     u.sceneSize = {float(W), float(H), 1.f / W, 1.f / H};
     u.depthRefractionEnabled = 1;
     u.sceneReverseZ = 0;
-    u.depthPad1 = 0;
+    u.cameraMedium = 0;
 
     simd_float4x4 proj = makePerspForward(1.0f, float(W) / float(H), 0.5f, 4000.f);
     simd_float4x4 view = makeLookAtLH(camPos, targetPos, simd_make_float3(0.f, 1.f, 0.f));
@@ -459,6 +423,8 @@ fragment float4 probe_short_slope_fs(SeaO o [[stage_in]],
     sDesc.sAddressMode = MTLSamplerAddressModeRepeat; sDesc.tAddressMode = MTLSamplerAddressModeRepeat; sDesc.rAddressMode = MTLSamplerAddressModeRepeat;
     id<MTLSamplerState> samp = [dev newSamplerStateWithDescriptor:sDesc];
     id<MTLCommandQueue> queue = [dev newCommandQueue];
+    id<MTLBuffer> uniforms = [dev newBufferWithLength:sizeof(SeaUniform) options:MTLResourceStorageModeShared];
+    if (!uniforms) return 1;
 
     auto makePSO = [&](id<MTLLibrary> l, const char* vs, const char* fs) {
         MTLRenderPipelineDescriptor* d = [MTLRenderPipelineDescriptor new];
@@ -473,7 +439,7 @@ fragment float4 probe_short_slope_fs(SeaO o [[stage_in]],
     id<MTLRenderPipelineState> psoFoam = makePSO(lib, "seafoam_vs", "seafoam_modern_fs");
     id<MTLRenderPipelineState> psoSlope = makePSO(slopeLib, "sea2_vs", "probe_short_slope_fs");
 
-    auto renderQuad = [&](id<MTLRenderPipelineState> pso, const SeaUHost& u, const std::vector<SeaVertexHost>& verts,
+    auto renderQuad = [&](id<MTLRenderPipelineState> pso, const SeaUniform& u, const std::vector<SeaVertexHost>& verts,
                           id<MTLTexture> reflCube, id<MTLTexture> cTex) {
         id<MTLCommandBuffer> cmd = [queue commandBuffer];
         MTLRenderPassDescriptor* rp = [MTLRenderPassDescriptor renderPassDescriptor];
@@ -483,9 +449,14 @@ fragment float4 probe_short_slope_fs(SeaO o [[stage_in]],
         rp.colorAttachments[0].storeAction = MTLStoreActionStore;
         id<MTLRenderCommandEncoder> enc = [cmd renderCommandEncoderWithDescriptor:rp];
         [enc setRenderPipelineState:pso];
-        [enc setVertexBytes:verts.data() length:verts.size() * sizeof(SeaVertexHost) atIndex:0];
-        [enc setVertexBytes:&u length:sizeof(u) atIndex:1];
-        [enc setFragmentBytes:&u length:sizeof(u) atIndex:1];
+        // Each draw completes before the next one reuses the shared constants.
+        std::memcpy(uniforms.contents, &u, sizeof(u));
+        [enc setVertexBuffer:uniforms offset:0 atIndex:1];
+        [enc setFragmentBuffer:uniforms offset:0 atIndex:1];
+        std::vector<uint8_t> packed(verts.size() * u.stride);
+        for (size_t i = 0; i < verts.size(); ++i)
+            std::memcpy(packed.data() + i * u.stride, &verts[i], u.stride);
+        [enc setVertexBytes:packed.data() length:packed.size() atIndex:0];
         storm_metal::SkyFogDraw fogDraw = storm_metal::makeSkyFogDraw(simd_inverse(simd_mul(u.projection, u.viewMatrix)), u.viewport, true, false, false);
         [enc setFragmentBytes:&fogDraw length:sizeof(fogDraw) atIndex:9];
         for (int s = 0; s < 8; ++s) { [enc setFragmentTexture:flatTex atIndex:s]; [enc setFragmentSamplerState:samp atIndex:s]; }
@@ -499,6 +470,8 @@ fragment float4 probe_short_slope_fs(SeaO o [[stage_in]],
         [enc setFragmentTexture:bgCube atIndex:15];
         [enc setFragmentTexture:reflCoarseCube atIndex:16];
         [enc setFragmentTexture:cTex atIndex:17];
+        [enc setFragmentTexture:depthClearTex atIndex:18];
+        [enc setFragmentTexture:depthClearTex atIndex:19];
         [enc setFragmentTexture:skyFogEnv atIndex:26];
         [enc setFragmentTexture:localVol atIndex:27];
         [enc drawPrimitives:MTLPrimitiveTypeTriangle vertexStart:0 vertexCount:verts.size()];
@@ -506,6 +479,11 @@ fragment float4 probe_short_slope_fs(SeaO o [[stage_in]],
         [cmd commit];
         [cmd waitUntilCompleted];
         std::vector<simd_float4> out(W * H);
+        if (cmd.status != MTLCommandBufferStatusCompleted) {
+            std::printf("FAIL Metal draw: %s\n", cmd.error.localizedDescription.UTF8String);
+            ++failures;
+            return out;
+        }
         [rtTex getBytes:out.data() bytesPerRow:W * 16 fromRegion:MTLRegionMake2D(0, 0, W, H) mipmapLevel:0];
         return out;
     };
@@ -531,7 +509,7 @@ fragment float4 probe_short_slope_fs(SeaO o [[stage_in]],
 
     // 1. dynamic_sky=0 day (pc[31].w=0.8) vs moonless night (pc[31].w=0.0)
     {
-        SeaUHost u;
+        SeaUniform u;
         initBaseUniforms(u, W, H, simd_make_float3(0.f, 12.f, -20.f), simd_make_float3(0.f, 0.f, 60.f));
         u.pc[31] = simd_make_float4(simd_normalize(simd_make_float3(0.f, 0.28f, 0.96f)), 0.8f);
         auto patch = makePatch(-200.f, -10.f, 200.f, 400.f);
@@ -549,7 +527,7 @@ fragment float4 probe_short_slope_fs(SeaO o [[stage_in]],
 
     // 2. Sea2 + SunRoad off-peak & specular alignment bounded (<= 1.0) + dynamic_sky=1 bounds
     {
-        SeaUHost u;
+        SeaUniform u;
         initBaseUniforms(u, W, H, simd_make_float3(0.f, 8.f, -20.f), simd_make_float3(0.f, 0.f, 20.f));
         u.reflectionCameraOffset = {0.f, 0.f, 0.f, float(0x37u)};
         u.pc[31] = simd_make_float4(simd_normalize(simd_make_float3(0.f, 8.f, 40.f)), 0.9f);
@@ -593,7 +571,7 @@ fragment float4 probe_short_slope_fs(SeaO o [[stage_in]],
 
     // 3. coastSpec.w = 1 vs 0 & OOB worldXZ
     {
-        SeaUHost u;
+        SeaUniform u;
         initBaseUniforms(u, W, H, simd_make_float3(100.f, 25.f, 0.f), simd_make_float3(100.f, 0.f, 80.f));
         u.coastSpec = {-3200.f, -3200.f, 1.f / (160.f * 40.f), 1.f};
         auto nearCoast = makePatch(20.f, -10.f, 220.f, 200.f);
@@ -621,7 +599,7 @@ fragment float4 probe_short_slope_fs(SeaO o [[stage_in]],
 
     // 4. seafoam_modern_fs discard vs stride=32 vs active tsunami
     {
-        SeaUHost u;
+        SeaUniform u;
         initBaseUniforms(u, W, H, simd_make_float3(0.f, 15.f, -20.f), simd_make_float3(0.f, 0.f, 40.f));
         auto patch = makePatch(-100.f, -10.f, 100.f, 150.f);
         int rDis = 0, r32 = 0, rEv = 0; float mDis = 0, m32 = 0, mEv = 0;
@@ -640,7 +618,7 @@ fragment float4 probe_short_slope_fs(SeaO o [[stage_in]],
 
     // 5. modernSeaShortSlope invariance to surfaceNormal.xz swing (+-0.35) & phase.x wrap (0.9995 -> 0.0005)
     {
-        SeaUHost u;
+        SeaUniform u;
         initBaseUniforms(u, W, H, simd_make_float3(0.f, 8.f, -20.f), simd_make_float3(0.f, 0.f, 20.f));
         u.vc[2].y = 0.25f;
         auto pxNeg = renderQuad(psoSlope, u, makePatch(-40.f, -5.f, 40.f, 60.f, 0.f, 2.0f, 0.f, -0.35f, 0.9367f, 0.f), brightSkyCube, coastTex);
@@ -670,7 +648,7 @@ fragment float4 probe_short_slope_fs(SeaO o [[stage_in]],
 
     // 6. Wake turbulence=1.0 vs 0.0 + extreme grazing / altitude / seaPhaseSeconds=6283.185
     {
-        SeaUHost u;
+        SeaUniform u;
         initBaseUniforms(u, W, H, simd_make_float3(0.f, 10.f, -15.f), simd_make_float3(0.f, 0.f, 35.f));
         auto w0 = renderQuad(psoSea2, u, makePatch(-60.f, -5.f, 60.f, 100.f, 0.0f), brightSkyCube, coastTex);
         auto w1 = renderQuad(psoSea2, u, makePatch(-60.f, -5.f, 60.f, 100.f, 1.0f), brightSkyCube, coastTex);
