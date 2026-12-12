@@ -1353,7 +1353,7 @@ flushPendingClear();finish();if(!prepareLocalWeather())return;if(!command)comman
   if(!image){fprintf(stderr,"[StormMetal] VFX atlas unavailable: %s\n",relative.UTF8String);return nil;}
   size_t w=CGImageGetWidth(image),h=CGImageGetHeight(image);if(w<grid||h<grid||w>4096||h>4096||(grid==8&&(w%8||h%8)))return nil;
   std::vector<uint8_t> pixels(w*h*4);CGColorSpaceRef space=CGColorSpaceCreateDeviceRGB();
-  CGContextRef context=CGBitmapContextCreate(pixels.data(),w,h,8,w*4,space,kCGImageAlphaPremultipliedLast|kCGBitmapByteOrder32Big);CGColorSpaceRelease(space);if(!context)return nil;
+  CGContextRef context=CGBitmapContextCreate(pixels.data(),w,h,8,w*4,space,CGBitmapInfo(kCGImageAlphaPremultipliedLast)|kCGBitmapByteOrder32Big);CGColorSpaceRelease(space);if(!context)return nil;
   CGContextDrawImage(context,CGRectMake(0,0,w,h),image);CGContextRelease(context);
   auto desc=[MTLTextureDescriptor texture2DDescriptorWithPixelFormat:MTLPixelFormatRGBA8Unorm width:w height:h mipmapped:NO];desc.storageMode=MTLStorageModeShared;desc.usage=MTLTextureUsageShaderRead;
   id<MTLTexture> texture=[metal newTextureWithDescriptor:desc];if(!texture)return nil;
@@ -1805,7 +1805,7 @@ flushPendingClear();finish();if(!prepareLocalWeather())return;if(!command)comman
     auto pixels = std::make_shared<std::vector<uint8_t>>(std::move(px));
     dispatch_block_t encode = ^{
      CGColorSpaceRef cs = CGColorSpaceCreateDeviceRGB();
-     CGContextRef ctx = CGBitmapContextCreate(pixels->data(), w, h, 8, w * 4, cs, kCGImageAlphaNoneSkipLast | kCGBitmapByteOrder32Big);
+     CGContextRef ctx = CGBitmapContextCreate(pixels->data(), w, h, 8, w * 4, cs, CGBitmapInfo(kCGImageAlphaNoneSkipLast) | kCGBitmapByteOrder32Big);
      CGImageRef img = ctx ? CGBitmapContextCreateImage(ctx) : nullptr;
      if (img) {
       NSBitmapImageRep *rep = [[NSBitmapImageRep alloc] initWithCGImage:img];
@@ -2372,6 +2372,7 @@ storm_render::Result applyStateLegacy(uint64_t shaderKey,id<MTLLibrary> shaderLi
  if((kind==SeaShaderKind::Sea2||kind==SeaShaderKind::Sun)&&!cube)return unsupported("sea cube map absent");
  bool modernPass=modernWater&&(kind==SeaShaderKind::Sea2||kind==SeaShaderKind::Sea3||kind==SeaShaderKind::Foam||kind==SeaShaderKind::Sun);
  bool seaShadows=false;
+ id<MTLTexture> lampMaps[8]={};
  if(modernPass&&kind==SeaShaderKind::Sea2&&!interfaceBackSceneActive&&target==back&&zbuffer==depth&&landShadow.enabled&&!landShadow.locationActive&&!landShadow.packets.empty()){
   const auto sun=landShadow.traversalSunSnapshot();
   if(sun.valid&&simd_length(sun.direction)>.001f){
@@ -2381,6 +2382,29 @@ storm_render::Result applyStateLegacy(uint64_t shaderKey,id<MTLLibrary> shaderLi
     landShadow.seaSampling(uniforms.vc[241].xy,uniforms.sunWorld,uniforms.sunFocusSplits);
     uniforms.seaShadowSpec={1.f,1.f/float(landShadow.sunShadowResolution),LandShadow::SeaSunFadeStart,LandShadow::SeaSunFadeEnd};
     seaShadows=true;
+   }
+  }
+  // The main water pass follows opaque geometry. Resolve before taking the
+  // refraction snapshot so the hull and water reuse the same shadow cubes.
+  if(modernLighting&&lightingScene.authoredCount()&&uniforms.cameraMedium!=1u){
+   resolveTraversalShadow();
+   const auto eye=shadowCameraWorld()+landShadow.worldOrigin;
+   for(unsigned i=0;i<lightingScene.authoredCount()&&uniforms.lampCount<8;++i){
+    const unsigned slot=landShadow.shadowSlot(lightingScene.authoredId(i));
+    if(!slot)continue;
+    const auto&point=landShadow.prepass.points[slot-1];
+    const auto&source=lightingScene.authoredLight(i);
+    const auto fromEye=point.position-eye;
+    if(!source.enabled||!point.map)continue;
+    const unsigned k=uniforms.lampCount++;
+    uniforms.lampFromEye[k]=simd_make_float4(fromEye,point.range);
+    uniforms.lampColor[k]=source.diffuse;
+    uniforms.lampFalloff[k]=source.attenuation;
+    lampMaps[k]=point.map;
+   }
+   if(profile.enabled&&uniforms.lampCount){
+    static unsigned lampTick=0;
+    if(!(lampTick++&255u))fprintf(stderr,"[StormMetal] sea receivers: %u shadowed local lights; first slot height %.1fm range %.1fm\n",uniforms.lampCount,uniforms.lampFromEye[0].y+uniforms.vc[23].y,uniforms.lampFromEye[0].w);
    }
   }
  }
@@ -2406,6 +2430,7 @@ storm_render::Result applyStateLegacy(uint64_t shaderKey,id<MTLLibrary> shaderLi
  if(modernPass&&kind==SeaShaderKind::Sea2){
   bindShadowTexture(seaShadows?landShadow.map:nil,18);
   bindShadowTexture(seaShadows?landShadow.farMap:nil,19);
+  if(uniforms.lampCount)[encoder setFragmentTextures:lampMaps withRange:NSMakeRange(28,8)];
  }
 	 decltype(vertices) indices{};if(indexData){indices=submissionBuffer(indexData,size_t(primitives)*3*(indexFormat==storm_render::IndexFormat::UInt32?4:2));if(!indices.buffer)return storm_render::result::outOfMemory;}
  auto draw=[&](id<MTLRenderCommandEncoder>e){if(indexData)[e drawIndexedPrimitives:MTLPrimitiveTypeTriangle indexCount:primitives*3 indexType:indexFormat==storm_render::IndexFormat::UInt32?MTLIndexTypeUInt32:MTLIndexTypeUInt16 indexBuffer:indices.buffer indexBufferOffset:indices.offset instanceCount:1 baseVertex:base baseInstance:0];else [e drawPrimitives:MTLPrimitiveTypeTriangle vertexStart:0 vertexCount:primitives*3];};draw(encoder);

@@ -400,6 +400,14 @@ fragment float4 probe_short_slope_fs(SeaO o [[stage_in]],
     id<MTLTexture> reflDepthCube = [dev newTextureWithDescriptor:[MTLTextureDescriptor textureCubeDescriptorWithPixelFormat:MTLPixelFormatR32Float size:16 mipmapped:NO]];
     id<MTLTexture> reflCoarseCube = [dev newTextureWithDescriptor:[MTLTextureDescriptor textureCubeDescriptorWithPixelFormat:MTLPixelFormatRG32Float size:4 mipmapped:NO]];
     id<MTLTexture> sceneTex = [dev newTextureWithDescriptor:[MTLTextureDescriptor texture2DDescriptorWithPixelFormat:MTLPixelFormatRGBA8Unorm width:W height:H mipmapped:NO]];
+    id<MTLTexture> lampMap = [dev newTextureWithDescriptor:
+        [MTLTextureDescriptor textureCubeDescriptorWithPixelFormat:MTLPixelFormatDepth32Float size:4 mipmapped:NO]];
+    auto setLampDepth = [&](float depth) {
+        float face[16]; std::fill_n(face, 16, depth);
+        for (unsigned i = 0; i < 6; ++i)
+            [lampMap replaceRegion:MTLRegionMake2D(0, 0, 4, 4) mipmapLevel:0 slice:i
+                         withBytes:face bytesPerRow:16 bytesPerImage:64];
+    };
     auto depthDesc = [MTLTextureDescriptor texture2DDescriptorWithPixelFormat:MTLPixelFormatDepth32Float width:W height:H mipmapped:NO];
     depthDesc.usage = MTLTextureUsageShaderRead;
     id<MTLTexture> depthClearTex = [dev newTextureWithDescriptor:depthDesc];
@@ -478,6 +486,7 @@ fragment float4 probe_short_slope_fs(SeaO o [[stage_in]],
         [enc setFragmentTexture:cTex atIndex:17];
         [enc setFragmentTexture:depthClearTex atIndex:18];
         [enc setFragmentTexture:depthClearTex atIndex:19];
+        for (unsigned i = 0; i < u.lampCount; ++i) [enc setFragmentTexture:lampMap atIndex:28+i];
         [enc setFragmentTexture:skyFogEnv atIndex:26];
         [enc setFragmentTexture:localVol atIndex:27];
         [enc drawPrimitives:MTLPrimitiveTypeTriangle vertexStart:0 vertexCount:verts.size()];
@@ -529,6 +538,35 @@ fragment float4 probe_short_slope_fs(SeaO o [[stage_in]],
         } else {
             std::printf("PASS dynamic_sky=0 sun/night: dayMax=%.4f nightMax=%.6f\n", maxDay, maxNight);
         }
+    }
+
+    // No celestial or sky signal: only the unoccluded, nearby lamp may add light.
+    {
+        SeaUniform u;
+        initBaseUniforms(u,W,H,simd_make_float3(0.f,4.f,-10.f),simd_make_float3(0.f));
+        u.pc[31]={}; u.solarDirectionBlend={}; u.fogEnabled=0;
+        auto patch=makePatch(-12,-8,12,22);
+        auto render=[&]{return renderQuad(psoSea2,u,patch,darkCube,coastTex);};
+        auto off=render();
+        u.lampCount=1;
+        u.lampFromEye[0]={0,0,20,15};
+        u.lampColor[0]={1,.59f,.24f,1};
+        u.lampFalloff[0]={1,.16f,.035f,0};
+        setLampDepth(1);
+        auto lit=render();
+        u.lampFromEye[0].w=2;
+        auto far=render();
+        u.lampFromEye[0].w=15;
+        setLampDepth(0);
+        auto blocked=render();
+        float peak=0, leak=0;
+        for(size_t i=0;i<off.size();++i) {
+            peak=std::max(peak,lit[i].x-off[i].x);
+            leak=std::max({leak,simd_length(blocked[i]-off[i]),simd_length(far[i]-off[i])});
+        }
+        bool ok=peak>.025f&&peak<.9f&&leak<.0001f;
+        std::printf("%s water lamp peak=%.4f blocked/out-of-range=%.5f\n",ok?"PASS":"FAIL",peak,leak);
+        if(!ok)++failures;
     }
 
     // 2. Sea2 + SunRoad off-peak & specular alignment bounded (<= 1.0) + dynamic_sky=1 bounds

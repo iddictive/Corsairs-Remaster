@@ -2,6 +2,7 @@
 #include "cloud_visibility_msl.hpp"
 #include "sky_fog.hpp"
 #include "shadow_quality.hpp"
+#include "point_shadow_sampling.hpp"
 #include <cstdint>
 #include <cstddef>
 #include <string>
@@ -59,21 +60,22 @@ struct SeaUniform {
     simd_float4 waterIrradiance, weatherWater, weatherFoam, solarDirectionBlend;
     simd_float4 sunScreen, solarSpectrum, reflectionCameraOffset, logicalClipZRow;
     simd_float4 reflectionFaceOffsets[6];
-    uint32_t reflectionGeometryMask, hdr, reflectionPad1, reflectionPad2;
+    uint32_t reflectionGeometryMask, hdr, lampCount, reflectionPad2;
     simd_float4 coastSpec, seaOpticsParams;
     simd_float4x4 sunWorld[2];
     simd_float4 sunFocusSplits, seaShadowSpec;
+    simd_float4 lampFromEye[8], lampColor[8], lampFalloff[8];
 };
 static_assert(offsetof(SeaUniform,reflectionFaceOffsets)==5040 &&
               offsetof(SeaUniform,reflectionGeometryMask)==5136 &&
               offsetof(SeaUniform,coastSpec)==5152 &&
               offsetof(SeaUniform,seaOpticsParams)==5168 &&
               offsetof(SeaUniform,sunWorld)==5184 &&
-              sizeof(SeaUniform)==5344);
+              offsetof(SeaUniform,lampFromEye)==5344 && sizeof(SeaUniform)==5728);
 
 // Slots 0..7 retain 2D texture bindings; slot 8 is the original bump volume
 // (stage 0 or stage 4 for foam), and slot 9 is the original stage-3 cube map.
-inline const std::string seaShaderSourceStorage=std::string(antiTilingMSL)+storm_metal::cloudVisibilityMSL+storm_metal::skyFogMSL+storm_metal::shadow_quality::cascadeMSL+R"MSL(
+inline const std::string seaShaderSourceStorage=std::string(antiTilingMSL)+storm_metal::cloudVisibilityMSL+storm_metal::skyFogMSL+storm_metal::shadow_quality::cascadeMSL+storm_metal::point_shadow::SamplingMSL+R"MSL(
 #include <metal_stdlib>
 using namespace metal;
 struct SeaU {
@@ -91,12 +93,13 @@ struct SeaU {
     float4 reflectionCameraOffset; // main camera minus capture origin; W: current valid faces
     float4 logicalClipZRow; // forward WVP row 2, supplied separately for reverse-Z draws
     float4 reflectionFaceOffsets[6]; // main camera minus per-face capture origin; W: face has geometry
-    uint reflectionGeometryMask; uint hdr; uint reflectionPad1; uint reflectionPad2;
+    uint reflectionGeometryMask; uint hdr; uint lampCount; uint reflectionPad2;
     float4 coastSpec;
     float4 seaOpticsParams;
     float4x4 sunWorld[2];
     float4 sunFocusSplits;
     float4 seaShadowSpec;
+    float4 lampFromEye[8]; float4 lampColor[8]; float4 lampFalloff[8];
 };
 struct SeaO {
     float4 position [[position]];
@@ -1639,7 +1642,34 @@ float4 seaMagnifiedReflection(SeaO o,constant SeaU& u,float3 ray,float zoom,floa
     }
     return float4(0);
 }
-float4 sea2ModernColor(SeaO o,constant SeaU& u,array<texture2d<float>,8> t,texture3d<float> bump,texturecube<float> reflection,array<sampler,8> s,texture2d<float> scene,depth2d<float> sceneDepth,texturecube<float> reflectionDepth,texturecube<float> reflectionBackground,texturecube<float> reflectionDepthCoarse,texture2d<float> coastTex,float4 localTransport=float4(0,0,0,1),float4 horizonFog=float4(0.f),float sunVis=1.f) {
+// Light and surface are both relative to the eye, independent of the ocean
+// grid origin. Use the hull's occlusion and attenuation, not solar visibility.
+float3 seaLampRadiance(SeaO o,constant SeaU& u,float3 n,float3 eye,float variance,
+                       array<depthcube<float>,8> maps) {
+    float3 sum=0.f;
+    for(uint i=0;i<u.lampCount;++i) {
+        float3 d=u.lampFromEye[i].xyz+o.viewToEye;
+        float radius=u.lampFromEye[i].w;
+        float d2=dot(d,d);
+        if(d2>=radius*radius||d2<.04f||d.y<=0.f)continue;
+        float dist=sqrt(d2);
+        float3 l=d/dist;
+        float nl=saturate(dot(n,l));
+        if(nl<=0.f)continue;
+        float major=max(max(abs(d.x),abs(d.y)),abs(d.z));
+        float vis=samplePoint(maps[i],-d,major,radius,.75f);
+        float falloff=(1.f-smoothstep(.63f,1.f,dist/radius))/
+            max(dot(u.lampFalloff[i].xyz,float3(1.f,dist,d2)),.01f);
+        float3 h=seaNormalize(eye+l);
+        float f=modernSeaFresnel(dot(eye,h));
+        float rough=sqrt(.016f+.048f*saturate(variance)+.012f*u.seaOpticsParams.z);
+        float peak=seaGGXDistribution(saturate(dot(n,h)),rough);
+        float spec=f*peak*.13f*smoothstep(0.f,.18f,nl);
+        sum+=modernSeaLinear(u.lampColor[i].rgb)*(falloff*vis*(.008f*nl+spec));
+    }
+    return sum/(1.f+sum*2.f);
+}
+float4 sea2ModernColor(SeaO o,constant SeaU& u,array<texture2d<float>,8> t,texture3d<float> bump,texturecube<float> reflection,array<sampler,8> s,texture2d<float> scene,depth2d<float> sceneDepth,texturecube<float> reflectionDepth,texturecube<float> reflectionBackground,texturecube<float> reflectionDepthCoarse,texture2d<float> coastTex,array<depthcube<float>,8> lamps,float4 localTransport,float4 horizonFog,float sunVis) {
     float cell,returnLight,toksvigVar=0.f;
     float3 n=modernSeaCubeNormal(o,u,t[0],bump,s[0],cell,returnLight,toksvigVar);
     seaRainBody(o,u,returnLight);
@@ -1724,6 +1754,10 @@ float4 sea2ModernColor(SeaO o,constant SeaU& u,array<texture2d<float>,8> t,textu
         float3 linSheen=specTint*(ggx*shadowMask*daylight*sheenGate*seaRoadVisibility(u,dynSunLen2>.25f)*mix(.45f,1.f,weatherCeil)*mix(.28f,1.f,fresnel));
         sheen=modernSeaDisplay(linSheen/(1.f+linSheen));
     }
+    if(u.lampCount) {
+        float3 lamp=seaLampRadiance(o,u,n,eye,toksvigVar,lamps);
+        sheen=modernSeaDisplay(modernSeaLinear(sheen)+lamp);
+    }
     if(u.depthRefractionEnabled)return seaWaterHalo(modernSeaDepthComposite(o,u,n,env,sheen,scene,sceneDepth,coastTex,cell,localTransport,sunVis,cubeSample.a),o,u,localTransport.a);
     // SunRoad fallback when depth refraction is disabled (e.g. sea_probe).
     float2 foamDx=dfdx(o.worldXZ),foamDy=dfdy(o.worldXZ);
@@ -1736,11 +1770,11 @@ float4 sea2ModernColor(SeaO o,constant SeaU& u,array<texture2d<float>,8> t,textu
     }
     return seaWaterHalo(modernSeaComposite(material,o,u,sheen*(1.f-foam.alpha*.75f)),o,u);
 }
-fragment float4 sea2_modern_fs(SeaO o [[stage_in]],constant SeaU& u [[buffer(1)]],array<texture2d<float>,8> t [[texture(0)]],texture3d<float> bump [[texture(8)]],texturecube<float> reflection [[texture(9)]],array<sampler,8> s [[sampler(0)]],texture2d<float> scene [[texture(10)]],depth2d<float> sceneDepth [[texture(11)]],texturecube<float> reflectionDepth [[texture(14)]],texturecube<float> reflectionBackground [[texture(15)]],texturecube<float> reflectionDepthCoarse [[texture(16)]],texture2d<float> coastTex [[texture(17)]],depth2d<float> sunNear [[texture(18)]],depth2d<float> sunFar [[texture(19)]]) {
-    return sea2ModernColor(o,u,t,bump,reflection,s,scene,sceneDepth,reflectionDepth,reflectionBackground,reflectionDepthCoarse,coastTex,float4(0,0,0,1),float4(0.f),seaSampleSunShadow(o,u,sunNear,sunFar));
+fragment float4 sea2_modern_fs(SeaO o [[stage_in]],constant SeaU& u [[buffer(1)]],array<texture2d<float>,8> t [[texture(0)]],texture3d<float> bump [[texture(8)]],texturecube<float> reflection [[texture(9)]],array<sampler,8> s [[sampler(0)]],texture2d<float> scene [[texture(10)]],depth2d<float> sceneDepth [[texture(11)]],texturecube<float> reflectionDepth [[texture(14)]],texturecube<float> reflectionBackground [[texture(15)]],texturecube<float> reflectionDepthCoarse [[texture(16)]],texture2d<float> coastTex [[texture(17)]],depth2d<float> sunNear [[texture(18)]],depth2d<float> sunFar [[texture(19)]],array<depthcube<float>,8> lamps [[texture(28)]]) {
+    return sea2ModernColor(o,u,t,bump,reflection,s,scene,sceneDepth,reflectionDepth,reflectionBackground,reflectionDepthCoarse,coastTex,lamps,float4(0,0,0,1),float4(0.f),seaSampleSunShadow(o,u,sunNear,sunFar));
 }
-fragment SeaAimOutput sea2_modern_fs_aim(SeaO o [[stage_in]],constant SeaU& u [[buffer(1)]],array<texture2d<float>,8> t [[texture(0)]],texture3d<float> bump [[texture(8)]],texturecube<float> reflection [[texture(9)]],array<sampler,8> s [[sampler(0)]],texture2d<float> scene [[texture(10)]],depth2d<float> sceneDepth [[texture(11)]],texturecube<float> reflectionDepth [[texture(14)]],texturecube<float> reflectionBackground [[texture(15)]],texturecube<float> reflectionDepthCoarse [[texture(16)]],constant uint2& identity [[buffer(7)]],texture2d<float> coastTex [[texture(17)]],depth2d<float> sunNear [[texture(18)]],depth2d<float> sunFar [[texture(19)]]) {
-    return seaAimOutput(sea2ModernColor(o,u,t,bump,reflection,s,scene,sceneDepth,reflectionDepth,reflectionBackground,reflectionDepthCoarse,coastTex,float4(0,0,0,1),float4(0.f),seaSampleSunShadow(o,u,sunNear,sunFar)),o,identity);
+fragment SeaAimOutput sea2_modern_fs_aim(SeaO o [[stage_in]],constant SeaU& u [[buffer(1)]],array<texture2d<float>,8> t [[texture(0)]],texture3d<float> bump [[texture(8)]],texturecube<float> reflection [[texture(9)]],array<sampler,8> s [[sampler(0)]],texture2d<float> scene [[texture(10)]],depth2d<float> sceneDepth [[texture(11)]],texturecube<float> reflectionDepth [[texture(14)]],texturecube<float> reflectionBackground [[texture(15)]],texturecube<float> reflectionDepthCoarse [[texture(16)]],constant uint2& identity [[buffer(7)]],texture2d<float> coastTex [[texture(17)]],depth2d<float> sunNear [[texture(18)]],depth2d<float> sunFar [[texture(19)]],array<depthcube<float>,8> lamps [[texture(28)]]) {
+    return seaAimOutput(sea2ModernColor(o,u,t,bump,reflection,s,scene,sceneDepth,reflectionDepth,reflectionBackground,reflectionDepthCoarse,coastTex,lamps,float4(0,0,0,1),float4(0.f),seaSampleSunShadow(o,u,sunNear,sunFar)),o,identity);
 }
 // Match the modern base-water reflection direction for the separate sun pass.
 // Sun/moon radiance is a localized specular source, not the broad fog-colored
@@ -1965,7 +1999,7 @@ fragment float4 seafoam_modern_fs_skyfog(SeaO o [[stage_in]],constant SeaU& u [[
     float4 foam=seaFoamModernColor(o,u,t,s,heights);
     return seaUnderSurface(o,u)?foam:skyLocalComposite(foam,o.position.xyz,fogDraw,localVolume,true);
 }
-fragment float4 sea2_modern_fs_skyfog(SeaO o [[stage_in]],constant SeaU& u [[buffer(1)]],array<texture2d<float>,8> t [[texture(0)]],texture3d<float> bump [[texture(8)]],texturecube<float> reflection [[texture(9)]],array<sampler,8> s [[sampler(0)]],texture2d<float> scene [[texture(10)]],depth2d<float> sceneDepth [[texture(11)]],texturecube<float> reflectionDepth [[texture(14)]],texturecube<float> reflectionBackground [[texture(15)]],texturecube<float> reflectionDepthCoarse [[texture(16)]],constant SkyFogDraw&fogDraw [[buffer(9)]],texture2d<float>fogEnvironment [[texture(26)]],texture3d<float>localVolume [[texture(27)]],texture2d<float> coastTex [[texture(17)]],depth2d<float> sunNear [[texture(18)]],depth2d<float> sunFar [[texture(19)]]) {
+fragment float4 sea2_modern_fs_skyfog(SeaO o [[stage_in]],constant SeaU& u [[buffer(1)]],array<texture2d<float>,8> t [[texture(0)]],texture3d<float> bump [[texture(8)]],texturecube<float> reflection [[texture(9)]],array<sampler,8> s [[sampler(0)]],texture2d<float> scene [[texture(10)]],depth2d<float> sceneDepth [[texture(11)]],texturecube<float> reflectionDepth [[texture(14)]],texturecube<float> reflectionBackground [[texture(15)]],texturecube<float> reflectionDepthCoarse [[texture(16)]],constant SkyFogDraw&fogDraw [[buffer(9)]],texture2d<float>fogEnvironment [[texture(26)]],texture3d<float>localVolume [[texture(27)]],texture2d<float> coastTex [[texture(17)]],depth2d<float> sunNear [[texture(18)]],depth2d<float> sunFar [[texture(19)]],array<depthcube<float>,8> lamps [[texture(28)]]) {
     bool under=seaUnderSurface(o,u);
     if(!under)o.fogColor=seaAngularFog(o,u,fogDraw,fogEnvironment);
     float4 transport=under?float4(0,0,0,1):seaLocalTransport(o,u,fogDraw,localVolume);
@@ -1976,10 +2010,10 @@ fragment float4 sea2_modern_fs_skyfog(SeaO o [[stage_in]],constant SeaU& u [[buf
         horizonFog=float4(skyFogDirectionColor(seaNormalize(horRefl),o.fogColor,fogDraw,fogEnvironment,false),1.f);
     }
     float sunVis=under?1.f:seaSampleSunShadow(o,u,sunNear,sunFar);
-    float4 color=sea2ModernColor(o,u,t,bump,reflection,s,scene,sceneDepth,reflectionDepth,reflectionBackground,reflectionDepthCoarse,coastTex,transport,horizonFog,sunVis);
+    float4 color=sea2ModernColor(o,u,t,bump,reflection,s,scene,sceneDepth,reflectionDepth,reflectionBackground,reflectionDepthCoarse,coastTex,lamps,transport,horizonFog,sunVis);
     return (u.depthRefractionEnabled||under)?color:seaLocalFallback(color,transport);
 }
-fragment SeaAimOutput sea2_modern_fs_skyfog_aim(SeaO o [[stage_in]],constant SeaU& u [[buffer(1)]],array<texture2d<float>,8> t [[texture(0)]],texture3d<float> bump [[texture(8)]],texturecube<float> reflection [[texture(9)]],array<sampler,8> s [[sampler(0)]],texture2d<float> scene [[texture(10)]],depth2d<float> sceneDepth [[texture(11)]],texturecube<float> reflectionDepth [[texture(14)]],texturecube<float> reflectionBackground [[texture(15)]],texturecube<float> reflectionDepthCoarse [[texture(16)]],constant uint2& identity [[buffer(7)]],constant SkyFogDraw&fogDraw [[buffer(9)]],texture2d<float>fogEnvironment [[texture(26)]],texture3d<float>localVolume [[texture(27)]],texture2d<float> coastTex [[texture(17)]],depth2d<float> sunNear [[texture(18)]],depth2d<float> sunFar [[texture(19)]]) {
+fragment SeaAimOutput sea2_modern_fs_skyfog_aim(SeaO o [[stage_in]],constant SeaU& u [[buffer(1)]],array<texture2d<float>,8> t [[texture(0)]],texture3d<float> bump [[texture(8)]],texturecube<float> reflection [[texture(9)]],array<sampler,8> s [[sampler(0)]],texture2d<float> scene [[texture(10)]],depth2d<float> sceneDepth [[texture(11)]],texturecube<float> reflectionDepth [[texture(14)]],texturecube<float> reflectionBackground [[texture(15)]],texturecube<float> reflectionDepthCoarse [[texture(16)]],constant uint2& identity [[buffer(7)]],constant SkyFogDraw&fogDraw [[buffer(9)]],texture2d<float>fogEnvironment [[texture(26)]],texture3d<float>localVolume [[texture(27)]],texture2d<float> coastTex [[texture(17)]],depth2d<float> sunNear [[texture(18)]],depth2d<float> sunFar [[texture(19)]],array<depthcube<float>,8> lamps [[texture(28)]]) {
     bool under=seaUnderSurface(o,u);
     if(!under)o.fogColor=seaAngularFog(o,u,fogDraw,fogEnvironment);
     float4 transport=under?float4(0,0,0,1):seaLocalTransport(o,u,fogDraw,localVolume);
@@ -1990,7 +2024,7 @@ fragment SeaAimOutput sea2_modern_fs_skyfog_aim(SeaO o [[stage_in]],constant Sea
         horizonFog=float4(skyFogDirectionColor(seaNormalize(horRefl),o.fogColor,fogDraw,fogEnvironment,false),1.f);
     }
     float sunVis=under?1.f:seaSampleSunShadow(o,u,sunNear,sunFar);
-    float4 color=sea2ModernColor(o,u,t,bump,reflection,s,scene,sceneDepth,reflectionDepth,reflectionBackground,reflectionDepthCoarse,coastTex,transport,horizonFog,sunVis);
+    float4 color=sea2ModernColor(o,u,t,bump,reflection,s,scene,sceneDepth,reflectionDepth,reflectionBackground,reflectionDepthCoarse,coastTex,lamps,transport,horizonFog,sunVis);
     return seaAimOutput((u.depthRefractionEnabled||under)?color:seaLocalFallback(color,transport),o,identity);
 }
 fragment float4 seasun_modern_fs_skyfog(SeaO o [[stage_in]],constant SeaU& u [[buffer(1)]],array<texture2d<float>,8> t [[texture(0)]],texture3d<float> bump [[texture(8)]],texturecube<float> reflection [[texture(9)]],array<sampler,8> s [[sampler(0)]],texture2d<float> cloudFrom [[texture(12)]],texture2d<float> cloudTo [[texture(13)]],constant SkyFogDraw&fogDraw [[buffer(9)]],texture2d<float>fogEnvironment [[texture(26)]],texture3d<float>localVolume [[texture(27)]],depth2d<float> sceneDepth [[texture(11)]]) {
