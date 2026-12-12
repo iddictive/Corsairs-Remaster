@@ -210,6 +210,11 @@ void Whr_UpdateWeather()
 
 	CreateWeatherEnvironment();
 	MoveWeatherToLayers(sti(sNewExecuteLayer), sti(sNewRealizeLayer));
+	if (bSeaActive && !bAbordageStarted && IsEntity(&Sea))
+	{
+		aref currentWeather = GetCurrentWeather();
+		doShipLightChange(currentWeather);
+	}
 }
 
 void Whr_RefreshClockDisplay()
@@ -335,8 +340,7 @@ void Whr_TimeUpdate()
 void Whr_UpdateWeatherHour()
 {
 	bool bOldIsDay = Whr_IsDay();
-	bool doLightChange = false;
-	int i, j, iCharIdx;
+	bool oldLights = bWeatherIsLight;
 
 	bWeatherIsLight = Whr_GetLong(&Weathers[iCurWeatherNum],"Lights");
 	bWeatherIsNight = Whr_GetLong(&Weathers[iCurWeatherNum],"Night");
@@ -356,7 +360,6 @@ void Whr_UpdateWeatherHour()
 		Whr_ChangeDayNight();
 		Whr_RefreshSoundWeather(Whr_IsRain(), Whr_IsStorm());
 		Event("eChangeDayNight");
-        doLightChange = true;
  	}
  	if (bSeaActive && !bAbordageStarted)
 	{
@@ -369,7 +372,7 @@ void Whr_UpdateWeatherHour()
             WhrUpdateNativeSeaCap();
             WhrBindNativeSeaProfiles();
         }
-        if(doLightChange && isSeaEnt) {
+        if(oldLights != bWeatherIsLight && isSeaEnt) {
             doShipLightChange(aCurWeather);
         }
  	}
@@ -445,6 +448,12 @@ void doShipLightChange(ref aCurWeather)
         iCharIdx = Ships[j];
         if (iCharIdx < 0 || iCharIdx >= TOTAL_CHARACTERS) continue;
         rChar = GetCharacter(Ships[j]);
+        // Ship_SetLightsOff clears only Lights. Don't undo a captain's
+        // blackout when rebuilding the same night or loading a scene.
+        if (sti(Sea.Lights) && CheckAttribute(rChar, "Ship.Lights") && CheckAttribute(rChar, "Ship.Flares"))
+        {
+            if (!sti(rChar.Ship.Lights) && sti(rChar.Ship.Flares)) continue;
+        }
         Ship_SetLightsAndFlares(rChar);
         SendMessage(rChar, "ll", MSG_SHIP_LIGHTSRESET, sti(Sea.Lights));
     }

@@ -3408,8 +3408,6 @@ uint64_t SHIP::RepairMasts()
         const bool flare = flares && flares->GetAttributeAsDword();
         lights->Release(this);
         lights->AddLights(this, GetModel(), lit, flare);
-        lights->SetLightsOff(this, 0.0f, !lit, !flare, true);
-        lights->ResetLights(this, !lit);
     }
     return repairs.size();
 }
@@ -3611,24 +3609,6 @@ bool SHIP::Mount(ATTRIBUTES *_pAShip)
     const bool bLights = (pALights) ? pALights->GetAttributeAsDword() != 0 : false;
     const bool bFlares = (pAFlares) ? pAFlares->GetAttributeAsDword() != 0 : false;
 
-    NODE *pFonarDay = pModel->FindNode("fd");
-    NODE *pFonarNight = pModel->FindNode("fn");
-
-    if (bLights)
-    {
-        if (pFonarDay)
-            pFonarDay->flags &= ~NODE::VISIBLE_TREE;
-        if (pFonarNight)
-            pFonarNight->flags |= NODE::VISIBLE_TREE;
-    }
-    else
-    {
-        if (pFonarNight)
-            pFonarNight->flags &= ~NODE::VISIBLE_TREE;
-        if (pFonarDay)
-            pFonarDay->flags |= NODE::VISIBLE_TREE;
-    }
-
     // Add lights and flares
     if (shipLights = core.GetEntityId("shiplights"))
     {
@@ -3640,18 +3620,6 @@ bool SHIP::Mount(ATTRIBUTES *_pAShip)
     else
     {
         spdlog::warn("Mounted ship with no active ShipsLights");
-    }
-
-    NODE *pFDay = pModel->FindNode("fonar_day");
-    NODE *pFNight = pModel->FindNode("fonar_night");
-
-    if (pFDay && pFNight)
-        ((bLights) ? pFDay : pFNight)->flags &= (~NODE::VISIBLE);
-
-    if (bLights && bFlares)
-    {
-        const auto pShipsLights = static_cast<IShipLights *>(core.GetEntityPointer(shipLights));
-        pShipsLights->ResetLights(this, bLights);
     }
 
     // add fireplaces

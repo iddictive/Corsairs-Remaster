@@ -223,6 +223,17 @@ void ShipLights::ConfigureIllumination(ShipLight &light, const LightType &type, 
     light.Light.Attenuation0 = type.fAttenuation0;
     light.Light.Attenuation1 = type.fAttenuation1;
     light.Light.Attenuation2 = type.fAttenuation2;
+    if (modernLightingMode)
+    {
+        // The stock yellow recipe has a singular 1/d falloff at the wick.
+        // Keep its range and oscillator, but give the flame a finite core.
+        const float power = type.cLightColor.r;
+        light.baseLightColor = {power, .59f * power, .24f * power, 1.f};
+        light.Light.Diffuse = {power, .59f * power, .24f * power, 1.f};
+        light.Light.Attenuation0 = 1.f;
+        light.Light.Attenuation1 = .16f;
+        light.Light.Attenuation2 = .035f;
+    }
 }
 
 void ShipLights::ReconcileLightingMode()
@@ -235,11 +246,11 @@ void ShipLights::ReconcileLightingMode()
     const auto *ordinary = modern ? FindLightType("default") : nullptr;
     for (auto &light : aLights)
     {
-        if (!light.bFlareSource)
+        if (light.bDynamicLight)
             continue;
-        const auto *type = modern ? ordinary : light.pLT;
+        const auto *type = modern && light.bFlareSource ? ordinary : light.pLT;
         if (type)
-            ConfigureIllumination(light, *type, modern);
+            ConfigureIllumination(light, *type, modern || !light.bFlareSource);
     }
 #endif
 }
@@ -250,18 +261,17 @@ void ShipLights::AddFlare(VAI_OBJBASE *pObject, bool bLight, MODEL *pModel, cons
     char str[256]{}, str2[256];
     if (!label.name)
         return;
-    // Reconcile older models before this creation observes the current mode.
-    ReconcileLightingMode();
     strcpy_s(str, label.name);
     std::ranges::for_each(str, [](char &c) { c = std::tolower(c); });
 
-    aLights.push_back(ShipLight{});
-    ShipLight *pL = &aLights.back();
-    pL->metalId = AllocateMetalLightId();
+    ShipLight lamp{};
+    ShipLight *pL = &lamp;
     memcpy(m, label.m, sizeof(m));
 
     pL->pNode = nullptr;
     pL->vPos = m.Pos();
+    if (!std::isfinite(pL->vPos.x) || !std::isfinite(pL->vPos.y) || !std::isfinite(pL->vPos.z))
+        return;
 
     if (str[0] != 'f' && !bLight)
         return;
@@ -303,10 +313,7 @@ void ShipLights::AddFlare(VAI_OBJBASE *pObject, bool bLight, MODEL *pModel, cons
         }
 
         if (!SetLabel(pL, pModel, str2))
-        {
-            aLights.pop_back();
             return;
-        }
     }
 
     LightType *pLT = FindLightType((bLight) ? "default" : "flare");
@@ -355,10 +362,26 @@ void ShipLights::AddFlare(VAI_OBJBASE *pObject, bool bLight, MODEL *pModel, cons
     pL->Osc[1].fNewValue = RRnd(-pL->Osc[1].fAmp, pL->Osc[1].fAmp);
 
     pL->pLT = pLT;
+    pL->metalId = AllocateMetalLightId();
+    aLights.push_back(lamp);
+}
+
+static void SetLanternModels(MODEL *model, bool lit)
+{
+    if (!model) return;
+    auto show = [model](const char *name, int flag, bool visible) {
+        if (auto *node = model->FindNode(name))
+            node->flags = visible ? node->flags | flag : node->flags & ~flag;
+    };
+    show("fd", NODE::VISIBLE_TREE, !lit);
+    show("fn", NODE::VISIBLE_TREE, lit);
+    show("fonar_day", NODE::VISIBLE, !lit);
+    show("fonar_night", NODE::VISIBLE, lit);
 }
 
 void ShipLights::SetLightsOff(VAI_OBJBASE *pObject, float fTime, bool bLights, bool bFlares, bool bNow)
 {
+    if (bLights && bFlares) SetLanternModels(pObject->GetModel(), false);
     for (uint32_t i = 0; i < aLights.size(); i++)
         if (aLights[i].pObject == pObject && !aLights[i].bOff)
         {
@@ -427,7 +450,11 @@ void ShipLights::AddLights(VAI_OBJBASE *pObject, MODEL *pModel, bool bLights, bo
         return;
     }
 
-    GEOS::LABEL label;
+    ReconcileLightingMode();
+    const auto first = aLights.size();
+    const bool ship = dynamic_cast<SHIP_BASE *>(pObject) != nullptr;
+    GEOS::LABEL label, aft{};
+    bool hasAft = false;
     GEOS::INFO info;
     NODE *pNode;
 
@@ -438,11 +465,22 @@ void ShipLights::AddLights(VAI_OBJBASE *pObject, MODEL *pModel, bool bLights, bo
     uint32_t dwIdx = 0;
     while (pNode = pModel->GetNode(dwIdx))
     {
+        dwIdx++;
+        if (!pNode->geo) continue;
         pNode->geo->GetInfo(info);
 
         for (uint32_t i = 0; i < static_cast<uint32_t>(info.nlabels); i++)
         {
             pNode->geo->GetLabel(i, label);
+            if (!label.group_name) continue;
+            // Open boats without lamp fittings still have authored deck
+            // positions. Keep the aft-most one for a single hanging lantern.
+            if (ship && pNode == pRoot && std::string_view(label.group_name) == "fireplace" &&
+                (!hasAft || label.m[3][2] < aft.m[3][2]))
+            {
+                aft = label;
+                hasAft = true;
+            }
 
             if (sFlares == label.group_name)
             {
@@ -455,8 +493,36 @@ void ShipLights::AddLights(VAI_OBJBASE *pObject, MODEL *pModel, bool bLights, bo
                 AddFlare(pObject, true, pModel, label);
             }
         }
-        dwIdx++;
     }
+    if (aLights.size() == first && hasAft)
+    {
+        char name[] = "l001";
+        aft.name = name;
+        aft.m[3][1] += .65f;
+        AddFlare(pObject, true, pModel, aft);
+    }
+    if (!ship) return;
+
+    // A loaded ship mounts after the current sea weather has been created.
+    // Equal flags are the previous weather snapshot. Lights=0/Flares=1 is
+    // the persisted blackout from Ship_SetLightsOff, not a daytime snapshot.
+    if (bLights == bFlares && pSea && pSea->AttributesPointer)
+    {
+        const bool enabled = pSea->AttributesPointer->GetAttributeAsDword("Lights", bLights) != 0;
+        if (enabled != bLights)
+        {
+            bLights = bFlares = enabled;
+            if (auto *character = pObject->GetACharacter())
+                if (auto *state = character->GetAttributeClass("Ship"))
+                {
+                    state->SetAttributeUseDword("Lights", enabled);
+                    state->SetAttributeUseDword("Flares", enabled);
+                }
+        }
+    }
+    for (auto i = first; i < aLights.size(); ++i)
+        aLights[i].bLightOff = !(bLights && bFlares);
+    SetLanternModels(pModel, bLights && bFlares);
 }
 
 void ShipLights::SetLights(VAI_OBJBASE *pObject)
@@ -559,7 +625,7 @@ void ShipLights::Execute(uint32_t dwDeltaTime)
         }
 
         if (!L.bOff && L.bDead && L.fTotalBrokenTime <= 0.0f && pSea &&
-            pSea->WaveXZ(L.vCurPos.x, L.vCurPos.x) > L.vCurPos.y)
+            pSea->WaveXZ(L.vCurPos.x, L.vCurPos.z) > L.vCurPos.y)
         {
             L.fTotalBrokenTime = RRnd(1.0f, 4.0f);
             L.fBrokenTime = 0.0f;
@@ -726,8 +792,13 @@ void ShipLights::Realize(uint32_t dwDeltaTime)
         r.dwSubTexture = 0;
         Color cColor = L.pLT->cCoronaColor * (L.fCoronaIntensity * fDistanceFade);
         cColor.Normalize();
+        if (modernLightingMode)
+        {
+            cColor.g *= .72f;
+            cColor.b *= .38f;
+        }
         cColor = cColor * 255.0f * L.fFlareAlpha;
-        cColor.a = Clamp(L.fFlareAlpha * fReflSize);
+        cColor.a = 255.f * Clamp(L.fFlareAlpha * fReflSize);
         r.dwColor = ARGB(cColor.a, cColor.r, cColor.g, cColor.b);
         aRects.push_back(r);
     }
@@ -758,13 +829,16 @@ void ShipLights::UnSetLights(VAI_OBJBASE *pObject)
 
 void ShipLights::ResetLights(VAI_OBJBASE *pObject, bool bLight)
 {
+    bool lit = false;
     for (auto &light : aLights)
     {
-        if (!light.bOff && light.pObject == pObject)
+        if (!light.bOff && light.pObject == pObject && !light.bDynamicLight && !light.bDead)
         {
             light.bLightOff = !bLight;
+            lit |= bLight && !light.bBrokenTimeOff;
         }
     }
+    SetLanternModels(pObject->GetModel(), lit);
 }
 
 uint64_t ShipLights::ProcessMessage(MESSAGE &message)
