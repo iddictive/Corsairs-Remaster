@@ -1,4 +1,5 @@
 #include "engine/src/libs/ship/src/ship_track_surface.hpp"
+#include "engine/src/libs/sea/src/sea_ship_wake.hpp"
 
 #include <cstdio>
 #include <cstdlib>
@@ -47,8 +48,66 @@ std::vector<Emission> simulate(double speed, unsigned fps)
     return marks;
 }
 
+void checkStop(float speed, unsigned fps, float yaw)
+{
+    SeaShipWake wake;
+    auto tick = [&](float distance) {
+        ++wake.motionFrame;
+        SeaShipWake::Source s{};
+        std::vector<SeaShipWake::Source> sources;
+        if (wake.observe(7, distance*std::sin(yaw), distance*std::cos(yaw),
+                         1.f/fps, yaw, 58.f, 16.f, s)) sources.push_back(s);
+        wake.finishObservations();
+        wake.advance(1.f/fps, 0, 0, sources);
+    };
+    tick(-speed);
+    check(!wake.snapshot, "spawn must not create a wake");
+    for (unsigned i = 1; i <= fps; ++i) tick(speed*(float(i)/fps-1.f));
+    const auto moving = wake.snapshot;
+    check(moving && moving->heightBound > .05f, "moving hull produces pressure");
+    tick(0.f);
+    const auto stopped = wake.snapshot;
+    check(bool(stopped), "stopping must not clear the water");
+    float jump = 0.f;
+    for (size_t i = 0; i < stopped->h.size(); ++i)
+        jump = std::max(jump, std::abs(stopped->h[i]-moving->h[i]));
+    std::printf("%.1f m/s at %u Hz: height %.3f m, stop jump %.3f m\n",speed,fps,moving->heightBound,jump);
+    check(jump < .22f*moving->heightBound, "no one-frame collapse of the bow wave");
+    check(SeaShipWake::maxAbs(stopped->turb) > .8f*SeaShipWake::maxAbs(moving->turb),
+          "foam survives the stop");
+    for (unsigned i = 1; i < 4*fps; ++i) tick(0.f);
+    check(!wake.snapshot || wake.snapshot->heightBound < .35f*moving->heightBound,
+          "no permanent standing wave after stopping");
+    wake.clear();
+    tick(0.f);
+    tick(150.f);
+    tick(150.f);
+    check(!wake.snapshot, "teleport and stationary poses do not emit");
+}
+
 int main()
 {
+    for (unsigned columns : {9u,17u}) {
+        for (float range : {30.f,280.f,800.f}) {
+            unsigned emitted=0, samples=0;
+            const auto profile = [&](float u) {
+                return .4f*u + (range<100.f ? .6f*std::sin(6.28f*u) : 0.f);
+            };
+            projectRow(columns,18.f,range,[&](float u){ ++samples; return profile(u); },
+                [](float a,float b,float t){return std::lerp(a,b,t);},
+                [&](unsigned column,float u,float height) {
+                    check(column < columns && !(emitted & (1u<<column)), "each column emitted once");
+                    emitted |= 1u<<column;
+                    check(std::abs(profile(u)-height)<1.e-5f, "row follows nearby crest and distant slope");
+                });
+            check(emitted==(1u<<columns)-1, "complete foam strip");
+            check(range<100.f || samples<columns, "far samples coarsen");
+        }
+    }
+    for (unsigned fps : {30u,60u,120u}) {
+        checkStop(4.f, fps, 0.f);
+        checkStop(250.f, fps, .64f);
+    }
     const auto paused = stations(.3, 0., 1.);
     check(paused.count == 0 && paused.remainder == .3, "a paused ship preserves its station phase");
     constexpr double boosted = 516.4 * 1853. / 3600.;

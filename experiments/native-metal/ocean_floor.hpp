@@ -19,13 +19,14 @@ namespace storm_metal {
 // Global coastal shelf / island-foundation field shared identically by GPU rendering, Jolt physics, and ship camera.
 struct OceanCoastState {
     static constexpr int kSize = 160;
-    static constexpr float kStep = 40.0f; // 6400 m x 6400 m window around active coast/camera
+    static constexpr float kStep = 32.f; // two floor cells
+    static constexpr float kRecenter = 1024.f; // keep the rendered kilometre plus the 360m shelf inside
     bool valid = false;
     uint64_t islandTag = 0;
     uint64_t version = 1;
     float originX = 0.0f;
     float originZ = 0.0f;
-    // R = signed/clamped distance to coast [0..3000m], G = solid island interior elevation/foundation mask [0..1]
+    // R = coast distance [0..3200m], G = solid island foundation mask [0..1]
     std::array<float, kSize * kSize * 2> samples{};
 };
 
@@ -47,15 +48,16 @@ inline void updateOceanCoast(IslandPtr *island, float centerX, float centerZ, ui
     }
     const float halfSpan = 0.5f * float(OceanCoastState::kSize) * OceanCoastState::kStep;
     if (st.valid && st.islandTag == islandTag &&
-        std::abs(centerX - (st.originX + halfSpan)) < 1200.f &&
-        std::abs(centerZ - (st.originZ + halfSpan)) < 1200.f) {
+        std::abs(centerX - (st.originX + halfSpan)) < st.kRecenter &&
+        std::abs(centerZ - (st.originZ + halfSpan)) < st.kRecenter) {
         return;
     }
 
-    const float snapX = std::floor(centerX / OceanCoastState::kStep) * OceanCoastState::kStep - halfSpan;
-    const float snapZ = std::floor(centerZ / OceanCoastState::kStep) * OceanCoastState::kStep - halfSpan;
     constexpr int N = OceanCoastState::kSize;
     constexpr float S = OceanCoastState::kStep;
+    // Texel centres coincide with world grid vertices, including across a recenter.
+    const float snapX = (std::floor(centerX / S) - .5f) * S - halfSpan;
+    const float snapZ = (std::floor(centerZ / S) - .5f) * S - halfSpan;
     std::vector<float> dist(size_t(N) * N, 3200.f);
     std::vector<float> interior(size_t(N) * N, 0.f);
 
@@ -67,7 +69,8 @@ inline void updateOceanCoast(IslandPtr *island, float centerX, float centerZ, ui
             const bool found = island->GetDepthFast(x, z, &depth);
             if (found && depth >= -1.8f) {
                 dist[size_t(iz) * N + size_t(ix)] = 0.f;
-                interior[size_t(iz) * N + size_t(ix)] = std::clamp((depth + 1.8f) / 6.0f, 0.f, 1.f);
+                // The navigation map encodes solid land at zero, never at +4.2m.
+                interior[size_t(iz) * N + size_t(ix)] = std::clamp((depth + 1.8f) / 1.8f, 0.f, 1.f);
             }
         }
     }
@@ -130,7 +133,8 @@ inline void clearOceanCoastIfTag(uint64_t islandTag) {
 
 inline void sampleOceanCoast(float x, float z, float &outDist, float &outInterior) {
     const auto &st = oceanCoastState();
-    if (!st.valid) {
+    constexpr float span = OceanCoastState::kSize * OceanCoastState::kStep;
+    if (!st.valid || x < st.originX || z < st.originZ || x > st.originX + span || z > st.originZ + span) {
         outDist = 2400.f;
         outInterior = 0.f;
         return;
@@ -230,8 +234,10 @@ inline float oceanFloorHeight(float x, float z) {
 template <typename Vec3>
 inline void appendOceanFloorTriangles(std::vector<Vec3> &triangles, float centerX, float centerZ, float radius, float step = 24.f) {
     if (radius <= 0.f || step <= 0.f) return;
-    const float originX = std::floor((centerX - radius) / step) * step;
-    const float originZ = std::floor((centerZ - radius) / step) * step;
+    const int firstX = int(std::floor((centerX - radius) / step));
+    const int firstZ = int(std::floor((centerZ - radius) / step));
+    const float originX = firstX * step;
+    const float originZ = firstZ * step;
     const int cells = std::max(2, int(std::ceil((2.f * radius) / step)) + 1);
     triangles.reserve(triangles.size() + size_t(cells) * size_t(cells) * 6u);
     std::vector<float> h(size_t(cells + 1) * size_t(cells + 1));
@@ -251,7 +257,8 @@ inline void appendOceanFloorTriangles(std::vector<Vec3> &triangles, float center
             const Vec3 p10 = v(ix + 1, iz);
             const Vec3 p01 = v(ix, iz + 1);
             const Vec3 p11 = v(ix + 1, iz + 1);
-            if (((ix + iz) & 1) == 0) {
+            // World parity, not the camera-relative quad index (also in ocean_floor_vs).
+            if (((firstX + ix + firstZ + iz) & 1) == 0) {
                 triangles.push_back(p00); triangles.push_back(p01); triangles.push_back(p10);
                 triangles.push_back(p10); triangles.push_back(p01); triangles.push_back(p11);
             } else {
@@ -365,7 +372,8 @@ vertex OceanV ocean_floor_vs(uint id [[vertex_id]],
     uint corner = id % 6u;
     uint ix = quad % cells;
     uint iz = quad / cells;
-    bool alt = ((ix + iz) & 1u) != 0u;
+    int2 worldCell = int2(round(u.gridSpec.xy / u.gridSpec.z)) + int2(ix, iz);
+    bool alt = ((worldCell.x + worldCell.y) & 1) != 0;
     uint2 off;
     if (!alt) {
         off = corner == 0u ? uint2(0u, 0u) :
@@ -492,6 +500,15 @@ struct OceanFloorRenderer {
     };
     std::shared_ptr<State> state = std::make_shared<State>();
 
+    static id<MTLTexture> makeCoastTexture(id<MTLDevice> device) {
+        auto td = [MTLTextureDescriptor texture2DDescriptorWithPixelFormat:MTLPixelFormatRG32Float
+                                                                    width:OceanCoastState::kSize
+                                                                   height:OceanCoastState::kSize
+                                                                mipmapped:NO];
+        td.usage = MTLTextureUsageShaderRead;
+        return [device newTextureWithDescriptor:td];
+    }
+
     bool prepare(id<MTLDevice> device) {
         if (!device) return false;
         std::lock_guard<std::mutex> lock(state->mutex);
@@ -514,12 +531,7 @@ struct OceanFloorRenderer {
             dGreater.depthWriteEnabled = YES;
             state->depthGreaterEqual = [device newDepthStencilStateWithDescriptor:dGreater];
 
-            auto td = [MTLTextureDescriptor texture2DDescriptorWithPixelFormat:MTLPixelFormatRG32Float
-                                                                        width:OceanCoastState::kSize
-                                                                       height:OceanCoastState::kSize
-                                                                    mipmapped:NO];
-            td.usage = MTLTextureUsageShaderRead;
-            state->coastTex = [device newTextureWithDescriptor:td];
+            state->coastTex = makeCoastTexture(device);
 
             auto sd = [MTLSamplerDescriptor new];
             sd.minFilter = MTLSamplerMinMagFilterLinear;
@@ -536,10 +548,14 @@ struct OceanFloorRenderer {
         const auto &coast = oceanCoastState();
         std::lock_guard<std::mutex> lock(state->mutex);
         if (coast.valid && state->uploadedCoastVersion != coast.version) {
-            [state->coastTex replaceRegion:MTLRegionMake2D(0, 0, OceanCoastState::kSize, OceanCoastState::kSize)
-                               mipmapLevel:0
-                                 withBytes:coast.samples.data()
-                               bytesPerRow:OceanCoastState::kSize * sizeof(float) * 2];
+            // In-flight draws retain the prior texture and its matching world origin.
+            auto next = state->uploadedCoastVersion ? makeCoastTexture(device) : state->coastTex;
+            if (!next) return nil;
+            [next replaceRegion:MTLRegionMake2D(0, 0, OceanCoastState::kSize, OceanCoastState::kSize)
+                    mipmapLevel:0
+                      withBytes:coast.samples.data()
+                    bytesPerRow:OceanCoastState::kSize * sizeof(float) * 2];
+            state->coastTex = next;
             state->uploadedCoastVersion = coast.version;
         }
         return state->coastTex;

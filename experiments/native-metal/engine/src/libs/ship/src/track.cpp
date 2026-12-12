@@ -157,14 +157,15 @@ bool ShipTracks::ShipTrack::Update(SHIP_BASE *pShip)
     fLifeTime1 = pATrack1->GetAttributeAsFloat("LifeTime");
     sscanf(pATrack1->GetAttribute("Width"), "%f, %f", &fWidth11, &fWidth12);
     sscanf(pATrack1->GetAttribute("Speed"), "%f, %f", &fSpeed11, &fSpeed12);
-    dwTrackStep1 = static_cast<uint32_t>(pATrack1->GetAttributeAsFloat("TrackWidthSteps"));
+    // Leave room for a centre sample and both spreading shoulders.
+    dwTrackStep1 = std::max(17u, static_cast<uint32_t>(pATrack1->GetAttributeAsFloat("TrackWidthSteps")));
 
     const std::string sTex2 = pATrack2->GetAttribute("Texture");
     fZStart2 = pATrack2->GetAttributeAsFloat("ZStart");
     fLifeTime2 = pATrack2->GetAttributeAsFloat("LifeTime");
     sscanf(pATrack2->GetAttribute("Width"), "%f, %f", &fWidth21, &fWidth22);
     sscanf(pATrack2->GetAttribute("Speed"), "%f, %f", &fSpeed21, &fSpeed22);
-    dwTrackStep2 = static_cast<uint32_t>(pATrack2->GetAttributeAsFloat("TrackWidthSteps"));
+    dwTrackStep2 = std::max(9u, static_cast<uint32_t>(pATrack2->GetAttributeAsFloat("TrackWidthSteps")));
 
     pRS->TextureRelease(iTrackTexture1);
     iTrackTexture1 = -1;
@@ -426,41 +427,28 @@ void ShipTracks::ShipTrack::Execute(float fDeltaTime)
             // the camera. Crossfade the displaced samples at the row itself.
             const float dx = row.vPos.x - camPos.x, dz = row.vPos.z - camPos.z;
             const float range = std::sqrt(dx*dx + dz*dz);
-            const float detail = ship_track_surface::smooth((340.f - range) / 120.f);
             const float lift = std::clamp(std::lerp(fUP1, fUP2, range / 1200.f) * .45f, .025f, .12f);
-            SEA_BASE::FoamPoint center{CVECTOR(0.f), 0.f};
-            if (detail < 1.f)
-            {
-                center = pSea->SampleFoamPoint(row.vPos.x, row.vPos.z);
-                center.position.x -= row.vPos.x;
-                center.position.z -= row.vPos.z;
-            }
-            for (uint32_t column = 0; column < columns; ++column)
-            {
-                const float across = float(column) / float(columns-1);
+            const auto surface = [&](float across) {
                 const float lateral = width * (across-.5f);
                 const float x = row.vPos.x + lateral*row.fCos, z = row.vPos.z - lateral*row.fSin;
-                auto point = center;
-                point.position.x += x;
-                point.position.z += z;
-                if (detail > 0.f)
-                {
-                    const auto exact = pSea->SampleFoamPoint(x,z);
-                    if (detail == 1.f) point = exact;
-                    else {
-                        point.position += (exact.position - point.position) * detail;
-                        point.turbulence = std::lerp(point.turbulence, exact.turbulence, detail);
-                    }
-                }
+                return pSea->SampleFoamPoint(x,z);
+            };
+            const auto interpolate = [](SEA_BASE::FoamPoint a, const SEA_BASE::FoamPoint &b, float t) {
+                a.position += (b.position - a.position) * t;
+                a.turbulence = std::lerp(a.turbulence, b.turbulence, t);
+                return a;
+            };
+            const auto emit = [&](unsigned column, float across, SEA_BASE::FoamPoint point) {
                 point.position.y += lift;
                 const auto sample = foam.at(across);
                 const float alpha = row.fAlpha * ship_track_surface::ribbonCoverage(point.turbulence) * sample.coverage * opacity;
-                vertices->vPos = point.position - vCurPos;
-                vertices->tu = sample.u;
-                vertices->tv = sample.v;
-                vertices->dwColor = ARGB(std::clamp(alpha*255.f, 0.f, 255.f), 0, 0, 0) | tint;
-                ++vertices;
-            }
+                vertices[column].vPos = point.position - vCurPos;
+                vertices[column].tu = sample.u;
+                vertices[column].tv = sample.v;
+                vertices[column].dwColor = ARGB(std::clamp(alpha*255.f, 0.f, 255.f), 0, 0, 0) | tint;
+            };
+            ship_track_surface::projectRow(columns,width,range,surface,interpolate,emit);
+            vertices += columns;
         }
         pRS->UnLockVertexBuffer(buffer);
     };

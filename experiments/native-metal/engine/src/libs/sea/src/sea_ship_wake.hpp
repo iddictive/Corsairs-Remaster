@@ -13,9 +13,12 @@
 // Transient CPU height field. Execute owns the writer; realize and WaveXZ only
 // read the immutable published snapshot after execute has completed.
 struct SeaShipWake {
- static constexpr int N=256; static constexpr float DX=4.f, DT=1.f/60.f;
- struct Source {float x,z,dx,dz,length,beam,speed; float leftHead=0.f,rightHead=0.f,travel=0.f;};
- struct Motion {float x,z; uint64_t lastFrame;};
+ static constexpr int N=256; static constexpr float DX=4.f, DT=1.f/60.f, waveSpeed=16.f;
+ struct Source {
+  float x,z,dx,dz,length,beam,speed;
+  float leftHead=0.f,rightHead=0.f,travel=0.f,pressure=std::abs(speed)/(std::abs(speed)+4.f);
+ };
+ struct Motion {float x,z; uint64_t lastFrame; Source patch{};};
  std::unordered_map<uint64_t,Motion> motion;
  uint64_t motionFrame=0;
  bool observe(uint64_t id,float x,float z,float seconds,float yaw,float length,float beam,Source& out) {
@@ -24,12 +27,27 @@ struct SeaShipWake {
   it->second={x,z,motionFrame};
   if(first || prior.lastFrame+1!=motionFrame || seconds<=0.f || seconds>.30f) return false;
   const float dx=x-prior.x,dz=z-prior.z,distance=std::hypot(dx,dz);
-  if(!(distance>=.1f*seconds && distance<=std::max(25.f,beam))) return false;
-  const float tx=dx/distance,tz=dz/distance;
-  const float forward=tx*std::sin(yaw)+tz*std::cos(yaw),cross=tx*std::cos(yaw)-tz*std::sin(yaw);
-  out={x,z,tx,tz,std::hypot(length*forward,beam*cross),
-      std::hypot(beam*forward,length*cross),distance/seconds};
-  out.travel=distance;
+  if(!(distance<=std::max(25.f,beam))) return false;
+  if(distance>=.1f*seconds) {
+   const float tx=dx/distance,tz=dz/distance;
+   const float forward=tx*std::sin(yaw)+tz*std::cos(yaw),cross=tx*std::cos(yaw)-tz*std::sin(yaw);
+   out={x,z,tx,tz,std::hypot(length*forward,beam*cross),
+       std::hypot(beam*forward,length*cross),distance/seconds};
+   out.travel=distance;
+  } else {
+   if(prior.patch.pressure<=0.f) return false;
+   // Keep the last wet footprint in place, without extrapolating motion.
+   out=prior.patch;
+   out.travel=out.pressure=0.f;
+  }
+  // A sudden loss of thrust cannot remove displaced water in one frame.
+  // Unload over the time the solver needs to cross half the wet beam.
+  if(prior.patch.pressure>out.pressure) {
+   const float radius=std::clamp(.5f*prior.patch.beam,DX,36.f);
+   out.pressure+=(prior.patch.pressure-out.pressure)*std::exp(-seconds*waveSpeed/radius);
+   if(out.pressure<1.e-4f) return false;
+  }
+  it->second.patch=out;
   return true;
  }
  void finishObservations() {
@@ -107,7 +125,7 @@ struct SeaShipWake {
   for(auto s:sources) {
    if(!std::isfinite(s.x)||!std::isfinite(s.z)||!std::isfinite(s.dx)||!std::isfinite(s.dz)||
       !std::isfinite(s.length)||!std::isfinite(s.beam)||!std::isfinite(s.speed)||
-      !std::isfinite(s.leftHead)||!std::isfinite(s.rightHead)) continue;
+      !std::isfinite(s.leftHead)||!std::isfinite(s.rightHead)||!std::isfinite(s.pressure)) continue;
    const float speed=std::abs(s.speed);
    if(speed<.1f) continue;
    // Backtrack only along a validated, observed segment; never extrapolate
@@ -122,7 +140,7 @@ struct SeaShipWake {
    const float width=std::clamp(.46f*beam,(1.25f+.75f*travelPerTick*travelPerTick)*DX,10.f);
    // Slender hulls still displace water; increasing speed cannot create
    // unbounded waves or apply a growing torque to the ship sampling WaveXZ.
-   const float speedFactor=speed/(speed+4.f);
+   const float speedFactor=s.pressure;
    const float gain=speedFactor*std::min(1.15f,.36f+.06f*beam);
    const float along=1.35f*length,across=1.65f*beam+width;
    const float rx=along*std::abs(s.dx)+across*std::abs(s.dz);
@@ -155,7 +173,7 @@ struct SeaShipWake {
   }
  }
  void step(){
-  constexpr float k=(16.f*DT/DX)*(16.f*DT/DX);
+  constexpr float k=(waveSpeed*DT/DX)*(waveSpeed*DT/DX);
   for(int z=1;z<N-1;z++)for(int x=1;x<N-1;x++){
    int i=z*N+x;
    const int edge=std::min({x,z,N-1-x,N-1-z});

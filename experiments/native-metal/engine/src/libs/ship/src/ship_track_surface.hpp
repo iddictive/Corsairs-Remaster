@@ -28,6 +28,30 @@ inline float smooth(float x)
     return x*x*(3.f-2.f*x);
 }
 
+// Follow both edges, even at distance. Refine a span only when it covers
+// several surface samples, fading curvature in without changing the topology.
+template<class Sample, class Mix, class Emit>
+void projectRow(unsigned columns, float width, float range, Sample sample, Mix mix, Emit emit)
+{
+    const float spacing = std::max(1.f, range*.02f);
+    const float last = float(columns-1);
+    const auto left = sample(0.f), right = sample(1.f);
+    emit(0u,0.f,left);
+    emit(columns-1,1.f,right);
+    const auto refine = [&](auto &self, unsigned lo, unsigned hi, const auto &a, const auto &b) -> void {
+        if (hi-lo < 2) return;
+        const unsigned mid = (lo+hi)/2;
+        const float u = float(mid)/last;
+        const float detail = smooth(width*float(hi-lo)/(last*spacing)-1.f);
+        auto point = mix(a,b,float(mid-lo)/float(hi-lo));
+        if (detail>0.f) point = mix(point,sample(u),detail);
+        emit(mid,u,point);
+        self(self,lo,mid,a,point);
+        self(self,mid,hi,point,b);
+    };
+    refine(refine,0u,columns-1,left,right);
+}
+
 constexpr float sailingSpeed = 20.f;
 
 inline float lifetimeScale(float speed)
