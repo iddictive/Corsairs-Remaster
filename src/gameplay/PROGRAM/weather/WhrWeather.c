@@ -450,12 +450,12 @@ void doShipLightChange(ref aCurWeather)
         rChar = GetCharacter(Ships[j]);
         // Ship_SetLightsOff clears only Lights. Don't undo a captain's
         // blackout when rebuilding the same night or loading a scene.
-        if (sti(Sea.Lights) && CheckAttribute(rChar, "Ship.Lights") && CheckAttribute(rChar, "Ship.Flares"))
+        if (!CheckAttribute(rChar, "Ship.LanternOverride") && sti(Sea.Lights) && CheckAttribute(rChar, "Ship.Lights") && CheckAttribute(rChar, "Ship.Flares"))
         {
             if (!sti(rChar.Ship.Lights) && sti(rChar.Ship.Flares)) continue;
         }
         Ship_SetLightsAndFlares(rChar);
-        SendMessage(rChar, "ll", MSG_SHIP_LIGHTSRESET, sti(Sea.Lights));
+        SendMessage(rChar, "ll", MSG_SHIP_LIGHTSRESET, sti(rChar.Ship.Lights));
     }
 }
 

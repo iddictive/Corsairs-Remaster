@@ -1546,7 +1546,10 @@ void Ship_SetLightsOff(ref rCharacter, float fTime, bool bLights, bool bFlares, 
 
 void Ship_SetLightsAndFlares(ref rCharacter)
 {
-	if(sti(sea.lights) == 1)
+	int enabled = sti(sea.lights);
+	if (CheckAttribute(rCharacter, "Ship.LanternOverride"))
+		enabled = sti(rCharacter.Ship.LanternOverride);
+	if(enabled == 1)
 	{
 		rCharacter.Ship.Flares = 1;
 		rCharacter.Ship.Lights = 1;

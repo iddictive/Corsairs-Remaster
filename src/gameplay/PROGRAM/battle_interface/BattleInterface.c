@@ -406,6 +406,9 @@ ref BI_CommandEndChecking()
     case "BI_Cabin":
 		BI_retComValue = 0;
 		break;
+    case "BI_Lanterns":
+        BI_retComValue = 0;
+        break;
 	// выслать шлюпку для разговора --
 	case "BI_Boat":
 		BI_retComValue = BI_COMMODE_NEUTRAL_SHIP_SELECT+BI_COMMODE_FRIEND_SHIP_SELECT;
@@ -621,6 +624,9 @@ void BI_LaunchCommand()
     case "BI_Cabin":
         Sea_CabinStartNow();
 		break;
+    case "BI_Lanterns":
+        if (charIdx == GetMainCharacterIndex()) BI_ToggleLanterns();
+        break;
 	case "BI_Boat":
 		// Warship 09.07.09 Мэри Селест
 		// Второй раз на неё выслать шлюпку низя
@@ -1134,7 +1140,37 @@ void BI_SetPossibleCommands()
     BI_MastRepairRefresh(mainIdx, chIdx);
     BI_FireModeRefresh(mainIdx, chIdx);
     BI_FireFightingRefresh(mainIdx, chIdx);
+    BI_LanternsRefresh(mainIdx, chIdx);
     SeaPortService_Refresh(mainIdx, chIdx);
+}
+
+bool BI_LanternsLit()
+{
+    return CheckAttribute(pchar, "Ship.Lights") && sti(pchar.Ship.Lights) != 0;
+}
+
+void BI_LanternsRefresh(int mainIndex, int selectedIndex)
+{
+    BattleInterface.Commands.Lanterns.enable = selectedIndex == mainIndex &&
+        bSeaActive && !bAbordageStarted && !LAi_IsDead(pchar);
+    if (BI_LanternsLit())
+        BattleInterface.Commands.Lanterns.note = "Погасить корабельные огни";
+    else
+        BattleInterface.Commands.Lanterns.note = "Зажечь корабельные огни";
+}
+
+void BI_ToggleLanterns()
+{
+    if (!bSeaActive || bAbordageStarted || LAi_IsDead(pchar)) return;
+    bool turnOn = !BI_LanternsLit();
+    if (turnOn == sti(Sea.Lights))
+        DeleteAttribute(pchar, "Ship.LanternOverride");
+    else
+        pchar.Ship.LanternOverride = turnOn;
+    Ship_SetLightsAndFlares(pchar);
+    SendMessage(pchar, "ll", MSG_SHIP_LIGHTSRESET, sti(pchar.Ship.Lights));
+    BI_LanternsRefresh(GetMainCharacterIndex(), GetMainCharacterIndex());
+    RefreshBattleInterface();
 }
 
 void BI_FireFightingRefresh(int mainIndex, int selectedIndex)
@@ -1353,6 +1389,13 @@ void BI_InitializeCommands()
 	BattleInterface.Commands.Cabin.texNum	= BI_ICONS_TEXTURE_COMMAND;
 	BattleInterface.Commands.Cabin.event	= "BI_Cabin";
 	BattleInterface.Commands.Cabin.note	    = "Каюта";
+
+    BattleInterface.Commands.Lanterns.enable = false;
+    BattleInterface.Commands.Lanterns.picNum = 76;
+    BattleInterface.Commands.Lanterns.selPicNum = 77;
+    BattleInterface.Commands.Lanterns.texNum = BI_ICONS_TEXTURE_COMMAND;
+    BattleInterface.Commands.Lanterns.event = "BI_Lanterns";
+    BI_LanternsRefresh(GetMainCharacterIndex(), -1);
 	
 	BattleInterface.Commands.ImmediateDeath.enable	= false;
 	BattleInterface.Commands.ImmediateDeath.picNum	= 43;    // это чит

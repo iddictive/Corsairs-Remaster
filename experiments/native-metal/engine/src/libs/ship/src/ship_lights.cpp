@@ -508,18 +508,20 @@ void ShipLights::AddLights(VAI_OBJBASE *pObject, MODEL *pModel, bool bLights, bo
     // A loaded ship mounts after the current sea weather has been created.
     // Equal flags are the previous weather snapshot. Lights=0/Flares=1 is
     // the persisted blackout from Ship_SetLightsOff, not a daytime snapshot.
-    if (bLights == bFlares && pSea && pSea->AttributesPointer)
+    auto *character = pObject->GetACharacter();
+    auto *state = character ? character->GetAttributeClass("Ship") : nullptr;
+    const bool manualLanterns = state && state->GetAttribute("LanternOverride");
+    if (!manualLanterns && bLights == bFlares && pSea && pSea->AttributesPointer)
     {
         const bool enabled = pSea->AttributesPointer->GetAttributeAsDword("Lights", bLights) != 0;
         if (enabled != bLights)
         {
             bLights = bFlares = enabled;
-            if (auto *character = pObject->GetACharacter())
-                if (auto *state = character->GetAttributeClass("Ship"))
-                {
-                    state->SetAttributeUseDword("Lights", enabled);
-                    state->SetAttributeUseDword("Flares", enabled);
-                }
+            if (state)
+            {
+                state->SetAttributeUseDword("Lights", enabled);
+                state->SetAttributeUseDword("Flares", enabled);
+            }
         }
     }
     for (auto i = first; i < aLights.size(); ++i)
