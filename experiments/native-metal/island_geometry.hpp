@@ -21,12 +21,18 @@ inline std::string textureStem(std::string_view value){
     for(std::string_view suffix:{".tga.tx",".tga",".tx"})if(stem.ends_with(suffix)){stem.resize(stem.size()-suffix.size());break;}
     return stem;
 }
-inline bool refinableTerrainTexture(std::string_view value){
+enum class Cover : uint8_t { none=0, rock=1, jungle=2 };
+inline Cover terrainCover(std::string_view value,bool includeAppearanceOnly=true){
     const std::string stem=textureStem(value);
     // These are opaque continuous island surfaces.  An island GM can also
     // contain towns, reefs and alpha-tested foliage; those keep authored draws.
-    return stem=="jungle_gray" || stem=="jungle1" || stem=="rockk1" || stem=="rockk2" ||
-           stem=="rockk3" || stem=="rockk4" || stem=="rockk5";
+    if(stem=="jungle_gray" || stem=="jungle1")return Cover::jungle;
+    if(stem=="rockk1" || (includeAppearanceOnly && stem=="rockk1a") || stem=="rockk2" || stem=="rockk3" ||
+       stem=="rockk4" || stem=="rockk5")return Cover::rock;
+    return Cover::none;
+}
+inline bool refinableTerrainTexture(std::string_view value){
+    return terrainCover(value,false)!=Cover::none;
 }
 inline bool islandModelPath(std::string_view value){
     std::string path(value);for(char&c:path){if(c=='\\')c='/';else c=char(std::tolower(static_cast<unsigned char>(c)));}
@@ -52,7 +58,7 @@ struct Vertex {
     P p,n; uint32_t color; std::array<float,8> uv{};
 };
 static_assert(sizeof(Vertex)==60,"RDF static vertex prefix and UV layout");
-struct Face {std::array<Vertex,3> v;int object,material;};
+struct Face {std::array<Vertex,3> v;int object,material;bool appearanceOnly=false;};
 struct Group {P sum{},normal{};float highestNeighbor=-1.e10f;int material=-1;bool boundary=false,hard=false;};
 struct Surface {
     struct KeyHash {
@@ -178,6 +184,7 @@ struct Surface {
         }
     }
     std::vector<Vertex> refine(const Face&f)const{
+        if(f.appearanceOnly)return {f.v[0],f.v[1],f.v[2]};
         std::array<Vertex,6> points{f.v[0],f.v[1],f.v[2]};
         std::array<const Edge*,3> sides;
         unsigned mask=0,triangles=1;
@@ -225,6 +232,40 @@ struct Surface {
         return result;
     }
 };
+// The GM splits ground cover into separate objects. Match their original
+// positions before PN subdivision; the two authored UV sets stay untouched.
+// UV2 on render chunks carries (side, distance to contact in metres).
+inline void markCoverContacts(std::vector<Face>& faces,const std::vector<Cover>& objects){
+    struct Contact { unsigned sides=0; float distance=1.e6f; };
+    std::unordered_map<P,Contact,Surface::KeyHash> points;
+    points.reserve(faces.size());
+    for(const auto&f:faces)if(objects[f.object]!=Cover::none)
+        for(const auto&v:f.v)points[v.p].sides|=unsigned(objects[f.object]);
+    std::vector<bool> touches(objects.size());
+    for(const auto&f:faces)if(objects[f.object]!=Cover::none){
+        // At a two-corner contact use distance to the segment rather than
+        // either endpoint. A long, thin triangle must not pinch the blend.
+        Contact* c[3];
+        for(unsigned i=0;i<3;i++)c[i]=&points.at(f.v[i].p);
+        for(unsigned i=0;i<3;i++)if(c[i]->sides==3){
+            touches[f.object]=true;
+            c[i]->distance=0.f;
+            unsigned j=(i+1)%3,k=(i+2)%3;
+            const P a=f.v[i].p;
+            if(c[j]->sides==3){
+                const P edge=sub(f.v[j].p,a),d=sub(f.v[k].p,a);
+                const float t=std::clamp(dot(d,edge)/std::max(dot(edge,edge),1.e-8f),0.f,1.f);
+                c[k]->distance=std::min(c[k]->distance,length(sub(d,mul(edge,t))));
+            }else if(c[k]->sides!=3){
+                for(auto n:{j,k})c[n]->distance=std::min(c[n]->distance,length(sub(f.v[n].p,a)));
+            }
+        }
+    }
+    for(auto&f:faces)if(touches[f.object])for(auto&v:f.v){
+        v.uv[4]=objects[f.object]==Cover::jungle?1.f:-1.f;
+        v.uv[5]=points.at(v.p).distance;
+    }
+}
 struct Chunk {std::vector<Vertex> vertices;std::vector<uint16_t> indices;};
 inline std::vector<Chunk> chunks(const Surface&surface,const std::vector<Face>&faces,int object){
     std::vector<Chunk> result;std::unordered_map<std::array<uint32_t,15>,uint16_t,Surface::KeyHash> lookup;

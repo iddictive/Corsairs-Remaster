@@ -769,18 +769,23 @@ GEOM::GEOM(const char *fname, const char *lightname, GEOM_SERVICE &_srv, int32_t
 #endif
 #ifdef STORM_METAL_ISLAND_GEOMETRY_BRIDGE
     if (captureIsland && !islandTriangles.empty()) {
-        std::vector<island_geometry::Face> faces;
-        std::vector<std::array<uint32_t,3>> faceColourIndices;
+        std::vector<island_geometry::Face> faces, appearance;
+        std::vector<std::array<uint32_t,3>> faceColourIndices, appearanceIndices;
+        std::vector<island_geometry::Cover> covers(rhead.nobjects);
         for (int o=0; o<rhead.nobjects; ++o) {
             const auto& ob=object[o];
             if (!(ob.flags & VISIBLE) || ob.vertex_buff<0 || ob.vertex_buff>=rhead.nvrtbuffs) continue;
             const int materialIndex=ob.material;
             if(materialIndex<0 || materialIndex>=rhead.nmaterials)continue;
             const int textureIndex=rmat[materialIndex].texture[0];
-            if(textureIndex<0 || textureIndex>=rhead.ntextures ||
-               !island_geometry::refinableTerrainTexture(&globname[tname[textureIndex]]))continue;
+            if(textureIndex<0 || textureIndex>=rhead.ntextures)continue;
+            const auto* textureName=&globname[tname[textureIndex]];
+            const auto cover=island_geometry::terrainCover(textureName,refineIsland);
+            if(cover==island_geometry::Cover::none)continue;
+            const bool appearanceOnly=!island_geometry::refinableTerrainTexture(textureName);
             const auto& bytes=islandVertices[ob.vertex_buff]; const auto& vb=vbuff[ob.vertex_buff];
             if (bytes.empty() || vb.stride<36 || vb.stride>60) continue;
+            if(vb.type<2)covers[o]=cover;
             for (int t=0; t<ob.ntriangles; ++t) {
                 const int triangle=ob.striangle+t;
                 if (triangle<0 || size_t(triangle)>=islandTriangles.size()) continue;
@@ -792,24 +797,34 @@ GEOM::GEOM(const char *fname, const char *lightname, GEOM_SERVICE &_srv, int32_t
                     std::memcpy(&face.v[j],bytes.data()+size_t(vertex)*vb.stride,vb.stride);
                     colourIndices[j]=uint32_t(colourOffsets[ob.vertex_buff]+size_t(vertex));
                 }
-                if(valid){faces.push_back(face);faceColourIndices.push_back(colourIndices);}
+                if(valid){
+                    face.appearanceOnly=appearanceOnly;
+                    (appearanceOnly?appearance:faces).push_back(face);
+                    (appearanceOnly?appearanceIndices:faceColourIndices).push_back(colourIndices);
+                }
             }
         }
         storm_metal::weatherTerrain.capture(static_cast<GEOS *>(this),faces);
+        // Jamaica's rockK1a also meets jungle, but is not a PN/weather surface.
+        faces.insert(faces.end(),appearance.begin(),appearance.end());
+        faceColourIndices.insert(faceColourIndices.end(),appearanceIndices.begin(),appearanceIndices.end());
+        if(refineIsland)island_geometry::markCoverContacts(faces,covers);
         islandDraws.resize(rhead.nobjects);
         size_t inputTriangles=0,outputTriangles=0;
         for(int o=0;refineIsland && o<rhead.nobjects;o++) {
             std::vector<island_geometry::Face> objectFaces;for(const auto& face:faces)if(face.object==o)objectFaces.push_back(face);
             if(objectFaces.empty())continue;
             island_geometry::Surface surface(objectFaces);
-            if(std::none_of(objectFaces.begin(),objectFaces.end(),[&](const auto&f){
+            const bool contact=covers[o]!=island_geometry::Cover::none && objectFaces.front().v[0].uv[4]!=0.f;
+            if(!contact && objectFaces.front().appearanceOnly)continue;
+            if(!contact && std::none_of(objectFaces.begin(),objectFaces.end(),[&](const auto&f){
                 return surface.splitEdge(f.v[0],f.v[1])||surface.splitEdge(f.v[1],f.v[2])||surface.splitEdge(f.v[2],f.v[0]);
             }))continue;
             const auto& original=vbuff[object[o].vertex_buff];
             bool valid=true;
             for(const auto& chunk:island_geometry::chunks(surface,objectFaces,o)) {
-                IslandDraw draw;draw.stride=original.stride;draw.vertices=int(chunk.vertices.size());draw.triangles=int(chunk.indices.size()/3);
-                draw.vb=srv.CreateVertexBuffer(original.type,draw.vertices*draw.stride);
+                IslandDraw draw;draw.stride=contact?sizeof(RDF_VERTEX2):original.stride;draw.vertices=int(chunk.vertices.size());draw.triangles=int(chunk.indices.size()/3);
+                draw.vb=srv.CreateVertexBuffer(contact?2:original.type,draw.vertices*draw.stride);
                 draw.ib=srv.CreateIndexBuffer(int(chunk.indices.size()*sizeof(uint16_t)));
                 auto* vertices=static_cast<uint8_t*>(srv.LockVertexBuffer(draw.vb));
                 auto* indices=srv.LockIndexBuffer(draw.ib);
@@ -893,11 +908,12 @@ bool GEOM::PrepareLightPath(const char *file)
                 for(const auto&face:faces)if(face.object==int(o))objectFaces.push_back(face);
                 if(objectFaces.empty())return fail("pn-source");
                 island_geometry::Surface surface(objectFaces);
-                const auto&original=vbuff[object[o].vertex_buff];
+                const auto stride=islandDraws[o].front().stride;
+                const int type=(stride-sizeof(RDF_VERTEX0))/8;
                 for(const auto&chunk:island_geometry::chunks(surface,objectFaces,int(o))){
                     pending.islands[o].emplace_back();auto&draw=pending.islands[o].back();
-                    draw.stride=original.stride;draw.vertices=int(chunk.vertices.size());draw.triangles=int(chunk.indices.size()/3);
-                    draw.vb=srv.CreateVertexBuffer(original.type,draw.vertices*draw.stride);
+                    draw.stride=stride;draw.vertices=int(chunk.vertices.size());draw.triangles=int(chunk.indices.size()/3);
+                    draw.vb=srv.CreateVertexBuffer(type,draw.vertices*draw.stride);
                     draw.ib=srv.CreateIndexBuffer(draw.triangles*3*int(sizeof(uint16_t)));
                     auto*vertices=draw.vb>=0?static_cast<uint8_t*>(srv.LockVertexBuffer(draw.vb)):nullptr;
                     auto*indices=draw.ib>=0?srv.LockIndexBuffer(draw.ib):nullptr;

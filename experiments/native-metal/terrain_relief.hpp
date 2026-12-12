@@ -24,6 +24,40 @@ inline float terrainReliefHeight(std::string_view label) {
 }
 
 inline constexpr const char *terrainReliefMSL = R"MSL(
+// Shared metre-scale patches on the island, independent of the two UV charts,
+// the rebased camera and the telescope's zoom. No extra texture reads.
+float islandCoverNoise(float2 p) {
+    int2 cell=int2(floor(p));
+    float2 t=smoothstep(0.f,1.f,fract(p));
+    constexpr uint seed=0x71b34f29u;
+    float4 corners=float4(antiTilingHash(cell,seed),antiTilingHash(cell+int2(1,0),seed),
+                          antiTilingHash(cell+int2(0,1),seed),antiTilingHash(cell+1,seed));
+    float2 row=mix(corners.xz,corners.yw,t.x);
+    return mix(row.x,row.y,t.y)*(2.f/4294967296.f)-1.f;
+}
+
+float3 islandTerrainAlbedo(float3 source,float2 contact,float3 local,float3 normal) {
+    float side=contact.x, distance=contact.y;
+    if(abs(abs(side)-1.f)>.001f)return source;
+    // Green ground textures are darker and yellower than the adjoining
+    // stone. Retain their canopy contrast and open the deepest greens.
+    float y=dot(source,float3(.2126f,.7152f,.0722f));
+    float3 base=side>0.f ? mix(source,float3(y),.17f)*(1.f+.11f*(1.f-y)) : source;
+    float2 p=local.xz+local.y*float2(.47f,-.69f);
+    float footprint=max(length(dfdx(p)),length(dfdy(p)));
+    if(distance>=26.f)return base;
+    float broad=islandCoverNoise(p/19.f)*(1.f-smoothstep(8.f,23.f,footprint));
+    float small=islandCoverNoise(p/3.7f)*(1.f-smoothstep(1.6f,5.f,footprint));
+    float width=16.f+7.f*broad+3.f*small;
+    float t=distance/width;
+    // Shared scrub and exposed stone meet on the same line from either
+    // material. Steep faces shed soil, sheltered ledges keep more canopy.
+    float soil=.52f+(normal.y-.70f)*.60f+.42f*broad+.25f*small+side*t*.5f;
+    float3 stone=float3(.38f,.36f,.30f), leaves=float3(.26f,.33f,.17f);
+    float3 edge=mix(stone,leaves,smoothstep(.0f,1.f,soil))*(1.f+.27f*small-.17f*broad);
+    return mix(base,edge,.78f*(1.f-smoothstep(0.f,1.f,t)));
+}
+
 // Reconstruct the surface gradient from the filtered diffuse sample itself.
 // It already includes the authored UV orientation, mip and stochastic blends.
 float3 terrainRelight(float3 lit, float3 direct, float visibility, float3 normal,

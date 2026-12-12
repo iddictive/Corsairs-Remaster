@@ -32,9 +32,10 @@ struct LandShadow {
  static constexpr float SeaSunFadeEnd=880.f;
  static constexpr float SunDepthOffset=120.f;
  static constexpr float SunDepthEnvelope=240.f;
- static constexpr float SeaSunDepthOffset=600.f;
- static constexpr float SeaSunDepthEnvelope=1200.f;
- bool sunDepthsReady=false;
+ // A grazing sun projects the horizontal fade radius onto light-space Z.
+ static constexpr float SeaSunDepthEnvelope=SeaFarSunCoverage;
+ static constexpr float SeaSunDepthOffset=SeaSunDepthEnvelope*.5f;
+ bool sunDepthsReady=false,sunDepthsCoverWater=false;
  size_t sunDepthPacketCount=0;
  simd_float4x4 cachedNearLight=matrix_identity_float4x4,cachedFarLight=matrix_identity_float4x4;
  simd_float3 cachedSunFocus{};
@@ -491,17 +492,31 @@ fragment AimReceiverO fs_deck_skyfog_aim(STORM_DECK_INPUT,STORM_DECK_MAPS,STORM_
    if(!hasViewport||viewport.originX!=v.originX||viewport.originY!=v.originY||viewport.width!=v.width||viewport.height!=v.height||viewport.znear!=v.znear||viewport.zfar!=v.zfar){[e setViewport:v];viewport=v;hasViewport=true;}
   }
  };
- bool renderSunDepths(id<MTLDevice>device,id<MTLCommandBuffer>command,id<MTLTexture>color,id<MTLTexture>depth,simd_float4x4 view,simd_float3 direction){
-  if(overBudget||packets.empty()||!depth||!prepare(device,color.pixelFormat,depth.pixelFormat))return false;
-  if(sunDepthsReady&&sunDepthPacketCount==packets.size())return true;
-  auto inv=simd_inverse(view);simd_float3 focus=inv.columns[3].xyz;auto z=simd_normalize(direction);simd_float3 up=std::abs(z.y)>.95f?simd_make_float3(0,0,1):simd_make_float3(0,1,0);auto x=simd_normalize(simd_cross(up,z));auto y=simd_cross(z,x);
+ void seaSampling(simd_float2 seaOrigin,simd_float4x4 (&light)[2],simd_float4&focus)const{
+  // SEA subtracts an XZ offset only. Caster packets use the full XYZ rebase.
+  const auto shift=worldOrigin+simd_make_float3(seaOrigin.x,0.f,seaOrigin.y);
+  auto seaToPacket=matrix_identity_float4x4;
+  seaToPacket.columns[3]=simd_make_float4(shift,1.f);
+  light[0]=simd_mul(cachedNearLight,seaToPacket);
+  light[1]=simd_mul(cachedFarLight,seaToPacket);
+  focus=simd_make_float4(cachedSunFocus-shift,SunCascadeSplit);
+ }
+ bool renderSunDepths(id<MTLDevice>device,id<MTLCommandBuffer>command,id<MTLTexture>color,id<MTLTexture>depth,simd_float3 eye,simd_float3 direction,bool waterReceiver=false){
+  // The registry cap stops collection; don't also discard every retained ship.
+  if(packets.empty()||!depth||!prepare(device,color.pixelFormat,depth.pixelFormat))return false;
+  if(sunDepthsReady&&sunDepthPacketCount==packets.size()&&(!waterReceiver||sunDepthsCoverWater))return true;
+  const simd_float3 worldFocus=locationActive?eye:simd_make_float3(eye.x,0.f,eye.z);
+  const auto focus=worldFocus+worldOrigin;
+  auto z=simd_normalize(direction);simd_float3 up=std::abs(z.y)>.95f?simd_make_float3(0,0,1):simd_make_float3(0,1,0);auto x=simd_normalize(simd_cross(up,z));auto y=simd_cross(z,x);
   // A directional ray keeps its X/Y light coordinates. A caster outside the
   // visible receivers' footprint cannot shade them, regardless of distance.
   // Unknown receivers retain the original full-cascade path.
   const simd_float3 lightAxes[]={x,y,z};
   storm_metal::LightBounds receiversInLight{{INFINITY,INFINITY,INFINITY},{-INFINITY,-INFINITY,-INFINITY}};
-  bool receiverFootprintKnown=!locationActive,hasVisibleReceiver=false;
-  for(const auto&p:packets)if(p.receiverVisible){
+  // Water is not in packets. A ship outside the visible model bounds can
+  // still shade the sea; use the cascade frustum alone in that case.
+  bool receiverFootprintKnown=!locationActive&&!waterReceiver,hasVisibleReceiver=false;
+  if(receiverFootprintKnown)for(const auto&p:packets)if(p.receiverVisible){
    hasVisibleReceiver=true;storm_metal::LightBounds bound;
    if(!knownRegistryBounds(p)||!storm_metal::projectLightBounds(p.registryBounds.minimum,p.registryBounds.maximum,lightAxes,bound)){receiverFootprintKnown=false;break;}
    receiversInLight.minimum=simd_min(receiversInLight.minimum,bound.minimum);
@@ -515,8 +530,14 @@ fragment AimReceiverO fs_deck_skyfog_aim(STORM_DECK_INPUT,STORM_DECK_MAPS,STORM_
   const float farDepthEnv=locationActive?SunDepthEnvelope:SeaSunDepthEnvelope;
   const float receiverPadding=6.5f*farCoverage/float(sunShadowResolution);
   auto makeCascade=[&](float coverage,float depthOffset,float depthEnv,simd_float3&outCenter){
-  float cascadeTexel=coverage/float(sunShadowResolution);float lx=std::floor(simd_dot(x,focus)/cascadeTexel)*cascadeTexel,ly=std::floor(simd_dot(y,focus)/cascadeTexel)*cascadeTexel;
-  outCenter=focus+x*(lx-simd_dot(x,focus))+y*(ly-simd_dot(y,focus));const float halfCoverage=coverage*.5f;
+  // Snap in world space. In packet space the camera is normally at zero,
+  // so snapping there would drag the texel grid with every camera movement.
+  const float cascadeTexel=coverage/float(sunShadowResolution);
+  const auto snap=[&](simd_float3 axis){
+   const float p=simd_dot(axis,worldFocus);
+   return std::round(p/cascadeTexel)*cascadeTexel-p;
+  };
+  outCenter=focus+x*snap(x)+y*snap(y);const float halfCoverage=coverage*.5f;
   simd_float4x4 light;light.columns[0]={x.x/halfCoverage,y.x/halfCoverage,z.x/depthEnv,0};light.columns[1]={x.y/halfCoverage,y.y/halfCoverage,z.y/depthEnv,0};light.columns[2]={x.z/halfCoverage,y.z/halfCoverage,z.z/depthEnv,0};light.columns[3]={-simd_dot(x,outCenter)/halfCoverage,-simd_dot(y,outCenter)/halfCoverage,(depthOffset-simd_dot(z,outCenter))/depthEnv,1};return light;
  };
  simd_float3 nearCenter{},farCenter{};
@@ -557,11 +578,11 @@ fragment AimReceiverO fs_deck_skyfog_aim(STORM_DECK_INPUT,STORM_DECK_MAPS,STORM_
  };
  renderDepthCascade(map,nearLight,SunDepthEnvelope);
  renderDepthCascade(farMap,farLight,farDepthEnv);
- sunDepthsReady=true;sunDepthPacketCount=packets.size();
+ sunDepthsReady=true;sunDepthsCoverWater=waterReceiver;sunDepthPacketCount=packets.size();
  return true;
  }
- bool encode(id<MTLDevice>device,id<MTLCommandBuffer>command,id<MTLTexture>color,id<MTLTexture>depth,simd_float4x4 view,simd_float3 direction,bool receivers=true,simd_float4x4*outLight=nullptr){
- if(receivers&&resolved)return applied;if(receivers)resolved=true;if(!renderSunDepths(device,command,color,depth,view,direction))return false;
+ bool encode(id<MTLDevice>device,id<MTLCommandBuffer>command,id<MTLTexture>color,id<MTLTexture>depth,simd_float3 eye,simd_float3 direction,bool receivers=true,simd_float4x4*outLight=nullptr){
+ if(receivers&&resolved)return applied;if(receivers)resolved=true;if(!renderSunDepths(device,command,color,depth,eye,direction))return false;
  if(outLight)*outLight=cachedNearLight;
   if(!receivers)return true;
   if(!locationActive&&!loggedRegistryCoverage){fprintf(stderr,"[StormMetal] world shadow registry: domain=sea/deck draws=%zu scopes=(%u,%u,%u) vertices=(%zu,%zu,%zu)\n",packets.size(),registryDraws[0],registryDraws[1],registryDraws[2],registryVertices[0],registryVertices[1],registryVertices[2]);loggedRegistryCoverage=true;}

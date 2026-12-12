@@ -263,6 +263,7 @@ float4 shadeFixedFunction(O v,constant U& u,array<texture2d<float>,8> t,array<sa
 #ifdef STORM_METAL_SHIP_FIRE_SURFACE
  if(i==0)tex.rgb=shipFireMaterialAlbedo(tex.rgb,burn,(u.shipFire.fromModel*float4(v.localPosition,1)).xyz);
 #endif
+ if(i==0&&land&&u.depthMode.y&&abs(v.uv23.x)>.5f)tex.rgb=islandTerrainAlbedo(tex.rgb,v.uv23.xy,v.localPosition,v.landNormal);
  if(i==0)baseColor=tex.rgb;
  if(i==0&&land&&u.terrainSun.w>0.f){
   v.c.rgb=terrainRelight(v.c.rgb,v.directSun,deckSun,v.landNormal,v.localPosition,land->world,v.fog,tex.rgb,u.terrainSun);
@@ -1255,6 +1256,10 @@ fragment DepthOut depth_copy_fs(float4 p [[position]],depth2d<float> source [[te
   }
   pendingForestExpands.clear();
  }
+ simd_float3 shadowCameraWorld(){
+  simd_float4x4 viewMatrix;std::memcpy(&viewMatrix,&matrices[storm_render::TransformView],sizeof(viewMatrix));
+  return inverseViewForDraw(viewMatrix).columns[3].xyz-landShadow.worldOrigin;
+ }
  void resolveTraversalShadow(){
   if(!back||target!=back||!landShadow.enabled||landShadow.locationActive||landShadow.resolved||landShadow.packets.empty()||zbuffer!=depth)return;
   if(std::none_of(landShadow.packets.begin(),landShadow.packets.end(),[](const auto&p){return p.receiverVisible;})){landShadow.resolved=true;return;}
@@ -1273,15 +1278,22 @@ fragment DepthOut depth_copy_fs(float4 p [[position]],depth2d<float> source [[te
   const bool sunEnabled=sun.valid;
   const simd_float3 direction=sun.direction;
   if((!sunEnabled||simd_length(direction)<=.001f)&&!pointCount){landShadow.resolved=true;return;}
-flushPendingClear();finish();if(!prepareLocalWeather())return;if(!command)command=[queue commandBuffer];dispatchPendingForestExpands();landShadow.fogEnvironment=skyFogEnvironmentCurrent()?volumetricSky.fogEnvironment:nil;localWeather.bind(nil,landShadow.localFog,landShadow.worldOrigin);landShadow.localFog.options.z*=float(atmosphereCurrent()&&!(landShadow.locationActive&&landShadow.indoor));landShadow.localVolume=localWeather.transport ?: volumetricSky.shape;bool applied=false;simd_float4x4 sunLight{},sunView{};const simd_float4x4*combinedSun=nullptr;
-  if(sunEnabled&&simd_length(direction)>.001f){memcpy(&sunView,&matrices[storm_render::TransformView],64);if(pointCount){applied|=landShadow.encode(metal,command,sceneColor(),sceneDepth(),sunView,direction,false,&sunLight);combinedSun=&sunLight;}else applied|=landShadow.encode(metal,command,sceneColor(),sceneDepth(),sunView,direction);}
+flushPendingClear();finish();if(!prepareLocalWeather())return;if(!command)command=[queue commandBuffer];dispatchPendingForestExpands();landShadow.fogEnvironment=skyFogEnvironmentCurrent()?volumetricSky.fogEnvironment:nil;localWeather.bind(nil,landShadow.localFog,landShadow.worldOrigin);landShadow.localFog.options.z*=float(atmosphereCurrent()&&!(landShadow.locationActive&&landShadow.indoor));landShadow.localVolume=localWeather.transport ?: volumetricSky.shape;bool applied=false;simd_float4x4 sunLight{};simd_float3 sunEye{};const simd_float4x4*combinedSun=nullptr;
+  if(sunEnabled&&simd_length(direction)>.001f){
+   sunEye=shadowCameraWorld();
+   if(pointCount){
+    if(landShadow.encode(metal,command,sceneColor(),sceneDepth(),sunEye,direction,false,&sunLight)){
+     applied=true;combinedSun=&sunLight;
+    }
+   }else applied|=landShadow.encode(metal,command,sceneColor(),sceneDepth(),sunEye,direction);
+  }
   if(pointCount&&landShadow.beginTraversalPointFrame()){
    landShadow.finishRegistry();std::array<LandShadow::TraversalPoint,8> points{};unsigned ready=0;
    // These lamps were consumed by this frame's visible receiver packets. Their
    // authored Range bounds illumination; camera distance cannot discard shadows.
    for(unsigned i=0;i<pointCount;i++){const auto&light=selected[i];const simd_float3 absolute={light.position[0],light.position[1],light.position[2]},relative=absolute-landShadow.worldOrigin;const float position[]={relative.x,relative.y,relative.z};if(landShadow.encodePointCube(metal,command,light.id,position,light.range))points[ready++]={light.id,absolute,light.range};}
    if(ready)applied|=landShadow.encodeTraversalPointReceivers(metal,command,sceneColor(),sceneDepth(),points.data(),ready,combinedSun);
-   else if(combinedSun)applied|=landShadow.encode(metal,command,sceneColor(),sceneDepth(),sunView,direction);
+   else if(combinedSun)applied|=landShadow.encode(metal,command,sceneColor(),sceneDepth(),sunEye,direction);
    landShadow.endTraversalPointFrame();
   }
   if(applied)sceneAA().invalidate(true,false);landShadow.resolved=true;landShadow.applied|=applied;
@@ -2315,11 +2327,10 @@ storm_render::Result applyStateLegacy(uint64_t shaderKey,id<MTLLibrary> shaderLi
  if(modernPass&&kind==SeaShaderKind::Sea2&&!interfaceBackSceneActive&&target==back&&zbuffer==depth&&landShadow.enabled&&!landShadow.locationActive&&!landShadow.packets.empty()){
   const auto sun=landShadow.traversalSunSnapshot();
   if(sun.valid&&simd_length(sun.direction)>.001f){
-   simd_float4x4 sunView{};memcpy(&sunView,&matrices[storm_render::TransformView],64);
+   const auto sunEye=shadowCameraWorld();
    flushPendingClear();finish();if(!command)command=[queue commandBuffer];
-   if(command&&landShadow.renderSunDepths(metal,command,sceneColor(),sceneDepth(),sunView,sun.direction)){
-    uniforms.sunWorld[0]=landShadow.cachedNearLight;uniforms.sunWorld[1]=landShadow.cachedFarLight;
-    uniforms.sunFocusSplits={landShadow.cachedSunFocus.x,landShadow.cachedSunFocus.y,landShadow.cachedSunFocus.z,LandShadow::SunCascadeSplit};
+   if(command&&landShadow.renderSunDepths(metal,command,sceneColor(),sceneDepth(),sunEye,sun.direction,true)){
+    landShadow.seaSampling(uniforms.vc[241].xy,uniforms.sunWorld,uniforms.sunFocusSplits);
     uniforms.seaShadowSpec={1.f,1.f/float(landShadow.sunShadowResolution),LandShadow::SeaSunFadeStart,LandShadow::SeaSunFadeEnd};
     seaShadows=true;
    }
@@ -3987,8 +3998,8 @@ extern "C" uint64_t StormMetalLegacyUnlitCpuVertices(void*pointer){return pointe
 extern "C" bool StormMetalResolveLandLighting(void*pointer){
  if(!pointer)return false;auto*d=static_cast<Device*>(static_cast<storm_render::Device*>(pointer));if(!d->landShadow.enabled||!d->landShadow.locationActive)return false;if(d->landShadow.prepass.frame)return d->landShadow.applied;if(d->landShadow.resolved)return d->landShadow.applied;
  if(d->target!=d->back||d->zbuffer!=d->depth||!d->command||!d->enabled[0]||d->lights[0].Type!=storm_render::LightKind::Directional){d->landShadow.resolved=true;return false;}
- auto&sun=d->lights[0];simd_float3 direction={sun.Direction.x,sun.Direction.y,sun.Direction.z};if(simd_length(direction)<.001f){d->landShadow.resolved=true;return false;}simd_float4x4 view;memcpy(&view,&d->matrices[storm_render::TransformView],64);d->flushPendingClear();d->finish();
- d->sceneAA().invalidate(true,false);return d->landShadow.encode(d->metal,d->command,d->sceneColor(),d->sceneDepth(),view,direction);
+ auto&sun=d->lights[0];simd_float3 direction={sun.Direction.x,sun.Direction.y,sun.Direction.z};if(simd_length(direction)<.001f){d->landShadow.resolved=true;return false;}d->flushPendingClear();d->finish();
+ d->sceneAA().invalidate(true,false);return d->landShadow.encode(d->metal,d->command,d->sceneColor(),d->sceneDepth(),d->shadowCameraWorld(),direction);
 }
 
 extern "C" bool StormMetalCanApplyGraphicsSettings(void*pointer,uint32_t flags,uint32_t shadowQuality){return pointer&&static_cast<Device*>(static_cast<storm_render::Device*>(pointer))->canApplyGraphicsSettings(flags,shadowQuality);}
