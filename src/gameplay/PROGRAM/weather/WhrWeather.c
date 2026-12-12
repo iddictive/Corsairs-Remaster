@@ -212,6 +212,13 @@ void Whr_UpdateWeather()
 	MoveWeatherToLayers(sti(sNewExecuteLayer), sti(sNewRealizeLayer));
 }
 
+void Whr_RefreshClockDisplay()
+{
+    if (IsEntity(&BattleInterface))
+        BattleInterface.textinfo.Date.text = XI_convertString("Date:") + GetQuestBookData();
+    if (IsEntity(&objLandInterface)) RefreshLandTime();
+}
+
 void Whr_LoadNextWeather(int nPlus)
 {
 	if (!isEntity(&Weather)) { return; }
@@ -257,6 +264,7 @@ void Whr_LoadNextWeather(int nPlus)
 
 	aref	aCurWeather = GetCurrentWeather();
 	Weather.Time.time = GetTime();
+	Whr_RefreshClockDisplay();
 	Whr_ApplySkyTint(GetTime());
 	Whr_RefreshAppearance();
 	if (bSeaActive && !bAbordageStarted && IsEntity(&Sea)) {
@@ -309,6 +317,7 @@ void Whr_TimeUpdate()
     Environment.date.sec=MakeInt(((fTime-hour)*60-sti(Environment.date.min))*60);
     worldMap.date.hour=hour; worldMap.date.min=Environment.date.min;
     if (hour<oldHour) { AddDataToCurrent(0,0,1); Weather.Time.time=GetTime(); }
+    Whr_RefreshClockDisplay();
     if (hour!=oldHour) {
         iCurWeatherNum=FindWeatherByHour(hour);
         if (iCurWeatherNum<0) iCurWeatherNum=0;
