@@ -5,6 +5,9 @@
 #ifndef CORSAIRS_GIT_COMMIT
 #define CORSAIRS_GIT_COMMIT ""
 #endif
+#ifndef CORSAIRS_GIT_BASE
+#define CORSAIRS_GIT_BASE ""
+#endif
 
 namespace storm::game_updater
 {
@@ -30,6 +33,11 @@ const char *InstalledGitCommit()
 {
     static constexpr const char *kCommit = CORSAIRS_GIT_COMMIT;
     return IsValidSha40(kCommit) ? kCommit : "";
+}
+
+const char *InstalledGitBase()
+{
+    return IsValidSha40(CORSAIRS_GIT_BASE) ? CORSAIRS_GIT_BASE : "";
 }
 
 } // namespace storm::game_updater

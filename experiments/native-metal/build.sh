@@ -36,11 +36,17 @@ git_commit=$(git -C "$root/../.." rev-parse HEAD 2>/dev/null || echo "")
 if [[ ! "$git_commit" =~ ^[0-9a-f]{40}$ ]]; then
  git_commit=""
 fi
+# Local HEAD may not exist on GitHub yet. The tracking tip itself
+# is not necessarily an ancestor (e.g. building an older checkout).
+git_base=$(git -C "$root/../.." merge-base "$git_commit" refs/remotes/origin/main 2>/dev/null || true)
+if [[ ! "$git_base" =~ ^[0-9a-f]{40}$ ]]; then
+ git_base=""
+fi
 cmake -S "$root" -B "$root/.cache/build" -G Ninja \
  -DCMAKE_BUILD_TYPE=Release -DCMAKE_OSX_DEPLOYMENT_TARGET=15.0 -DSTORM_ENABLE_AUDIO=ON \
  -DSTORM_SOURCE="$root/engine" -DMETAL_DEPENDENCIES="$dependency_root" -DCONAN_DATA="$conan_data" \
  -DSDL2_DIR="$dependency_root/d3d9/sdl2-fixed/lib/cmake/SDL2" \
- -DCORSAIRS_GIT_COMMIT="$git_commit" \
+ -DCORSAIRS_GIT_COMMIT="$git_commit" -DCORSAIRS_GIT_BASE="$git_base" \
  > "$root/.cache/configure.log" 2>&1 || {
  tail -50 "$root/.cache/configure.log" >&2
  exit 1

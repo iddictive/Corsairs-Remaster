@@ -1,6 +1,7 @@
 #include "game_updater.h"
 
 #ifdef __APPLE__
+#import <Foundation/Foundation.h>
 #include <array>
 #include <cctype>
 #include <cerrno>
@@ -14,6 +15,7 @@
 #include <spawn.h>
 #include <sys/stat.h>
 #include <sys/wait.h>
+#include <string_view>
 #include <thread>
 #include <unistd.h>
 #include <vector>
@@ -37,8 +39,7 @@ struct UpdaterState
     std::mutex mutex;
     bool started = false;
     bool checking = false;
-    bool failed = false;
-    std::string remote_sha;
+    std::string result;
 };
 
 std::shared_ptr<UpdaterState> SharedState()
@@ -70,7 +71,7 @@ std::string ResolveCheckUrl()
     return kDefaultCheckUrl;
 }
 
-std::string FetchRemoteCommitSha(const std::string &url)
+std::string Fetch(const std::string &url, const char *accept, size_t limit)
 {
     int pipe_fds[2] = {-1, -1};
     if (pipe(pipe_fds) != 0)
@@ -90,7 +91,7 @@ std::string FetchRemoteCommitSha(const std::string &url)
     std::string arg_mt_flag = "--max-time";
     std::string arg_mt_val = "10";
     std::string arg_h = "-H";
-    std::string arg_accept = "Accept: application/vnd.github.sha";
+    std::string arg_accept = std::string("Accept: ") + accept;
     std::string arg_ua = "User-Agent: Corsairs-Iddictive-Remaster";
     std::string arg_url = url;
 
@@ -121,24 +122,31 @@ std::string FetchRemoteCommitSha(const std::string &url)
     }
 
     std::string output;
-    std::array<char, 256> buf{};
+    std::array<char, 4096> buf{};
     for (;;)
     {
         const ssize_t n = read(pipe_fds[0], buf.data(), buf.size());
+        if (n < 0 && errno == EINTR)
+            continue;
         if (n <= 0)
             break;
-        if (output.size() < 256)
+        if (output.size() <= limit)
             output.append(buf.data(), static_cast<std::size_t>(n));
     }
     close(pipe_fds[0]);
 
     int status = 0;
-    while (waitpid(pid, &status, 0) < 0 && errno == EINTR)
-    {
-    }
-    if (!WIFEXITED(status) || WEXITSTATUS(status) != 0)
+    while (waitpid(pid, &status, 0) < 0)
+        if (errno != EINTR)
+            return {};
+    if (!WIFEXITED(status) || WEXITSTATUS(status) != 0 || output.size() > limit)
         return {};
+    return output;
+}
 
+std::string FetchRemoteCommitSha(const std::string &url)
+{
+    auto output = Fetch(url, "application/vnd.github.sha", 256);
     while (!output.empty() && std::isspace(static_cast<unsigned char>(output.back())))
         output.pop_back();
     while (!output.empty() && std::isspace(static_cast<unsigned char>(output.front())))
@@ -147,6 +155,45 @@ std::string FetchRemoteCommitSha(const std::string &url)
         c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
 
     return IsLowerHex40(output) ? output : std::string{};
+}
+
+std::string QueryStatus(const std::string &url)
+{
+    const std::string installed = InstalledGitCommit();
+    if (installed.empty())
+        return "error";
+    const auto remote = FetchRemoteCommitSha(url);
+    if (remote.empty())
+        return "error";
+    if (remote == installed || remote == InstalledGitBase())
+        return "up_to_date";
+
+    // Unequal hashes alone do not establish update direction. Pin both
+    // revisions, and skip the potentially large file list on page one.
+    constexpr std::string_view suffix = "/commits/main";
+    if (!url.ends_with(suffix))
+        return "error";
+    const auto compare = url.substr(0, url.size() - suffix.size()) + "/compare/" + installed +
+                         "..." + remote + "?per_page=1&page=2";
+    const auto body = Fetch(compare, "application/vnd.github+json", 1024 * 1024);
+    if (body.empty())
+        return "error";
+
+    @autoreleasepool
+    {
+        NSData *data = [NSData dataWithBytes:body.data() length:body.size()];
+        id result = [NSJSONSerialization JSONObjectWithData:data options:0 error:nil];
+        if (![result isKindOfClass:[NSDictionary class]])
+            return "error";
+        NSDictionary *comparison = result;
+        id status = comparison[@"status"];
+        if ([status isEqual:@"ahead"])
+            return "available:" + remote.substr(0, 7);
+        if ([status isEqual:@"behind"] || [status isEqual:@"identical"])
+            return "up_to_date";
+        // Divergence or an unrecognised response is not a safe update.
+        return "error";
+    }
 }
 
 std::filesystem::path ExecutablePath()
@@ -266,52 +313,22 @@ bool AtomicWriteExecutable(const std::filesystem::path &dest, const std::string 
 std::string CheckStatus(bool force_refresh)
 {
     auto state = SharedState();
-    bool spawn_worker = false;
     {
         std::lock_guard<std::mutex> lock(state->mutex);
-        if ((!state->started || force_refresh) && !state->checking)
-        {
-            state->started = true;
-            state->checking = true;
-            state->failed = false;
-            spawn_worker = true;
-        }
-        else if (state->checking)
-        {
+        if (state->checking)
             return "checking";
-        }
-        else if (state->failed || state->remote_sha.empty())
-        {
-            return "error";
-        }
-        else
-        {
-            const std::string installed = InstalledGitCommit();
-            if (!installed.empty() && installed == state->remote_sha)
-                return "up_to_date";
-            return "available:" + state->remote_sha.substr(0, 7);
-        }
+        if (state->started && !force_refresh)
+            return state->result;
+        state->started = true;
+        state->checking = true;
     }
 
-    if (spawn_worker)
-    {
-        const std::string url = ResolveCheckUrl();
-        std::thread([state, url]() {
-            const std::string sha = FetchRemoteCommitSha(url);
-            std::lock_guard<std::mutex> lock(state->mutex);
-            state->checking = false;
-            if (sha.empty())
-            {
-                state->failed = true;
-                state->remote_sha.clear();
-            }
-            else
-            {
-                state->failed = false;
-                state->remote_sha = sha;
-            }
-        }).detach();
-    }
+    std::thread([state, url = ResolveCheckUrl()]() {
+        auto result = QueryStatus(url);
+        std::lock_guard<std::mutex> lock(state->mutex);
+        state->result = std::move(result);
+        state->checking = false;
+    }).detach();
     return "checking";
 }
 
