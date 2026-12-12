@@ -26,6 +26,14 @@ For surface comparisons use `--scenario storm_mayhem --installed --sample-sec 10
 
 ## Pending in-game comparison
 
+Hold the receiver fixed, not the light. From `experiments/native-metal`, run `python3 night_local_lighting_probe.py` for paired GPU shadow/lighting checks. A visible light in one hardware slot did not cover a catalog lamp with no slot. Compare the same patch of deck while the lamp leaves the screen, then test Enter → lantern after Cabin (day on, night off, reload, return to automatic).
+
+Check motion: offshore wind turn (`water_optics-probe`), hard stop (`ship_track_surface-probe`), then a slow camera slide past the fort cliff at 15:25 (`water_camera-probe .cache/runtime/RESOURCE/techniques` and `ocean_floor-probe`). The grid test cannot exclude gaps in individual coast meshes.
+
+Of 122 reload points screened for a 20 × 70 m hull, nine needed a nearby position; Nevis `reload_fort1` fell outside the sampled depth map. Verify its arrival on the actual model before changing port depths.
+
+Compare distant smoke and steam against the same sky in clear and foggy weather; check star edges at 1×/10×. Frame counts alone missed the underwater mode reset: require a submerged weather refresh followed by a surfaced one in `storm_mayhem`. Track performance separately in PERF-01.
+
 Metal component follow-up: the same lit patch at 93% of far clip gave main/reflection red 12/66 before and 12/12 after, and 0/0 beyond the horizon. The sky control stays opaque. The synthetic ship sample now survives both 8× and 60× magnification with forward and reverse depth. Run `ffp_lighting_gpu-probe` for draw-target parity and `water_optics-probe` for tint versus foam coverage; neither exercises the full scene.
 
 `water_optics-probe` reproduces the storm regression on `4a6afb3d`: at 9 km the reflected patch retained 0.464 contrast in dense fog. It now has zero contrast, while the 250 m control remains visible. Check the same save while panning across the screen-to-cubemap transition.
