@@ -17,7 +17,7 @@ Do **not** dump completed logs or long historical readbacks here.
 | `ISLAND-01` | Island Geom / Light | `backlog` | Fix jagged polygon faceting and abrupt adjacent dark/bright triangle shadows on islands | [ISLAND-01](active/ISLAND-01-island-smoothing-and-facet-lighting.md) |
 | `DEVX-01` | DevX / Tooling | `backlog` | Rework `run.sh` into fast cached CLI (`build`/`install`/`launch`) without raw JSON/probe output spam | [DEVX-01](active/DEVX-01-clean-fast-run-sh.md) |
 | `EX-01` | Ordnance Submodule | `backlog` | Extract explosion/shock/fire/smoke math into standalone submodule like `ballistic-missiles` with spatial smoke coalescence | [EX-01](active/EX-01-explosions-smoke-submodule.md) |
-| `CW-01` | Sea Shader | `backlog` | Balance organic water ripples & reflections without tile repetition or patchy glares (~6.2–6.4 ms GPU budget) | [CW-01](active/CW-01-water-ripples-realism.md) |
+| `CW-01` | Sea Shader | `verify` | Compare shore reflections at zoom, wake stability and storm frame pacing on the same save | [CW-01](active/CW-01-water-ripples-realism.md) |
 | `HARPOON-01` | Ordnance Physics | `backlog` | Fix infinite rope stretch; implement true tension/towing while flying | [HARPOON-01](active/HARPOON-01-tow-rope-physics.md) |
 | `LASER-01` | Weapon / Ship | `backlog` | Complete real beam damage & engaging mechanics before re-enabling weapon slot | [LASER-01](active/LASER-01-weapon-damage-and-mechanics.md) |
 | `PERF-01` (`CQ-01`) | Perf / Profiling | `in-progress` | Capture paired 5s CPU+GPU+audio heavy-battle profile (`Logs/perf-capture-latest.md`) and eliminate combat frame hitches | [PERF-01](active/PERF-01-combat-fps-and-profiling.md) |

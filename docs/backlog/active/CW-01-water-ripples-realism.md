@@ -1,9 +1,9 @@
 ---
 id: CW-01
 title: Refine sea ripples and reflections without tiling or patchy glares
-status: backlog
+status: verify
 owner: sea-renderer
-updated_at: 2026-12-03
+updated_at: 2026-12-12
 source: owner-live-test-20261203
 evidence: experiments/native-metal/sea_shaders.hpp (~6.2-6.4 ms GPU budget)
 ---
@@ -14,5 +14,11 @@ Refine sea ripples and reflections in `experiments/native-metal/sea_shaders.hpp`
 
 ## Acceptance Criteria
 
+- [ ] Same daylight shore at normal and maximum zoom: no bright seam, magnified blocks or missing reflected ships. Haze over land and its reflection should agree.
+- [ ] Orbit the moving ship at normal and high speed: stable shadow and waterline, continuous wake, sparse breaking crests but no foam blanket in calm water.
 - [ ] A/B `STORM_METAL_CAPTURE_PNG` GPU captures across open sea and shoreline showing non-tiling organic ripples without patchy bright/grey dropouts.
 - [ ] Measured frame pacing in `tools/benchmark_sea_frame_pacing.py` shows no GPU/CPU regression.
+
+## Pending in-game comparison
+
+`61d8cf19` and `e2d6a887` passed component checks (96 shadow views, synthetic zoom, 30–120 Hz hull motion through 516.4 knots). These do not establish frame pacing or visual acceptance. Compare with `7ea09f6c` on the same save when gameplay captures and sampled storm timings are available. Include a pan past the viewport edge where the source switches back to the cubemap.
