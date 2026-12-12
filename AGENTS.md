@@ -34,7 +34,7 @@ experiments/native-metal/run.sh --stage-only         # engine + full staging + i
 python3 tools/sync_metal_gameplay.py apply           # script-only delivery
 python3 tools/sync_metal_gameplay.py apply --path PROGRAM/store/initGoods.c  # single file
 ```
-Never run `run.sh --stage-only` or overwrite `/Applications/Corsairs Iddictive Remaster.app` while `metal-engine` is running (`pgrep -fl "metal-engine|Corsairs"` first).
+Never run `run.sh --stage-only` or overwrite `/Applications/Corsairs Iddictive Remaster.app` while the game is running. Use the same read-only preflight as the installer: `python3 tools/delivery_state.py --wait-for-idle 0`. A busy result means wait for the player to exit, never send signals to the game.
 
 ## Apogee submodule & ordnance verification
 
