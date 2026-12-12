@@ -4,6 +4,12 @@
 #include <cmath>
 
 namespace storm_metal {
+// Native weather density spans 5e-6 (clear) to 45e-6 (rain). At 10 km
+// the green channel transmits ~65% and ~6% respectively.
+inline float marineAerosol(float density) {
+    return std::isfinite(density)&&density>0.f ? density*6.f : 0.f;
+}
+
 struct SkyFogDraw {
     simd_float4x4 worldFromClip;
     simd_float4 viewport;
@@ -26,6 +32,28 @@ inline const char* skyFogMSL=R"MSL(
 #include <metal_stdlib>
 using namespace metal;
 struct SkyFogDraw {float4x4 worldFromClip;float4 viewport,options;float4x4 volumeClipFromWorld;float4 volumeCameraRange,volumeAngles,depthConvention;};
+// Outdoor exponential modes carry inverse focal lengths in the otherwise
+// unused start/end slots. Shadow replay consumes the same radial path.
+float3 airTransmission(float4 fog,float z,float2 pixel,float4 viewport) {
+    if(fog.w==0.f)return float3(1.f);
+    if(fog.w==3.f)return float3(saturate((fog.y-z)/max(.0001f,fog.y-fog.x)));
+    float3 extinction=float3(5.8e-6f,13.5e-6f,33.1e-6f);
+    if(fog.w<0.f){
+        float2 slope=((pixel-viewport.xy)/viewport.zw*2.f-1.f)*fog.xy;
+        z*=sqrt(1.f+dot(slope,slope));
+        extinction+=fog.z;
+    }else{
+        float storm=smoothstep(.0001f,.02f,fog.z);
+        extinction=extinction*.45f+fog.z*mix(.45f,1.f,storm);
+    }
+    float3 tau=extinction*z;
+    return exp(abs(fog.w)==2.f?-tau*tau:-tau);
+}
+float3 throughAir(float3 color,float3 air,float3 transmission,float mode) {
+    // Approximate linear-light transport in the UNORM scene, as for water.
+    if(mode<0.f)return sqrt(max(mix(air*air,color*color,transmission),0.f));
+    return mix(air,color,transmission);
+}
 // A fixed world-direction lattice, with continuous extra resolution near the
 // thin ground-fog layer. Both the producer and receiver use this same mapping.
 float skyLocalTheta(float elevation){return sinh((elevation*2.f-1.f)*7.f)/sinh(7.f)*1.57079632679f;}
@@ -68,10 +96,11 @@ float4 skyLocalComposite(float4 value,float3 pixel,constant SkyFogDraw&draw,text
 // twilight scattering; actual cloud reflections belong to the reflection cube.
 float3 skyFogDirectionColor(float3 ray,float3 authored,constant SkyFogDraw&draw,texture2d<float> environment,bool includeGlow=false) {
     if(draw.options.x<.5f)return authored;
-    // Invert the environment's signed elevation lattice in both hemispheres.
-    float theta=asin(clamp(ray.y,-1.f,1.f));
-    float2 skyUV=float2(atan2(ray.z,ray.x)/6.28318530718f+.5f,
-                       sign(theta)*sqrt(abs(theta)/1.57079632679f)*.5f+.5f);
+    // Diamond bearing, signed root of altitude. The inverse in the two
+    // producers removes atan2 and asin from every sea, land and shadow tap.
+    float x=ray.x/max(abs(ray.x)+abs(ray.z),1.e-8f);
+    float2 skyUV=.5f+float2(copysign(.25f*(1.f-x),ray.z),
+                            copysign(.5f*sqrt(abs(ray.y)),ray.y));
     constexpr sampler s(coord::normalized,s_address::repeat,t_address::clamp_to_edge,filter::linear);
     float4 sample=environment.sample(s,skyUV,level(0));
     float3 lit=sample.rgb+float3(1.f,.25f,.055f)*sample.a;

@@ -263,12 +263,14 @@ float3 shipDeckShade(float3 rgb, float3 localPosition, float3 worldNormal,
     // Wet pores spread broadly, while clearer films collect in elongated,
     // hull-anchored hollows large enough to survive a normal gameplay view.
     float hollow=.5f+.28f*sin(root.x*2.9f+sin(root.z*.65f))+.22f*sin(root.x*6.4f+root.z*.27f);
-    float channel=film*saturate(.44f+.51f*hollow-.10f*band-.035f*pores);
+    // Dry ridges break up the reflection before a continuous sheet forms.
+    float pooling=smoothstep(.24f,.84f,hollow+.36f*film-.10f*band-.035f*pores);
+    float channel=film*mix(.12f,1.f,pooling);
     float wood = 1.f + facing*((.044f + .024f*moisture)*band + .022f*pores);
     // Absorbed rain still reads as timber between shallow rivulets, rather
     // than multiplying the whole ship by the dark tone of a soaked wave hit.
     // Localized wave impacts retain the previous deep soak response.
-    float rainStain=rain.x*mix(.62f,.90f,hollow);
+    float rainStain=rain.x*mix(.50f,.96f,hollow);
     float stain=(1.f-(1.f-wave.x)*(1.f-rainStain))*facing;
     float3 result = rgb * wood * mix(float3(1.f),float3(.45f,.50f,.55f),stain);
 

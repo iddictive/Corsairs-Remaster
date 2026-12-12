@@ -72,9 +72,15 @@ vertex RainOut rain_field_vs(uint id [[vertex_id]], const device RainDraw &d [[b
     float admission=b.params.w*edge*smoothstep(.55f,1.8f,distance)*saturate(b.params.x-float(n));
     RainOut o={}; o.p=float4(2.f,2.f,0.f,1.f);
     if (admission<=0.f) return o;
-    float exposure=mix(.011f,.024f,size);
+    // Wind shear varies with world-space drop identity, not screen pixels.
+    // Floaters close to the lens are broad and defocused, not bright wires.
+    float flutter=seed.z-.5f;
+    float exposure=mix(.006f,.019f,size*size);
+    float3 velocity=l.velocity.xyz;
+    velocity.y*=.91f+.18f*seed.x;
+    velocity.xz+=float2(flutter,seed.y-.5f)*1.4f;
     float3 eyeHead=(b.view*float4(head,0.f)).xyz;
-    float3 eyeTail=eyeHead-(b.view*float4(l.velocity.xyz,0.f)).xyz*exposure;
+    float3 eyeTail=eyeHead-(b.view*float4(velocity,0.f)).xyz*exposure;
     float4 h=b.projection*float4(eyeHead,1.f), t=b.projection*float4(eyeTail,1.f);
     if (min(h.w,t.w)<.22f) return o;
     float2 viewport=max(b.params.yz,float2(1.f));
@@ -84,23 +90,25 @@ vertex RainOut rain_field_vs(uint id [[vertex_id]], const device RainDraw &d [[b
     float2 side=float2(-axis.y,axis.x);
     float opticalRadius=mix(.0035f,.010f,size);
     float footprint=opticalRadius*abs(b.projection[1].y)*viewport.y*.5f/h.w;
-    float width=clamp(footprint+.5f,.78f,3.4f);
+    float blur=1.f-smoothstep(1.6f,6.f,distance);
+    float width=clamp(footprint+.5f,.72f,2.2f)+blur*1.25f;
     float2 q=bridgeCorner(id); float atHead=q.y*.5f+.5f;
     o.p=mix(t,h,atHead);
     o.p.xy+=(side*(q.x*width)+axis*(q.y*.48f))*(2.f/viewport)*o.p.w;
     float toward=saturate(dot(head/max(.001f,distance),d.towardSun.xyz));
-    float3 light=d.sky.rgb+d.sun.rgb*(.12f+.80f*toward*toward*toward*toward);
+    float3 light=sqrt(max(d.sky.rgb,float3(0.f)))*float3(.90f,.96f,1.f)
+                 +d.sun.rgb*(.09f+.82f*toward*toward*toward*toward);
     // Unresolved streaks lose energy; looking along a falling drop still
     // gives a small glint rather than exploding a degenerate projected quad.
     o.tint=float4(min(light,float3(1.f)),admission*exp(-d.sky.w*distance)*mix(.34f,.76f,size)*
-                  saturate(footprint/width));
+                  saturate(footprint/width)*(1.f-.64f*blur));
     o.uv=float2(q.x,atHead); return o;
 }
 fragment float4 rain_field_fs(RainOut o [[stage_in]]) {
     float across=saturate(1.f-o.uv.x*o.uv.x);
     float tail=smoothstep(0.f,.78f,o.uv.y);
     float cap=1.f-smoothstep(.78f,1.f,o.uv.y);
-    return float4(o.tint.rgb,o.tint.a*across*(.18f+.82f*tail)*cap);
+    return float4(o.tint.rgb,o.tint.a*across*across*(.07f+.93f*tail)*cap);
 }
 )MSL";
 }

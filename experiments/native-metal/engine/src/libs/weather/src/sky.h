@@ -111,7 +111,8 @@ class SKY : public Entity
 #ifdef STORM_METAL_DYNAMIC_SKY_BRIDGE
     void UpdateStormTextures(float hour);
     void BindStormTextures(int32_t face);
-    void PublishFogEnvironment(float cameraY);
+    void PhotoWeights(float (&weights)[4]) const;
+    void PublishFogEnvironment();
 #endif
 
     // fog section

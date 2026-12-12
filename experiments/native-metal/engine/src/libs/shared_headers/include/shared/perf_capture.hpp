@@ -1,6 +1,7 @@
 #pragma once
 
 #include <algorithm>
+#include <atomic>
 #include <chrono>
 #include <cmath>
 #include <cstdint>
@@ -13,6 +14,12 @@
 
 namespace storm::perf
 {
+
+// Single-process flight: StormScript owns transitions, render and audio
+// publish the actual images and PCM offsets at its cue boundaries.
+inline const bool passage = std::getenv("STORM_BENCH_PASSAGE") != nullptr;
+inline int32_t shot = 0, seaTimeMs = 0;
+inline std::atomic<size_t> mixSamples{0};
 
 struct GpuFrameMetrics
 {
@@ -45,7 +52,8 @@ struct CaptureState
     bool completedFlag = false;
     double durationSec = 5.0;
     Clock::time_point startTime{};
-    Clock::time_point frameStart{};
+    Clock::time_point frameStart{}, lastEnd{};
+    std::vector<double> cadenceMs;
 
     std::vector<double> frameMs;
     std::vector<double> scriptMs;
@@ -116,9 +124,10 @@ inline void Start(double seconds = 5.0)
     auto &s = State();
     s.active = true;
     s.completedFlag = false;
-    s.durationSec = std::clamp(seconds, 1.0, 30.0);
+    s.durationSec = std::clamp(seconds, 1.0, passage ? 100.0 : 30.0);
     s.startTime = CaptureState::Clock::now();
-    s.frameStart = s.startTime;
+    s.frameStart = s.lastEnd = s.startTime;
+    s.cadenceMs.clear();
 
     s.frameMs.clear();
     s.scriptMs.clear();
@@ -243,6 +252,10 @@ inline bool EndFrameAndMaybeFinish()
         return false;
     const auto now = CaptureState::Clock::now();
     const double fMs = std::chrono::duration<double, std::milli>(now - s.frameStart).count();
+    // The limiter sleeps outside CoreImpl::Run. End-to-end intervals include
+    // it; retain the independent CPU work series for profiling.
+    s.cadenceMs.push_back(std::chrono::duration<double, std::milli>(now - s.lastEnd).count());
+    s.lastEnd = now;
     s.frameMs.push_back(fMs);
     s.scriptMs.push_back(s.curScriptMs);
     s.executeMs.push_back(s.curExecuteMs);
@@ -251,7 +264,7 @@ inline bool EndFrameAndMaybeFinish()
     s.lifecycleMs.push_back(s.curLifecycleMs);
 
     const double elapsedSec = std::chrono::duration<double>(now - s.startTime).count();
-    if (elapsedSec < s.durationSec)
+    if (elapsedSec < s.durationSec && !(passage && shot < 0))
         return false;
 
     s.active = false;
@@ -263,7 +276,7 @@ inline bool EndFrameAndMaybeFinish()
     const double p95Frame = Percentile(s.frameMs, 0.95);
     const double p99Frame = Percentile(s.frameMs, 0.99);
     const double maxFrame = Percentile(s.frameMs, 1.0);
-    const double avgFps = avgFrame > 0.0 ? 1000.0 / avgFrame : 0.0;
+    const double avgFps = n / elapsedSec;
 
     std::string out;
     char buf[1024];
@@ -358,7 +371,7 @@ inline bool EndFrameAndMaybeFinish()
     {
         std::string csv;
         csv.reserve(s.frameMs.size() * 64 + 80);
-        csv += "frame,frame_ms,script_ms,execute_ms,realize_ms,controls_ms,lifecycle_ms\n";
+        csv += "frame,frame_ms,script_ms,execute_ms,realize_ms,controls_ms,lifecycle_ms,cadence_ms\n";
         for (size_t i = 0; i < s.frameMs.size(); ++i)
         {
             const double sc = i < s.scriptMs.size() ? s.scriptMs[i] : 0.0;
@@ -366,8 +379,8 @@ inline bool EndFrameAndMaybeFinish()
             const double re = i < s.realizeMs.size() ? s.realizeMs[i] : 0.0;
             const double ct = i < s.controlsMs.size() ? s.controlsMs[i] : 0.0;
             const double lc = i < s.lifecycleMs.size() ? s.lifecycleMs[i] : 0.0;
-            std::snprintf(buf, sizeof(buf), "%zu,%.4f,%.4f,%.4f,%.4f,%.4f,%.4f\n",
-                          i, s.frameMs[i], sc, ex, re, ct, lc);
+            std::snprintf(buf, sizeof(buf), "%zu,%.4f,%.4f,%.4f,%.4f,%.4f,%.4f,%.4f\n",
+                          i, s.frameMs[i], sc, ex, re, ct, lc, s.cadenceMs[i]);
             csv += buf;
         }
         WriteReportFile(csvPath, csv);

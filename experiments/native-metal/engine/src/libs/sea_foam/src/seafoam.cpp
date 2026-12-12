@@ -26,8 +26,6 @@ CREATE_CLASS(SEAFOAM)
 
 // entid_t arrowModel;
 
-#define U_SPEED_K 24e-4f
-#define V_SPEED_K 10e-5f
 #define START_FADE_SPEED 5.f
 
 //--------------------------------------------------------------------
@@ -1139,10 +1137,8 @@ void SEAFOAM::Execute(uint32_t dTime)
         else
             speedA = shipSpeed / START_FADE_SPEED;
 
-        foamInfo->carcass[0]->SetSpeed(U_SPEED_K * shipSpeed / shipFoamInfo->hullInfo.boxsize.z, V_SPEED_K * shipSpeed,
-                                       speedA);
-        foamInfo->carcass[1]->SetSpeed(U_SPEED_K * shipSpeed / shipFoamInfo->hullInfo.boxsize.z, V_SPEED_K * shipSpeed,
-                                       speedA);
+        foamInfo->carcass[0]->SetOpacity(speedA);
+        foamInfo->carcass[1]->SetOpacity(speedA);
     }
 
     // UNGUARD

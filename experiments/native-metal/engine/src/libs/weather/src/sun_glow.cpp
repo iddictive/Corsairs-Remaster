@@ -756,7 +756,13 @@ void SUNGLOW::DrawReflection()
     const auto fGeometryFade = LayerTrace(vCamPos, core.GetEntityIds(SUN_TRACE)) > 1.f ? 1.f : 0.f;
     // Direct glare visibility belongs to the main camera. The reflection's
     // source retains its own panorama opacity and geometry trace.
-    const auto fSourceFade = (bMoon?1.f:pWeather->GetVisualSunVisibility()) * GetSunFadeoutFactor(vSun, Glow.fGlowSize);
+    const float cloud = GetSunFadeoutFactor(vSun, Glow.fGlowSize);
+    const auto fSourceFade = (bMoon?1.f:pWeather->GetVisualSunVisibility()) * cloud;
+    // GGX bypasses the billboard. Its directional radiance already includes
+    // the weather gain but not the photograph alpha or island occlusion.
+    const float roadVisibility[4] = {cloud * fElevFade * fGeometryFade,
+                                     fSourceFade * fElevFade * fGeometryFade, 0.f, 1.f};
+    pRS->SetVertexShaderConstantF(237, roadVisibility, 1);
 
     RS_RECT r_spr;
     r_spr.dwColor = (0xFFFFFF & Reflection.dwColor) |

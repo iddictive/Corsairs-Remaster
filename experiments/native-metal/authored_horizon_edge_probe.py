@@ -1,5 +1,5 @@
 """Read-only source/asset check. No engine, GPU, generated files, or timing."""
-from math import hypot, sqrt, cos, sin, tan, radians
+from math import hypot, sqrt, cos, sin, tan, radians, pi
 from mmap import ACCESS_READ, mmap
 from pathlib import Path
 import re
@@ -72,14 +72,13 @@ def witness(hour, row):
 
 
 def lower_air():
-    # Camera witness: 08:50, below-horizon line of sight behind distant islands.
-    # At that hour the 08 and 09 photographic faces blend 1:5. Quantify the
-    # texture contrast fed into the angular field, not a claimed live-frame delta.
-    kernel = SHADER.split("kernel void sky_fog_environment", 1)[1].split("kernel void ", 1)[0]
-    assert "float photoTheta=max(theta,0.f)" in kernel and "point.y=abs(point.y)" not in kernel
-    assert "mix(weather.horizonFog.rgb,air,keep2*keep2*keep)" in kernel
-    old, new = [], []
-    for face in ("FR", "LF", "BK", "RT"):
+    # 08:50. Compare raw, reflected photograph detail with the angular
+    # bandwidth of the incident air light, before weather tint and relighting.
+    # A per-ray reflection would also need a source image in this kernel.
+    kernel = SHADER.split("kernel void sky_authored_air", 1)[1].split("kernel void ", 1)[0]
+    assert "access::write" in kernel and ".sample(" not in kernel
+    old, new, moments = [], [], []
+    for face_index, face in enumerate(("FR", "LF", "BK", "RT")):
         paths = [SKIES / hour / f"sky_{face}.tga.tx" for hour in ("08", "09")]
         with paths[0].open("rb") as a, paths[1].open("rb") as b, \
              mmap(a.fileno(), 0, access=ACCESS_READ) as tex0, mmap(b.fileno(), 0, access=ACCESS_READ) as tex1:
@@ -90,20 +89,24 @@ def lower_air():
                 return [(tex0[offset+i] + 5*tex1[offset+i])/6 for i in (2,1,0)]
             for j in range(5, 60):
                 bearing = radians(j-32)
-                u = .5 + .5*tan(bearing)
-                edge = photo(u, 1.)
                 for depression in (10, 15, 20):
-                    angle = radians(depression)
-                    old.append(photo(u, 1.-tan(angle)/cos(bearing)))
-                    weight = (1.-sin(angle))**5
-                    # RGB of the two installed clear hourly authored fog presets.
-                    air = [(a+5*b)/6 for a,b in zip((115,134,141), (39,57,69))]
-                    new.append([f+(v-f)*weight for f,v in zip(air, edge)])
+                    old.append(photo(.5+.5*tan(bearing), 1.-tan(radians(depression))/cos(bearing)))
+            for j in range(12):
+                bearing = (j-5.5)*pi/24
+                phi = bearing+(face_index-1)*pi/2
+                for row, weight in enumerate((.75, .25)):
+                    y = (row+.5)/12
+                    u = .5+.5*tan(bearing)*(1-2/1024)
+                    v = 1.-y/(sqrt(1.-y*y)*cos(bearing))*(1-1/1024)
+                    moments.append((phi, weight/48, photo(u, v)))
+    for j in range(256):
+        azimuth = (j+.5)*pi/128-pi
+        new.append([sum(w*(1+cos(phi-azimuth))*rgb[k] for phi,w,rgb in moments) for k in range(3)])
     def spread(samples):
         return max(max(column)-min(column) for column in zip(*samples))
     before, after = spread(old), spread(new)
     assert before > 130 and after < 15, (before, after)
-    print(f"08:50 at -10..-20 degrees: source RGB spread across azimuth {before:.1f} -> {after:.1f}/255; no cloud image in the lower air field")
+    print(f"08:50 mirrored photo vs incident horizon RGB spread {before:.1f} -> {after:.1f}/255; no cloud image in the lower air field")
 
 
 def horizon():

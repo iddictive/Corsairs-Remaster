@@ -1,4 +1,6 @@
 #include "lightning.h"
+#include <algorithm>
+#include <cmath>
 
 #ifdef STORM_METAL_RENDERER_CONSUMERS
 extern "C" void StormMetalDrawBillboards(void *device, const RS_RECT *rects, uint32_t count,
@@ -57,19 +59,16 @@ void LIGHTNING::Execute(uint32_t Delta_Time)
     for (uint32_t i = 0; i < aLightnings.size(); i++)
     {
         auto *pL = &aLightnings[i];
-        if (pL->fTime > 0.0f)
-        {
-            pL->fAlpha = (static_cast<uint32_t>(pL->fTime * 1000.0f) & pL->dwFlickerTime) ? 1.0f : 0.0f;
-            pL->fTime -= fDeltaTime;
-            if (pL->fTime <= 0.0f)
-            {
-                pL->fAlpha = 1.0f;
-            }
-        }
-        if (pL->fTime < 0.0f)
-        {
-            pL->fAlpha -= static_cast<float>(Delta_Time) * 0.01f;
-            if (pL->fAlpha < 0.0f)
+        // A short return stroke after the first discharge, then a fading
+        // afterglow. A frame landing exactly on zero must expire as well.
+        pL->fTime -= fDeltaTime;
+        if (pL->fTime > 0.f) {
+            const float age = pL->duration - pL->fTime;
+            const float second = std::max(0.f, age - .068f);
+            pL->fAlpha = std::max(std::exp(-age*34.f), age >= .068f ? .82f*std::exp(-second*16.f) : 0.f);
+        } else {
+            pL->fAlpha = .19f * std::max(0.f, 1.f + pL->fTime*6.f);
+            if (pL->fAlpha <= 0.0f)
             {
                 // aLightnings.ExtractNoShift(i);
                 aLightnings[i] = aLightnings.back();
@@ -78,6 +77,14 @@ void LIGHTNING::Execute(uint32_t Delta_Time)
             }
         }
     }
+}
+
+float LIGHTNING::skyPulse() const
+{
+    float pulse = 0.f;
+    for (const auto &strike : aLightnings)
+        pulse = std::max(pulse, strike.fPower * strike.fAlpha);
+    return pulse;
 }
 
 void LIGHTNING::Realize(uint32_t Delta_Time)
@@ -154,8 +161,9 @@ uint64_t LIGHTNING::ProcessMessage(MESSAGE &message)
 
         pL->dwSubTexture = message.Long();
         pL->sTechnique = message.String();
-        pL->fTime = message.Float();
-        pL->dwFlickerTime = static_cast<uint32_t>(message.Long());
+        pL->fTime = pL->duration = message.Float();
+        pL->fAlpha = 1.f;
+        message.Long(); // legacy bitmask, retained in the script payload
         pL->fSize = message.Float();
         pL->fScaleX = message.Float();
         pL->fScaleY = message.Float();

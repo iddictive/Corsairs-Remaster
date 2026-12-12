@@ -238,6 +238,32 @@ bool SEA::SunRoad_Render()
     return true;
 }
 
+// Only the depth-free sky is reusable. Re-prime on accumulated colour
+// drift, not merely a large change between two consecutive frames.
+uint32_t SEA::NextSkyFaces(uint32_t faces, uint32_t horizonColor)
+{
+    auto channelDelta = [](uint32_t a, uint32_t b) {
+        const int dr = std::abs(int((a >> 16) & 255u) - int((b >> 16) & 255u));
+        const int dg = std::abs(int((a >> 8) & 255u) - int((b >> 8) & 255u));
+        const int db = std::abs(int(a & 255u) - int(b & 255u));
+        return std::max({dr, dg, db});
+    };
+
+    if (!skyPrimed || channelDelta(horizonColor, skyHorizonColor) >= 2)
+    {
+        skyHorizonColor = horizonColor;
+        skyPrimed = true;
+        return faces;
+    }
+    for (unsigned step = 0; step < 6; ++step)
+    {
+        const uint32_t bit = 1u << skyFaceCursor;
+        skyFaceCursor = (skyFaceCursor + 1u) % 6u;
+        if (faces & bit) return bit;
+    }
+    return faces;
+}
+
 bool SEA::EnvMap_Render()
 {
     const float captureOrigin[] = {
@@ -245,7 +271,7 @@ bool SEA::EnvMap_Render()
         bUnderSea ? std::max(1.5f, WaveXZ(vCamPos.x, vCamPos.z) + 1.5f) : std::min(-vCamPos.y, -0.5f),
         vCamPos.z
     };
-    const CVECTOR currentOrigin(captureOrigin[0], captureOrigin[1], captureOrigin[2]);
+    const CVECTOR passOrigin(captureOrigin[0], captureOrigin[1], captureOrigin[2]);
     const uint32_t expectedMask = 0x37u;
 
     // If the reflected scene has no authored pixel, it recedes into the
@@ -254,70 +280,20 @@ bool SEA::EnvMap_Render()
     rs->GetRenderState(storm_render::RenderFogColor, &horizonColor);
     horizonColor = 0xff000000u | (horizonColor & 0x00ffffffu);
 
-    auto channelDelta = [](uint32_t a, uint32_t b) {
-        const int dr = std::abs(int((a >> 16) & 255u) - int((b >> 16) & 255u));
-        const int dg = std::abs(int((a >> 8) & 255u) - int((b >> 8) & 255u));
-        const int db = std::abs(int(a & 255u) - int(b & 255u));
-        return std::max({dr, dg, db});
-    };
-
-    const CVECTOR deltaOrigin = currentOrigin - envMapLastOrigin;
-    const CVECTOR deltaGeoOrigin = currentOrigin - envMapLastGeoOrigin;
-    const float deltaSq = ~deltaOrigin;
-    const float deltaGeoSq = ~deltaGeoOrigin;
-    // Keep all 5 geometry faces synchronized at currentOrigin each frame to
-    // prevent stale-face clipping/tearing, while rotating sky background passes
-    // (1 face/frame after initial prime; StormMetalCaptureSeaReflectionBackgroundMask
-    // blits the cached sky background onto the remaining geometry-dirty faces).
-    const bool skyFullPrime = !envMapPrimed || (bUnderSea != envMapLastUnderSea) ||
-                              (bSimpleSea != envMapLastSimpleSea) ||
-                              (channelDelta(horizonColor, envMapLastHorizonColor) >= 2);
-    uint32_t skyMask = 0;
-    if (skyFullPrime)
-    {
-        skyMask = expectedMask;
-    }
-    else
-    {
-        for (uint32_t step = 0; step < 6; ++step)
-        {
-            const uint32_t f = (envMapFaceCursor + step) % 6u;
-            if (expectedMask & (1u << f))
-            {
-                skyMask = (1u << f);
-                envMapFaceCursor = (f + 1u) % 6u;
-                break;
-            }
-        }
-    }
-
-    const bool syncGeo = true;
-    CVECTOR passOrigin = currentOrigin;
-    uint32_t dirtyMask = expectedMask;
-
-#ifdef STORM_METAL_DYNAMIC_SKY_BRIDGE
-    const float passOriginArr[] = {passOrigin.x, passOrigin.y, passOrigin.z};
-    if (const uint32_t backendMask = StormMetalBeginSeaReflectionCube(rs->GetNativeDevice(), pEnvMap, expectedMask, expectedMask, passOriginArr))
-    {
-        dirtyMask = backendMask;
-        skyMask |= StormMetalSeaReflectionMissingBackgroundMask(rs->GetNativeDevice(), pEnvMap, dirtyMask);
-    }
-    else
-    {
-        dirtyMask = expectedMask;
-        skyMask = expectedMask;
-        passOrigin = currentOrigin;
-    }
-#else
-    skyMask = expectedMask;
-    passOrigin = currentOrigin;
-#endif
-
     const uint32_t lowerClearColor = bUnderSea ? 0xff031a24u : horizonColor;
-    if (!envMapPrimed || reflectionLowerColor != lowerClearColor)
+    if (!skyPrimed || reflectionLowerColor != lowerClearColor)
     {
         reflectionLowerColor = clearSeaCubeFace(rs, pEnvMap, uint32_t(storm_render::CubeFace::NegativeY), nullptr, lowerClearColor) ? lowerClearColor : 0u;
     }
+
+    // Finite geometry and its radial depth are one whole-frame capture,
+    // at one mirrored origin, irrespective of sky cache state.
+    uint32_t skyMask = expectedMask;
+#ifdef STORM_METAL_DYNAMIC_SKY_BRIDGE
+    if (StormMetalBeginSeaReflectionCube(rs->GetNativeDevice(), pEnvMap, expectedMask, expectedMask, captureOrigin) == expectedMask)
+        skyMask = NextSkyFaces(expectedMask, horizonColor) |
+                  StormMetalSeaReflectionMissingBackgroundMask(rs->GetNativeDevice(), pEnvMap, expectedMask);
+#endif
 
     auto setCubeFaceView = [&](uint32_t i) {
         CMatrix mView;
@@ -352,7 +328,7 @@ bool SEA::EnvMap_Render()
     // Pass 2: Finite geometry into pEnvMap + per-face depth slice for all dirty faces.
     for (uint32_t i = 0; i < 6; i++)
     {
-        if (!(dirtyMask & (1u << i)))
+        if (!(expectedMask & (1u << i)))
             continue;
         rs->SetRenderTarget(pEnvMap, i, 0, pZStencil);
         rs->Clear(storm_render::clear::depth, horizonColor, 1.0f);
@@ -373,23 +349,8 @@ bool SEA::EnvMap_Render()
     }
 
 #ifdef STORM_METAL_DYNAMIC_SKY_BRIDGE
-    StormMetalCaptureSeaReflectionDepthMask(rs->GetNativeDevice(), pEnvMap, dirtyMask);
+    StormMetalCaptureSeaReflectionDepthMask(rs->GetNativeDevice(), pEnvMap, expectedMask);
 #endif
-
-    if (syncGeo)
-    {
-        envMapLastGeoOrigin = passOrigin;
-        envMapGeoAge = 0u;
-    }
-    else
-    {
-        ++envMapGeoAge;
-    }
-    envMapPrimed = true;
-    envMapLastUnderSea = bUnderSea;
-    envMapLastSimpleSea = bSimpleSea;
-    envMapLastHorizonColor = horizonColor;
-    envMapLastOrigin = currentOrigin;
 
     return true;
 }

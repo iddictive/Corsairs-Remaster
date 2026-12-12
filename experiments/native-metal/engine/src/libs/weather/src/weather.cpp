@@ -417,6 +417,25 @@ void WEATHER::UpdateVisualState(uint32_t deltaTime, bool completeSceneBind)
                        dwColors[whc_sun_color], fFloats[whf_wind_angle], fFloats[whf_wind_speed],
                        visualRainTarget, fFloats[whf_time_counter], fFloats[whf_sun_height_angle],
                        fFloats[whf_sun_azimuth_angle], static_cast<float>(deltaTime) * .001f);
+    // The bolt, sky, water and decks see the same short discharge. Only
+    // change this frame's output, never the time-smoothed weather channels.
+    if (weatherOutside && visualRainTarget > 0.f) {
+        const auto lightning = core.GetEntityId("lightning");
+        auto *bolt = lightning ? static_cast<LIGHTNING *>(core.GetEntityPointer(lightning)) : nullptr;
+        const float pulse = bolt ? bolt->skyPulse() : 0.f;
+        if (pulse > 0.f) {
+            auto flash = [pulse](uint32_t value, float scale) {
+                uint32_t result = value & 0xff000000u;
+                for (unsigned i = 0; i < 3; ++i) {
+                    const float v = float((value >> (8*i)) & 255u);
+                    result |= uint32_t(v + (255.f-v)*scale*pulse*(1.f-.12f*i)) << (8*i);
+                }
+                return result;
+            };
+            visualState.fogColor = flash(visualState.fogColor, .29f);
+            visualState.ambientColor = flash(visualState.ambientColor, .34f);
+        }
+    }
 #ifdef STORM_METAL_DYNAMIC_SKY_BRIDGE
     if(const auto id=core.GetEntityId("sky"))
         static_cast<SKY *>(core.GetEntityPointer(id))->PrepareVisualSun(deltaTime);

@@ -18,10 +18,15 @@ def need(value: bool, message: str) -> None:
 # SimpleSea keeps the authored planar capture. A previous unapplied candidate's
 # WaveXZ plane assertions did not describe the shipping geometry contract.
 # Camera classification must use physical coordinates, including event waves.
-need("vCamPos.y < WaveXZ(vCamPos.x, vCamPos.z)" in SEA,
-     "underwater classification must use the actual camera z coordinate")
-need("bStarted || tsunami.Frame().active || whirlpool.Frame().active" in SEA,
-     "ordinary startup and active event admission remain explicit")
+# The first frame now samples both current wave maps, just like later
+# frames. The renderer and underwater effects share one signed depth.
+realize = SEA.split("void SEA::Realize(", 1)[1].split("float SEA::Trace(", 1)[0]
+sample = "const float cameraDepth = WaveXZ(vCamPos.x, vCamPos.z) - vCamPos.y;"
+need(sample in realize and "bUnderSea = cameraDepth > 0.f;" in realize,
+     "classify the real camera coordinates by signed distance to the live surface")
+need(realize.index("CalculateHeightMap(") < realize.index(sample) < realize.index("EnvMap_Render();")
+     and "StormMetalPublishSeaCamera(rs->GetNativeDevice(), cameraDepth)" in realize,
+     "startup and active waves must reach camera and reflection in the same frame")
 need("vCamPos.z && bStarted" not in SEA,
      "boolean camera-z coercion must not survive")
 

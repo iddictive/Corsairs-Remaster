@@ -1,5 +1,6 @@
 #include "track.h"
 #include "ship_track_surface.hpp"
+#include "shared/sea_spray_light.hpp"
 #include "entity.h"
 #include "core.h"
 #include "math3d.h"
@@ -280,12 +281,6 @@ void ShipTracks::ShipTrack::Execute(float fDeltaTime)
         bFirstExecute = false;
     }
 
-    float fFov;
-    CVECTOR vCamPos, vCamAng;
-    pRS->GetCamera(vCamPos, vCamAng, fFov);
-    const auto fCamDist = Clamp(sqrtf(~vCamPos) / 10000.0f);
-    const auto fWaveUP = std::clamp(fUP1 * 0.65f + fCamDist * (fUP2 * 0.65f - fUP1 * 0.65f), 0.04f, 0.36f);
-
     const auto vCurPos = pShip->GetPos();
     const auto vCurAng = pShip->GetAng();
     if (!std::isfinite(vCurPos.x) || !std::isfinite(vCurPos.y) || !std::isfinite(vCurPos.z) || !std::isfinite(vCurAng.y))
@@ -422,7 +417,34 @@ void ShipTracks::ShipTrack::Execute(float fDeltaTime)
     if (camDistSq > 1200.f * 1200.f)
         return;
 
-    const bool closeToCam = camDistSq < 250.f * 250.f;
+    // Use the same displaced sample as the sea. Crossfade to a single
+    // sample per row, not a camera-distance jump between two wave heights.
+    const auto tint = sea_spray::current(*pRS, camPos - vCurPos).water;
+    const float range = std::sqrt(camDistSq);
+    const float detail = std::clamp((340.f - range) / 120.f, 0.f, 1.f);
+    const float lift = std::clamp(std::lerp(fUP1, fUP2, range / 1200.f) * .45f, .025f, .12f);
+    auto sampleRow = [&](const Track &row) {
+        auto center = pSea->SampleFoamPoint(row.vPos.x, row.vPos.z);
+        center.position.x -= row.vPos.x;
+        center.position.z -= row.vPos.z;
+        return center;
+    };
+    auto samplePoint = [&](float x, float z, const SEA_BASE::FoamPoint &center) {
+        auto point = center;
+        point.position.x += x;
+        point.position.z += z;
+        if (detail > 0.f) {
+            const auto exact = pSea->SampleFoamPoint(x,z);
+            if (detail == 1.f) point = exact;
+            else point.position += (exact.position - point.position) * detail;
+            point.turbulence = std::lerp(point.turbulence, exact.turbulence, detail);
+        }
+        point.position.y += lift;
+        // Turbulent water already draws the fresh foam in the sea pass.
+        // The authored tracks take over as the aeration disperses.
+        const float air = std::clamp((point.turbulence - .03f) / .49f, 0.f, 1.f);
+        return std::pair{point.position - vCurPos, 1.f - .9f * air * air * (3.f - 2.f * air)};
+    };
 
     if (Reserve1(aTrack1.size()))
         if (aTrack1.size() > 1)
@@ -435,7 +457,7 @@ void ShipTracks::ShipTrack::Execute(float fDeltaTime)
                 const float width = ship_track_surface::evolveWidth(T.fWidth, T.fSpeed, T.fTime, T.lifetime);
                 const auto foam = ship_track_surface::foam(T.distance, outerPeriod, wrapOrigin, T.fTime / T.lifetime,
                     seed ^ (0x9e3779b9u * (T.segment + 1u)));
-                const float rowWaveY = closeToCam ? 0.f : pSea->WaveXZ(T.vPos.x, T.vPos.z);
+                const auto center = detail < 1.f ? sampleRow(T) : SEA_BASE::FoamPoint{CVECTOR(0.f),0.f};
                 int32_t xxx = 0;
                 for (float xx = 0; xx < fTrackStep1; xx++)
                 {
@@ -445,13 +467,12 @@ void ShipTracks::ShipTrack::Execute(float fDeltaTime)
                     RotateAroundY(x, z, T.fCos, T.fSin);
                     x += T.vPos.x;
                     z += T.vPos.z;
-                    const float waveY = closeToCam ? pSea->WaveXZ(x, z) : rowWaveY;
-                    auto vPos = CVECTOR(x, fWaveUP * (1.4f - fabsf((k * 2.0f) - 1.0f)) + waveY, z);
-                    pV[i * dwTrackStep1 + xxx].vPos = vPos - vCurPos;
+                    const auto [position, coverage] = samplePoint(x, z, center);
+                    pV[i * dwTrackStep1 + xxx].vPos = position;
                     const auto sample = foam.at(k);
                     pV[i * dwTrackStep1 + xxx].tu = sample.u;
                     pV[i * dwTrackStep1 + xxx].tv = sample.v;
-                    pV[i * dwTrackStep1 + xxx].dwColor = ARGB(std::clamp(T.fAlpha * sample.coverage * 0.58f * 255.0f, 0.f, 255.f), 0, 0, 0);
+                    pV[i * dwTrackStep1 + xxx].dwColor = ARGB(std::clamp(T.fAlpha * coverage * sample.coverage * 0.58f * 255.0f, 0.f, 255.f), 0, 0, 0) | tint;
                     xxx++;
                 }
             }
@@ -469,7 +490,7 @@ void ShipTracks::ShipTrack::Execute(float fDeltaTime)
                 const float width = ship_track_surface::evolveWidth(T.fWidth, -T.fSpeed, T.fTime, T.lifetime);
                 const auto foam = ship_track_surface::foam(T.distance, keelPeriod, wrapOrigin, T.fTime / T.lifetime,
                     seed ^ (0x723137e9u * (T.segment + 1u)));
-                const float rowWaveY = closeToCam ? 0.f : pSea->WaveXZ(T.vPos.x, T.vPos.z);
+                const auto center = detail < 1.f ? sampleRow(T) : SEA_BASE::FoamPoint{CVECTOR(0.f),0.f};
                 int32_t xxx = 0;
                 for (float xx = 0; xx < fTrackStep2; xx++)
                 {
@@ -479,13 +500,12 @@ void ShipTracks::ShipTrack::Execute(float fDeltaTime)
                     RotateAroundY(x, z, T.fCos, T.fSin);
                     x += T.vPos.x;
                     z += T.vPos.z;
-                    const float waveY = closeToCam ? pSea->WaveXZ(x, z) : rowWaveY;
-                    auto vPos = CVECTOR(x, fWaveUP + waveY, z);
-                    pV[i * dwTrackStep2 + xxx].vPos = vPos - vCurPos;
+                    const auto [position, coverage] = samplePoint(x, z, center);
+                    pV[i * dwTrackStep2 + xxx].vPos = position;
                     const auto sample = foam.at(k);
                     pV[i * dwTrackStep2 + xxx].tu = sample.u;
                     pV[i * dwTrackStep2 + xxx].tv = sample.v;
-                    pV[i * dwTrackStep2 + xxx].dwColor = ARGB(std::clamp(T.fAlpha * sample.coverage * 0.62f * 255.0f, 0.f, 255.f), 0, 0, 0);
+                    pV[i * dwTrackStep2 + xxx].dwColor = ARGB(std::clamp(T.fAlpha * coverage * sample.coverage * 0.62f * 255.0f, 0.f, 255.f), 0, 0, 0) | tint;
                     xxx++;
                 }
             }

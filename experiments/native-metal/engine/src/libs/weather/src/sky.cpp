@@ -23,8 +23,7 @@ extern "C" void StormMetalSetAuthoredSky(void *device, float stormBlend, bool ha
 extern "C" bool StormMetalWantsSeaFill(void *device);
 extern "C" void StormMetalSetSeaFill(void *device, const storm_metal::AuthoredSeaFill *fill, uint32_t weatherAmbient);
 extern "C" void StormMetalSetAuthoredSkyFog(void *device, void *const *textures,
-                                           float blend, float stormBlend, float amount, float rotation, float cameraHeight,
-                                           uint32_t skyColor);
+                                           float amount, float rotation, const storm_metal::AuthoredAir *air);
 
 bool PrepareMetalAtmosphere(VDX9RENDER *renderer, WEATHER_BASE *weather, uint32_t deltaTime, bool skyDraw)
 {
@@ -156,7 +155,7 @@ void SKY::Release()
 #ifdef STORM_METAL_DYNAMIC_SKY_BRIDGE
     if(pRS) {
         StormMetalSetSeaFill(pRS->GetNativeDevice(),nullptr,0);
-        StormMetalSetAuthoredSkyFog(pRS->GetNativeDevice(),nullptr,0.f,0.f,0.f,0.f,0.f,0xffffffffu);
+        StormMetalSetAuthoredSkyFog(pRS->GetNativeDevice(),nullptr,0.f,0.f,nullptr);
     }
 #endif
     for (int32_t i = 0; i < SKY_NUM_TEXTURES; i++)
@@ -509,21 +508,18 @@ void SKY::PrepareVisualSun(uint32_t deltaTime)
     if(aSkyDirArray.size()>1)UpdateTimeFactor();
     WEATHER_BASE *weather=nullptr;
     if(const auto id=core.GetEntityId("weather"))weather=static_cast<WEATHER_BASE *>(core.GetEntityPointer(id));
-    if(weather)UpdateStormTextures(weather->GetVisualFloat(whf_time_counter));
+    // Start loading before the .55 blend knee, not at every clear-sky
+    // clock change. Only positive weights need the storm photographs.
+    if (weather && weather->GetCloudCoverage() >= .50f)
+        UpdateStormTextures(weather->GetVisualFloat(whf_time_counter));
     stormAmount=weather?storm_weather::authored::amount(weather->GetCloudCoverage(),weather->GetCloudDensity()):0.f;
-    const float blend=aSkyDirArray.size()>1?std::clamp(fTimeFactor-std::floor(fTimeFactor),0.f,1.f):0.f;
-    const float storm=stormTexturesReady?stormAmount:0.f;
-    const float weights[]={(1.f-storm)*(1.f-blend),(1.f-storm)*blend,
-                           storm*(1.f-stormTextureBlend),storm*stormTextureBlend};
-    // Ships precede SKY in the render layer. Publish with WEATHER, including
-    // overcast and night frames where there is no identifiable solar disc.
-    if(auto* device=pRS->GetNativeDevice(); StormMetalWantsSeaFill(device)) {
-        if(weather && core.GetEntityId("sea")) {
-            const auto ambient=weather->GetVisualColor(whc_sun_ambient);
-            const auto fill=storm_metal::seaFillSnapshot(diffuseSources,weights,fAngleY+fSkyAngle,ambient,dwSkyColor);
-            StormMetalSetSeaFill(device,&fill,ambient);
-        } else StormMetalSetSeaFill(device,nullptr,0);
-    }
+    float weights[4];
+    PhotoWeights(weights);
+    // SUNGLOW may request the atmosphere before SKY::Realize. Publish
+    // the current incident light now; resolve GPU handles only at draw.
+    const auto air=storm_metal::projectAir(diffuseSources,weights,dwSkyColor);
+    StormMetalSetAuthoredSkyFog(pRS->GetNativeDevice(),nullptr,stormTexturesReady?stormAmount:0.f,
+                                fAngleY+fSkyAngle,&air);
     CVECTOR direction(0.f,0.f,0.f);
     authoredSunGain=0.f;
     for(unsigned i=0;i<4;++i) {
@@ -533,15 +529,30 @@ void SKY::PrepareVisualSun(uint32_t deltaTime)
         authoredSunGain+=gain;
     }
     if(authoredSunGain<=0.f || ~direction<1.e-8f || fSkySize<=0.f) {
-        authoredSunGain=0.f;authoredSunDirection=CVECTOR(0.f,-5000.f,0.f);return;
+        authoredSunGain=0.f;authoredSunDirection=CVECTOR(0.f,-5000.f,0.f);
+    } else {
+        // Use the same finite-panorama frame as the sky/fog draws and opacity UVs.
+        direction=direction*(fSkySize/std::max({std::abs(direction.x),std::abs(direction.y),std::abs(direction.z)}));
+        float fov;CVECTOR camera,angles;
+        pRS->GetCamera(camera,angles,fov);
+        direction.y-=storm_metal::authoredSkyFrame(camera.y,fSkySize,kR).cameraOffsetY;
+        CMatrix rotation;rotation.BuildRotateY(fAngleY+fSkyAngle);
+        authoredSunDirection=!(rotation*direction)*5000.f;
     }
-    // Use the same finite-panorama frame as the sky/fog draws and opacity UVs.
-    direction=direction*(fSkySize/std::max({std::abs(direction.x),std::abs(direction.y),std::abs(direction.z)}));
-    float fov;CVECTOR camera,angles;
-    pRS->GetCamera(camera,angles,fov);
-    direction.y-=storm_metal::authoredSkyFrame(camera.y,fSkySize,kR).cameraOffsetY;
-    CMatrix rotation;rotation.BuildRotateY(fAngleY+fSkyAngle);
-    authoredSunDirection=!(rotation*direction)*5000.f;
+    // Ships precede SKY in the render layer. Publish with WEATHER, including
+    // overcast and night frames where there is no identifiable solar disc.
+    if(auto* device=pRS->GetNativeDevice(); StormMetalWantsSeaFill(device)) {
+        if(weather && core.GetEntityId("sea")) {
+            const auto ambient=weather->GetVisualColor(whc_sun_ambient);
+            CVECTOR source;
+            weather->GetVisualVector(whv_sun_pos,&source);
+            simd_float3 sun={source.x,source.y,source.z};
+            sun=simd_length_squared(sun)>1.e-8f?simd_normalize(sun):simd_make_float3(0.f,-1.f,0.f);
+            const auto fill=storm_metal::seaFillSnapshot(diffuseSources,weights,fAngleY+fSkyAngle,ambient,
+                dwSkyColor,sun,weather->GetVisualFloat(whf_time_counter),stormTexturesReady?stormAmount:0.f);
+            StormMetalSetSeaFill(device,&fill,ambient);
+        } else StormMetalSetSeaFill(device,nullptr,0);
+    }
 }
 
 void SKY::UpdateStormTextures(float hour)
@@ -576,19 +587,29 @@ void SKY::BindStormTextures(int32_t face)
     pRS->TextureSet(3, stormTexturesReady ? StormTexturesNextID[face] : -1);
 }
 
-void SKY::PublishFogEnvironment(float cameraY)
+void SKY::PhotoWeights(float (&weights)[4]) const
 {
+    const float blend=aSkyDirArray.size()>1?std::round(std::clamp(fTimeFactor-std::floor(fTimeFactor),0.f,1.f)*255.f)/255.f:0.f;
+    const float storm=stormTexturesReady?stormAmount:0.f;
+    weights[0]=(1.f-storm)*(1.f-blend);
+    weights[1]=(1.f-storm)*blend;
+    weights[2]=storm*(1.f-stormTextureBlend);
+    weights[3]=storm*stormTextureBlend;
+}
+
+void SKY::PublishFogEnvironment()
+{
+    float weights[4];
+    PhotoWeights(weights);
     void*textures[20]{};
     const int32_t*sets[]={TexturesID,aSkyDirArray.size()>1?TexturesNextID:TexturesID,
                          stormTexturesReady?StormTexturesID:TexturesID,
                          stormTexturesReady?StormTexturesNextID:TexturesID};
     for(unsigned set=0;set<4;++set)for(unsigned face=0;face<SKY_NUM_TEXTURES;++face)
         textures[set*SKY_NUM_TEXTURES+face]=pRS->GetTextureFromID(sets[set][face]);
-    const float blend=aSkyDirArray.size()>1?std::clamp(fTimeFactor-std::floor(fTimeFactor),0.f,1.f):0.f;
-    StormMetalSetAuthoredSkyFog(pRS->GetNativeDevice(),textures,blend,stormTextureBlend,
-                              stormTexturesReady?stormAmount:0.f,fAngleY+fSkyAngle,
-                              fSkySize>0.f?storm_metal::authoredSkyFrame(cameraY,fSkySize,kR).cameraOffsetY/fSkySize:0.f,
-                              dwSkyColor);
+    const auto air=storm_metal::projectAir(diffuseSources,weights,dwSkyColor);
+    StormMetalSetAuthoredSkyFog(pRS->GetNativeDevice(),textures,stormTexturesReady?stormAmount:0.f,
+                                fAngleY+fSkyAngle,&air);
 }
 #endif
 
@@ -649,6 +670,9 @@ void SKY::Realize(uint32_t Delta_Time)
     WEATHER_BASE *metalWeather = nullptr;
     if (const auto weatherId = core.GetEntityId("weather"))
         metalWeather = static_cast<WEATHER_BASE *>(core.GetEntityPointer(weatherId));
+    // Weather may run before isDone reloads the faces. Publish the actual
+    // draw set, including on reflection-first frames and paused scene loads.
+    PublishFogEnvironment();
     MetalAuthoredSkyScope authoredSkyScope(pRS, stormTextureBlend, stormTexturesReady && metalWeather, stormAmount,
                                            static_cast<bool>(core.GetEntityId("sea")));
     const bool drawLowerSky = true;
@@ -688,7 +712,6 @@ void SKY::Realize(uint32_t Delta_Time)
         pRS->SetRenderState(storm_render::RenderTextureFactor, dwColor);
 
 #ifdef STORM_METAL_DYNAMIC_SKY_BRIDGE
-        PublishFogEnvironment(vPos.y);
         MetalDynamicSkyScope metalSkyScope(pRS, metalWeather, Delta_Time);
 #endif
         if (pRS->TechniqueExecuteStart(sTechSkyBlend.c_str()))
@@ -740,7 +763,6 @@ void SKY::Realize(uint32_t Delta_Time)
         pRS->SetRenderState(storm_render::RenderTextureFactor, dwSkyColor);
 
 #ifdef STORM_METAL_DYNAMIC_SKY_BRIDGE
-        PublishFogEnvironment(vPos.y);
         MetalDynamicSkyScope metalSkyScope(pRS, metalWeather, Delta_Time);
 #endif
         if (pRS->TechniqueExecuteStart(sTechSky.c_str()))

@@ -127,7 +127,6 @@ SEA::SEA()
     bUnderSea = false;
     bUnderSeaStarted = false;
     bUnderSeaEnable = false;
-    bStarted = false;
     bSimpleSea = false;
 
     fPosShift = 2.0f;
@@ -932,8 +931,22 @@ void SEA::SampleOrdinaryWaves(float x, float z, float &height, CVECTOR *normal, 
         const float swellShare = 0.16f * std::clamp(totalRange / 2.0f, 0.25f, 1.0f);
         const float phase1 = k1 * (d1x * x + d1z * z) - swellPhase1;
         const float phase2 = k2 * (d2x * x + d2z * z) - swellPhase2;
-        const float u1 = std::max(0.f, 0.5f + 0.5f * cosf(phase1));
-        const float u2 = std::max(0.f, 0.5f + 0.5f * cosf(phase2));
+        // The mesh needs both values. Height-only queries still pay for cosine alone.
+        const auto swellCosine = [normal](float phase, float &sine) {
+            if (!normal) return cosf(phase);
+#if defined(__APPLE__)
+            float cosine;
+            __sincosf(phase, &sine, &cosine);
+            return cosine;
+#else
+            sine = sinf(phase);
+            return cosf(phase);
+#endif
+        };
+        float sin1 = 0.f, sin2 = 0.f;
+        const float cos1 = swellCosine(phase1, sin1), cos2 = swellCosine(phase2, sin2);
+        const float u1 = std::max(0.f, 0.5f + 0.5f * cos1);
+        const float u2 = std::max(0.f, 0.5f + 0.5f * cos2);
         const float r1 = std::sqrt(u1), r2 = std::sqrt(u2);
         const float fade1 = (effectiveStep > 0.f) ? (1.f - smoothstepLocal(0.35f * kLen1, 0.90f * kLen1, effectiveStep)) : 1.f;
         const float fade2 = (effectiveStep > 0.f) ? (1.f - smoothstepLocal(0.35f * kLen2, 0.90f * kLen2, effectiveStep)) : 1.f;
@@ -942,14 +955,36 @@ void SEA::SampleOrdinaryWaves(float x, float z, float &height, CVECTOR *normal, 
         const float swellAmp = swellShare * totalRange;
         height = height * (1.f - swellShare) + swellAmp * (0.45f * val1 + 0.55f * val2);
         if (normal) {
-            const float dVal1 = -0.75f * r1 * sinf(phase1) * fade1;
-            const float dVal2 = -0.75f * r2 * sinf(phase2) * fade2;
+            const float dVal1 = -0.75f * r1 * sin1 * fade1;
+            const float dVal2 = -0.75f * r2 * sin2 * fade2;
             const float dSwellDx = swellAmp * (0.45f * dVal1 * k1 * d1x + 0.55f * dVal2 * k2 * d2x);
             const float dSwellDz = swellAmp * (0.45f * dVal1 * k1 * d1z + 0.55f * dVal2 * k2 * d2z);
             const float ny = std::max(normal->y, 1.e-4f);
             normal->x = normal->x * (1.f - swellShare) - dSwellDx * ny;
             normal->z = normal->z * (1.f - swellShare) - dSwellDz * ny;
         }
+    }
+}
+
+// Ordinary waves have a positive mean displacement. Dropping it at
+// the last vertex ring draws a hard concentric ridge from high cameras.
+// Use the same C1 envelope for sampled height, mesh slopes and foam.
+static float ordinaryEnvelope(float radiusSquared, float limitSquared)
+{
+    if (radiusSquared <= .49f * limitSquared) return 1.f;
+    if (radiusSquared >= limitSquared) return 0.f;
+    const float t=(limitSquared-radiusSquared)/(.51f*limitSquared);
+    return t*t*(3.f-2.f*t);
+}
+
+static void taperOrdinary(float weight, float &height, CVECTOR *normal)
+{
+    if (weight >= 1.f) return;
+    height *= weight;
+    if (normal) {
+        normal->x *= weight;
+        normal->z *= weight;
+        normal->y = 1.f + weight * (normal->y - 1.f);
     }
 }
 
@@ -960,13 +995,13 @@ void SEA::SSE_WaveXZ(SeaVertex **pArray, const SeaNuclearWave *const *nuclearSli
     bool distancePass = false;
     for (unsigned i = 0; i < 4; ++i) {
         auto &vertex = *pArray[i];
-        if (Sqr(vertex.vPos.x - vCamPos.x) + Sqr(vertex.vPos.z - vCamPos.z) > Sqr(fMaxSeaDistance)) {
+        vertex.ordinaryActive=ordinaryEnvelope(Sqr(vertex.vPos.x-vCamPos.x)+Sqr(vertex.vPos.z-vCamPos.z),Sqr(fMaxSeaDistance));
+        if (vertex.ordinaryActive==0.f) {
             vertex.vPos.y = 0.f;
             normals[i] = CVECTOR(0.f, 1.f, 0.f);
-            vertex.ordinaryActive = 0.f;
         } else {
             SampleOrdinaryWaves(vertex.vPos.x, vertex.vPos.z, vertex.vPos.y, &normals[i], effectiveSteps ? effectiveSteps[i] : 0.f);
-            vertex.ordinaryActive = 1.f;
+            taperOrdinary(vertex.ordinaryActive,vertex.vPos.y,&normals[i]);
             distancePass = true;
         }
         vertex.ordinaryHeight = vertex.vPos.y;
@@ -994,23 +1029,39 @@ void SEA::SSE_WaveXZ(SeaVertex **pArray, const SeaNuclearWave *const *nuclearSli
     }
 }
 
+SEA_BASE::FoamPoint SEA::SampleFoamPoint(float x, float z)
+{
+    CVECTOR normal;
+    float turbulence;
+    CVECTOR position(x, SampleWave(x, z, &normal, &turbulence), z);
+    DisplaceSurface(position, normal, CVECTOR(0.f));
+    return {position, turbulence};
+}
+
 float SEA::WaveXZ(float x, float z, CVECTOR *pNormal)
 {
-    if (Sqr(x - vCamPos.x) + Sqr(z - vCamPos.z) > Sqr(fMaxSeaDistance)) {
+    return SampleWave(x, z, pNormal, nullptr);
+}
+
+float SEA::SampleWave(float x, float z, CVECTOR *pNormal, float *turbulence)
+{
+    const float weight=ordinaryEnvelope(Sqr(x-vCamPos.x)+Sqr(z-vCamPos.z),Sqr(fMaxSeaDistance));
+    if (weight==0.f) {
         if (pNormal) *pNormal = CVECTOR(0.f, 1.f, 0.f);
         float height = 0.f;
         if (tsunami.Frame().active || whirlpool.Frame().active || nuclearWavesActive) ApplyTsunami(x, z, height, pNormal);
         if (impactWaves.Active()) ApplyImpactWaves(x, z, height, pNormal);
-        ApplyShipWake(x,z,height,pNormal);
+        ApplyShipWake(x,z,height,pNormal,turbulence);
         return height;
     }
     float height;
     CVECTOR normal;
     SampleOrdinaryWaves(x, z, height, pNormal ? &normal : nullptr);
+    taperOrdinary(weight,height,pNormal ? &normal : nullptr);
     if (pNormal) *pNormal = !normal;
     if (tsunami.Frame().active || whirlpool.Frame().active || nuclearWavesActive) ApplyTsunami(x, z, height, pNormal);
     if (impactWaves.Active()) ApplyImpactWaves(x, z, height, pNormal);
-    ApplyShipWake(x,z,height,pNormal);
+    ApplyShipWake(x,z,height,pNormal,turbulence);
     return height;
 }
 
@@ -1230,20 +1281,9 @@ void SEA::SSE_WaveXZBlock(SeaBlock &pB)
                 {
                     vTmp[i]->tu = (vTmp[i]->vPos.x - vTmp[i]->vNormal.x * 5.3f) * fBumpScale;
                     vTmp[i]->tv = (vTmp[i]->vPos.z - vTmp[i]->vNormal.z * 5.3f) * fBumpScale;
-                    vTmp[i]->vPos.x -= vTmp[i]->vNormal.x * fPosShift * 3.0f + vWorldOffset.x;
-                    vTmp[i]->vPos.z -= vTmp[i]->vNormal.z * fPosShift * 3.0f + vWorldOffset.z;
+                    DisplaceSurface(vTmp[i]->vPos, vTmp[i]->vNormal, vWorldOffset);
                 }
             }
-
-            /*vTmp.y = WaveXZ(cx, cz, &vNormal);
-
-            vTmp.x = cx - vNormal.x * fPosShift * 3.0f;
-            vTmp.z = cz - vNormal.z * fPosShift * 3.0f;
-
-            pVSea[dwVIndex].vPos = vTmp;
-            pVSea[dwVIndex].vNormal = vNormal;
-            pVSea[dwVIndex].tu = (cx - vNormal.x * 5.3f) * fBumpScale;
-            pVSea[dwVIndex].tv = (cz - vNormal.z * 5.3f) * fBumpScale;*/
 
             iIStart1++;
         }
@@ -1262,8 +1302,7 @@ void SEA::SSE_WaveXZBlock(SeaBlock &pB)
             vTmp[i]->tu = (vTmp[i]->vPos.x - vTmp[i]->vNormal.x * 5.3f) * fBumpScale;
             vTmp[i]->tv = (vTmp[i]->vPos.z - vTmp[i]->vNormal.z * 5.3f) * fBumpScale;
 
-            vTmp[i]->vPos.x -= vTmp[i]->vNormal.x * fPosShift * 3.0f + vWorldOffset.x;
-            vTmp[i]->vPos.z -= vTmp[i]->vNormal.z * fPosShift * 3.0f + vWorldOffset.z;
+            DisplaceSurface(vTmp[i]->vPos, vTmp[i]->vNormal, vWorldOffset);
         }
     }
 
@@ -1311,13 +1350,15 @@ void SEA::WaveXZBlock(SeaBlock &pB)
             }
 
             vTmp.y = WaveXZ(cx, cz, &vNormal);
-            pVSea[dwVIndex].ordinaryActive = Sqr(cx - vCamPos.x) + Sqr(cz - vCamPos.z) <= Sqr(fMaxSeaDistance) ? 1.f : 0.f;
+            pVSea[dwVIndex].ordinaryActive = ordinaryEnvelope(Sqr(cx-vCamPos.x)+Sqr(cz-vCamPos.z),Sqr(fMaxSeaDistance));
             pVSea[dwVIndex].ordinaryHeight = 0.f;
             if (pVSea[dwVIndex].ordinaryActive > 0.f)
                 SampleOrdinaryWaves(cx, cz, pVSea[dwVIndex].ordinaryHeight, nullptr);
+            pVSea[dwVIndex].ordinaryHeight *= pVSea[dwVIndex].ordinaryActive;
 
-            vTmp.x = cx - vNormal.x * fPosShift * 3.0f - vWorldOffset.x;
-            vTmp.z = cz - vNormal.z * fPosShift * 3.0f - vWorldOffset.z;
+            vTmp.x = cx;
+            vTmp.z = cz;
+            DisplaceSurface(vTmp, vNormal, vWorldOffset);
 
             pVSea[dwVIndex].vPos = vTmp;
             pVSea[dwVIndex].vNormal = vNormal;
@@ -1741,7 +1782,7 @@ void SEA::Realize(uint32_t dwDeltaTime)
     {
         reflectionUnderSea = bUnderSea;
         sunRoadPrimed = false;
-        envMapPrimed = false;
+        skyPrimed = false;
     }
 
     {
@@ -1749,6 +1790,10 @@ void SEA::Realize(uint32_t dwDeltaTime)
         const CMatrix mOldProjection = rs->GetProjection();
         rs->EndScene();
         rs->PushRenderTarget();
+        // SUNGLOW publishes the current reflection's source visibility.
+        // Clear it even when the layer is frozen or the source is absent.
+        const CVECTOR4 obscured(0.f, 0.f, 0.f, 1.f);
+        rs->SetVertexShaderConstantF(237, (const float *)&obscured, 1);
         if (bSimpleSea)
         {
             EnvMap_Render2();
@@ -1758,7 +1803,10 @@ void SEA::Realize(uint32_t dwDeltaTime)
         {
             float reflNear = 1.0f, reflFar = 4000.0f;
             rs->GetNearFarPlane(reflNear, reflFar);
-            const float cubeFar = (std::isfinite(reflFar) && reflFar > 4000.0f) ? 16000.0f : 4000.0f;
+            // Use the live sailing projection for capture and reflection lookup.
+            const float cubeFar = std::isfinite(reflFar) ? std::max(reflFar, 4000.f) : 4000.f;
+            const CVECTOR4 cubeRange(cubeFar, 0.f, 0.f, 0.f);
+            rs->SetVertexShaderConstantF(238, (const float *)&cubeRange, 1);
             rs->SetProjection(CMatrix().BuildProjectionMatrix(PI / 2.0f, float(kReflectionSize), float(kReflectionSize), 1.0f, cubeFar));
             EnvMap_Render();
             SunRoad_Render();
@@ -2345,7 +2393,6 @@ void SEA::Realize(uint32_t dwDeltaTime)
         bUnderSeaStarted = true;
     }
 
-    bStarted = true;
 }
 
 float SEA::Trace(const CVECTOR &vSrc, const CVECTOR &vDst)
@@ -2879,7 +2926,7 @@ uint32_t SEA::AttributeChanged(ATTRIBUTES *pAttribute)
         if (*pAttribute == "SimpleSea")
         {
             bSimpleSea = pAttribute->GetAttributeAsDword() != 0;
-            envMapPrimed = false;
+            skyPrimed = false;
             sunRoadPrimed = false;
             BuildVolumeTexture();
             return 0;
@@ -2947,7 +2994,7 @@ uint32_t SEA::AttributeChanged(ATTRIBUTES *pAttribute)
 void SEA::LostRender()
 {
     sunRoadPrimed = false;
-    envMapPrimed = false;
+    skyPrimed = false;
     reflectionLowerColor = 0u;
     rs->Release(pReflection);
     rs->Release(pReflectionSunroad);
@@ -2961,7 +3008,7 @@ void SEA::LostRender()
 
 void SEA::RestoreRender()
 {
-    envMapPrimed = false;
+    skyPrimed = false;
     reflectionLowerColor = 0u;
     shipWake.clear();
     impactWaves.Clear();

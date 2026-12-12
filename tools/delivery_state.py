@@ -27,10 +27,12 @@ from sea_chart_albedo import TEXTURE as CHART_LAND_TEXTURE
 
 RECEIPT = ".delivery-state.json"
 ENGINE = "@engine"
-TECHNIQUES = ("ship/Rope.fx", "ship/Vant.fx", "ship/Flag.fx", "_dev/ship.fx", "weather/SunGlow.fx", "worldmap/worldmap.fx", "butterfly.fx", "sink.fx", "effects/maineffects.fx", "effects/tornado.fx", "splash.fx", "ai/balls.fx")
+TECHNIQUES = ("ship/Rope.fx", "ship/Track.fx", "new_seafoam.fx", "ship/Vant.fx", "ship/Flag.fx", "_dev/ship.fx", "weather/SunGlow.fx", "worldmap/worldmap.fx", "butterfly.fx", "sink.fx", "effects/maineffects.fx", "effects/tornado.fx", "splash.fx", "ai/balls.fx")
 # Frozen admission for installations created before receipts. New deliveries
 # record their predecessor automatically; do not extend these lists per release.
 LEGACY_TECHNIQUES = {
+    "ship/Track.fx": {"32c616fd5f1b332d314c53e40f2bf9b56beb44acc5a8fc5f9d7156cc4b24a0fc", "9d9b3c52d1192a5a4df43983b14ce0d5046141d2b2b0af7f372f76849278501f"},
+    "new_seafoam.fx": {"08e337ecb450e62575f286af9441ac2f4d57afe9c1e956d71eab72e8bdcde35e", "d414cb396ecfa2ed5d16e62e83181de65714e68256830aa6a6cccfc5dd7680e3"},
     "effects/tornado.fx": {"a19dfd12fd0336db7f066961416ae11575a9f11e72aab0294055c9bac09346af"},
     "ai/balls.fx": {"c2d1f0174e8182712d00f87715030d33cb7e5b59cc97811237cb350fa7f38adb"},
     "splash.fx": {"6e82008a5b9c069c06e10f9e0bf20479bb449d0329d8b2f57270e3557bdd4224"},

@@ -43,10 +43,10 @@ class TCarcass
     void Execute(uint32_t dTime, CMatrix &_mtx, const CVECTOR *_starts);
     void Realize(const char *_technique);
 
-    void SetSpeed(float _uSpeed, float _vSpeed, float _speedA);
+    void SetOpacity(float opacity) { speedA = opacity; }
 
   private:
-    void RebuildLevels(tCarcassVertex *_vBuffer, bool _firstDraw, uint32_t dTime);
+    void RebuildLevels(tCarcassVertex *_vBuffer);
     void RebuildIndexes(uint16_t *_iBuffer);
 
     bool normalsInverted;
@@ -54,11 +54,9 @@ class TCarcass
     CVECTOR levelStarts[MAX_LEVELS];
     int levelsCount;
     CMatrix sceneMatrix;
-    int32_t ivElementIndex;
     bool indexesCreated;
-    uint32_t time;
-
-    float uSpeed, vSpeed, speedA;
+    float phase = 0.f;
+    float speedA = 0.f;
     VDX9RENDER *renderer;
     int iBuffer, vBuffer;
 };

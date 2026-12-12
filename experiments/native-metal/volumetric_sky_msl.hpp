@@ -2,6 +2,7 @@
 #include "cloud_visibility_msl.hpp"
 #include "sky_fog.hpp"
 #include "authored_sky.hpp"
+#include "authored_light.hpp"
 #include <string>
 namespace storm_metal {
 inline const std::string volumetricSkyShaderStorage=std::string(cloudVisibilityMSL)+skyFogMSL+authoredSkyCoordinatesMSL+R"MSL(
@@ -61,7 +62,7 @@ using namespace metal;
 // frame upload cache instead of decoding raw D3D9 memory a second time.
 struct SkyVertex { packed_float4 p; packed_float4 tint; packed_float4 uv01; packed_float4 uv23;
                    packed_float4 specular; packed_float4 cameraNormal; packed_float4 cameraPosition; };
-struct SkyDraw { float4x4 mvp; uint hasCurrentTexture; uint hasNextTexture; float textureBlend; uint panoramaFace; float4x4 rayFromLocal; float4 authored; };
+struct SkyDraw { float4x4 mvp; uint hasCurrentTexture; uint hasNextTexture; float textureBlend; uint panoramaFace; float4x4 rayFromLocal; float4 tint,authored; };
 struct SkyWeather { float4 sunDirection_hour; float4 moonDirection_time; float4 wind_coverage_density; float4 options; float4 horizonFog; float4 panoramaLight; };
 struct SkyOut { float4 position [[position]]; float3 direction; float2 uv; float4 tint; float3 localDirection; };
 
@@ -72,7 +73,7 @@ vertex SkyOut dynamic_sky_vs(uint id [[vertex_id]], const device SkyVertex *vert
     float3 p = v.p.xyz;
     o.localDirection = p;
     o.uv = v.uv01.xy;
-    o.tint = v.tint;
+    o.tint = v.tint * draw.tint;
     // Interpolate the unnormalized ray. Normalizing unequal cube corners here
     // bends the sky direction away from the actual camera/geometry ray.
     o.direction = (draw.rayFromLocal * float4(p, 1.f)).xyz;
@@ -670,53 +671,7 @@ float4 skyRadiance(float3 direction,constant SkyWeather&weather,texture2d<float>
     color=mix(color,color*(1.f-moments.a)+mix(nightCloud,dayCloud,daylight),aerial);
     return float4(max(color,0.f),air.glow);
 }
-// The photograph owns the cloud shape, detail, and the actual opening used by
-// stars and the solar disc. Relight that same layer; no procedural cloud or
-// synthetic disc is drawn over it. Compact optical-depth and angular terms are
-// evaluated from the world ray, so the main camera and reflection faces agree.
-float3 lightAuthoredPanorama(float4 sky,float3 direction,constant SkyWeather& weather,float storm) {
-    if(weather.panoramaLight.w<.5f)return sky.rgb;
-    float3 d=normalize(direction);
-    d.y=abs(d.y); // The authored lower cap mirrors the upper hemisphere.
-    float3 light=weather.sunDirection_hour.xyz;
-    float mu=clamp(dot(d,light),-1.f,1.f);
-    float day=weather.panoramaLight.x,lowSun=weather.panoramaLight.y,night=weather.panoramaLight.z;
-    float transmission=saturate(sky.a),cloud=1.f-transmission;
-    float clear=1.f-saturate(storm);
-    float luma=dot(sky.rgb,float3(.2126f,.7152f,.0722f));
-    float3 headroom=1.f-sky.rgb;
-    // Bounded slant-path approximation; a broad Rayleigh sky column is deepest
-    // at right angles to the source. Bright neutral cloud tops are not tinted blue.
-    float slant=.16f/(.16f+d.y);
-    float crossSun=1.f-mu*mu;
-    float blueAir=transmission*day*(1.f-slant)*(.40f+.60f*crossSun)*clear;
-    float3 c=sky.rgb*(1.f-blueAir*float3(.32f,.12f,.015f));
-    c+=headroom*blueAir*float3(.0f,.018f,.060f);
-    // Broad Mie forward response, normalized at the source (g=.55). A thin
-    // cloud boundary scatters more than an opaque core; its original high-
-    // frequency contrast survives instead of adding a circular screen flare.
-    float den=max(.2025f,1.3025f-1.10f*mu);
-    float forward=.091125f*rsqrt(den)/den;
-    float veil=4.f*transmission*cloud;
-    float3 solar=mix(float3(1.f,.90f,.76f),float3(1.f,.47f,.17f),lowSun);
-    float illumination=day*forward*(.095f*transmission+.26f*veil)*clear;
-    c+=headroom*solar*illumination;
-    // Counter-solar twilight stays cool, the sunward horizon turns amber. Use
-    // the actual painted luminance and opacity to separate lit edges and bases.
-    float sunward=.5f+.5f*mu;
-    float ribbon=lowSun*clear*slant*(.24f+.76f*sunward*sunward);
-    c+=headroom*ribbon*(.43f*transmission+.74f*veil)*float3(.91f,.275f,.075f);
-    c*=1.f-ribbon*(.18f+.31f*cloud)*float3(.01f,.14f,.39f);
-    c+=headroom*lowSun*clear*(1.f-sunward)*(.36f+.64f*slant)*transmission*float3(.051f,.012f,.075f);
-    // Lunar scattering comes from the same visible direction as the moon, not
-    // a permanent painted crescent or a flat additive night exposure.
-    float moon=night*(.28f+.72f*clear)*smoothstep(-.02f,.14f,light.y);
-    float sourceSignal=smoothstep(.0f,.06f,luma);
-    float lunarColumn=night*clear*(.38f+.62f*slant)*transmission;
-    c+=headroom*sourceSignal*(lunarColumn*float3(.018f,.043f,.079f)+
-        moon*forward*(.40f*transmission+.70f*veil)*float3(.122f,.169f,.230f));
-    return saturate(c);
-}
+)MSL"+photoLightMSL+R"MSL(
 template<typename Filter>
 float4 skyPhotoLayers(array<texture2d<float>,20> faces,uint face,float2 uv,sampler state,float3 blends,Filter filter,bool hasCurrent=true) {
     float4 rgba=hasCurrent?faces[face].sample(state,uv,filter):float4(1);
@@ -771,6 +726,12 @@ fragment float4 authored_sky_fs(SkyOut in [[stage_in]],constant SkyDraw&draw [[b
     float3 blends=float3(draw.hasNextTexture?draw.textureBlend:0.f,draw.authored.x,draw.authored.y>.5f?draw.authored.z:0.f);
     float3 p=in.localDirection;p.y=abs(p.y);
     float3 dx=dfdx(p),dy=dfdy(p);float2 du=dfdx(in.uv),dv=dfdy(in.uv);
+    // The opaque main sea pass has no celestial layer under the horizon.
+    // Keep derivatives outside the branch; the alpha redraw still samples
+    // the full joined mask even at the waterline.
+    float3 ray=normalize(in.direction);
+    if(draw.authored.w>1.5f && ray.y<0.f && weather.horizonFog.w>.5f)
+        return float4(skyFogDirectionColor(ray,weather.horizonFog.rgb,fogDraw,fogEnvironment,true),1.f);
     // The ordinary interior takes exactly its old texture taps. Side-face
     // V=1 is the mirrored equator, not another photographic face.
     const float margin=1.f/authoredSkyToneScale()+1.f/1024.f;
@@ -789,22 +750,19 @@ fragment float4 authored_sky_fs(SkyOut in [[stage_in]],constant SkyDraw&draw [[b
         rgba=mix(photo,rgba,join);
     }
     // Preserve texture alpha: inverse-alpha redraw masks stars and the disc.
-    rgba.rgb=lightAuthoredPanorama(rgba,in.direction,weather,draw.authored.z)*in.tint.rgb;
-    // The finite sea is clipped before the angular horizon when viewed from
-    // above. Fill only its uncovered background with the same fog field used
-    // by distant water; actual sea and scene geometry still render over it.
-    if(draw.authored.w>.5f && weather.horizonFog.w>.5f) {
-        // Use the same translation-free ray that shades the photograph.
-        // The environment may differ in resolution, blend, or tint from the
-        // authored pass; bound and fallback fog both need the angular join.
-        float3 ray=normalize(in.direction);
-        if(ray.y<0.f||((weather.panoramaLight.w>.5f||fogDraw.options.x>.5f)&&ray.y<.045f)){
-            float3 horizon=skyFogDirectionColor(ray,weather.horizonFog.rgb,fogDraw,fogEnvironment,true);
-            rgba.rgb=mix(horizon,rgba.rgb,smoothstep(0.f,.045f,ray.y));
-        }
+    if(weather.horizonFog.w>.5f && draw.authored.w>.5f && ray.y<0.f){
+        rgba.rgb=skyFogDirectionColor(ray,weather.horizonFog.rgb,fogDraw,fogEnvironment,true);
+        return rgba;
     }
-    // Original panorama owns the sky all the way to its horizon. The terrain
-    // medium is sampled by finite-depth scene receivers, never as a sky veil.
+    rgba.rgb=lightAuthoredPanorama(rgba,ray,weather.sunDirection_hour.xyz,weather.panoramaLight,draw.authored.z)*in.tint.rgb;
+    // All views (including the reflection cube) meet the same grazing
+    // radiance. Only the main sea view fills the uncovered lower cap.
+    float depth=mix(.085f,.20f,draw.authored.z);
+    if(weather.horizonFog.w>.5f && fogDraw.options.x>.5f && abs(ray.y)<depth) {
+        ray.y=abs(ray.y);
+        float3 horizon=skyFogDirectionColor(ray,weather.horizonFog.rgb,fogDraw,fogEnvironment,true);
+        rgba.rgb=mix(horizon,rgba.rgb,smoothstep(0.f,depth,ray.y));
+    }
     return rgba;
 }
 // Retained procedural baseline for the existing optical regression fixture.
@@ -812,44 +770,42 @@ fragment float4 dynamic_sky_fs(SkyOut in [[stage_in]],constant SkyDraw&draw [[bu
     float4 rad=skyRadiance(normalize(in.direction),weather,cloudFrom,cloudTo,atmosphere,transmittance);
     return skyLocalComposite(float4(rad.rgb+float3(1.f,.25f,.055f)*rad.a,1.f),float3(in.position.xy,1.f),fogDraw,localVolume);
 }
-kernel void sky_fog_environment(texture2d<float,access::write> output [[texture(0)]],texture2d<float>cloudFrom [[texture(1)]],texture2d<float>cloudTo [[texture(2)]],texture2d<float>atmosphere [[texture(3)]],texture2d<float>transmittance [[texture(4)]],array<texture2d<float>,20>authored [[texture(5)]],constant SkyWeather&weather [[buffer(0)]],constant float4&panorama [[buffer(1)]],constant float4&tintHeight [[buffer(2)]],uint2 pixel [[thread_position_in_grid]]) {
+// Inverse of skyFogDirectionColor, evaluated on the small light field.
+float2 skyAirBearing(float u) {
+    float q=4.f*u-2.f,x=1.f-abs(q);
+    return normalize(float2(x,copysign(1.f-abs(x),q)));
+}
+struct AuthoredAir { float4 horizon,east,north,dome,tint; };
+kernel void sky_authored_air(texture2d<float,access::write> output [[texture(0)]],
+    constant SkyWeather& weather [[buffer(0)]], constant float2& orientation [[buffer(1)]],
+    constant AuthoredAir& sky [[buffer(2)]],uint2 pixel [[thread_position_in_grid]]) {
     if(any(pixel>=uint2(output.get_width(),output.get_height())))return;
-    if(weather.options.x<-1.5f){
-        constexpr sampler s(coord::normalized,address::clamp_to_edge,filter::linear);
-        const float cameraHeight=tintHeight.w;
-        float2 uv=(float2(pixel)+.5f)/float2(output.get_width(),output.get_height());
-        float phi=6.28318530718f*(uv.x-.5f)+panorama.w,l=uv.y*2.f-1.f;
-        float theta=l*l*sign(l)*1.57079632679f;
-        // These texels describe distant AIR, not specular reflection. At high
-        // altitude both the clipped sea and the terminal terrain fog expose
-        // them over much of the screen. A mirrored cloud photo here creates a
-        // second upside-down sky magnified through a 256x128 lighting cache.
-        float photoTheta=max(theta,0.f);
-        float3 ray=float3(cos(photoTheta)*cos(phi),sin(photoTheta),cos(photoTheta)*sin(phi));
-        float side=1.f/max(max(abs(ray.x),abs(ray.z)),1.e-6f);
-        float cap=ray.y>1.e-6f?(1.f-cameraHeight)/ray.y:1.e10f;
-        float3 point=float3(0,cameraHeight,0)+ray*min(side,cap);
-        auto weights=authoredSkyFaceWeights(point.x,point.y,point.z);
-        float4 sky=skyPhotoJoin<true>(authored,point,float3(0),float3(0),weights,s,panorama.xyz);
-        // The lookup ray above was rotated into the photographic cube. Lighting,
-        // moon and sun stay in world coordinates when the panorama advances.
-        float worldPhi=6.28318530718f*(uv.x-.5f);
-        float3 worldRay=float3(cos(photoTheta)*cos(worldPhi),sin(photoTheta),cos(photoTheta)*sin(worldPhi));
-        float3 air=lightAuthoredPanorama(sky,worldRay,weather,panorama.z)*tintHeight.xyz;
-        // Continue the exact directional grazing colour across the horizon band.
-        // Only ease into extinction fog well below the horizon so evening/twilight
-        // horizons never turn into a dark black/grey stripe under a bright sky.
-        if(theta<0.f && weather.horizonFog.w>.5f) {
-            float keep=smoothstep(-.65f,-.04f,sin(theta));
-            air=mix(weather.horizonFog.rgb,air,keep);
-        }
-        output.write(float4(air,0),pixel);return;
-    }
-    if(weather.options.x<0.f){output.write(float4(weather.horizonFog.rgb,0),pixel);return;}
+    if(sky.tint.w<.5f){output.write(float4(weather.horizonFog.rgb,0),pixel);return;}
     float2 uv=(float2(pixel)+.5f)/float2(output.get_width(),output.get_height());
-    float azimuth=6.28318530718f*(uv.x-.5f),l=uv.y*2.f-1.f;
-    float elevation=l*l*sign(l)*1.57079632679f;
-    float3 direction=float3(cos(elevation)*cos(azimuth),sin(elevation),cos(elevation)*sin(azimuth));
+    float2 bearing=skyAirBearing(uv.x);
+    float l=uv.y*2.f-1.f,height=l*abs(l),rise=max(0.f,height);
+    float2 horizontal=bearing*sqrt(saturate(1.f-rise*rise));
+    float3 d=float3(horizontal.x,rise,horizontal.y);
+    float c=cos(orientation.y),s=sin(orientation.y);
+    float2 local=bearing*c+float2(-bearing.y,bearing.x)*s;
+    float4 grazing=sky.horizon+local.x*sky.east+local.y*sky.north;
+    float4 incident=mix(grazing,sky.dome,smoothstep(0.f,.85f,d.y));
+    float3 scattered=lightAuthoredPanorama(saturate(incident),d,weather.sunDirection_hour.xyz,weather.panoramaLight,orientation.x)*sky.tint.rgb;
+    // Haze picks up broad sky colour, not the photographic texture. Fall
+    // towards weather fog under the horizon without reflecting the image.
+    float depression=max(-height,0.f);
+    float weatherWeight=mix(.18f,.46f,orientation.x);
+    float airWeight=(1.f-weatherWeight)*(1.f-depression*depression)/(1.f+24.f*depression*depression);
+    float3 air=mix(weather.horizonFog.rgb,scattered,airWeight);
+    output.write(float4(air,0),pixel);
+}
+kernel void sky_fog_environment(texture2d<float,access::write> output [[texture(0)]],
+    texture2d<float>atmosphere [[texture(3)]],constant SkyWeather&weather [[buffer(0)]],uint2 pixel [[thread_position_in_grid]]) {
+    if(any(pixel>=uint2(output.get_width(),output.get_height())))return;
+    float2 uv=(float2(pixel)+.5f)/float2(output.get_width(),output.get_height());
+    float l=uv.y*2.f-1.f,height=l*abs(l);
+    float2 horizontal=skyAirBearing(uv.x)*sqrt(saturate(1.f-height*height));
+    float3 direction=float3(horizontal.x,height,horizontal.y);
     // Foreground air scattering is not a background-cloud projection.
     // Reuse the sky's atmosphere/weather response, without distant cloud detail.
     SkyAirField air=skyAirField(direction,weather,atmosphere);

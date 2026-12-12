@@ -152,7 +152,6 @@ class SEA : public SEA_BASE
 
     CVECTOR vCamPos, vSeaCenterPos, vWorldOffset;
 
-    bool bStarted;
     bool bUnderSea;
     bool bUnderSeaEnable;
     float bUnderSeaStarted;
@@ -171,10 +170,9 @@ class SEA : public SEA_BASE
     // Sun-road cube target persists across frames with an independent bounded cadence.
     uint32_t sunRoadFace = 0, reflectionLowerColor = 0;
     bool sunRoadPrimed = false, reflectionUnderSea = false;
-    uint32_t envMapFaceCursor = 0, envMapLastHorizonColor = 0, envMapGeoAge = 0;
-    bool envMapPrimed = false, envMapLastUnderSea = false, envMapLastSimpleSea = false;
-    CVECTOR envMapLastOrigin = CVECTOR(0.0f, 0.0f, 0.0f);
-    CVECTOR envMapLastGeoOrigin = CVECTOR(0.0f, 0.0f, 0.0f);
+    uint32_t skyFaceCursor = 0, skyHorizonColor = 0;
+    bool skyPrimed = false;
+    uint32_t NextSkyFaces(uint32_t faces, uint32_t horizonColor);
 
     SeaVertex *pVSea;
     uint16_t *pTriangles;
@@ -233,6 +231,13 @@ class SEA : public SEA_BASE
                     size_t nuclearSliceCount = 0, bool useSlice = false,
                     const float *effectiveSteps = nullptr);
     float WaveXZ(float x, float z, CVECTOR *pNormal = nullptr) override;
+    FoamPoint SampleFoamPoint(float x, float z) override;
+    float SampleWave(float x, float z, CVECTOR *normal, float *turbulence);
+    void DisplaceSurface(CVECTOR &p, const CVECTOR &normal, const CVECTOR &origin) const
+    {
+        p.x -= normal.x * fPosShift * 3.f + origin.x;
+        p.z -= normal.z * fPosShift * 3.f + origin.z;
+    }
     bool HasActiveSurface() const override { return !bStop; }
 
     void AddBlock(int32_t iTX, int32_t iTY, int32_t iSize, int32_t iLOD);

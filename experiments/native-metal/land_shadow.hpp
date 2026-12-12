@@ -55,7 +55,7 @@ struct LandShadow {
   MTLPrimitiveType primitive;MTLCullMode cull;simd_float4x4 world,mvp;MTLViewport viewport;
   id<MTLTexture> alphaTexture;id<MTLSamplerState> sampler;float alphaRef;bool alphaTest;uint32_t alphaFunc;float modulation;simd_float4 fogColor,fogParams;
   bool raw=false;MTLIndexType indexType=MTLIndexTypeUInt32;NSInteger baseVertex=0;RawCasterUniform rawCaster{};RawReceiverUniform rawReceiver{};
-  bool casterEnabled=true,receiverVisible=true;
+  bool casterEnabled=true,receiverVisible=true,reverseZ=false;
   storm_metal::point_shadow::Key registryKey{};unsigned registryStride=0,registryUvOffset=0,registryColorOffset=0;storm_metal::point_shadow::Bounds registryBounds{},registryLocalBounds{};simd_float4x4 authoredWorld{};bool authoredWorldValid=false,registryUseColorAlpha=false;id<MTLBuffer> skinPalette=nil;NSUInteger skinPaletteOffset=0;unsigned boneCount=0;
  };
  static bool canReceivePoints(const Packet&p){return p.receiverVisible&&p.raw&&p.rawReceiver.receiverEnabled;}
@@ -286,15 +286,21 @@ static inline float evaluateSunCascades(depth2d<float> nearMap,depth2d<float> fa
  float farLit=evaluateSunVisibility(farMap,farCoord,texelSize);
  return mix(nearLit,farLit,smoothstep(.75f,.875f,extent));
 }
+float4 airShadowLoss(O o,float3 original,float3 shadowed,constant U&u,constant SkyFogDraw&fogDraw,
+                     texture2d<float>field,texture3d<float>volume){
+ float3 t=airTransmission(u.fogParams,o.fog,o.p.xy,fogDraw.viewport);
+ float3 air=skyFogColor(o.p.xy,u.fogColor.rgb,fogDraw,field);
+ float3 lit=throughAir(original,air,t,u.fogParams.w);
+ float3 shaded=throughAir(shadowed,air,t,u.fogParams.w);
+ float4 medium=skyLocalMedium(o.p.xyz,fogDraw,volume);
+ return float4(saturate((lit-shaded)*medium.a/max(lit*medium.a+medium.rgb,float3(.00001))),0);
+}
 fragment float4 land_shadow(O o [[stage_in]],constant U&u [[buffer(1)]],depth2d<float> nearMap [[texture(0)]],texture2d<float> diffuse [[texture(1)]],sampler materialSampler [[sampler(0)]],depth2d<float> farMap [[texture(2)]],constant SkyFogDraw&fogDraw [[buffer(9)]],texture2d<float>fogEnvironment [[texture(26)]],texture3d<float>localVolume [[texture(27)]]) {
  if(o.fog==0 || all(o.direct==float3(0)))return float4(0);
  float lit=evaluateSunCascades(nearMap,farMap,o.shadow,o.shadowFar,u.shadowTexel.x);
  float occlusion=(1.f-lit)*.94f;
  float3 original=clamp(o.total,0.,1.),shadowed=clamp(o.total-o.direct*occlusion,0.,1.);
- float3 z_fog=float3(1.0);if(u.fogParams.w>0){float z=o.fog;float stormIntensity=smoothstep(0.0001f,0.02f,u.fogParams.z);float mieMultiplier=mix(0.45f,1.0f,stormIntensity);float mie=u.fogParams.z*mieMultiplier;float3 extinction=float3(5.8e-6f,13.5e-6f,33.1e-6f)*.45f+float3(mie);if(u.fogParams.w==1){z_fog=exp(-extinction*z);}else if(u.fogParams.w==2){z_fog=exp(-pow(extinction*z,2.0f));}else{z_fog=float3(clamp((u.fogParams.y-z)/max(.0001f,u.fogParams.y-u.fogParams.x),0.f,1.f));}}
- float3 fogged=mix(skyFogColor(o.p.xy,u.fogColor.rgb,fogDraw,fogEnvironment),original,z_fog);
- float4 medium=skyLocalMedium(o.p.xyz,fogDraw,localVolume);
- return float4(clamp((original-shadowed)*z_fog*medium.a/max(fogged*medium.a+medium.rgb,float3(.00001)),0.,1.),0);
+ return airShadowLoss(o,original,shadowed,u,fogDraw,fogEnvironment,localVolume);
 }
 fragment float4 land_point_shadow(O o [[stage_in]],constant U&u [[buffer(1)]],constant PointReceiverU&points [[buffer(6)]],array<depthcube<float>,8> maps [[texture(0)]],depth2d<float> sunNear [[texture(8)]],depth2d<float> sunFar [[texture(9)]],constant SkyFogDraw&fogDraw [[buffer(9)]],texture2d<float>fogEnvironment [[texture(26)]],texture3d<float>localVolume [[texture(27)]]) {
  if(o.fog==0 || (!points.pointMask&&!points.sunEnabled))return float4(0);
@@ -306,10 +312,7 @@ fragment float4 land_point_shadow(O o [[stage_in]],constant U&u [[buffer(1)]],co
  }
  for(uint n=0;n<8;n++)if(points.pointMask&(1u<<n)){float3 delta=points.positionRange[n].xyz-worldPosition;float range=points.positionRange[n].w,distance=length(delta);if(range<=.1||distance<=.1||distance>=range)continue;float major=max(abs(delta.x),max(abs(delta.y),abs(delta.z)));float a=range/(range-.1),b=.1*range/(range-.1),depth=a-b/max(major,.00001);uint slot=points.cubeSlots[n];if(slot<1u||slot>8u)continue;float visibility=mix(1.,samplePoint(maps[slot-1u],-delta,major,range,.75f),clamp(points.weights[n],0.,1.));removed+=pointDirect(o,n)*(1.-visibility);}
  float3 original=clamp(o.total,0.,1.),shadowed=clamp(o.total-removed,0.,1.);
- float3 z_fog=float3(1.0);if(u.fogParams.w>0){float z=o.fog;float stormIntensity=smoothstep(0.0001f,0.02f,u.fogParams.z);float mieMultiplier=mix(0.45f,1.0f,stormIntensity);float mie=u.fogParams.z*mieMultiplier;float3 extinction=float3(5.8e-6f,13.5e-6f,33.1e-6f)*.45f+float3(mie);if(u.fogParams.w==1){z_fog=exp(-extinction*z);}else if(u.fogParams.w==2){z_fog=exp(-pow(extinction*z,2.0f));}else{z_fog=float3(clamp((u.fogParams.y-z)/max(.0001f,u.fogParams.y-u.fogParams.x),0.f,1.f));}}
- float3 fogged=mix(skyFogColor(o.p.xy,u.fogColor.rgb,fogDraw,fogEnvironment),original,z_fog);
- float4 medium=skyLocalMedium(o.p.xyz,fogDraw,localVolume);
- return float4(clamp((original-shadowed)*z_fog*medium.a/max(fogged*medium.a+medium.rgb,float3(.00001)),0.,1.),0);
+ return airShadowLoss(o,original,shadowed,u,fogDraw,fogEnvironment,localVolume);
 }
 )MSL";
  static constexpr const char*materialSource=R"MSL(
@@ -466,7 +469,7 @@ fragment AimReceiverO fs_deck_skyfog_aim(STORM_DECK_INPUT,STORM_DECK_MAPS,STORM_
    if(!hasSampler||sampler!=p.sampler){[e setFragmentSamplerState:p.sampler atIndex:0];sampler=p.sampler;hasSampler=true;}
   }
   void view(id<MTLRenderCommandEncoder>e,const Packet&p,id<MTLTexture>fogEnvironment,const storm_metal::SkyFogDraw&localFog,id<MTLTexture>localVolume){
-   auto fog=storm_metal::makeSkyFogDraw(simd_mul(p.world,simd_inverse(p.mvp)),{float(p.viewport.originX),float(p.viewport.originY),float(p.viewport.width),float(p.viewport.height)},fogEnvironment!=nil);
+   auto fog=storm_metal::makeSkyFogDraw(simd_mul(p.world,simd_inverse(p.mvp)),{float(p.viewport.originX),float(p.viewport.originY),float(p.viewport.width),float(p.viewport.height)},fogEnvironment!=nil,false,p.reverseZ);
    fog.options.z=localFog.options.z;fog.volumeClipFromWorld=localFog.volumeClipFromWorld;fog.volumeCameraRange=localFog.volumeCameraRange;fog.volumeAngles=localFog.volumeAngles;[e setFragmentTexture:localVolume atIndex:27];[e setFragmentBytes:&fog length:sizeof(fog) atIndex:9];[e setFragmentTexture:fogEnvironment atIndex:26];
    const auto&v=p.viewport;
    if(!hasViewport||viewport.originX!=v.originX||viewport.originY!=v.originY||viewport.width!=v.width||viewport.height!=v.height||viewport.znear!=v.znear||viewport.zfar!=v.zfar){[e setViewport:v];viewport=v;hasViewport=true;}

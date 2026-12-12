@@ -11,8 +11,10 @@ technique new_seafoam
         AlphaRef = 0x0;
         ZWriteEnable = false;
 
-        ColorOp[0] = selectarg1;
+        Lighting = false;
+        ColorOp[0] = modulate;
         ColorArg1[0] = texture;
+        ColorArg2[0] = diffuse;
 
         AlphaOp[0] = modulate;
         AlphaArg1[0] = texture;

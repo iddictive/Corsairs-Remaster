@@ -349,6 +349,7 @@ public:
     void beginFrame(float dt) { if(std::isfinite(dt)&&dt>0) { clock+=dt; reentryClock=std::fmod(reentryClock+dt,1024.0); if(clock-lastEmission>=8.f) { cohorts={}; spatialGrid={}; count=retireNext=retireCount=flashNext=flashCount=0; } } headCount=secondaryCount=shockCount=0; }
     void clear() { cohorts={}; spatialGrid={}; count=retireNext=retireCount=headCount=secondaryCount=shockCount=flashNext=flashCount=0; clock=0; lastEmission=-100.f; }
     size_t storedCount() const { return count; }
+    size_t activeHeadCount() const { return headCount; }
     bool hasVisible() const { return headCount || (count && clock-lastEmission<8.f) || (flashCount && clock-lastEmission<.45f); }
     // One-shot launch/ignition cloud. The cloud stays in world space and is
     // independent of the missile; call flash() separately while the flash lives.

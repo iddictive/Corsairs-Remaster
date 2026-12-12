@@ -19,7 +19,7 @@ class LIGHTNING : public Entity
     {
         // script parameters
         uint32_t dwSubTexture;
-        uint32_t dwFlickerTime;
+        float duration;
         float fTime;
         float fSize, fScaleX, fScaleY;
         CVECTOR vPos;
@@ -56,6 +56,7 @@ class LIGHTNING : public Entity
     bool Init() override;
     void Realize(uint32_t Delta_Time);
     void Execute(uint32_t Delta_Time);
+    float skyPulse() const;
     bool CreateState(ENTITY_STATE_GEN *state_gen);
     bool LoadState(ENTITY_STATE *state);
     uint64_t ProcessMessage(MESSAGE &message) override;

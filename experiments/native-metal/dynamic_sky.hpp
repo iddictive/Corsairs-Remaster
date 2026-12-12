@@ -45,6 +45,7 @@ struct alignas(16) DynamicSkyDrawUniform {
     float textureBlend = 0.f;
     uint32_t panoramaFace = 5; // 0..4: all twenty source handles available; 5: bound-face fallback.
     simd_float4x4 rayFromLocal = matrix_identity_float4x4;
+    simd_float4 tint{1.f,1.f,1.f,1.f};
     simd_float4 authored{}; // storm pair blend, pair present; original RGBA owns astronomy.
 };
 
@@ -125,17 +126,7 @@ inline DynamicSkyUniform makeDynamicSkyUniform(const DynamicSkyInput &input, sim
         std::isfinite(input.cloudPhaseY) ? input.cloudPhaseY : 0.f, 0.f);
     const bool validFog=std::isfinite(visibleFog.x)&&std::isfinite(visibleFog.y)&&std::isfinite(visibleFog.z);
     result.horizonFog=validFog?simd_make_float4(simd_clamp(visibleFog,0.f,1.f),1.f):simd_make_float4(0.f);
-    // WEATHER supplies the visible sun OR moon; the direction's Y alone
-    // would turn moonrise into a second sunrise. Evaluate the continuous
-    // tropical day gate once per uniform, not once per panorama pixel.
-    const float elevation=1.3780972f*std::sin((hour-5.5f)*.232710567f)-.2f;
-    auto ramp=[](float a,float b,float x){
-        const float t=std::clamp((x-a)/(b-a),0.f,1.f);
-        return t*t*(3.f-2.f*t);
-    };
-    result.panoramaLight=simd_make_float4(ramp(-.26f,.20f,elevation),
-        ramp(-.42f,-.02f,elevation)*(1.f-ramp(.08f,.85f,elevation)),
-        1.f-ramp(-.57f,-.08f,elevation),float(input.authoredLighting));
+    result.panoramaLight=panoramaPhase(hour,input.authoredLighting);
     return result;
 }
 inline DynamicSkyUniform makeDynamicSkyUniform(const DynamicSkyInput &input) {

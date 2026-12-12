@@ -1,6 +1,7 @@
 #pragma once
 #import <Metal/Metal.h>
 #include "dynamic_sky.hpp"
+#include "authored_sea_fill.hpp"
 #include "cloud_noise_assets.hpp"
 #include <array>
 #include <limits>
@@ -13,7 +14,7 @@ struct VolumetricSky {
     static constexpr unsigned side=2048,tileSide=256,tiles=64;
     id<MTLTexture> shape=nil,detail=nil,weatherNoise=nil,transmittance=nil,atmosphere=nil,fogEnvironment=nil;
     std::array<id<MTLTexture>,3> clouds{};
-    id<MTLComputePipelineState> transmitKernel=nil,atmosKernel=nil,cloudKernel=nil,fogKernel=nil,solarKernel=nil;
+    id<MTLComputePipelineState> transmitKernel=nil,atmosKernel=nil,cloudKernel=nil,fogKernel=nil,authoredKernel=nil,solarKernel=nil;
     // Read only completed commands. Three bounded slots follow the existing
     // renderer flight budget; never wait for the GPU in an ordinary world draw.
     std::array<id<MTLBuffer>,3> solarSamples{};
@@ -48,16 +49,35 @@ struct VolumetricSky {
     uint64_t airFrame=std::numeric_limits<uint64_t>::max();
     uint64_t fogFrame=std::numeric_limits<uint64_t>::max();
     using AuthoredTextures=std::array<id<MTLTexture>,20>;
-    AuthoredTextures fogSources{};
-    simd_float4 fogSourceBlend{};
-    simd_float4 fogSourceTintHeight{1.f,1.f,1.f,0.f};
+    AuthoredAir fogSource{};
+    simd_float2 fogOrientation{};
+    simd_float4 fogSun{},fogColor{},fogLight{};
+    bool fogMatches(uint64_t frame,const DynamicSkyUniform& live,const AuthoredAir& air,simd_float2 orientation)const {
+        return fogFrame==frame && fogSource==air && simd_all(fogOrientation==orientation) &&
+               simd_all(fogSun==live.sunDirection_hour) && simd_all(fogColor==live.horizonFog) &&
+               simd_all(fogLight==live.panoramaLight);
+    }
+    bool prepareFog(id<MTLDevice> device,id<MTLLibrary> library) {
+        if(authoredKernel&&fogEnvironment&&shape)return true;
+        authoredKernel=[device newComputePipelineStateWithFunction:[library newFunctionWithName:@"sky_authored_air"] error:nullptr];
+        auto d=[MTLTextureDescriptor texture2DDescriptorWithPixelFormat:MTLPixelFormatRGBA16Float width:256 height:128 mipmapped:NO];
+        d.usage=MTLTextureUsageShaderRead|MTLTextureUsageShaderWrite;
+        d.storageMode=MTLStorageModePrivate;
+        fogEnvironment=[device newTextureWithDescriptor:d];
+        // Inactive local-volume binding. A photographic sky needs neither
+        // procedural noise assets nor the 3D march pipelines.
+        auto empty=[MTLTextureDescriptor new];empty.textureType=MTLTextureType3D;
+        empty.pixelFormat=MTLPixelFormatRGBA8Unorm;
+        shape=[device newTextureWithDescriptor:empty];
+        return authoredKernel&&fogEnvironment&&shape;
+    }
     float blend=0;
     void reset(){*this={};}
     bool prepare(id<MTLDevice> device,id<MTLLibrary> library,bool upperClouds=true) {
         if(cloudKernel&&(upperClouds?clouds[0]!=nil:shape!=nil))return true;
         auto pipeline=[&](NSString*name){NSError*e=nil;return [device newComputePipelineStateWithFunction:[library newFunctionWithName:name] error:&e];};
         transmitKernel=pipeline(@"sky_transmittance");atmosKernel=pipeline(@"sky_atmosphere");cloudKernel=pipeline(@"sky_clouds");
-        fogKernel=pipeline(@"sky_fog_environment");solarKernel=pipeline(@"sky_surface_solar");
+        authoredKernel=pipeline(@"sky_authored_air");fogKernel=pipeline(@"sky_fog_environment");solarKernel=pipeline(@"sky_surface_solar");
         for(auto&sample:solarSamples)sample=[device newBufferWithLength:5*sizeof(simd_float4) options:MTLResourceStorageModeShared];
         auto texture=[&](unsigned w,unsigned h,MTLPixelFormat format){auto d=[MTLTextureDescriptor texture2DDescriptorWithPixelFormat:format width:w height:h mipmapped:NO];d.usage=MTLTextureUsageShaderRead|MTLTextureUsageShaderWrite;d.storageMode=MTLStorageModeShared;return [device newTextureWithDescriptor:d];};
         auto volume=[&](unsigned size){auto d=[MTLTextureDescriptor new];d.textureType=MTLTextureType3D;d.pixelFormat=MTLPixelFormatRGBA8Unorm;d.width=d.height=d.depth=size;d.mipmapLevelCount=unsigned(std::log2(size))+1;d.usage=MTLTextureUsageShaderRead|MTLTextureUsageShaderWrite;d.storageMode=MTLStorageModeShared;return [device newTextureWithDescriptor:d];};
@@ -65,7 +85,7 @@ struct VolumetricSky {
         transmittance=texture(256,64,MTLPixelFormatRGBA16Float);atmosphere=texture(256,128,MTLPixelFormatRGBA16Float);atmospherePrimed=false;
         fogEnvironment=texture(256,128,MTLPixelFormatRGBA16Float);
         if(upperClouds)for(auto&t:clouds){auto d=[MTLTextureDescriptor texture2DDescriptorWithPixelFormat:MTLPixelFormatRGBA16Float width:side height:side mipmapped:NO];d.storageMode=MTLStorageModePrivate;d.usage=MTLTextureUsageShaderRead|MTLTextureUsageShaderWrite;t=[device newTextureWithDescriptor:d];}
-        if(!transmitKernel||!atmosKernel||!cloudKernel||!fogKernel||!solarKernel||!solarSamples[0]||!solarSamples[1]||!solarSamples[2]||!shape||!detail||!weatherNoise||!transmittance||!atmosphere||!fogEnvironment||(upperClouds&&(!clouds[0]||!clouds[1]||!clouds[2]))){reset();return false;}
+        if(!transmitKernel||!atmosKernel||!cloudKernel||!authoredKernel||!fogKernel||!solarKernel||!solarSamples[0]||!solarSamples[1]||!solarSamples[2]||!shape||!detail||!weatherNoise||!transmittance||!atmosphere||!fogEnvironment||(upperClouds&&(!clouds[0]||!clouds[1]||!clouds[2]))){reset();return false;}
         std::vector<uint8_t>shapeBytes,detailBytes,weatherBytes;
         if(!loadCloudNoise(shapeBytes,detailBytes,weatherBytes)){reset();return false;}
         [shape replaceRegion:MTLRegionMake3D(0,0,0,128,128,128) mipmapLevel:0 slice:0 withBytes:shapeBytes.data() bytesPerRow:128*4 bytesPerImage:128*128*4];
@@ -76,21 +96,19 @@ struct VolumetricSky {
     // Authored panoramas own upper clouds. Keep the existing terrain medium,
     // without marching an invisible second sky or deriving a second sun/SH.
     bool encodeFog(id<MTLCommandBuffer>command,uint64_t frame,const DynamicSkyUniform&live,
-                   const AuthoredTextures&sources={},simd_float4 sourceBlend={},simd_float4 sourceTintHeight={1.f,1.f,1.f,0.f}) {
-        if(fogFrame==frame&&fogSources==sources&&simd_all(fogSourceBlend==sourceBlend)&&simd_all(fogSourceTintHeight==sourceTintHeight))return true;
+                   const AuthoredAir& air,simd_float2 orientation) {
+        if(fogMatches(frame,live,air,orientation))return true;
         auto e=[command computeCommandEncoder];if(!e)return false;
-        [e setComputePipelineState:fogKernel];[e setTexture:fogEnvironment atIndex:0];
-        [e setTexture:atmosphere atIndex:3];[e setTexture:transmittance atIndex:4];
-        for(unsigned i=0;i<sources.size();++i)[e setTexture:sources[i] atIndex:5+i];
-        auto fog=live;fog.options.x=sources[0]?-2.f:-1.f;
-        [e setBytes:&fog length:sizeof(fog) atIndex:0];[e setBytes:&sourceBlend length:sizeof(sourceBlend) atIndex:1];
-        [e setBytes:&sourceTintHeight length:sizeof(sourceTintHeight) atIndex:2];
+        [e setComputePipelineState:authoredKernel];[e setTexture:fogEnvironment atIndex:0];
+        [e setBytes:&live length:sizeof(live) atIndex:0];[e setBytes:&orientation length:sizeof(orientation) atIndex:1];
+        [e setBytes:&air length:sizeof(air) atIndex:2];
         [e dispatchThreads:MTLSizeMake(256,128,1) threadsPerThreadgroup:MTLSizeMake(8,8,1)];[e endEncoding];
-        fogFrame=frame;fogSources=sources;fogSourceBlend=sourceBlend;fogSourceTintHeight=sourceTintHeight;return true;
+        fogFrame=frame;fogSource=air;fogOrientation=orientation;
+        fogSun=live.sunDirection_hour;fogColor=live.horizonFog;fogLight=live.panoramaLight;return true;
     }
     bool encodeAir(id<MTLDevice>device,id<MTLLibrary>library,id<MTLCommandBuffer>command,uint64_t frame,const DynamicSkyUniform&live,
-                   const AuthoredTextures&sources={},simd_float4 sourceBlend={},simd_float4 sourceTintHeight={1.f,1.f,1.f,0.f}) {
-        if(airFrame==frame)return encodeFog(command,frame,live,sources,sourceBlend,sourceTintHeight);
+                   const AuthoredAir& air={},simd_float2 orientation={}) {
+        if(airFrame==frame)return encodeFog(command,frame,live,air,orientation);
         if(!prepare(device,library,false))return false;
         auto dispatch=[&](id<MTLComputePipelineState>pipeline,id<MTLTexture>output,unsigned w,unsigned h){
             auto e=[command computeCommandEncoder];[e setComputePipelineState:pipeline];[e setTexture:output atIndex:0];
@@ -101,7 +119,7 @@ struct VolumetricSky {
         if(atmosphereNeedsRefresh(live.sunDirection_hour.xyz)){
             dispatch(atmosKernel,atmosphere,256,128);markAtmosphere(live);
         }
-        if(!encodeFog(command,frame,live,sources,sourceBlend,sourceTintHeight))return false;
+        if(!encodeFog(command,frame,live,air,orientation))return false;
         airPrimed=true;airFrame=frame;return true;
     }
     bool encode(id<MTLDevice> device,id<MTLLibrary> library,id<MTLCommandBuffer> command,uint64_t frame,const DynamicSkyUniform&live) {
@@ -144,8 +162,8 @@ struct VolumetricSky {
             [s setBytes:&visible length:sizeof(visible) atIndex:0];[s setBuffer:solarSamples[solarSlot] offset:0 atIndex:1];
             dispatch(s,1,1);solarFrames[solarSlot]=frame;solarCommands[solarSlot]=command;
         }
-        const simd_float4 noPanorama{};const simd_float4 noTintHeight{1.f,1.f,1.f,0.f};
-        auto f=compute(fogKernel,fogEnvironment,@"Sky fog environment");[f setTexture:clouds[from] atIndex:1];[f setTexture:clouds[to] atIndex:2];[f setTexture:atmosphere atIndex:3];[f setTexture:transmittance atIndex:4];[f setBytes:&visible length:sizeof(visible) atIndex:0];[f setBytes:&noPanorama length:sizeof(noPanorama) atIndex:1];[f setBytes:&noTintHeight length:sizeof(noTintHeight) atIndex:2];dispatch(f,256,128);
+        auto f=compute(fogKernel,fogEnvironment,@"Sky fog environment");
+        [f setTexture:atmosphere atIndex:3];[f setBytes:&visible length:sizeof(visible) atIndex:0];dispatch(f,256,128);
         lastFrame=frame;lastVisual=live;return true;
     }
     void bind(id<MTLRenderCommandEncoder> encoder,unsigned first=2) const {
