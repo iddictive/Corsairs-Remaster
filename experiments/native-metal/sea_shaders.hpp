@@ -1637,17 +1637,16 @@ float4 sea2ModernColor(SeaO o,constant SeaU& u,array<texture2d<float>,8> t,textu
     float4 screenSample=0.f;
     if(u.depthRefractionEnabled&&u.reflectionCameraOffset.w>0.f) {
         float magnification=abs(u.projection[0].x)*u.viewport.z/float(reflection.get_width());
-        float zoom=smoothstep(8.f,24.f,magnification)*smoothstep(60.f,160.f,viewDist);
+        // On a high-density display even a normal lens magnifies the narrow
+        // horizon strip. Resolve it from the same lit scene as the telescope.
+        float horizon=(1.f-smoothstep(.018f,.045f,abs(eye.y)))*smoothstep(2.f,7.f,magnification);
+        float zoom=max(horizon,smoothstep(8.f,24.f,magnification))*smoothstep(60.f,160.f,viewDist);
         if(zoom>0.f)screenSample=seaMagnifiedReflection(o,u,ray,zoom,scene,sceneDepth,reflection,reflectionDepth,screenWeight);
     }
     float4 cubeSample=screenWeight>=1.f?screenSample:seaSampleCubeReflection(o,u,ray,fresnel,viewDist,reflection,reflectionDepth,reflectionBackground,reflectionDepthCoarse,s[3],reflRoughness);
-    float cubeLuma=dot(cubeSample.rgb,float3(.2126f,.7152f,.0722f));
-    // Reflection cubemap geometry lacks main-pass terrain/hull cast shadows; gently
-    // damp bright reflected terrain highlights while keeping sky and dark hulls intact.
-    float geomDamp=mix(1.f,.76f,smoothstep(.10f,.44f,cubeLuma)*cubeSample.a);
-    // Live same-frame cubemaps already capture the real tinted/lit sky/storm clouds;
-    // keep heavy storm clouds bounded to the fog ceiling while preserving sunset contrast.
-    float3 reflColor=mix(cubeSample.rgb*geomDamp,screenSample.rgb,screenWeight);
+    // Both sources already contain lit, fogged material. A luminance-based
+    // shadow here darkens sunlit sails only when they leave the viewport.
+    float3 reflColor=mix(cubeSample.rgb,screenSample.rgb,screenWeight);
     cubeSample.a=mix(cubeSample.a,screenSample.a,screenWeight);
     float3 boundedRefl=weatherBoundedReflection(reflColor,u);
     reflColor=mix(reflColor,boundedRefl,storm*.92f);

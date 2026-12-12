@@ -120,7 +120,7 @@ def horizon():
     assert "horizonBlend?storm_render::BlendInverseSourceAlpha" in backend
     assert "islandCoverageThreshold" not in backend
     assert "if(islandHorizonDraw(p)){\n  u.viewport=screenViewport();" in backend
-    assert "sailing && !bDrawReflections ? farClip : 0.f" in (HERE/"engine/src/libs/island/src/island.cpp").read_text()
+    # Actual reflection/main coverage parity is checked by ffp_lighting_gpu-probe.
     def opacity(distance):
         return 1.-smooth((distance/40000.-.75)/.25)
     assert [opacity(d) for d in (0, 30000, 35000, 40000, 41000)] == [1., 1., .5, 0., 0.]

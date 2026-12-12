@@ -606,6 +606,26 @@ fragment float4 probe_short_slope_fs(SeaO o [[stage_in]],
         checkFinite("foam discard", renderQuad(psoFoam, u, patch, brightSkyCube, coastTex), rDis, mDis);
         u.stride = 32;
         checkFinite("foam stride32", renderQuad(psoFoam, u, patch, brightSkyCube, coastTex), r32, m32);
+        // Hold the surface at half coverage: the palette changes foam pigment, never alpha.
+        auto foam = u;
+        foam.fogEnabled = 0;
+        foam.vc[3].x = -1.f;
+        foam.vc[3].y = .5f;
+        foam.weatherFoam = {1.f, 1.f, 1.f, 0.f};
+        const auto plain = renderQuad(psoFoam, foam, patch, brightSkyCube, coastTex);
+        foam.weatherFoam = {.25f, .5f, .75f, 1.f};
+        const auto tinted = renderQuad(psoFoam, foam, patch, brightSkyCube, coastTex);
+        bool changed = false, valid = true;
+        for (size_t i = 0; i < plain.size(); ++i) {
+            if (plain[i].x == -999.f && tinted[i].x == -999.f) continue;
+            valid &= plain[i].w > .48f && plain[i].w < .52f &&
+                     std::abs(plain[i].w - tinted[i].w) < 1.e-5f;
+            changed |= tinted[i].x < plain[i].x - .05f;
+        }
+        if (!changed || !valid) {
+            std::puts("FAIL weather tint must change pigment but preserve half-covered foam");
+            ++failures;
+        }
         u.stride = 64; u.vc[240].y = 1.f;
         checkFinite("foam tsunami", renderQuad(psoFoam, u, makePatch(-100.f, -10.f, 100.f, 150.f, 0.f, 1.6f, 0.8f), brightSkyCube, coastTex), rEv, mEv);
         if (rDis != 0 || r32 == 0 || rEv == 0) {

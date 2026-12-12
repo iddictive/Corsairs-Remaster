@@ -910,8 +910,15 @@ uint32_t Release()override{if(!refs)return 0;--refs;if(!draining&&refs==childRef
  id<MTLTexture> displaySceneColor()const{return sceneScaled?metalFX.slots[sceneScaleSlot].color:back?back->gpu:nil;}
  id<MTLTexture> sceneDepth()const{return sceneScaled?metalFX.slots[sceneScaleSlot].depth:depth?depth->gpu:nil;}
  id<MTLTexture> renderColor()const{return target==back?sceneColor():target?target->gpu:nil;}
+ // Only the finite geometry stage of the live sea cube sees world materials.
+ // Other cube passes (sky, sun road) and the HUD must not inherit them.
+ bool seaGeometryTarget()const{
+  return seaReflectionPass==2&&seaReflectionActiveCube&&target&&target->slice<6&&
+         target->gpu==seaReflectionActiveCube->gpu()&&zbuffer;
+ }
+ bool worldColorTarget()const{return (target==back&&zbuffer==depth)||seaGeometryTarget();}
  id<MTLTexture> renderDepth()const{
-  if(seaReflectionPass==2&&seaReflectionActiveCube&&target&&target->gpu==seaReflectionActiveCube->gpu()&&zbuffer&&zbuffer->gpu.pixelFormat==MTLPixelFormatDepth32Float&&zbuffer->gpu.width==seaReflectionActiveCube->gpu().width&&zbuffer->gpu.height==seaReflectionActiveCube->gpu().height)
+  if(seaGeometryTarget()&&zbuffer->gpu.pixelFormat==MTLPixelFormatDepth32Float&&zbuffer->gpu.width==seaReflectionActiveCube->gpu().width&&zbuffer->gpu.height==seaReflectionActiveCube->gpu().height)
    return seaReflectionActiveCube->reflectionRawDepthArray;
   return target==back&&zbuffer==depth?sceneDepth():zbuffer?zbuffer->gpu:nil;
  }
@@ -1150,19 +1157,47 @@ fragment DepthOut depth_copy_fs(float4 p [[position]],depth2d<float> source [[te
   return twilight+(daylight-twilight)*day;
  }
  simd_float4 outdoorSolarGain()const{return outdoorSkyLightingReady()?simd_make_float4(volumetricSky.surfaceSpectrum*volumetricSky.surfaceTransmission,1.f):simd_make_float4(1.f,1.f,1.f,1.f);}
- simd_float3 outdoorSkyIrradiance(simd_float3 normal)const{return storm_metal::skyIrradiance(normal,volumetricSky.surfaceIrradiance.data());}
- simd_float3 outdoorWaterIllumination()const{
-  auto incident=outdoorSkyIrradiance({0,1,0});auto gain=outdoorSolarGain();
-  for(unsigned i=0;i<8;i++)if(enabled[i]&&lights[i].Type==storm_render::LightKind::Directional)incident+=simd_make_float3(lights[i].Diffuse.r,lights[i].Diffuse.g,lights[i].Diffuse.b)*gain.xyz*std::max(0.f,-lights[i].Direction.y);
-  return incident;
+ // Re-evaluate from draw-local weather state. A scoped ambient override
+ // (e.g. a fading hull) must never be cached into the next material.
+ struct SurfaceLight {
+  const std::array<simd_float4,4>* sky;
+  float ambientWeight;
+  simd_float4 sunGain;
+  simd_float3 diffuse(simd_float3 ambient,simd_float3 normal)const{
+   return sky?ambient*ambientWeight+storm_metal::skyIrradiance(normal,sky->data()):ambient;
+  }
+ };
+ SurfaceLight surfaceLight(bool allowSea=true)const{
+  const auto gain=outdoorSolarGain()*outdoorSunBalance();
+  if(outdoorSkyLightingReady())return {&volumetricSky.surfaceIrradiance,0.f,gain};
+  if(allowSea&&usesSeaFill())return {&seaFill,seaFill[0].w,gain};
+  return {nullptr,1.f,gain};
+ }
+ struct MarineLight {
+  simd_float3 sky,incident;
+  storm_weather_surface::Color paletteAmbient;
+ };
+ MarineLight marineLight(const SurfaceLight& light)const{
+  const auto up=simd_make_float3(0.f,1.f,0.f);
+  const auto sky=light.diffuse(color(rs[storm_render::RenderAmbient]).xyz,up);
+  auto incident=sky;
+  for(unsigned i=0;i<8;i++)if(enabled[i]&&lights[i].Type==storm_render::LightKind::Directional){
+   const auto& l=lights[i];
+   const auto dir=simd_make_float3(l.Direction.x,l.Direction.y,l.Direction.z);
+   const float norm2=simd_length_squared(dir);
+   if(norm2>1.e-8f&&std::isfinite(norm2))
+    incident+=simd_make_float3(l.Diffuse.r,l.Diffuse.g,l.Diffuse.b)*light.sunGain.xyz*std::max(0.f,-dir.y/std::sqrt(norm2));
+  }
+  // The procedural sky supplies linear radiance; authored skies and
+  // compatibility materials already use Storm's display-space values.
+  auto tint=simd_clamp(light.sky==&volumetricSky.surfaceIrradiance?incident*.35f:sky,0.f,1.f);
+  return {sky,incident,{tint.x,tint.y,tint.z}};
  }
  void prepareGrassLighting(simd_float4*vc)const{
-  if(usesSeaFill()){
-   vc[37].xyz=vc[37].xyz*seaFill[0].w+storm_metal::skyIrradiance({0,1,0},seaFill.data());
-   return;
-  }
-  if(!outdoorSkyLightingReady())return;
-  vc[37].xyz=outdoorSkyIrradiance({0,1,0});vc[38].xyz*=outdoorSolarGain().xyz;
+  const auto light=surfaceLight();
+  if(!light.sky)return;
+  vc[37].xyz=light.diffuse(vc[37].xyz,{0,1,0});
+  vc[38].xyz*=light.sunGain.xyz;
  }
  bool encodeSceneAmbientOcclusion(simd_float4x4 inverseProjection,float cap,float radius=.85f,float intensity=1.15f,float distanceRadiusSlope=0.f,id<MTLTexture> depthSource=nil,id<MTLTexture> surfaceDepth=nil,float bias=.035f){
   return ambientOcclusion.encode(metal,command,depthSource?:sceneDepth(),hudSceneSnapshot,sceneColor(),
@@ -1632,7 +1667,7 @@ flushPendingClear();finish();if(!prepareLocalWeather())return;if(!command)comman
   if(ok)finish();
   target=savedTarget;zbuffer=savedZ;return ok;
  }
- bool begin(bool clear=false,uint32_t flags=0,uint32_t c=0,float z=1){if(!clear&&seaReflectionPass==2&&seaReflectionActiveCube&&target&&target->gpu==seaReflectionActiveCube->gpu()&&target->slice<6)seaReflectionGeometryDrawnMask|=(1u<<target->slice);if(!encoder&&pendingClear.active&&pendingClear.color==target&&pendingClear.depth==zbuffer){clear=true;flags=pendingClear.flags;c=pendingClear.c;z=pendingClear.z;pendingClear.active=false;}if(clear&&(flags&storm_render::clear::depth))invalidateSeaMatrixBridge();if(!prepareSceneFrame())return false;target->gpuDirty=true;if(!command)command=[queue commandBuffer];if(encoder)return true;auto p=[MTLRenderPassDescriptor renderPassDescriptor];p.colorAttachments[0].texture=renderColor();p.colorAttachments[0].slice=target->slice;p.colorAttachments[0].level=target->mip;p.colorAttachments[0].loadAction=(clear&&(flags&storm_render::clear::color))?MTLLoadActionClear:MTLLoadActionLoad;p.colorAttachments[0].storeAction=MTLStoreActionStore;auto cc=color(c);p.colorAttachments[0].clearColor=MTLClearColorMake(cc.x,cc.y,cc.z,cc.w);id<MTLTexture> depthTex=renderDepth();if(zbuffer&&depthTex&&depthTex.width==renderColor().width&&depthTex.height==renderColor().height){p.depthAttachment.texture=depthTex;p.depthAttachment.slice=(depthTex.textureType==MTLTextureType2DArray)?target->slice:zbuffer->slice;p.depthAttachment.level=(depthTex.textureType==MTLTextureType2DArray)?0:zbuffer->mip;p.depthAttachment.loadAction=(clear&&(flags&storm_render::clear::depth))?MTLLoadActionClear:MTLLoadActionLoad;p.depthAttachment.storeAction=MTLStoreActionStore;p.depthAttachment.clearDepth=reverseSceneDepth()?1.f-z:z;}encoderSamples=1;
+ bool begin(bool clear=false,uint32_t flags=0,uint32_t c=0,float z=1){if(!clear&&seaGeometryTarget())seaReflectionGeometryDrawnMask|=(1u<<target->slice);if(!encoder&&pendingClear.active&&pendingClear.color==target&&pendingClear.depth==zbuffer){clear=true;flags=pendingClear.flags;c=pendingClear.c;z=pendingClear.z;pendingClear.active=false;}if(clear&&(flags&storm_render::clear::depth))invalidateSeaMatrixBridge();if(!prepareSceneFrame())return false;target->gpuDirty=true;if(!command)command=[queue commandBuffer];if(encoder)return true;auto p=[MTLRenderPassDescriptor renderPassDescriptor];p.colorAttachments[0].texture=renderColor();p.colorAttachments[0].slice=target->slice;p.colorAttachments[0].level=target->mip;p.colorAttachments[0].loadAction=(clear&&(flags&storm_render::clear::color))?MTLLoadActionClear:MTLLoadActionLoad;p.colorAttachments[0].storeAction=MTLStoreActionStore;auto cc=color(c);p.colorAttachments[0].clearColor=MTLClearColorMake(cc.x,cc.y,cc.z,cc.w);id<MTLTexture> depthTex=renderDepth();if(zbuffer&&depthTex&&depthTex.width==renderColor().width&&depthTex.height==renderColor().height){p.depthAttachment.texture=depthTex;p.depthAttachment.slice=(depthTex.textureType==MTLTextureType2DArray)?target->slice:zbuffer->slice;p.depthAttachment.level=(depthTex.textureType==MTLTextureType2DArray)?0:zbuffer->mip;p.depthAttachment.loadAction=(clear&&(flags&storm_render::clear::depth))?MTLLoadActionClear:MTLLoadActionLoad;p.depthAttachment.storeAction=MTLStoreActionStore;p.depthAttachment.clearDepth=reverseSceneDepth()?1.f-z:z;}encoderSamples=1;
  // Main color keeps its sample coverage across the complete water pass.
  // Single-sample receiver metadata is stamped separately when MSAA is active.
  if(storm_metal::antialiasingSampleCount(antialiasingMode)&&msaaSamples&&target==back&&zbuffer==depth&&!landShadow.prepass.inPass&&!aimDirectPass&&!hudSceneSnapshotReady&&!sceneHudBoundaryCrossed&&!metalFXSceneClosed&&sceneAA().prepare(metal,renderColor(),renderDepth(),msaaSamples)&&sceneAA().attach(command,p,reverseSceneDepth()))encoderSamples=msaaSamples;
@@ -1995,7 +2030,7 @@ storm_render::Result applyStateLegacy(uint64_t shaderKey,id<MTLLibrary> shaderLi
  static bool metalBlendFactor(uint32_t value,bool alpha,MTLBlendFactor&out){switch(value){case storm_render::BlendZero:out=MTLBlendFactorZero;return true;case storm_render::BlendOne:out=MTLBlendFactorOne;return true;case storm_render::BlendSourceColor:out=alpha?MTLBlendFactorSourceAlpha:MTLBlendFactorSourceColor;return true;case storm_render::BlendInverseSourceColor:out=alpha?MTLBlendFactorOneMinusSourceAlpha:MTLBlendFactorOneMinusSourceColor;return true;case storm_render::BlendSourceAlpha:out=MTLBlendFactorSourceAlpha;return true;case storm_render::BlendInverseSourceAlpha:out=MTLBlendFactorOneMinusSourceAlpha;return true;case storm_render::BlendDestinationAlpha:out=MTLBlendFactorDestinationAlpha;return true;case storm_render::BlendInverseDestinationAlpha:out=MTLBlendFactorOneMinusDestinationAlpha;return true;case storm_render::BlendDestinationColor:out=alpha?MTLBlendFactorDestinationAlpha:MTLBlendFactorDestinationColor;return true;case storm_render::BlendInverseDestinationColor:out=alpha?MTLBlendFactorOneMinusDestinationAlpha:MTLBlendFactorOneMinusDestinationColor;return true;case storm_render::BlendSourceAlphaSaturate:out=alpha?MTLBlendFactorOne:MTLBlendFactorSourceAlphaSaturated;return true;case storm_render::BlendFactor:out=alpha?MTLBlendFactorBlendAlpha:MTLBlendFactorBlendColor;return true;case storm_render::BlendInverseFactor:out=alpha?MTLBlendFactorOneMinusBlendAlpha:MTLBlendFactorOneMinusBlendColor;return true;default:return false;}}
  bool fixedFunctionStagesSupported(){for(unsigned i=0;i<8;i++){auto colorOp=static_cast<storm_render::TextureOp>(ts[i][storm_render::StageColorOp]);if(colorOp==storm_render::TextureOpDisable)return true;if(!storm_metal::compat::supportsTextureOp(colorOp)||!storm_metal::compat::supportsTextureOp(static_cast<storm_render::TextureOp>(ts[i][storm_render::StageAlphaOp])))return false;}return true;}
  bool islandHorizonDraw(const simd_float4x4& p)const{
-  return islandHorizon>0.f&&target==back&&zbuffer==depth&&!landShadow.prepass.inPass&&
+  return islandHorizon>0.f&&worldColorTarget()&&!landShadow.prepass.inPass&&
       !offscreenPointCasterDepth&&!interfaceBackSceneActive&&!rs[storm_render::RenderBlend]&&
       (fvf&storm_render::vertexFormat::positionMask)!=storm_render::vertexFormat::xyzwTransformed&&
       vp.Width>0&&vp.Height>0&&p.columns[2].w==1.f&&p.columns[0].x>0.f&&p.columns[1].y>0.f;
@@ -2040,7 +2075,7 @@ storm_render::Result applyStateLegacy(uint64_t shaderKey,id<MTLLibrary> shaderLi
   }
   // Ship::Realize admits only its hull. Keep the normal FFP variants and
   // uploads for every other material, shadows, UI, cloth and unlit passes.
-  const bool shipSurfacePass=shipDeck.active()&&target==back&&zbuffer==depth&&
+  const bool shipSurfacePass=shipDeck.active()&&worldColorTarget()&&
      !landShadow.prepass.inPass&&!offscreenPointCasterDepth&&!interfaceBackSceneActive&&
      materialLibrary&&sameNS(pixelName,@"fs_landlit")&&
      (sameNS(vertexName,@"vs_landraw")||sameNS(vertexName,@"vs_landlit"))&&
@@ -2056,15 +2091,18 @@ storm_render::Result applyStateLegacy(uint64_t shaderKey,id<MTLLibrary> shaderLi
     const auto&dir=lights[0].Direction;toSun={-dir.x,-dir.y,-dir.z,0};
    }
    auto surface=shipDeck.uniform(model,eye,toSun,shipSurfaceRole);
-   surface.skyLight=color(rs[storm_render::RenderAmbient])*.64f+color(rs[storm_render::RenderFogColor])*.36f;
-   surface.skyLight.w=deckSkyReady ? 1.f : 0.f;
-   if(deckSkyReady){surface.xWorld.w=deckSkyYaw;std::copy(deckSkyBins.begin(),deckSkyBins.end(),surface.skyBins);}
+   const auto light=surfaceLight();
+   auto ambient=color(rs[storm_render::RenderAmbient]).xyz;
+   auto sky=light.sky?light.diffuse(ambient,{0,1,0}):ambient*.64f+color(rs[storm_render::RenderFogColor]).xyz*.36f;
+   const bool photo=light.sky==&seaFill&&deckSkyReady;
+   surface.skyLight=simd_make_float4(sky,photo?1.f:0.f);
+   if(photo){surface.xWorld.w=deckSkyYaw;std::copy(deckSkyBins.begin(),deckSkyBins.end(),surface.skyBins);}
    [encoder setFragmentBytes:&surface length:sizeof(surface) atIndex:11];
    pixelName=@"fs_deck";shaderKey|=1ull<<40;
   }
   if(skyFog){shaderKey|=0x40000ull;bindSkyFog();}
   if(direct){const auto identity=aimVolume.modelIdentity();[encoder setFragmentBytes:&identity length:sizeof(identity) atIndex:7];}
- // Only the live island color pass gets source-over. Keep the semantic
+ // Island color fades over the same sky in both views. Keep the semantic
  // RenderBlend state opaque for material cutouts and shadow/depth ownership.
  const bool horizonBlend=fixedFunctionMaterial&&islandHorizon>0.f&&islandHorizonDraw(physicalProjection());
  const bool blend=horizonBlend||rs[storm_render::RenderBlend],separate=horizonBlend||rs[storm_render::RenderSeparateAlphaBlend];
@@ -2232,7 +2270,16 @@ storm_render::Result applyStateLegacy(uint64_t shaderKey,id<MTLLibrary> shaderLi
  if(!prepareSeaLibrary())return storm_render::result::failure;
  uint32_t vertexCount=primitives*3;if(indexData){uint32_t maximum=0;for(uint32_t i=0;i<vertexCount;i++)maximum=std::max(maximum,indexFormat==storm_render::IndexFormat::UInt32?((const uint32_t*)indexData)[i]:uint32_t(((const uint16_t*)indexData)[i]));if(base<0)return storm_render::result::invalidCall;vertexCount=maximum+base+1;}
 	 auto vertices=submissionBuffer(data,size_t(vertexCount)*vertexStride);if(!vertices.buffer)return storm_render::result::outOfMemory;
- SeaUniform uniforms{};memcpy(uniforms.vc,vertexConstants,sizeof(vertexConstants));memcpy(uniforms.pc,pixelConstants,sizeof(pixelConstants));uniforms.stride=vertexStride;uniforms.fogColor=color(rs[storm_render::RenderFogColor]);uniforms.fogEnabled=rs[storm_render::RenderFog];uniforms.waterIrradiance=color(rs[storm_render::RenderAmbient]);for(int i=0;i<8;i++)if(enabled[i]&&lights[i].Type==storm_render::LightKind::Directional)uniforms.waterIrradiance+=simd_make_float4(lights[i].Diffuse.r,lights[i].Diffuse.g,lights[i].Diffuse.b,0);uniforms.waterIrradiance.w=(ambientAssigned||directionalAssigned)?1.f:0.f;
+ SeaUniform uniforms{};memcpy(uniforms.vc,vertexConstants,sizeof(vertexConstants));memcpy(uniforms.pc,pixelConstants,sizeof(pixelConstants));uniforms.stride=vertexStride;uniforms.fogColor=color(rs[storm_render::RenderFogColor]);uniforms.fogEnabled=rs[storm_render::RenderFog];
+ const auto lightField=surfaceLight();
+ const auto marine=marineLight(lightField);
+ const bool procedural=lightField.sky==&volumetricSky.surfaceIrradiance;
+ auto irradiation=marine.incident;
+ if(procedural){
+  auto toDisplay=[](float x){return std::pow(std::clamp(x,0.f,1.f),1.f/2.2f);};
+  irradiation={toDisplay(irradiation.x),toDisplay(irradiation.y),toDisplay(irradiation.z)};
+ }
+ uniforms.waterIrradiance=simd_make_float4(irradiation,(lightField.sky||ambientAssigned||directionalAssigned)?1.f:0.f);
  if(reverse){
   std::memcpy(uniforms.vc+24,physicalSea,sizeof(physicalSea));uniforms.logicalClipZRow=logicalSeaZ;uniforms.sceneReverseZ=1;
  }
@@ -2253,20 +2300,16 @@ storm_render::Result applyStateLegacy(uint64_t shaderKey,id<MTLLibrary> shaderLi
  const float stormBlend=uniforms.vc[235].w>.5f?std::clamp(uniforms.vc[235].z,0.f,1.f):std::clamp((fallbackRange-4.f)/10.f,0.f,1.f);
  const float irrLuma=std::clamp(.2126f*uniforms.waterIrradiance.x+.7152f*uniforms.waterIrradiance.y+.0722f*uniforms.waterIrradiance.z,0.f,1.f);
  const float stormReflCeiling=std::clamp(irrLuma*.76f+.04f,0.06f,0.40f);
- const storm_weather_surface::Color authoredWater{uniforms.vc[29].x,uniforms.vc[29].y,uniforms.vc[29].z};const storm_weather_surface::Color fog{uniforms.fogColor.x,uniforms.fogColor.y,uniforms.fogColor.z};auto ambientColor=color(rs[storm_render::RenderAmbient]);const storm_weather_surface::Color ambient{ambientColor.x,ambientColor.y,ambientColor.z};const auto weatherPalette=storm_weather_surface::derive(authoredWater,fog,ambient);const float baseReflCeiling=storm_weather_surface::reflectionCeiling(fog);const float boundedReflCeiling=baseReflCeiling+(std::min(baseReflCeiling,stormReflCeiling)-baseReflCeiling)*stormBlend;uniforms.weatherWater={weatherPalette.water[0],weatherPalette.water[1],weatherPalette.water[2],boundedReflCeiling};uniforms.weatherFoam={weatherPalette.foam[0],weatherPalette.foam[1],weatherPalette.foam[2],1.f};
+ const storm_weather_surface::Color authoredWater{uniforms.vc[29].x,uniforms.vc[29].y,uniforms.vc[29].z};
+ const storm_weather_surface::Color fog{uniforms.fogColor.x,uniforms.fogColor.y,uniforms.fogColor.z};
+ const auto palette=storm_weather_surface::derive(authoredWater,fog,marine.paletteAmbient);
+ const float ceiling=procedural?std::max(.00001f,simd_dot(marine.sky,simd_make_float3(.2126f,.7152f,.0722f))):storm_weather_surface::reflectionCeiling(fog);
+ const float bound=ceiling+(std::min(ceiling,stormReflCeiling)-ceiling)*stormBlend;
+ const auto pigment=storm_weather_surface::scale(palette.water,procedural?.56f:1.f);
+ uniforms.weatherWater={pigment[0],pigment[1],pigment[2],bound};
+ uniforms.weatherFoam={palette.foam[0],palette.foam[1],palette.foam[2],1.f};
  auto bumpMatrix=[&](int stage){simd_float4 m;uint32_t bits[4]={ts[stage][storm_render::StageBumpEnvMatrix00],ts[stage][storm_render::StageBumpEnvMatrix01],ts[stage][storm_render::StageBumpEnvMatrix10],ts[stage][storm_render::StageBumpEnvMatrix11]};memcpy(&m,bits,16);return m;};uniforms.bump1=bumpMatrix(1);uniforms.bump3=bumpMatrix(3);
  uniforms.solarSpectrum=outdoorSkyLightingReady()?simd_make_float4(volumetricSky.surfaceSpectrum,1.f):simd_make_float4(1.f,1.f,1.f,1.f);
- if(outdoorSkyLightingReady()){
-  const auto incident=outdoorWaterIllumination();
-  const storm_weather_surface::Color skyAmb{std::clamp(incident.x*.35f,0.f,1.f),std::clamp(incident.y*.35f,0.f,1.f),std::clamp(incident.z*.35f,0.f,1.f)};
-  const auto skyPalette=storm_weather_surface::derive(authoredWater,fog,skyAmb);
-  auto toDisplay=[](float x){return std::pow(std::clamp(x,0.f,1.f),1.f/2.2f);};
-  uniforms.waterIrradiance=simd_make_float4(toDisplay(incident.x),toDisplay(incident.y),toDisplay(incident.z),1.f);
-  const float skyRefl=std::max(.00001f,simd_dot(outdoorSkyIrradiance({0,1,0}),simd_make_float3(.2126f,.7152f,.0722f)));
-  const float skyReflCap=skyRefl+(std::min(skyRefl,stormReflCeiling)-skyRefl)*stormBlend;
-  uniforms.weatherWater={std::clamp(skyPalette.water[0]*.56f,0.f,1.f),std::clamp(skyPalette.water[1]*.56f,0.f,1.f),std::clamp(skyPalette.water[2]*.56f,0.f,1.f),skyReflCap};
-  uniforms.weatherFoam={skyPalette.foam[0],skyPalette.foam[1],skyPalette.foam[2],1.f};
- }
  // Native weather drives a directional light even with the procedural sky off.
  // Reserve this draw-local constant, not global D3D state; Cloud/SunRoad keep
  // their own cloud-cache validity. No light means no directional crest term.
@@ -2276,8 +2319,7 @@ storm_render::Result applyStateLegacy(uint64_t shaderKey,id<MTLLibrary> shaderLi
  for(unsigned i=0;i<8;++i)if(enabled[i]&&lights[i].Type==storm_render::LightKind::Directional){
   const auto& light=lights[i];const auto direction=simd_make_float3(-light.Direction.x,-light.Direction.y,-light.Direction.z);
   const float norm2=simd_length_squared(direction);if(!(norm2>1.e-8f&&std::isfinite(norm2)))continue;
-  auto radiance=simd_make_float3(light.Diffuse.r,light.Diffuse.g,light.Diffuse.b)*outdoorSunBalance().xyz;
-  if(outdoorSkyLightingReady())radiance*=outdoorSolarGain().xyz;
+  auto radiance=simd_make_float3(light.Diffuse.r,light.Diffuse.g,light.Diffuse.b)*lightField.sunGain.xyz;
   const float energy=simd_dot(radiance,simd_make_float3(.2126f,.7152f,.0722f));
   if(!std::isfinite(energy))continue;
   uniforms.pc[31]=simd_make_float4(simd_normalize(direction),std::clamp(energy,0.f,1.f));
@@ -2451,7 +2493,8 @@ u.surfaceLight=simd_make_float4(1.f,1.f,1.f,0.f);
 // LIGHTING is the material contract, including textured geometry without normals.
 // Apply incident light after texture combiners so texture/tfactor cannot bypass it.
 if(rs[storm_render::RenderLighting]&&!u.transformed&&!(fvf&storm_render::vertexFormat::normal)){
- auto incident=outdoorSkyLightingReady()?outdoorWaterIllumination():color(rs[storm_render::RenderAmbient]).xyz;
+ const auto light=surfaceLight();
+ auto incident=light.sky?marineLight(light).incident:color(rs[storm_render::RenderAmbient]).xyz;
  u.surfaceLight=simd_make_float4(incident,1.f);
 }
 else if(modernLighting&&rs[storm_render::RenderLighting]&&!u.transformed){
@@ -2491,8 +2534,13 @@ return u;}
    if(std::memcmp(u.vc+7,&logical,sizeof(logical)))return storm_render::result::failure;
    const auto physical=simd_transpose(physicalProjection());std::memcpy(u.vc+7,&physical,sizeof(physical));
   }
-  const storm_weather_surface::Color fog{u.fogColor.x,u.fogColor.y,u.fogColor.z};auto ambientColor=color(rs[storm_render::RenderAmbient]);const storm_weather_surface::Color ambient{ambientColor.x,ambientColor.y,ambientColor.z};const auto foam=storm_weather_surface::deriveFoam(fog,ambient);u.weatherFoam={foam[0],foam[1],foam[2],1.f};if(outdoorSkyLightingReady())u.weatherFoam=simd_make_float4(outdoorWaterIllumination(),1.f);
-  auto*texture0=boundTextures[0].flat;bool modernParticle=modernEffects&&kind==ProgramKind::Particles;bool waterParticle=modernParticle&&texture0&&texture0->weatherWaterEffect;NSString*particleFragment=waterParticle?@"particle_water_fs":modernParticle?@"particle_modern_fs":@"particle_fs";auto hr=applyState(uint64_t(kind)|(modernParticle?0x200ull:0)|(waterParticle?0x400ull:0),program,kind==ProgramKind::Particles?@"particle_vs":@"caustic_vs",kind==ProgramKind::Particles?particleFragment:@"caustic_fs");if(storm_render::failed(hr))return hr;
+  auto*texture0=boundTextures[0].flat;bool modernParticle=modernEffects&&kind==ProgramKind::Particles;bool waterParticle=modernParticle&&texture0&&texture0->weatherWaterEffect;
+  if(waterParticle){
+   const storm_weather_surface::Color fog{u.fogColor.x,u.fogColor.y,u.fogColor.z};
+   const auto foam=storm_weather_surface::deriveFoam(fog,marineLight(surfaceLight()).paletteAmbient);
+   u.weatherFoam={foam[0],foam[1],foam[2],1.f};
+  }
+  NSString*particleFragment=waterParticle?@"particle_water_fs":modernParticle?@"particle_modern_fs":@"particle_fs";auto hr=applyState(uint64_t(kind)|(modernParticle?0x200ull:0)|(waterParticle?0x400ull:0),program,kind==ProgramKind::Particles?@"particle_vs":@"caustic_vs",kind==ProgramKind::Particles?particleFragment:@"caustic_fs");if(storm_render::failed(hr))return hr;
 	  auto constants=submissionBuffer(&u,sizeof(u));if(!constants.buffer)return storm_render::result::outOfMemory;bindVertexBuffer0(vertices.buffer,vertices.offset);[encoder setVertexBuffer:constants.buffer offset:constants.offset atIndex:1];[encoder setFragmentBuffer:constants.buffer offset:constants.offset atIndex:1];
   for(int i=0;i<8;i++){auto*texture=boundTextures[i].flat;bindMaterialTexture(texture?texture->gpu():nil,i);bindMaterialSampler(samplerFor(i),i);}
 	  if(indexData){auto indices=submissionBuffer(indexData,size_t(countVertices)*(indexFormat==storm_render::IndexFormat::UInt32?4:2));if(!indices.buffer)return storm_render::result::outOfMemory;[encoder drawIndexedPrimitives:MTLPrimitiveTypeTriangle indexCount:countVertices indexType:indexFormat==storm_render::IndexFormat::UInt32?MTLIndexTypeUInt32:MTLIndexTypeUInt16 indexBuffer:indices.buffer indexBufferOffset:indices.offset instanceCount:1 baseVertex:base baseInstance:0];}else [encoder drawPrimitives:MTLPrimitiveTypeTriangle vertexStart:0 vertexCount:countVertices];
@@ -2589,12 +2637,11 @@ return u;}
   auto hr=applyState(0x8103ull,library,@"island_forest_vs",@"fs_landlit");if(storm_render::failed(hr))return false;
   Uniform u=prepareFixedFunction();u.m=simd_mul(projection,view);u.transformed=0;u.surfaceLight={0,0,0,0};u.specularEnable=0;u.baseCoverage=1;
   RawLandUniform raw{};raw.m=u.m;raw.world=matrix_identity_float4x4;raw.materialDiffuse=raw.materialAmbient=raw.materialSkyAmbient={1,1,1,1};raw.sceneAmbient=color(rs[storm_render::RenderAmbient]);raw.stride=sizeof(storm_island_forest::Vertex);raw.normalOffset=offsetof(storm_island_forest::Vertex,normal);raw.colorOffset=offsetof(storm_island_forest::Vertex,color);raw.uvOffset=offsetof(storm_island_forest::Vertex,uv);raw.uvCount=raw.hasColor=raw.diffuseFromColor=raw.ambientFromColor=raw.authoredAlpha=1;
-  if(outdoorSkyLightingReady()){raw.sceneAmbient={0,0,0,1};std::copy(volumetricSky.surfaceIrradiance.begin(),volumetricSky.surfaceIrradiance.end(),raw.skyLight);raw.materialAmbient=raw.materialSkyAmbient={.55f,.58f,.60f,1.f};raw.ambientFromColor=0;raw.outdoorResponse=modernLighting?1u:0u;raw.cameraPosition.w=landShadow.worldOrigin.y;raw.authoredAlpha|=24u;}
-  else if(usesSeaFill()){
-   raw.sceneAmbient.xyz*=seaFill[0].w;
-   std::copy(seaFill.begin(),seaFill.end(),raw.skyLight);
-  }
-  const auto gain=outdoorSolarGain()*outdoorSunBalance();
+  const auto field=surfaceLight();
+  raw.sceneAmbient.xyz*=field.ambientWeight;
+  if(field.sky)std::copy(field.sky->begin(),field.sky->end(),raw.skyLight);
+  if(field.sky==&volumetricSky.surfaceIrradiance){raw.materialAmbient=raw.materialSkyAmbient={.55f,.58f,.60f,1.f};raw.ambientFromColor=0;raw.outdoorResponse=modernLighting?1u:0u;raw.cameraPosition.w=landShadow.worldOrigin.y;raw.authoredAlpha|=24u;}
+  const auto gain=field.sunGain;
   for(unsigned i=0;i<8;i++)if(enabled[i]){const auto&light=lights[i];raw.lightMask|=1u<<i;raw.lightDiffuse[i]={light.Diffuse.r,light.Diffuse.g,light.Diffuse.b,light.Diffuse.a};raw.lightAmbient[i]={light.Ambient.r,light.Ambient.g,light.Ambient.b,light.Ambient.a};raw.lightDirection[i]={light.Direction.x,light.Direction.y,light.Direction.z,0};raw.lightPositionRange[i]={light.Position.x,light.Position.y,light.Position.z,light.Range};raw.lightAttenuation[i]={light.Attenuation0,light.Attenuation1,light.Attenuation2,0};if(light.Type==storm_render::LightKind::Directional){raw.directionalMask|=1u<<i;raw.lightDiffuse[i]*=gain;}}
   auto sampling=landShadow.sampling(matrix_identity_float4x4);
   bindVertexBuffer0(mesh.buffer,mesh.offset);bindFixedFunction(u);[encoder setVertexBytes:&deform length:sizeof(deform) atIndex:2];[encoder setVertexBytes:&raw length:sizeof(raw) atIndex:3];bindLandSampling(sampling,4);[encoder setVertexBuffer:roots.buffer offset:roots.offset atIndex:5];bindShadowTexture(landShadow.map,16);bindShadowTexture(landShadow.farMap,17);for(unsigned i=0;i<8;i++)bindShadowTexture(landShadow.prepass.points[i].map,18+i);
@@ -2739,10 +2786,9 @@ const bool preserveAuthoredStatic=!dynamicNoCol&&prepassLit&&landShadow.scope==1
 const bool modernLit=modernLighting&&actualLighting&&(fvf&storm_render::vertexFormat::normal)&&((fvf&storm_render::vertexFormat::positionMask)!=storm_render::vertexFormat::xyzwTransformed);
 // One completed sky sample drives every CPU/raw/skinned lighting consumer and
 // its shadow packet. Local lamps retain their authored state; sky irradiance replaces the outdoor ambient proxy.
-const bool skyLighting=outdoorSkyLightingReady();
-const bool seaReceiver=usesSeaFill()&&modernLit&&rs[storm_render::RenderLighting]&&special==ProgramKind::None;
-const auto solarGain=outdoorSolarGain();
-if(skyLighting){
+const auto field=surfaceLight(modernLit&&rs[storm_render::RenderLighting]&&special==ProgramKind::None);
+const auto solarGain=field.sunGain;
+if(field.sky==&volumetricSky.surfaceIrradiance){
  // Authored COLOR1 actors need the WEATHER bounce at night: upper-hemisphere
  // sky SH alone goes black on their vertical and downward-facing surfaces.
  // Keep daylight, prelit locations, sea and interiors on their existing paths.
@@ -2752,13 +2798,10 @@ if(skyLighting){
   materialAmbient.x==0.f&&materialAmbient.y==0.f&&materialAmbient.z==0.f;
  const float night=actorAmbient?std::clamp(-storm_metal::dynamicSkySunDirection(dynamicSkyInput.hour).y/.13f,0.f,1.f):0.f;
  sceneAmbient.xyz*=night*night*(3.f-2.f*night);
-}
-if(seaReceiver)sceneAmbient.xyz*=seaFill[0].w;
-const std::array<simd_float4,4> skyLight=skyLighting?volumetricSky.surfaceIrradiance:
-                                         seaReceiver?seaFill:std::array<simd_float4,4>{};
+}else sceneAmbient.xyz*=field.ambientWeight;
+const std::array<simd_float4,4> skyLight=field.sky?*field.sky:std::array<simd_float4,4>{};
 simd_float4 lightAmbient[8],lightDiffuse[8],lightSpecular[8];
-const simd_float4 sunWarmBalance=outdoorSunBalance();
-for(int li=0;li<8;li++)if(enabled[li]){const bool isSun=lights[li].Type==storm_render::LightKind::Directional;const simd_float4 transmission=isSun?(solarGain*sunWarmBalance):simd_make_float4(1.f,1.f,1.f,1.f);lightAmbient[li]=mc(lights[li].Ambient);lightDiffuse[li]=mc(lights[li].Diffuse)*transmission;lightSpecular[li]=mc(lights[li].Specular)*transmission;}
+for(int li=0;li<8;li++)if(enabled[li]){const bool isSun=lights[li].Type==storm_render::LightKind::Directional;const simd_float4 transmission=isSun?solarGain:simd_make_float4(1.f,1.f,1.f,1.f);lightAmbient[li]=mc(lights[li].Ambient);lightDiffuse[li]=mc(lights[li].Diffuse)*transmission;lightSpecular[li]=mc(lights[li].Specular)*transmission;}
 uint32_t inputCount=count(t,n);bool fan=t==storm_render::PrimitiveTriangleFan;uint32_t drawCount=fan?n*3:inputCount;const IndexedSpan*rawIndexed=indexed;if(indexed&&indexed->vertices()>=drawCount)indexed=nullptr;uint32_t num=indexed?indexed->vertices():drawCount;uint64_t previousAllocations=frameArena.allocations;
 const unsigned conversionKind=dynamicDraw?2:actualLighting?1:0;const double conversionBegin=profile.enabled?FrameProfile::now():0;
 // Depth-only COLOR1 casters contain the same local vertices as unlit FFP.
@@ -3029,8 +3072,8 @@ if(priorSeaSun&&!(raw.lightMask&1u)){const auto sun=landShadow.traversalSunSnaps
  auto rawIndices=transientIndices?sailIndexUpload.slice.buffer:residentBuffer(ib->bytes,ib->cacheIdentity,ib->cacheRevision);if(!rawVertices||!rawIndices)return storm_render::result::outOfMemory;
  if(rawVisible){const bool chartLand=rawWdmModel&&worldMapModelRole==2u;auto stateResult=applyState((rawSkinned?0x1900ull:0x1800ull)|(unlitRawModel?1ull:0ull)|(chartLand?2ull:0ull),library,rawSkinned?@"vs_skinned":@"vs_landraw",chartLand?@"fs_chart":unlitRawModel?@"fs":@"fs_landlit");if(storm_render::failed(stateResult))return stateResult;++telemetryReceiverDraws;}
  u=prepareFixedFunction(rawVisible);
- const bool litWorld=rawVisible&&modernLit&&target==back&&zbuffer==depth&&!rawWdmModel&&!interfaceBackSceneActive&&!preserveAuthoredStatic;
- u.hdr=sceneHDR&&litWorld;
+ const bool litWorld=rawVisible&&modernLit&&worldColorTarget()&&!rawWdmModel&&!interfaceBackSceneActive&&!preserveAuthoredStatic;
+ u.hdr=sceneHDR&&target==back&&litWorld;
  if(u.hdr)hdrLit=true;
  if(litWorld&&landTexture&&landTexture->reliefHeight>0.f&&(rawOutdoor||rawSeaLit||rawWorld)&&
     !u.baseCoverage&&!landTexture->islandFoliage&&(raw.directionalMask&1u)&&!landTexture->coverageMask()){
@@ -3692,9 +3735,9 @@ extern "C" bool StormMetalBeginShipDeckSurface(void*pointer,const float*world,co
  const bool rainActive=rain&&rain->invX>0.f&&rain->invZ>0.f&&(rain->liquid>0.f||rain->damp>0.f);
  // Legacy lighting keeps its original dry deck and only admits a real
  // surface film or retained moisture. Modern lighting keeps its grain/spray.
- const bool bound=storm_metal::shipDeckSurfaceEnabled()&&(d->modernLighting||rainActive)&&d->target==d->back&&d->zbuffer==d->depth&&
+ const bool bound=storm_metal::shipDeckSurfaceEnabled()&&(d->modernLighting||rainActive)&&d->worldColorTarget()&&
         d->shipDeck.begin(world,model,d->modernLighting?patches:nullptr,d->modernLighting?count:0,rain,d->modernLighting,waterline);
- if(bound&&rainActive&&d->deckFilmFrame!=d->captureTick){
+ if(bound&&d->target==d->back&&rainActive&&d->deckFilmFrame!=d->captureTick){
   d->tourFilm=rain->liquid;d->tourDamp=rain->damp;d->deckFilmFrame=d->captureTick;
  }
  return bound;
@@ -3801,12 +3844,13 @@ extern "C" void StormMetalPublishSeaCamera(void*pointer,float depth){
  d->underwaterMedium.request(d->metal,d->displaySceneColor().pixelFormat);
  if(depth>0.f){simd_float4x4 view,projection=d->physicalProjection();memcpy(&view,&d->matrices[storm_render::TransformView],64);
  d->underwaterUniforms.depthConvention={float(d->reverseSceneDepth()),0,0,0};d->underwaterUniforms.inverseView=simd_inverse(view);d->underwaterUniforms.inverseProjection=simd_inverse(projection);d->underwaterUniforms.viewport=d->screenViewport();
+ const auto field=d->surfaceLight();
  simd_float3 sunDir={0.3f,0.8f,0.5f};float sunEnergy=0.f;
  for(unsigned i=0;i<8;++i)if(d->enabled[i]&&d->lights[i].Type==storm_render::LightKind::Directional){
   const auto&l=d->lights[i];simd_float3 toSun={-l.Direction.x,-l.Direction.y,-l.Direction.z};
   if(simd_length_squared(toSun)>1.e-6f){
    sunDir=simd_normalize(toSun);
-   auto diff=simd_make_float3(l.Diffuse.r,l.Diffuse.g,l.Diffuse.b)*d->outdoorSolarGain().xyz;
+   auto diff=simd_make_float3(l.Diffuse.r,l.Diffuse.g,l.Diffuse.b)*field.sunGain.xyz;
    sunEnergy=std::clamp(simd_dot(diff,simd_make_float3(.2126f,.7152f,.0722f)),0.f,1.5f);
    break;
   }
@@ -3815,14 +3859,8 @@ extern "C" void StormMetalPublishSeaCamera(void*pointer,float depth){
   const auto sdb=d->solarDirectionBlend();
   if(simd_length_squared(sdb.xyz)>1.e-6f){sunDir=simd_normalize(sdb.xyz);sunEnergy=std::clamp(sunDir.y*2.f,0.f,1.f);}
  }
- simd_float3 waterEnv=d->outdoorSkyLightingReady()?d->outdoorWaterIllumination():simd_make_float3(0.f);
- if(!d->outdoorSkyLightingReady()){
-  waterEnv=color(d->rs[storm_render::RenderAmbient]).xyz;
-  for(unsigned i=0;i<8;++i)if(d->enabled[i]&&d->lights[i].Type==storm_render::LightKind::Directional){
-   waterEnv+=simd_make_float3(d->lights[i].Diffuse.r,d->lights[i].Diffuse.g,d->lights[i].Diffuse.b)*std::max(0.f,-d->lights[i].Direction.y);
-  }
-  if(simd_length_squared(waterEnv)<1.e-4f)waterEnv={0.65f,0.65f,0.65f};
- }
+ auto waterEnv=d->marineLight(field).incident;
+ if(!field.sky&&!d->ambientAssigned&&!d->directionalAssigned)waterEnv={.65f,.65f,.65f};
  d->underwaterUniforms.lightDirection=simd_make_float4(sunDir,sunEnergy);
  d->underwaterUniforms.ambientColor=simd_make_float4(simd_clamp(waterEnv,0.05f,1.5f),1.f);
  if(!d->landShadow.locationActive&&d->begin()){
@@ -3833,9 +3871,9 @@ extern "C" void StormMetalPublishSeaCamera(void*pointer,float depth){
     const float halfSpan=0.5f*float(storm_metal::OceanFloorRenderer::kGridCells)*step;
     const float snapX=std::floor(camWorld.x/step)*step-halfSpan;
     const float snapZ=std::floor(camWorld.z/step)*step-halfSpan;
-    simd_float3 sunCol={0.75f,0.72f,0.62f};
+    simd_float3 sunCol={};
     for(unsigned i=0;i<8;++i)if(d->enabled[i]&&d->lights[i].Type==storm_render::LightKind::Directional){
-     sunCol=simd_make_float3(d->lights[i].Diffuse.r,d->lights[i].Diffuse.g,d->lights[i].Diffuse.b)*d->outdoorSolarGain().xyz;
+     sunCol=simd_make_float3(d->lights[i].Diffuse.r,d->lights[i].Diffuse.g,d->lights[i].Diffuse.b)*field.sunGain.xyz;
      break;
     }
     const float elapsed=std::chrono::duration<float>(std::chrono::steady_clock::now()-d->oceanFloorEpoch).count();

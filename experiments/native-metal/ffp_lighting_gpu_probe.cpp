@@ -4,6 +4,11 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <initializer_list>
+
+extern "C" uint32_t StormMetalBeginSeaReflectionCube(void*, void*, uint32_t, uint32_t, const float*);
+extern "C" void StormMetalCaptureSeaReflectionBackgroundMask(void*, void*, uint32_t);
+extern "C" float StormMetalSetIslandHorizon(void*, float);
 
 static void need(bool value, const char* message) {
     if (!value) {
@@ -50,7 +55,54 @@ static uint32_t draw(storm_render::Device* device, storm_render::Surface* target
 
 static int red(uint32_t value) { return int((value >> 16) & 255); }
 
+static void checkHorizon(storm_render::Device* device, storm_render::Surface* mainTarget,
+                         storm_render::Surface* readback) {
+    using namespace storm_render;
+    Matrix projection{};
+    projection._11 = projection._22 = projection._33 = projection._34 = 1.f;
+    projection._43 = -.01f;
+    device->SetTransform(TransformProjection, &projection);
+    Light sun{};
+    sun.Type = LightKind::Directional;
+    sun.Direction = {0.f, 0.f, 1.f};
+    sun.Diffuse = {1.f, 1.f, 1.f, 1.f};
+    CubeTexture* cube = nullptr;
+    Surface *face = nullptr, *depth = nullptr;
+    need(succeeded(device->GetDepthStencilSurface(&depth)), "scene depth");
+    need(succeeded(device->CreateCubeTexture(32, 1, usage::renderTarget, AssetFormat::A8R8G8B8, &cube)), "sea cube");
+    need(succeeded(cube->GetCubeMapSurface(CubeFace::PositiveX, 0, &face)), "sea face");
+    const float origin[3]{};
+    constexpr uint32_t faces = 0x37;
+    need(StormMetalBeginSeaReflectionCube(device, cube, faces, faces, origin) != 0, "begin sea reflection");
+    auto sample = [&](Surface* surface, float fraction) {
+        device->SetRenderTarget(surface);
+        device->SetDepthStencilSurface(depth);
+        // The fixture quad is at z = 0.5; move the horizon instead of the quad.
+        StormMetalSetIslandHorizon(device, .5f / fraction);
+        return red(draw(device, surface, readback, sun, false, true));
+    };
+    const int sky = sample(face, .875f);
+    StormMetalCaptureSeaReflectionBackgroundMask(device, cube, faces);
+    const int nearLand = sample(mainTarget, .5f);
+    need(nearLand > 10 && std::abs(sky - nearLand) <= 1, "sky pass must not fade with land");
+    int previous = nearLand;
+    for (float fraction : {.8f, .875f, .93f, 1.01f}) {
+        const int land = sample(mainTarget, fraction);
+        need(land < previous, "visible land must fade toward the horizon");
+        need(std::abs(land - sample(face, fraction)) <= 1, "reflected land must follow the same horizon fade");
+        previous = land;
+    }
+    need(previous == 0, "no land past the horizon");
+    StormMetalSetIslandHorizon(device, 0.f);
+    device->SetRenderTarget(mainTarget);
+    StormMetalBeginSeaReflectionCube(device, cube, 0, 0, nullptr);
+    depth->Release();
+    face->Release();
+    cube->Release();
+}
+
 int main() {
+    SDL_setenv("STORM_METAL_MODERN_WATER", "1", 1);
     need(SDL_Init(SDL_INIT_VIDEO) == 0, SDL_GetError());
     auto* window = SDL_CreateWindow("FFP lighting parity", 0, 0, 32, 32,
                                     SDL_WINDOW_HIDDEN | SDL_WINDOW_METAL);
@@ -138,11 +190,12 @@ int main() {
     need(red(insideSpot) > red(outsideSpot) + 40,
          "spot theta/phi/falloff reject a receiver outside the cone");
 
+    checkHorizon(device, target, readback);
     target->Release();
     readback->Release();
     device->Release();
 
     SDL_DestroyWindow(window);
     SDL_Quit();
-    std::puts("PASS: GPU D3D9 material, light, specular/local-viewer and spot semantics");
+    std::puts("PASS: GPU D3D9 material, light, specular/local-viewer spot semantics and reflected horizon");
 }

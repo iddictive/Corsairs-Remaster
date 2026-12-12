@@ -53,9 +53,7 @@ int main(){
       !isWaterEffectTexture("smoke_watersplash.tga.bak")&&
       !isWaterEffectTexture("smokewatersplash.tga"),
       "ordinary particles and near-name suffix/prefix textures remain outside weather tinting");
- need(std::strstr(seaShaderSource,"seafoam_modern_fs")&&
-      std::strstr(seaShaderSource,"float4(foam.rgb*tint,o.t3.z)"),
-      "weather-aware sea foam preserves authored alpha");
+ // water_optics-probe checks foam coverage with and without weather tint on Metal.
  need(std::strstr(seaShaderSource,"weatherBoundedReflection")&&
       std::strstr(particlesShaderSource,"particle_water_fs")&&
       std::strstr(particlesShaderSource,"particle_modern_fs"),

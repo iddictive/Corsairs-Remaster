@@ -21,4 +21,6 @@ Refine sea ripples and reflections in `experiments/native-metal/sea_shaders.hpp`
 
 ## Pending in-game comparison
 
+Metal component follow-up: the same lit patch at 93% of far clip gave main/reflection red 12/66 before and 12/12 after, and 0/0 beyond the horizon. The sky control stays opaque. The synthetic ship sample now survives both 8× and 60× magnification with forward and reverse depth. Run `ffp_lighting_gpu-probe` for draw-target parity and `water_optics-probe` for tint versus foam coverage; neither exercises the full scene.
+
 `61d8cf19` and `e2d6a887` passed component checks (96 shadow views, synthetic zoom, 30–120 Hz hull motion through 516.4 knots). These do not establish frame pacing or visual acceptance. Compare with `7ea09f6c` on the same save when gameplay captures and sampled storm timings are available. Include a pan past the viewport edge where the source switches back to the cubemap.

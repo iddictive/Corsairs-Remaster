@@ -493,7 +493,7 @@ void ISLAND::Realize(uint32_t Delta_Time)
     }
 #ifdef STORM_METAL_RENDERER_CONSUMERS
     // Never fade or hide a whole regional GM. Geometry can straddle a long
-    // coastline; only far fragments are eased out in the main sailing view.
+    // coastline; ease out distant fragments in both the sailing view and its reflection.
     const float distanceBlend = 0.f;
 #else
     if (!RegionVisible()) return;
@@ -580,7 +580,7 @@ void ISLAND::Realize(uint32_t Delta_Time)
             void *device; float previous;
             ~HorizonScope(){ StormMetalSetIslandHorizon(device, previous); }
         } horizon{pRS->GetNativeDevice(), StormMetalSetIslandHorizon(pRS->GetNativeDevice(),
-                    sailing && !bDrawReflections ? farClip : 0.f)};
+                    sailing ? farClip : 0.f)};
         if (!liveHaze)
 #endif
             pRS->SetRenderState(storm_render::RenderFogDensity,
