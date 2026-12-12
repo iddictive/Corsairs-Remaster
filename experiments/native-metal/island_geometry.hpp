@@ -53,7 +53,7 @@ struct Vertex {
 };
 static_assert(sizeof(Vertex)==60,"RDF static vertex prefix and UV layout");
 struct Face {std::array<Vertex,3> v;int object,material;};
-struct Group {P sum{},normal{};float altitude=1.e10f;int material=-1;bool boundary=false,hard=false;};
+struct Group {P sum{},normal{};float altitude=1.e10f,highestNeighbor=-1.e10f;int material=-1;bool boundary=false,hard=false;};
 struct Surface {
     struct KeyHash {
         size_t operator()(const P& point)const {
@@ -85,6 +85,8 @@ struct Surface {
                 P a=f.v[i].p,b=f.v[(i+1)%3].p,c=f.v[(i+2)%3].p;
                 auto ac=sub(c,a),ab=unit(sub(b,a));
                 altitude=std::min(altitude,length(sub(ac,mul(ab,dot(ac,ab)))));
+                auto& here=groups.at(a);
+                here.highestNeighbor=std::max({here.highestNeighbor,b[1],c[1]});
                 if(b<a)std::swap(a,b);
                 ++edgeCount[{a,b}];
             }
@@ -111,6 +113,11 @@ struct Surface {
         // Cubic PN Bezier edge at t=.5. Shared endpoint normals make this
         // exactly the same geometric point on both sides of a UV seam.
         P delta=mul(sub(mul(gb.normal,dot(edge,gb.normal)),mul(ga.normal,dot(edge,ga.normal))),.125f);
+        // Round the shoulders of isolated peaks without moving the summit.
+        // A cubic with horizontal tangent at the top and the original secant
+        // at the foot gains one eighth of the rise at its midpoint.
+        if(a.p[1]>ga.highestNeighbor || b.p[1]>gb.highestNeighbor)
+            delta[1]=std::max(delta[1],.125f*std::abs(edge[1]));
         float d=length(delta),limit=std::min({16.f,extent*.0625f,.12f*ga.altitude,.12f*gb.altitude});if(d>limit)delta=mul(delta,limit/d);
         P curved=add(straight,delta);
         // Refinement may smooth a silhouette but must never make an island
@@ -121,7 +128,10 @@ struct Surface {
     bool splitEdge(const Vertex&a,const Vertex&b)const{
         const P straight=mul(add(a.p,b.p),.5f);
         // Keep the triangle budget for ridges with visible angular error.
-        return length(sub(midpoint(a,b),straight))>=std::max(2.f,.025f*length(sub(a.p,b.p)));
+        const P curve=midpoint(a,b);
+        if(curve==straight)return false;
+        const bool summit=a.p[1]>groups.at(a.p).highestNeighbor || b.p[1]>groups.at(b.p).highestNeighbor;
+        return length(sub(curve,straight))>=std::max(2.f,(summit ? .009f : .025f)*length(sub(a.p,b.p)));
     }
     Vertex middle(const Vertex&a,const Vertex&b)const{
         Vertex v{};v.p=midpoint(a,b);v.n=unit(add(groups.at(a.p).normal,groups.at(b.p).normal));
