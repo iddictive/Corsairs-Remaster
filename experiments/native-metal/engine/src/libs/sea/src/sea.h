@@ -232,7 +232,7 @@ class SEA : public SEA_BASE
                     const float *effectiveSteps = nullptr);
     float WaveXZ(float x, float z, CVECTOR *pNormal = nullptr) override;
     FoamPoint SampleFoamPoint(float x, float z) override;
-    float SampleWave(float x, float z, CVECTOR *normal, float *turbulence);
+    float SampleWave(float x, float z, CVECTOR *normal, float *turbulence, float effectiveStep = 0.f);
     void DisplaceSurface(CVECTOR &p, const CVECTOR &normal, const CVECTOR &origin) const
     {
         p.x -= normal.x * fPosShift * 3.f + origin.x;

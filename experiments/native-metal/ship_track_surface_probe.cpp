@@ -49,8 +49,10 @@ std::vector<Emission> simulate(double speed, unsigned fps)
 
 int main()
 {
-    check(stations(.3, 0., 1.).count == 0, "a stopped ship never generates foam");
-    for (double speed : {2.1, 12.3, 114.3})
+    const auto paused = stations(.3, 0., 1.);
+    check(paused.count == 0 && paused.remainder == .3, "a paused ship preserves its station phase");
+    constexpr double boosted = 516.4 * 1853. / 3600.;
+    for (double speed : {2.1, 12.3, 114.3, boosted})
     {
         const auto low = simulate(speed, 30);
         const auto mid = simulate(speed, 60);
@@ -63,6 +65,17 @@ int main()
     check(fast > .62f && fast < .65f, "very fast foam disperses faster without suppressing wake");
     check(evolveWidth(2.f, 1.f, 2.f, 9.f) > 3.f, "outer foam still spreads");
     check(evolveWidth(2.f, -1.f, 5.f, 7.f) == .1f, "keel foam has positive width as it contracts");
+
+    // At boost the hull can pass a station faster than the nominal outer
+    // spread can clear a 16–18 m wide keel wash.
+    const auto outer = release(boosted, .8f*58.f, 7.f, 16.f);
+    const float stern = .8f*58.f / boosted;
+    check(outer.widthGain(0.f) == 0.f && outer.onset(0.f) == 0.f, "no abrupt crossbar at birth");
+    check(outer.onset(stern) == 1.f && 7.f+outer.widthGain(stern) > 18.f, "outer shoulders clear the wash at the stern");
+    check(release(12.3f, 46.f, 7.f, 16.f).widthGain(3.f) == 0.f, "sailing keeps the authored spread");
+    check(release(boosted, 20.f).widthGain(3.f) == 0.f, "keel does not flare");
+    check(ribbonCoverage(0.f) == 1.f && ribbonCoverage(1.f) > .25f && ribbonCoverage(1.f) < .5f,
+          "aerated water retains a subdued but connected texture");
 
     for (double period : {20., 10./3.})
     {

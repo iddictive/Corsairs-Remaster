@@ -22,12 +22,45 @@ inline Stations stations(double remainder, double movement, double spacing)
     return {count, spacing - remainder, total - count * spacing};
 }
 
+inline float smooth(float x)
+{
+    x = std::clamp(x, 0.f, 1.f);
+    return x*x*(3.f-2.f*x);
+}
+
+constexpr float sailingSpeed = 20.f;
+
 inline float lifetimeScale(float speed)
 {
     // Ordinary sailing keeps the authored persistence. At debug speeds foam
     // disperses faster so a bright ribbon doesn't extend for over a kilometre;
     // this only affects foam, not the propagating displacement field.
-    return 1.f / std::sqrt(1.f + std::max(0.f, speed - 20.f) / 65.f);
+    return 1.f / std::sqrt(1.f + std::max(0.f, speed - sailingSpeed) / 65.f);
+}
+
+// The outer atlas's crests lie about two thirds of a tile apart. At high
+// speed nominal spreading alone leaves both crests inside the narrow wash.
+// Open them over the hull transit, then continue the authored lateral drift.
+struct Release
+{
+    float inverseTransit, extraWidth;
+
+    float widthGain(float age) const { return extraWidth * smooth(age * inverseTransit); }
+    float onset(float age) const { return smooth(4.f * age * inverseTransit); }
+};
+
+inline Release release(float speed, float distanceToStern, float width = 0.f, float beam = 0.f)
+{
+    const float rate = std::max(sailingSpeed, speed);
+    return {rate / std::max(1.f, distanceToStern),
+            std::max(0.f, 1.5f*beam-width) * (1.f-sailingSpeed/rate)};
+}
+
+inline float ribbonCoverage(float turbulence)
+{
+    // The sea shader supplies broken surface froth, not an opaque decal.
+    // Keep a continuous textured core through its gaps and at the handoff.
+    return 1.f - .65f * smooth((turbulence-.03f)/.49f);
 }
 
 inline float evolveWidth(float initial, float lateralSpeed, float time, float life)

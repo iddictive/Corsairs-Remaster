@@ -14,7 +14,7 @@
 // read the immutable published snapshot after execute has completed.
 struct SeaShipWake {
  static constexpr int N=256; static constexpr float DX=4.f, DT=1.f/60.f;
- struct Source {float x,z,dx,dz,length,beam,speed; float leftHead=0.f,rightHead=0.f;};
+ struct Source {float x,z,dx,dz,length,beam,speed; float leftHead=0.f,rightHead=0.f,travel=0.f;};
  struct Motion {float x,z; uint64_t lastFrame;};
  std::unordered_map<uint64_t,Motion> motion;
  uint64_t motionFrame=0;
@@ -29,6 +29,7 @@ struct SeaShipWake {
   const float forward=tx*std::sin(yaw)+tz*std::cos(yaw),cross=tx*std::cos(yaw)-tz*std::sin(yaw);
   out={x,z,tx,tz,std::hypot(length*forward,beam*cross),
       std::hypot(beam*forward,length*cross),distance/seconds};
+  out.travel=distance;
   return true;
  }
  void finishObservations() {
@@ -48,7 +49,17 @@ struct SeaShipWake {
     const float ta=turb[iz*N+ix],tb=turb[iz*N+ix+1],tc=turb[(iz+1)*N+ix],td=turb[(iz+1)*N+ix+1];
     r.turbulence=std::clamp((ta+(tb-ta)*u)*(1-v)+(tc+(td-tc)*u)*v,0.f,1.f);
    }
-   if(gradients){r.sx=((b-a)*(1-v)+(d-c)*v)/DX;r.sz=((c-a)*(1-u)+(d-b)*u)/DX;}
+   if(gradients){
+    // Lattice-centred slopes are shared by neighbouring cells. Differentiating
+    // each bilinear patch independently snapped normals and lateral displacement.
+    const int i=iz*N+ix;
+    auto slope=[&](int step){
+     const float a=h[i+step]-h[i-step], b=h[i+1+step]-h[i+1-step];
+     const float c=h[i+N+step]-h[i+N-step], d=h[i+N+1+step]-h[i+N+1-step];
+     return ((a+(b-a)*u)*(1-v)+(c+(d-c)*u)*v)*(.5f/DX);
+    };
+    r.sx=slope(1); r.sz=slope(N);
+   }
    if(gx<13.f||gz<13.f||gx>float(N-14)||gz>float(N-14)){
     auto taper=[gradients](float q,float& derivative){float d=std::min(q-1.f,float(N-2)-q);if(d>=12.f){derivative=0.f;return 1.f;}float t=std::clamp(d/12.f,0.f,1.f);derivative=gradients?(q<float(N)*.5f?1.f:-1.f)*(6.f*t*(1.f-t))/(12.f*DX):0.f;return t*t*(3.f-2.f*t);};
     float dx,dz,wx=taper(gx,dx),wz=taper(gz,dz);if(gradients){r.sx=r.sx*wx*wz+r.h*dx*wz;r.sz=r.sz*wx*wz+r.h*dz*wx;}r.h*=wx*wz;r.turbulence*=wx*wz;
@@ -91,17 +102,24 @@ struct SeaShipWake {
   const float t=std::max(0.f,1.f-x*x);
   return t*t;
  }
- void gatherHullCells(const std::vector<Source>& sources) {
+ void gatherHullCells(const std::vector<Source>& sources,float lag=0.f) {
   hullCells.clear();
-  for(const auto& s:sources) {
+  for(auto s:sources) {
    if(!std::isfinite(s.x)||!std::isfinite(s.z)||!std::isfinite(s.dx)||!std::isfinite(s.dz)||
       !std::isfinite(s.length)||!std::isfinite(s.beam)||!std::isfinite(s.speed)||
       !std::isfinite(s.leftHead)||!std::isfinite(s.rightHead)) continue;
    const float speed=std::abs(s.speed);
    if(speed<.1f) continue;
+   // Backtrack only along a validated, observed segment; never extrapolate
+   // through a teleport, missing observation or synthetic stationary source.
+   const float offset=std::min(s.travel,speed*lag);
+   s.x-=s.dx*offset; s.z-=s.dz*offset;
    const float length=std::clamp(.5f*s.length,1.8f*DX,80.f);
    const float beam=std::clamp(.5f*s.beam,.65f*DX,36.f);
-   const float width=std::clamp(.46f*beam,1.25f*DX,10.f);
+   // A pressure peak crossing a cell per tick needs a wider support than a
+   // slow displacement hull. Keep the original footprint at sailing speeds.
+   const float travelPerTick=std::clamp(speed*DT/DX,0.f,1.f);
+   const float width=std::clamp(.46f*beam,(1.25f+.75f*travelPerTick*travelPerTick)*DX,10.f);
    // Slender hulls still displace water; increasing speed cannot create
    // unbounded waves or apply a growing torque to the ship sampling WaveXZ.
    const float speedFactor=speed/(speed+4.f);
@@ -165,10 +183,18 @@ struct SeaShipWake {
   if(sources.empty()&&!snapshot)return;
   recenter(cameraX,cameraZ);
   accumulator+=std::min(seconds,4*DT);
-  if(accumulator<DT)return;
-  gatherHullCells(sources);
-  if(hullCells.empty()&&!snapshot){accumulator=0;return;}
-  for(int count=0;accumulator>=DT && count<4;++count){step();accumulator-=DT;}
+  // Deposit free waves at fixed tick positions. The bound wave follows the
+  // render-frame hull even between ticks (notably at 84/120 Hz).
+  bool atHull=false,active=bool(snapshot);
+  for(int count=0;accumulator>=DT && count<4;++count){
+   accumulator-=DT;
+   gatherHullCells(sources,accumulator);
+   active=active||!hullCells.empty();
+   if(active)step();
+   atHull=accumulator==0.f;
+  }
+  if(!atHull)gatherHullCells(sources);
+  if(hullCells.empty()&&!active)return;
   if(hullCells.empty() && maxMotion(cur,prev)<1.e-5f && maxAbs(turb)<1.e-3f){clear();return;}
   auto s=std::make_shared<Snapshot>();
   s->ox=ox; s->oz=oz; s->h=cur; s->turb=turb;

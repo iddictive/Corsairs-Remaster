@@ -1033,7 +1033,8 @@ SEA_BASE::FoamPoint SEA::SampleFoamPoint(float x, float z)
 {
     CVECTOR normal;
     float turbulence;
-    CVECTOR position(x, SampleWave(x, z, &normal, &turbulence), z);
+    const float step = SeaSurfaceStep(CalcLod(x, fMaxSeaHeight * .5f, z), fGridStep, fLodScale);
+    CVECTOR position(x, SampleWave(x, z, &normal, &turbulence, step), z);
     DisplaceSurface(position, normal, CVECTOR(0.f));
     return {position, turbulence};
 }
@@ -1043,7 +1044,7 @@ float SEA::WaveXZ(float x, float z, CVECTOR *pNormal)
     return SampleWave(x, z, pNormal, nullptr);
 }
 
-float SEA::SampleWave(float x, float z, CVECTOR *pNormal, float *turbulence)
+float SEA::SampleWave(float x, float z, CVECTOR *pNormal, float *turbulence, float effectiveStep)
 {
     const float weight=ordinaryEnvelope(Sqr(x-vCamPos.x)+Sqr(z-vCamPos.z),Sqr(fMaxSeaDistance));
     if (weight==0.f) {
@@ -1056,7 +1057,7 @@ float SEA::SampleWave(float x, float z, CVECTOR *pNormal, float *turbulence)
     }
     float height;
     CVECTOR normal;
-    SampleOrdinaryWaves(x, z, height, pNormal ? &normal : nullptr);
+    SampleOrdinaryWaves(x, z, height, pNormal ? &normal : nullptr, effectiveStep);
     taperOrdinary(weight,height,pNormal ? &normal : nullptr);
     if (pNormal) *pNormal = !normal;
     if (tsunami.Frame().active || whirlpool.Frame().active || nuclearWavesActive) ApplyTsunami(x, z, height, pNormal);

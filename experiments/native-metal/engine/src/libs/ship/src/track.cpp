@@ -1,5 +1,4 @@
 #include "track.h"
-#include "ship_track_surface.hpp"
 #include "shared/sea_spray_light.hpp"
 #include "entity.h"
 #include "core.h"
@@ -158,17 +157,14 @@ bool ShipTracks::ShipTrack::Update(SHIP_BASE *pShip)
     fLifeTime1 = pATrack1->GetAttributeAsFloat("LifeTime");
     sscanf(pATrack1->GetAttribute("Width"), "%f, %f", &fWidth11, &fWidth12);
     sscanf(pATrack1->GetAttribute("Speed"), "%f, %f", &fSpeed11, &fSpeed12);
-    fTrackStep1 = pATrack1->GetAttributeAsFloat("TrackWidthSteps");
+    dwTrackStep1 = static_cast<uint32_t>(pATrack1->GetAttributeAsFloat("TrackWidthSteps"));
 
     const std::string sTex2 = pATrack2->GetAttribute("Texture");
     fZStart2 = pATrack2->GetAttributeAsFloat("ZStart");
     fLifeTime2 = pATrack2->GetAttributeAsFloat("LifeTime");
     sscanf(pATrack2->GetAttribute("Width"), "%f, %f", &fWidth21, &fWidth22);
     sscanf(pATrack2->GetAttribute("Speed"), "%f, %f", &fSpeed21, &fSpeed22);
-    fTrackStep2 = pATrack2->GetAttributeAsFloat("TrackWidthSteps");
-
-    dwTrackStep1 = static_cast<int32_t>(fTrackStep1);
-    dwTrackStep2 = static_cast<int32_t>(fTrackStep2);
+    dwTrackStep2 = static_cast<uint32_t>(pATrack2->GetAttributeAsFloat("TrackWidthSteps"));
 
     pRS->TextureRelease(iTrackTexture1);
     iTrackTexture1 = -1;
@@ -292,11 +288,10 @@ void ShipTracks::ShipTrack::Execute(float fDeltaTime)
     vDist.y = 0.0;
     auto fCurrentDistance = sqrtf(~vDist);
     const bool waterContact = pShip->HasWaterContact();
-    if (!waterContact || !hadWaterContact)
+    if (!waterContact || !hadWaterContact || (fDeltaTime == 0.f && fCurrentDistance > 0.f))
     {
         if (hadWaterContact) ++segment;
-        // Rebase through flight and the first contact frame; old rows keep
-        // aging below, but no wake is interpolated across the airborne path.
+        // A pose change while paused is not motion through water either.
         fCurrentDistance = 0.f;
         remainder = 0.;
     }
@@ -324,14 +319,10 @@ void ShipTracks::ShipTrack::Execute(float fDeltaTime)
         // the hull dimensions onto the flow so broadside release uses the beam.
         const float trailHull = std::hypot(vBoxSize.z * headingAlignment, vBoxSize.x * crossAlignment);
         const float cross = std::abs(crossAlignment);
-        const auto smooth = [](float x) {
-            x = std::clamp(x, 0.f, 1.f);
-            return x*x*(3.f-2.f*x);
-        };
         // Once the hull slides across its course, emit behind the actual
         // cross-flow footprint rather than carrying a bow offset sideways.
-        const float slip = smooth((cross-.08f)/.17f);
-        const float aperture = smooth((cross-.18f)/.62f);
+        const float slip = ship_track_surface::smooth((cross-.08f)/.17f);
+        const float aperture = ship_track_surface::smooth((cross-.18f)/.62f);
         const float across = headingAlignment < 0.f ? 1.f : slip;
         const auto releaseOffset = [&](float authored) {
             const float straight = trailHull * authored;
@@ -343,9 +334,10 @@ void ShipTracks::ShipTrack::Execute(float fDeltaTime)
         const float lateralSpan = std::hypot(vBoxSize.x*headingAlignment, vBoxSize.z*crossAlignment);
         const float keelAlpha = 1.f - aperture;
         const float previousSpeed = std::abs(pShip->GetCurrentSpeed());
-        const float measuredSpeed = fDeltaTime > .0001f ? fCurrentDistance / fDeltaTime : previousSpeed;
-        const auto fSpeed = std::clamp(std::lerp(measuredSpeed, previousSpeed,
-            std::clamp(std::abs(headingAlignment),0.f,1.f)) / 20.0f, 0.f, 1.f);
+        const float measuredSpeed = fCurrentDistance / fDeltaTime;
+        const float speed = std::lerp(measuredSpeed, previousSpeed, std::clamp(std::abs(headingAlignment),0.f,1.f));
+        const auto fSpeed = std::clamp(speed / ship_track_surface::sailingSpeed, 0.f, 1.f);
+        const float start1 = releaseOffset(fZStart1), start2 = releaseOffset(fZStart2);
         if (!aTrack1.empty() && aTrack1.front().segment==segment &&
             vDir.z*aTrack1.front().fCos+vDir.x*aTrack1.front().fSin<.25f)
             ++segment; // never connect crossed strips after a sharp reversal
@@ -369,7 +361,7 @@ void ShipTracks::ShipTrack::Execute(float fDeltaTime)
                 return std::lerp(lower, upper, ship_track_surface::coherent(trailDistance / 9., noiseSeed ^ salt));
             };
             auto &outer = aTrack1[j];
-            outer.vPos = vLastPos + vDir * (fDistance + releaseOffset(fZStart1));
+            outer.vPos = vLastPos + vDir * (fDistance + start1);
             outer.fCos = vDir.z;
             outer.fSin = vDir.x;
             outer.fTime = -birth;
@@ -377,18 +369,20 @@ void ShipTracks::ShipTrack::Execute(float fDeltaTime)
             outer.lifetime = std::max(.1f, fLifeTime1 * persistence);
             const float foamWidth = range(fWidth11, fWidth12, 0x52551b0du) * beamGain;
             outer.fWidth = std::lerp(foamWidth, std::max(foamWidth, lateralSpan*.66f), aperture);
+            outer.release = ship_track_surface::release(speed, .5f*trailHull+start1, outer.fWidth, lateralSpan*keelAlpha);
             outer.fSpeed = fSpeed * range(fSpeed11, fSpeed12, 0xfc812f47u);
             outer.fInitialAlpha = fSpeed;
             outer.segment = segment;
 
             auto &keel = aTrack2[j];
-            keel.vPos = vLastPos + vDir * (fDistance + releaseOffset(fZStart2));
+            keel.vPos = vLastPos + vDir * (fDistance + start2);
             keel.fCos = vDir.z;
             keel.fSin = vDir.x;
             keel.fTime = -birth;
             keel.distance = trailDistance;
             keel.lifetime = std::max(.1f, fLifeTime2 * persistence);
             keel.fWidth = range(fWidth21, fWidth22, 0xae9a713fu) * beamGain;
+            keel.release = ship_track_surface::release(speed, .5f*trailHull+start2);
             keel.fSpeed = fSpeed * range(fSpeed21, fSpeed22, 0x535c8d27u);
             keel.fInitialAlpha = fSpeed * keelAlpha;
             keel.segment = segment;
@@ -396,13 +390,12 @@ void ShipTracks::ShipTrack::Execute(float fDeltaTime)
     }
     remainder = rows.remainder;
     vLastPos = vCurPos;
-    constexpr double outerPeriod = 20., keelPeriod = 10./3.;
 
     const auto ageRows = [fDeltaTime](auto &strip) {
         for (auto &T : strip)
         {
             T.fTime += fDeltaTime;
-            T.fAlpha = T.fInitialAlpha * Clamp(1.f - T.fTime / T.lifetime);
+            T.fAlpha = T.fInitialAlpha * T.release.onset(T.fTime) * Clamp(1.f - T.fTime / T.lifetime);
         }
         std::erase_if(strip, [](const Track &T) { return T.fTime >= T.lifetime; });
     };
@@ -417,100 +410,64 @@ void ShipTracks::ShipTrack::Execute(float fDeltaTime)
     if (camDistSq > 1200.f * 1200.f)
         return;
 
-    // Use the same displaced sample as the sea. Crossfade to a single
-    // sample per row, not a camera-distance jump between two wave heights.
     const auto tint = sea_spray::current(*pRS, camPos - vCurPos).water;
-    const float range = std::sqrt(camDistSq);
-    const float detail = std::clamp((340.f - range) / 120.f, 0.f, 1.f);
-    const float lift = std::clamp(std::lerp(fUP1, fUP2, range / 1200.f) * .45f, .025f, .12f);
-    auto sampleRow = [&](const Track &row) {
-        auto center = pSea->SampleFoamPoint(row.vPos.x, row.vPos.z);
-        center.position.x -= row.vPos.x;
-        center.position.z -= row.vPos.z;
-        return center;
-    };
-    auto samplePoint = [&](float x, float z, const SEA_BASE::FoamPoint &center) {
-        auto point = center;
-        point.position.x += x;
-        point.position.z += z;
-        if (detail > 0.f) {
-            const auto exact = pSea->SampleFoamPoint(x,z);
-            if (detail == 1.f) point = exact;
-            else point.position += (exact.position - point.position) * detail;
-            point.turbulence = std::lerp(point.turbulence, exact.turbulence, detail);
-        }
-        point.position.y += lift;
-        // Turbulent water already draws the fresh foam in the sea pass.
-        // The authored tracks take over as the aeration disperses.
-        const float air = std::clamp((point.turbulence - .03f) / .49f, 0.f, 1.f);
-        return std::pair{point.position - vCurPos, 1.f - .9f * air * air * (3.f - 2.f * air)};
-    };
-
-    if (Reserve1(aTrack1.size()))
-        if (aTrack1.size() > 1)
+    const auto project = [&](const std::vector<Track> &strip, int32_t buffer, uint32_t columns,
+                             double period, uint32_t salt, float drift, float opacity) {
+        auto *vertices = static_cast<TrackVertex *>(pRS->LockVertexBuffer(buffer, storm_render::lock::discard));
+        const double wrapOrigin = std::floor(strip.front().distance / period);
+        for (const auto &row : strip)
         {
-            auto *pV = static_cast<TrackVertex *>(pRS->LockVertexBuffer(iVTmpBuffer1, storm_render::lock::discard));
-            const double wrapOrigin = std::floor(aTrack1.front().distance / outerPeriod);
-            for (int32_t i = 0; i < aTrack1.size(); i++)
-            {
-                auto &T = aTrack1[i];
-                const float width = ship_track_surface::evolveWidth(T.fWidth, T.fSpeed, T.fTime, T.lifetime);
-                const auto foam = ship_track_surface::foam(T.distance, outerPeriod, wrapOrigin, T.fTime / T.lifetime,
-                    seed ^ (0x9e3779b9u * (T.segment + 1u)));
-                const auto center = detail < 1.f ? sampleRow(T) : SEA_BASE::FoamPoint{CVECTOR(0.f),0.f};
-                int32_t xxx = 0;
-                for (float xx = 0; xx < fTrackStep1; xx++)
-                {
-                    const auto k = xx / (fTrackStep1 - 1.0f);
-                    auto x = width * (k - 0.5f);
-                    auto z = 0.0f;
-                    RotateAroundY(x, z, T.fCos, T.fSin);
-                    x += T.vPos.x;
-                    z += T.vPos.z;
-                    const auto [position, coverage] = samplePoint(x, z, center);
-                    pV[i * dwTrackStep1 + xxx].vPos = position;
-                    const auto sample = foam.at(k);
-                    pV[i * dwTrackStep1 + xxx].tu = sample.u;
-                    pV[i * dwTrackStep1 + xxx].tv = sample.v;
-                    pV[i * dwTrackStep1 + xxx].dwColor = ARGB(std::clamp(T.fAlpha * coverage * sample.coverage * 0.58f * 255.0f, 0.f, 255.f), 0, 0, 0) | tint;
-                    xxx++;
-                }
-            }
-            pRS->UnLockVertexBuffer(iVTmpBuffer1);
-        }
+            const float width = ship_track_surface::evolveWidth(row.fWidth, drift*row.fSpeed, row.fTime, row.lifetime)
+                              + row.release.widthGain(row.fTime);
+            const auto foam = ship_track_surface::foam(row.distance, period, wrapOrigin, row.fTime / row.lifetime,
+                seed ^ (salt * (row.segment + 1u)));
 
-    if (Reserve2(aTrack2.size()))
-        if (aTrack2.size() > 1)
-        {
-            auto *pV = static_cast<TrackVertex *>(pRS->LockVertexBuffer(iVTmpBuffer2, storm_render::lock::discard));
-            const double wrapOrigin = std::floor(aTrack2.front().distance / keelPeriod);
-            for (int32_t i = 0; i < aTrack2.size(); i++)
+            // A fast ship can be hundreds of metres away from the row under
+            // the camera. Crossfade the displaced samples at the row itself.
+            const float dx = row.vPos.x - camPos.x, dz = row.vPos.z - camPos.z;
+            const float range = std::sqrt(dx*dx + dz*dz);
+            const float detail = ship_track_surface::smooth((340.f - range) / 120.f);
+            const float lift = std::clamp(std::lerp(fUP1, fUP2, range / 1200.f) * .45f, .025f, .12f);
+            SEA_BASE::FoamPoint center{CVECTOR(0.f), 0.f};
+            if (detail < 1.f)
             {
-                auto &T = aTrack2[i];
-                const float width = ship_track_surface::evolveWidth(T.fWidth, -T.fSpeed, T.fTime, T.lifetime);
-                const auto foam = ship_track_surface::foam(T.distance, keelPeriod, wrapOrigin, T.fTime / T.lifetime,
-                    seed ^ (0x723137e9u * (T.segment + 1u)));
-                const auto center = detail < 1.f ? sampleRow(T) : SEA_BASE::FoamPoint{CVECTOR(0.f),0.f};
-                int32_t xxx = 0;
-                for (float xx = 0; xx < fTrackStep2; xx++)
-                {
-                    const auto k = xx / (fTrackStep2 - 1.0f);
-                    auto x = width * (k - 0.5f);
-                    auto z = 0.0f;
-                    RotateAroundY(x, z, T.fCos, T.fSin);
-                    x += T.vPos.x;
-                    z += T.vPos.z;
-                    const auto [position, coverage] = samplePoint(x, z, center);
-                    pV[i * dwTrackStep2 + xxx].vPos = position;
-                    const auto sample = foam.at(k);
-                    pV[i * dwTrackStep2 + xxx].tu = sample.u;
-                    pV[i * dwTrackStep2 + xxx].tv = sample.v;
-                    pV[i * dwTrackStep2 + xxx].dwColor = ARGB(std::clamp(T.fAlpha * coverage * sample.coverage * 0.62f * 255.0f, 0.f, 255.f), 0, 0, 0) | tint;
-                    xxx++;
-                }
+                center = pSea->SampleFoamPoint(row.vPos.x, row.vPos.z);
+                center.position.x -= row.vPos.x;
+                center.position.z -= row.vPos.z;
             }
-            pRS->UnLockVertexBuffer(iVTmpBuffer2);
+            for (uint32_t column = 0; column < columns; ++column)
+            {
+                const float across = float(column) / float(columns-1);
+                const float lateral = width * (across-.5f);
+                const float x = row.vPos.x + lateral*row.fCos, z = row.vPos.z - lateral*row.fSin;
+                auto point = center;
+                point.position.x += x;
+                point.position.z += z;
+                if (detail > 0.f)
+                {
+                    const auto exact = pSea->SampleFoamPoint(x,z);
+                    if (detail == 1.f) point = exact;
+                    else {
+                        point.position += (exact.position - point.position) * detail;
+                        point.turbulence = std::lerp(point.turbulence, exact.turbulence, detail);
+                    }
+                }
+                point.position.y += lift;
+                const auto sample = foam.at(across);
+                const float alpha = row.fAlpha * ship_track_surface::ribbonCoverage(point.turbulence) * sample.coverage * opacity;
+                vertices->vPos = point.position - vCurPos;
+                vertices->tu = sample.u;
+                vertices->tv = sample.v;
+                vertices->dwColor = ARGB(std::clamp(alpha*255.f, 0.f, 255.f), 0, 0, 0) | tint;
+                ++vertices;
+            }
         }
+        pRS->UnLockVertexBuffer(buffer);
+    };
+    if (aTrack1.size() > 1 && Reserve1(aTrack1.size()))
+        project(aTrack1, iVTmpBuffer1, dwTrackStep1, 20., 0x9e3779b9u, 1.f, .58f);
+    if (aTrack2.size() > 1 && Reserve2(aTrack2.size()))
+        project(aTrack2, iVTmpBuffer2, dwTrackStep2, 10./3., 0x723137e9u, -1.f, .62f);
 }
 
 void ShipTracks::ShipTrack::Reset()

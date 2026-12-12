@@ -3,6 +3,7 @@
 #include "dx9render.h"
 #include "sea_base.h"
 #include "ship_base.h"
+#include "ship_track_surface.hpp"
 #include <vector>
 
 class ShipTracks : public Entity
@@ -72,6 +73,7 @@ class ShipTracks : public Entity
             float fAlpha, fInitialAlpha;
             float fWidth;
             float fSpeed;
+            ship_track_surface::Release release;
             uint32_t segment = 0;
         };
 
@@ -95,7 +97,6 @@ class ShipTracks : public Entity
         float fSpeed11, fSpeed12, fSpeed21, fSpeed22;
         float fLifeTime1, fLifeTime2;
         float fZStart1, fZStart2;
-        float fTrackStep1, fTrackStep2;
         uint32_t dwTrackStep1, dwTrackStep2;
         float fUP1, fUP2;
 
