@@ -76,7 +76,7 @@ void updatePhonkCameraTrack(OrdnanceState &state, float remainder, float advance
             if ((~vel) > .001f) {
                 carrierDir = vel;
                 // Oreshnik Stage 2 geometry spans z = +4.2..+15.0 (centroid ~+9.6) after Stage 1 detaches.
-                if (missile.type == missile::Type::Oreshnik && missile.stageSeparated)
+                if (missile.type == missile::Type::Oreshnik && missile.stageSeparated && !missile.continueVelocity)
                     carrierPos += (!vel) * 9.0f;
             }
         }
@@ -2947,6 +2947,8 @@ void SHIP::ExecutePhonkMissilesForOwner(SHIP *sourceShip, entid_t fortModel, uin
                     child.duration = 24.f;
                     child.coasting = true;
                     child.continueVelocity = true;
+                    child.stageSeparated = true;
+                    child.stage2Ignited = true;
                     child.interceptionFragment = true;
                     // Tumbling unguided rod/casing experiences ~2.4x higher air drag.
                     child.customAirDrag = interceptionFragmentAirDrag * (splitChunks ? 2.8f : 2.2f);
@@ -3763,8 +3765,17 @@ void SHIP::ExecutePhonkMissilesForOwner(SHIP *sourceShip, entid_t fortModel, uin
                 if (const auto r0 = evalAt(0.f); r0.ready) {
                     release = 0.f;
                     releaseCheck = r0;
+                } else if (const auto rm0 = evalAt(.5f); rm0.ready) {
+                    float lo = 0.f, hi = .5f;
+                    releaseCheck = rm0;
+                    for (unsigned iter = 0; iter < 5; ++iter) {
+                        const float mid = (lo + hi) * .5f;
+                        const auto rm = evalAt(mid);
+                        if (rm.ready) { hi = mid; releaseCheck = rm; } else lo = mid;
+                    }
+                    release = hi;
                 } else if (const auto r1 = evalAt(1.f); r1.ready) {
-                    float lo = 0.f, hi = 1.f;
+                    float lo = .5f, hi = 1.f;
                     releaseCheck = r1;
                     for (unsigned iter = 0; iter < 5; ++iter) {
                         const float mid = (lo + hi) * .5f;
@@ -3772,6 +3783,20 @@ void SHIP::ExecutePhonkMissilesForOwner(SHIP *sourceShip, entid_t fortModel, uin
                         if (rm.ready) { hi = mid; releaseCheck = rm; } else lo = mid;
                     }
                     release = hi;
+                } else if (intactAutoCluster && hit <= 1.f && floorWindowReady &&
+                           flightDistance >= clusterMinArmRange) {
+                    // Fail-safe: a steep hypersonic cluster carrier (e.g. Kinzhal) about to slam
+                    // intact into a ship/surface opens at substep entry rather than failing to deploy.
+                    const CVECTOR v0 = nuclearVelocity(missile, substepStartAge);
+                    if (canOpenManualCluster(~v0)) {
+                        release = 0.f;
+                        releaseCheck.ready = true;
+                        releaseCheck.fallSeconds = .06f;
+                        releaseCheck.fallTravel = .06f;
+                        releaseCheck.impactX = before.x + (after.x - before.x) * hit;
+                        releaseCheck.impactY = before.y + (after.y - before.y) * hit;
+                        releaseCheck.impactZ = before.z + (after.z - before.z) * hit;
+                    }
                 }
             }
             if (missile.cluster && !missile.intercepted && missile.manualCluster && release <= 1.f) {
@@ -3834,6 +3859,7 @@ void SHIP::ExecutePhonkMissilesForOwner(SHIP *sourceShip, entid_t fortModel, uin
             }
             if (visualFraction > 0.f && !planning && missile.type == missile::Type::Oreshnik &&
                 !missile.stageSeparated && !missile.boosterStage && !missile.interceptionFragment &&
+                !missile.continueVelocity && !missile.tandemChild &&
                 !isBallisticSubmunition(missile) && !missile.intercepted && !missile.waterPlunging) {
                 const float sepAge = missile::oreshnikStageSeparationAge(missile.duration, missile.flightVariation);
                 if (missile.flightElapsed >= sepAge) {
@@ -4200,6 +4226,8 @@ void SHIP::ExecutePhonkMissilesForOwner(SHIP *sourceShip, entid_t fortModel, uin
                         }
                     }
                     child.continueVelocity = true;
+                    child.stageSeparated = true;
+                    child.stage2Ignited = true;
                     if (missile.cluster) {
                         const float dragVar = shotVariation(missile.shotId, index ^ uint32_t(missile.owner), 0x9b4f21c3u);
                         if (missile.manualCluster) {
@@ -4743,6 +4771,8 @@ void SHIP::ExecutePhonkMissilesForOwner(SHIP *sourceShip, entid_t fortModel, uin
                             child.duration = 6.0f;
                             child.coasting = true;
                             child.continueVelocity = true;
+                    child.stageSeparated = true;
+                    child.stage2Ignited = true;
                             child.interceptionFragment = true;
                             child.customAirDrag = interceptionFragmentAirDrag * (fragCount > 1u ? 2.6f : 2.1f);
                             child.cluster = false;

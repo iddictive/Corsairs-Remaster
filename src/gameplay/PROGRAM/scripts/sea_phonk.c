@@ -573,9 +573,9 @@ int SeaPhonk_ApplyHullCut(ref target, int owner, float fraction, int fatal, int 
     int damageOwner = owner;
     if (sti(target.index) == owner) damageOwner = -1;
     bool betrayal = false;
-    if (nuclear && owner >= 0 && sti(target.index) != owner && !LAi_IsImmortal(target))
+    if (owner >= 0 && sti(target.index) != owner && !LAi_IsImmortal(target))
     {
-        betrayal = Ship_SurrenderHit(target, owner, launchEpoch);
+        if (nuclear) betrayal = Ship_SurrenderHit(target, owner, launchEpoch);
         SeaPhonk_RecordMissileAttack(target, owner);
     }
     if (fatal > 0)
@@ -638,23 +638,31 @@ void SeaPhonk_MissilePuff()
 
 void SeaPhonk_RecordMissileAttack(ref target, int owner)
 {
-    // Match cannon hits: notify the encounter before damage can sink the ship.
-    if (owner != GetMainCharacterIndex() || IsCompanion(target) || CheckAttribute(target, "Coastal_Captain")) return;
-    if (GetNationRelation2MainCharacter(sti(target.nation)) == RELATION_ENEMY) return;
-    if (WdmMilitaryParticipationHit(target, Crime_HasPlayerIntent(target))) return;
-    ref commander = CrimeSea_GetGroupCommander(target);
+    // Match cannon/ram hits: notify the encounter and mark the victim & group hostile
+    // before damage can sink the ship (covers clusters, rockets, hull cuts, floods, coastal patrols).
+    if (owner != GetMainCharacterIndex() || IsCompanion(target)) return;
     int targetRelation = GetRelation(sti(target.index), owner);
+    ref commander = CrimeSea_GetGroupCommander(target);
     int commanderRelation = GetRelation(sti(commander.index), owner);
-    bool tracked = CrimeSea_IsTrackedAmbient(commander, target);
-    CrimeSea_PreparePlayerBallHit(target);
-    // An incident already tracking the group records a new victim but does not
-    // itself change that victim's relation. Keep quest protections in the owner.
-    if (tracked && targetRelation == RELATION_NEUTRAL &&
-        GetRelation(sti(target.index), owner) == RELATION_NEUTRAL && !DebugAI_ProtectRelations())
+    if (!CheckAttribute(target, "Coastal_Captain") &&
+        GetNationRelation2MainCharacter(sti(target.nation)) != RELATION_ENEMY)
     {
-        CrimeSea_AmbientAttack(commander, target);
-        if (GetRelation(sti(target.index), owner) == RELATION_ENEMY &&
-            CrimeSea_IsTrackedShip(target) && CheckAttribute(target, "SeaAI.Group.Name"))
+        if (WdmMilitaryParticipationHit(target, Crime_HasPlayerIntent(target))) return;
+        bool tracked = CrimeSea_IsTrackedAmbient(commander, target);
+        CrimeSea_PreparePlayerBallHit(target);
+        if (tracked && targetRelation == RELATION_NEUTRAL &&
+            GetRelation(sti(target.index), owner) == RELATION_NEUTRAL && !DebugAI_ProtectRelations())
+        {
+            CrimeSea_AmbientAttack(commander, target);
+        }
+    }
+    if (!DebugAI_ProtectRelations() && (!CheckAttribute(target, "id") || target.id != "MQPirate"))
+    {
+        if (GetRelation(sti(target.index), owner) != RELATION_ENEMY)
+            SetCharacterRelationBoth(sti(target.index), owner, RELATION_ENEMY);
+        if (GetRelation(sti(commander.index), owner) != RELATION_ENEMY)
+            SetCharacterRelationBoth(sti(commander.index), owner, RELATION_ENEMY);
+        if (CheckAttribute(target, "SeaAI.Group.Name"))
             Group_SetEnemyToCharacter(target.SeaAI.Group.Name, owner);
     }
     // Script relations and the native sea-AI matrix are separate owners.
@@ -819,6 +827,8 @@ void SeaPhonk_Flood()
     if (!bSeaActive || !IsEntity(&Sea) || bSeaReloadStarted || fHighPrecisionDeltaTime <= 0.0) return;
     if (owner < -1 || owner >= TOTAL_CHARACTERS || !SeaPhonk_LiveShip(target)) return;
     if (SeaPhonk_ProtectsShip(target)) return;
+    if (owner >= 0 && sti(target.index) != owner && !LAi_IsImmortal(target))
+        SeaPhonk_RecordMissileAttack(target, owner);
     float maximum = GetCharacterShipHP(target);
     if (maximum <= 0.0) return;
     fraction = Clampf(fraction);
