@@ -2992,9 +2992,14 @@ void SHIP::ExecutePhonkMissilesForOwner(SHIP *sourceShip, entid_t fortModel, uin
                 const float massNorm = std::clamp(rodBaseMass / 500.f, .35f, 8.f);
                 const float deflectStrength = std::clamp(.18f / std::sqrt(massNorm), .04f, .38f);
                 const float speedRetention = std::clamp(.86f - .10f / std::sqrt(massNorm), .68f, .92f);
-                // 25% chance to shatter into 2-3 kinetic chunks when intercepted at speed.
-                const bool splitChunks = speed >= 280.f && shotVariation(missile.shotId, owner, 0x7249e15bu) < .25f;
-                const unsigned count = splitChunks ? (2u + (shotVariation(missile.shotId, owner, 0x51a3c91du) > .55f ? 1u : 0u)) : 1u;
+                // Oreshnik's heavy warhead usually shatters into 2-3 larger chunks; smaller missiles leave 1-2 smaller chunks.
+                const bool isOreshnik = missile.type == missile::Type::Oreshnik;
+                const float rSplit = shotVariation(missile.shotId, owner, 0x7249e15bu);
+                const float rCount = shotVariation(missile.shotId, owner, 0x51a3c91du);
+                const unsigned count = speed < 260.f ? 1u : (isOreshnik
+                    ? (rSplit < .20f ? 1u : (rCount < .55f ? 2u : 3u))
+                    : (rSplit < .62f ? 1u : (rCount < .82f ? 2u : 3u)));
+                const bool splitChunks = count > 1u;
                 const float baseMassShare = missile.warhead == PHONK_WARHEAD_KINETIC ? .85f : .42f;
                 const float perChunkMass = baseMassShare / float(count);
                 for (unsigned index = 0; index < count; ++index) {
@@ -3003,6 +3008,7 @@ void SHIP::ExecutePhonkMissilesForOwner(SHIP *sourceShip, entid_t fortModel, uin
                     const float chunkSpread = splitChunks ? (.08f + .10f * shotVariation(missile.shotId, fragmentSeed, 0x7d94cf21u)) : 0.f;
                     const float lateral = deflectStrength * (.75f + .50f * shotVariation(missile.shotId, fragmentSeed, 0xa2310e19u)) + chunkSpread;
                     auto child = missileTo(missile.target, missile.target + forward * speed, missile.owner, missile.type);
+                    child.submunitionVariant = uint8_t(index);
                     child.initialVelocity = (forward * speedRetention +
                         (side * std::cos(angle) + up * std::sin(angle)) * lateral) * speed;
                     child.duration = 24.f;
@@ -4124,10 +4130,41 @@ void SHIP::ExecutePhonkMissilesForOwner(SHIP *sourceShip, entid_t fortModel, uin
             const bool clusterRelease = release <= 1.f && (release < hit ||
                 (release == 0.f && hit == 0.f && (surface == ImpactSurface::Water || surface == ImpactSurface::Land)));
             if (missile.interceptionFragment && (hit <= 1.f || missile.age >= missile.duration)) {
+                const float impactAge = substepStartAge + (missile.age - substepStartAge) * std::clamp(hit, 0.f, 1.f);
+                const CVECTOR entryVel = nuclearVelocity(missile, impactAge);
+                if (!planning && !missile.boosterStage && hit <= 1.f && surface == ImpactSurface::Water) {
+                    const auto impact = before + (after - before) * std::clamp(hit, 0.f, 1.f);
+                    CVECTOR waveNormal(0.f, 1.f, 0.f);
+                    if (simulationSea) simulationSea->WaveXZ(impact.x, impact.z, &waveNormal);
+                    const float dragVar = shotVariation(missile.shotId,
+                        uint32_t(missile.submunitionVariant) + missile.waterRicochetCount * 17u, 0x6b2c91a3u);
+                    const auto skip = evaluateWaterRicochet(
+                        entryVel.x, entryVel.y, entryVel.z,
+                        waveNormal.x, waveNormal.y, waveNormal.z,
+                        PHONK_WARHEAD_KINETIC, missile.waterRicochetCount, dragVar);
+                    if (skip.ricochet) {
+                        ++missile.waterRicochetCount;
+                        missile.launch = impact + CVECTOR(0.f, .5f, 0.f);
+                        missile.initialVelocity = CVECTOR(skip.vx, skip.vy, skip.vz);
+                        missile.age = 0.f;
+                        missile.duration = 14.f;
+                        missile.target = missile.launch + missile.initialVelocity * missile.duration +
+                            CVECTOR(0.f, -0.5f * coastGravity(missile) * missile.duration * missile.duration, 0.f);
+                        if (simulationSea) simulationSea->StartImpactWave(impact.x, impact.z, 4.5f);
+#ifdef STORM_METAL_SCENE_HUD_BOUNDARY
+                        const float spdSq = ~entryVel;
+                        const CVECTOR splashDir = spdSq > 1.f ? !entryVel : CVECTOR(0.f, -1.f, 0.f);
+                        const float fragSplash = std::clamp(std::sqrt(std::sqrt(std::max(1.f, spdSq)) / 420.f) * 1.45f, .95f, 2.8f);
+                        StormMetalMissileWaterSplash(pRS->GetNativeDevice(), &impact.x, &splashDir.x, fragSplash);
+#endif
+                        missileSound("debris_splash", impact);
+                        if (!sourceLive()) return;
+                        continue;
+                    }
+                }
                 missile.active = false;
                 stopMotorAudio(missile.audioMotorToken, 35);
-                const float impactAge = substepStartAge + (missile.age - substepStartAge) * std::clamp(hit, 0.f, 1.f);
-                const float impactSpeed = std::sqrt(~nuclearVelocity(missile, impactAge));
+                const float impactSpeed = std::sqrt(~entryVel);
                 const float damageFactor = std::isfinite(impactSpeed) && impactSpeed > 15.f ?
                     std::clamp((impactSpeed * impactSpeed) / (1300.f * 1300.f), .05f, 1.25f) : 0.f;
                 if (hit <= 1.f) {
@@ -4465,10 +4502,12 @@ void SHIP::ExecutePhonkMissilesForOwner(SHIP *sourceShip, entid_t fortModel, uin
                 const CVECTOR entryVel = missile.manualFlight ? missile.manualVelocity : nuclearVelocity(missile, impAge);
                 CVECTOR waveNormal(0.f, 1.f, 0.f);
                 if (simulationSea) simulationSea->WaveXZ(impact.x, impact.z, &waveNormal);
+                const float dragVar = shotVariation(missile.shotId,
+                    uint32_t(missile.submunitionVariant) + missile.waterRicochetCount * 17u, 0x6b2c91a3u);
                 const auto skip = evaluateWaterRicochet(
                     entryVel.x, entryVel.y, entryVel.z,
                     waveNormal.x, waveNormal.y, waveNormal.z,
-                    missile.warhead, missile.waterRicochetCount);
+                    missile.warhead, missile.waterRicochetCount, dragVar);
                 if (skip.ricochet) {
                     const float radiusHint = missile.conventional ? std::max(16.f, missile.blastScale * 24.f) : std::max(32.f, missile.yield.radius * .25f);
                     ++missile.waterRicochetCount;
@@ -4897,9 +4936,12 @@ void SHIP::ExecutePhonkMissilesForOwner(SHIP *sourceShip, entid_t fortModel, uin
                         const float classRetain = std::clamp(.52f + float(shipClass - 1u) * .05f, .52f, .82f);
                         const uint32_t baseSeed = uint32_t(missile.owner) ^ (state.blastSerial * 0x9e3779b9u);
                         const float rCount = shotVariation(missile.shotId, baseSeed, 0x6f31a9c5u);
-                        const unsigned fragCount = (impactSpd >= 1650.f || shipClass <= 3u)
-                            ? (rCount < .22f ? 1u : (rCount < .65f ? 2u : 3u))
-                            : (rCount < .50f ? 1u : (rCount < .85f ? 2u : 3u));
+                        const bool isOreshnik = missile.type == missile::Type::Oreshnik;
+                        const unsigned fragCount = isOreshnik
+                            ? (rCount < .18f ? 1u : (rCount < .60f ? 2u : 3u))
+                            : ((impactSpd >= 1650.f || shipClass <= 3u)
+                                ? (rCount < .45f ? 1u : (rCount < .88f ? 2u : 3u))
+                                : (rCount < .68f ? 1u : 2u));
                         const float perFragMass = .72f / float(fragCount);
                         const CVECTOR exitOrigin = impact + dir * 2.5f;
                         for (unsigned fi = 0; fi < fragCount; ++fi) {
@@ -4910,6 +4952,7 @@ void SHIP::ExecutePhonkMissilesForOwner(SHIP *sourceShip, entid_t fortModel, uin
                                 : (.02f + .03f * shotVariation(missile.shotId, fSeed, 0x41a7f319u));
                             const float retain = classRetain * (.88f + .18f * shotVariation(missile.shotId, fSeed, 0x91e10da5u));
                             auto child = missileTo(exitOrigin, exitOrigin + dir * (impactSpd * retain), missile.owner, missile.type);
+                            child.submunitionVariant = uint8_t(fi);
                             child.initialVelocity = (dir * retain + (side * std::cos(angle) + up * std::sin(angle)) * spread) * impactSpd;
                             child.duration = 6.0f;
                             child.coasting = true;
@@ -7528,7 +7571,14 @@ void SHIP::DrawPhonkOrdnanceForOwner(SHIP *sourceShip, entid_t fortModel, uint64
         auto trailSide = axis ^ (camera - head);
         if ((~trailSide) > .001f) trailSide = !trailSide;
         else trailSide = side;
-        const float modelScale = missile.interceptionFragment ? std::clamp(missile::outerRadius(missile.type) * .75f, .5f, 1.7f) :
+        const float fragScale = [&]() -> float {
+            if (missile.boosterStage) return 1.f;
+            const float massScale = std::cbrt(std::clamp(missile.fragmentMassScale, .15f, 1.f));
+            const float sizeVar = .86f + .28f * shotVariation(missile.shotId, uint32_t(missile.submunitionVariant) + 1u, 0x3c91a2e7u);
+            const float base = missile.type == missile::Type::Oreshnik ? 1.38f : std::clamp(missile::outerRadius(missile.type) * .80f, .40f, 1.05f);
+            return std::clamp(base * massScale * sizeVar, .30f, 1.45f);
+        }();
+        const float modelScale = missile.interceptionFragment ? fragScale :
             clusterBody ? (missile.type == missile::Type::Oreshnik ? 1.25f : .8f) :
             (missile.continueVelocity && missile.waterRicochetCount == 0u && !missile.coasting) ? .6f : 1.f;
         const bool submunition = isClusterSubmunition(missile) || missile.tandemChild;
