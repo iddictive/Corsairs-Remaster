@@ -2771,6 +2771,31 @@ void SHIP::MastFall(mast_t *pM)
     }
 }
 
+void SHIP::ApplyBlastMastDamage(const CVECTOR &blastPos, float radius, float power)
+{
+    if (!bMounted || !GetACharacter() || !(radius > 0.f) || !(power > 0.f) || iNumMasts <= 0 || pMasts.empty()) return;
+    CMatrix mastMtx = *GetMatrix();
+    const float radiusSq = radius * radius;
+    for (int32_t i = 0; i < iNumMasts; ++i)
+    {
+        mast_t *pM = &pMasts[i];
+        if (!pM || pM->bBroken || !pM->pNode) continue;
+        const CVECTOR a = mastMtx * pM->vSrc;
+        const CVECTOR b = mastMtx * pM->vDst;
+        const CVECTOR ab = b - a;
+        const float abLenSq = ~ab;
+        const float t = abLenSq > 1e-6f ? std::clamp(((blastPos - a) | ab) / abLenSq, 0.f, 1.f) : 0.f;
+        const CVECTOR closest = a + ab * t;
+        const float distSq = ~(blastPos - closest);
+        if (distSq >= radiusSq) continue;
+        const float falloff = 1.f - std::sqrt(distSq) / radius;
+        const float dmg = std::clamp(power * falloff * 1.15f, 0.f, 1.f);
+        if (dmg <= .05f) continue;
+        pM->fDamage = Clamp(pM->fDamage + dmg);
+        if (pM->fDamage >= 1.0f) MastFall(pM);
+    }
+}
+
 CMatrix SHIP::UpdateModelMatrix()
 {
     auto *pModel = GetModel();
@@ -4034,9 +4059,19 @@ float SHIP::Cannon_Trace(int32_t iBallOwner, const CVECTOR &vSrc, const CVECTOR 
                     iBestIndex = i;
                 }
             }
-        if(!wreckBefore)
+        if (!wreckBefore)
             core.Event(SHIP_HULL_HIT, "illffflf", identity, iBallOwner, iOurIndex, vTemp.x, vTemp.y, vTemp.z, iBestIndex,
                        fMinDistance);
+        else if (const auto sound = core.GetEntityId("sound"))
+        {
+            const char *cue = profile == HullProjectileProfile::Bomb || profile == HullProjectileProfile::Airburst
+                ? "bomb2bort"
+                : profile == HullProjectileProfile::Knippel ? "naval_hull_chain"
+                : profile == HullProjectileProfile::Grape ? "grapes2bort"
+                : "ball2bort";
+            core.Send_Message(sound, "lsllllllfff", MSG_SOUND_PLAY, cue, SOUND_WAV_3D,
+                              VOLUME_FX, false, false, false, 0, vTemp.x, vTemp.y, vTemp.z);
+        }
         if(core.GetEntityPointer(identity)!=this) return fRes;
         ATTRIBUTES *shipAfter=GetACharacter()->GetAttributeClass("Ship");
         const bool hpAfterPresent=shipAfter && shipAfter->GetAttribute("HP");
@@ -4114,7 +4149,14 @@ bool SHIP::ApplyHullProjectileImpact(const CVECTOR &worldPoint, const CVECTOR &o
     for(const auto &corner:rim) field.crossSection.push_back({corner[0]*width,corner[1]*height});
     storm::ship::phonk::LaserPlane plane;plane.normal=normal;plane.distance=normal|point;plane.charred=deepOrdnance;
     plane.beams.push_back(std::move(field));
-    return ApplyPhonkLaserCut(plane,false,sourceOwner,nullptr,false);
+    if (ApplyPhonkLaserCut(plane, false, sourceOwner, nullptr, false)) return true;
+    if (blots_id)
+    {
+        core.Send_Message(blots_id, "lffffff", MSG_BLOTS_HIT, worldPoint.x, worldPoint.y, worldPoint.z,
+                          worldDirection.x, worldDirection.y, worldDirection.z);
+        return true;
+    }
+    return false;
 }
 
 uint32_t SHIP::AttributeChanged(ATTRIBUTES *pAttribute)

@@ -371,6 +371,7 @@ void SHIP::ApplyPhonkNuclearImpact(const CVECTOR &center, float radius, int32_t 
         if (auto sailors = core.GetEntityId("sailors"))
             core.Send_Message(sailors, "laffffff", MSG_PEOPLES_ON_SHIP_HULLHIT, character,
                 center.x, center.y, center.z, radius, radius * .6f, 35.f * strength);
+        ship->ApplyBlastMastDamage(center, radius, strength * 2.5f);
         if (!sourceLive()) return;
         ship = static_cast<SHIP *>(core.GetEntityPointer(id));
         if (!ship || !ATTRIBUTES::IsLive(ship->GetACharacter())) continue;

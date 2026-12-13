@@ -422,6 +422,7 @@ class SHIP : public SHIP_BASE
                                   const CVECTOR &worldDirection, float admittedHP,
                                   int32_t sourceOwner, HullProjectileProfile profile,
                                   float kineticEnergy) override;
+    void ApplyBlastMastDamage(const CVECTOR &blastPos, float radius, float power);
     HULL_CONTACT_HANDLING GetHullContactHandling() override;
     void LimitShoreSpeed(float knots) override;
     void ApplyHullContactMotion(const CVECTOR &deltaWorldVelocity, float deltaYawVelocity,

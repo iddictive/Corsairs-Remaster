@@ -2665,32 +2665,42 @@ bool SHIP::ApplyPhonkBlastSplash(const storm::ship::phonk::BlastSplashParams &pa
         if (!ship || !ship->bMounted || !ATTRIBUTES::IsLive(character) ||
             character->GetAttributeAsDword("index", uint32_t(-1)) != characterIndex ||
             !root || !root->geo || !ship->RetainedHullRootBox(boxCenter, boxSize)) continue;
+        const bool isDirectHit = (id == params.directHitShip);
         CVECTOR local;
         root->glob_mtx.MulToInv(params.impact, local);
-        const CVECTOR closest(
-            std::clamp(local.x, boxCenter.x - boxSize.x * .5f, boxCenter.x + boxSize.x * .5f),
-            std::clamp(local.y, boxCenter.y - boxSize.y * .5f, boxCenter.y + boxSize.y * .5f),
-            std::clamp(local.z, boxCenter.z - boxSize.z * .5f, boxCenter.z + boxSize.z * .5f));
-        auto hitPoint = root->glob_mtx * closest;
-        auto direction = hitPoint - params.impact;
-        float distance = std::sqrt(~direction);
-        if (distance < .001f) {
-            float nearest = 2.f;
-            CVECTOR nearestPoint;
-            for (const auto &axis : {CVECTOR(1.f, 0.f, 0.f), CVECTOR(-1.f, 0.f, 0.f),
-                                     CVECTOR(0.f, 1.f, 0.f), CVECTOR(0.f, -1.f, 0.f),
-                                     CVECTOR(0.f, 0.f, 1.f), CVECTOR(0.f, 0.f, -1.f)}) {
-                auto from = local, to = local + axis * params.radius;
-                const float fraction = root->geo->Trace(reinterpret_cast<GEOS::VERTEX &>(from), reinterpret_cast<GEOS::VERTEX &>(to));
-                if (fraction >= 0.f && fraction <= 1.f && fraction < nearest) {
-                    nearest = fraction;
-                    nearestPoint = local + axis * (params.radius * fraction);
-                }
-            }
-            if (nearest > 1.f) continue;
-            hitPoint = root->glob_mtx * nearestPoint;
+        CVECTOR hitPoint = params.impact;
+        CVECTOR direction(0.f);
+        float distance = 0.f;
+        if (!isDirectHit) {
+            const CVECTOR closest(
+                std::clamp(local.x, boxCenter.x - boxSize.x * .5f, boxCenter.x + boxSize.x * .5f),
+                std::clamp(local.y, boxCenter.y - boxSize.y * .5f, boxCenter.y + boxSize.y * .5f),
+                std::clamp(local.z, boxCenter.z - boxSize.z * .5f, boxCenter.z + boxSize.z * .5f));
+            hitPoint = root->glob_mtx * closest;
             direction = hitPoint - params.impact;
             distance = std::sqrt(~direction);
+            if (distance < .001f) {
+                float nearest = 2.f;
+                CVECTOR nearestPoint;
+                for (const auto &axis : {CVECTOR(1.f, 0.f, 0.f), CVECTOR(-1.f, 0.f, 0.f),
+                                         CVECTOR(0.f, 1.f, 0.f), CVECTOR(0.f, -1.f, 0.f),
+                                         CVECTOR(0.f, 0.f, 1.f), CVECTOR(0.f, 0.f, -1.f)}) {
+                    auto from = local, to = local + axis * params.radius;
+                    const float fraction = root->geo->Trace(reinterpret_cast<GEOS::VERTEX &>(from), reinterpret_cast<GEOS::VERTEX &>(to));
+                    if (fraction >= 0.f && fraction <= 1.f && fraction < nearest) {
+                        nearest = fraction;
+                        nearestPoint = local + axis * (params.radius * fraction);
+                    }
+                }
+                if (nearest <= 1.f) {
+                    hitPoint = root->glob_mtx * nearestPoint;
+                    direction = hitPoint - params.impact;
+                    distance = std::sqrt(~direction);
+                } else {
+                    hitPoint = params.impact;
+                    distance = 0.f;
+                }
+            }
         }
         float jetFocus = 1.f;
         if (params.cumulative && distance > 6.f && (~params.incomingStepAxis) > .001f) {
@@ -2700,21 +2710,28 @@ bool SHIP::ApplyPhonkBlastSplash(const storm::ship::phonk::BlastSplashParams &pa
                 jetFocus = .12f * storm::ship::phonk::missile::blastPower(distance, 8.f);
             }
         }
-        float power = storm::ship::phonk::missile::blastPower(distance, params.radius) * jetFocus;
-        if (id == params.directHitShip) power = std::max(power, .92f);
+        float power = isDirectHit ? 1.f : storm::ship::phonk::missile::blastPower(distance, params.radius) * jetFocus;
         if (!(power > 0.f)) continue;
         if (distance > .001f) {
             direction = !direction;
             // Only terrain/islands block blast pressure; adjacent ship hulls
             // (especially the directly struck hull) must not swallow splash to nearby ships.
             if (pIsland && firstSurface(nullptr, pIsland, {}, params.impact + direction * .05f, hitPoint, id, nullptr, true) < .99f) continue;
-        } else direction = CVECTOR(0.f, 1.f, 0.f);
+        } else if ((~params.incomingStepAxis) > .001f) {
+            direction = !params.incomingStepAxis;
+        } else {
+            const CVECTOR fromCenter = hitPoint - ship->GetPos();
+            direction = (~fromCenter) > .001f ? -(!fromCenter) : CVECTOR(0.f, -1.f, 0.f);
+        }
         const bool wasDead = ship->isDead();
         auto *before = character->GetAttributeClass("Ship");
         const bool hadHP = before && before->GetAttribute("HP");
         const float hp = hadHP ? before->GetAttributeAsFloat("HP") : 0.f;
+        auto *crewBeforeAttr = before ? before->GetAttributeClass("Crew") : nullptr;
+        const float crewBefore = crewBeforeAttr ? crewBeforeAttr->GetAttributeAsFloat("Quantity") : 0.f;
         const float shipMaxHP = ship->GetAShip() ? ship->GetAShip()->GetAttributeAsFloat("HP") : hp;
         float damage = 0.f;
+        float crewLossFraction = 0.f;
         if (!wasDead) {
             core.Event(params.interceptedEvent ? "SeaPhonk_InterceptConventionalDamage" : "SeaPhonk_ConventionalDamage",
                        "alffll", character, params.owner, power, params.bombMultiplier, int32_t(params.damageWarhead), params.surrenderEpoch);
@@ -2725,16 +2742,31 @@ bool SHIP::ApplyPhonkBlastSplash(const storm::ship::phonk::BlastSplashParams &pa
             const bool hasHP = after && after->GetAttribute("HP");
             damage = storm_hull_damage::admittedDamage(hadHP, hp, hasHP,
                 hasHP ? after->GetAttributeAsFloat("HP") : 0.f);
+            auto *crewAfterAttr = after ? after->GetAttributeClass("Crew") : nullptr;
+            const float crewAfter = crewAfterAttr ? crewAfterAttr->GetAttributeAsFloat("Quantity") : crewBefore;
+            if (crewBefore > 0.f) crewLossFraction = std::clamp((crewBefore - crewAfter) / crewBefore, 0.f, 1.f);
+        } else {
+            crewLossFraction = std::clamp(power * .45f, .1f, .85f);
         }
         const float blastWork = params.bombMultiplier * power * 19.5f *
             (params.cumulative ? 1.30f : params.thermobaric ? 1.05f : params.damageWarhead == 4u ? .85f : 1.f);
         if (damage > 0.f || (wasDead && blastWork > 0.f)) {
+            if (auto sailors = core.GetEntityId("sailors")) {
+                const float crewRadius = std::clamp(params.radius * .65f, 6.f, 26.f);
+                const float crewLethal = std::clamp(crewRadius * .42f, 2.5f, 12.f);
+                const float crewImpulse = std::clamp(14.f + power * 24.f, 14.f, 40.f);
+                core.Send_Message(sailors, "lafffffff", MSG_PEOPLES_ON_SHIP_HULLHIT, character,
+                    hitPoint.x, hitPoint.y, hitPoint.z, crewRadius, crewLethal, crewImpulse,
+                    std::max(crewLossFraction, .15f * power));
+            }
             const bool throughPunch = params.kinetic || (params.cumulative && jetFocus > .5f);
             const CVECTOR boreDir = (params.kinetic || params.cumulative) && (~params.incomingStepAxis) > .001f ? !params.incomingStepAxis : direction;
+            const CVECTOR outwardNormal = isDirectHit ? -boreDir : -direction;
             const float craterEnergy = damage > 0.f ? 0.f : blastWork * 1.6e4f;
-            ship->ApplyHullProjectileImpact(hitPoint, -direction, boreDir, damage,
+            ship->ApplyHullProjectileImpact(hitPoint, outwardNormal, boreDir, damage,
                 params.owner, throughPunch ? HullProjectileProfile::CumulativeJet : HullProjectileProfile::Bomb,
                 craterEnergy);
+            ship->ApplyBlastMastDamage(params.impact, params.radius, power * std::clamp(params.bombMultiplier / 36.f, .35f, 1.8f));
             auto *attackerAttr = sourceShip && ATTRIBUTES::IsLive(sourceShip->GetACharacter())
                 ? sourceShip->GetACharacter() : nullptr;
             bool cleaved = false;
