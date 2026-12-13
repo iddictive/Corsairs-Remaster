@@ -783,6 +783,7 @@ struct BlastSplashParams
     bool allowOwner = true;
     bool interceptedEvent = true;
     bool cumulative = false;
+    bool kinetic = false;
     bool thermobaric = false;
     bool oreshnikShove = false;
     bool allowIgnite = false;

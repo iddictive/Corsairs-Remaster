@@ -2729,10 +2729,11 @@ bool SHIP::ApplyPhonkBlastSplash(const storm::ship::phonk::BlastSplashParams &pa
         const float blastWork = params.bombMultiplier * power * 19.5f *
             (params.cumulative ? 1.30f : params.thermobaric ? 1.05f : params.damageWarhead == 4u ? .85f : 1.f);
         if (damage > 0.f || (wasDead && blastWork > 0.f)) {
-            const CVECTOR boreDir = params.cumulative && (~params.incomingStepAxis) > .001f ? !params.incomingStepAxis : direction;
+            const bool throughPunch = params.kinetic || (params.cumulative && jetFocus > .5f);
+            const CVECTOR boreDir = (params.kinetic || params.cumulative) && (~params.incomingStepAxis) > .001f ? !params.incomingStepAxis : direction;
             const float craterEnergy = damage > 0.f ? 0.f : blastWork * 1.6e4f;
             ship->ApplyHullProjectileImpact(hitPoint, -direction, boreDir, damage,
-                params.owner, (params.cumulative && jetFocus > .5f) ? HullProjectileProfile::CumulativeJet : HullProjectileProfile::Bomb,
+                params.owner, throughPunch ? HullProjectileProfile::CumulativeJet : HullProjectileProfile::Bomb,
                 craterEnergy);
             auto *attackerAttr = sourceShip && ATTRIBUTES::IsLive(sourceShip->GetACharacter())
                 ? sourceShip->GetACharacter() : nullptr;
@@ -4681,6 +4682,7 @@ void SHIP::ExecutePhonkMissilesForOwner(SHIP *sourceShip, entid_t fortModel, uin
                     splashParams.allowOwner = allowOwnerSplash;
                     splashParams.interceptedEvent = allowOwnerSplash;
                     splashParams.cumulative = !airDefWarhead && missile.warhead == PHONK_WARHEAD_TANDEM && !missile.intercepted;
+                    splashParams.kinetic = !airDefWarhead && (missile.warhead == PHONK_WARHEAD_KINETIC || (submunition && missile.type == missile::Type::Oreshnik)) && !missile.intercepted;
                     splashParams.thermobaric = !airDefWarhead && missile.warhead == PHONK_WARHEAD_THERMOBARIC && !missile.intercepted;
                     splashParams.oreshnikShove = missile.type == missile::Type::Oreshnik;
                     splashParams.allowIgnite = !airDefWarhead && (missile.cluster || missile.warhead == 4 ||
@@ -7513,25 +7515,24 @@ void SHIP::DrawPhonkOrdnanceForOwner(SHIP *sourceShip, entid_t fortModel, uint64
                 if (missile.waterDentHits > 0) {
                     const float len = std::max(1.f, noseOffset - tailOffset);
                     const float hitSideSign = shotVariation(missile.shotId, 11u, 0x3a91c7d5u) < .5f ? 1.f : -1.f;
-                    const float dentCenterZ = tailOffset + len * (.35f + .45f * shotVariation(missile.shotId, 17u, 0x51a9d317u));
-                    const float dzNorm = std::abs(lp.z - dentCenterZ) / (len * .22f);
-                    const float sideMatch = (lp.y < 0.f ? 1.f : .35f) * ((lp.x * hitSideSign) > -0.15f ? 1.f : .25f);
-                    const float dentZone = std::exp(-dzNorm * dzNorm * 2.2f) * sideMatch;
-                    const float rad = std::hypot(lp.x, lp.y);
-                    const float dentStrength = std::clamp(.16f * float(missile.waterDentHits), 0.f, .42f);
-                    if (rad > .02f && dentZone > .08f) {
-                        const float cave = 1.f - dentStrength * dentZone * (rad > bodyRadius * .95f ? 1.15f : .72f);
-                        lp.x *= std::max(.58f, cave);
-                        lp.y *= std::max(.58f, cave);
-                        if (rad > bodyRadius * 1.05f) lp.x += hitSideSign * (.12f * dentStrength * dentZone);
+                    const float dentCenterZ = tailOffset + len * (.42f + .36f * shotVariation(missile.shotId, 17u, 0x51a9d317u));
+                    const float dzNorm = std::abs(lp.z - dentCenterZ) / (len * .26f);
+                    // Subtle belly flatten + slight yaw tweak on the water-skip contact strip (never pinch the whole cylinder).
+                    const float bellyFactor = lp.y < 0.f ? std::clamp(-lp.y / std::max(.08f, bodyRadius), 0.f, 1.f) : 0.f;
+                    const float dentZone = std::exp(-dzNorm * dzNorm * 2.0f) * bellyFactor;
+                    const float dentStrength = std::clamp(.09f * float(missile.waterDentHits), 0.f, .18f);
+                    if (dentZone > .12f) {
+                        lp.y += bodyRadius * (dentStrength * dentZone);
+                        if (std::hypot(lp.x, lp.y) > bodyRadius * 1.05f)
+                            lp.x += hitSideSign * (.06f * dentStrength * dentZone);
                     }
-                    // Bare scraped metallic scar + subtle crease on the dented patch (no soot/fire charring).
-                    if (dentZone > .48f) {
+                    // Subtle brushed-steel scuff along the narrow belly contact line (no flat gray blotches or soot).
+                    if (dentZone > .55f) {
                         uint32_t cr = (color >> 16) & 255u, cg = (color >> 8) & 255u, cb = color & 255u;
-                        const float scratch = std::clamp((dentZone - .48f) * 1.9f, 0.f, 1.f);
-                        cr = uint32_t(float(cr) + (152.f - float(cr)) * (.60f * scratch));
-                        cg = uint32_t(float(cg) + (160.f - float(cg)) * (.60f * scratch));
-                        cb = uint32_t(float(cb) + (170.f - float(cb)) * (.60f * scratch));
+                        const float scratch = std::clamp((dentZone - .55f) * 1.5f, 0.f, 1.f);
+                        cr = uint32_t(float(cr) + (98.f - float(cr)) * (.30f * scratch));
+                        cg = uint32_t(float(cg) + (104.f - float(cg)) * (.30f * scratch));
+                        cb = uint32_t(float(cb) + (112.f - float(cb)) * (.30f * scratch));
                         color = (color & 0xff000000u) | (cr << 16) | (cg << 8) | cb;
                     }
                 }

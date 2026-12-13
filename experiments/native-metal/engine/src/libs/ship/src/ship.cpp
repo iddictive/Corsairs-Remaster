@@ -4084,7 +4084,7 @@ bool SHIP::ApplyHullProjectileImpact(const CVECTOR &worldPoint, const CVECTOR &o
     case HullProjectileProfile::Bomb:
     case HullProjectileProfile::Airburst: width*=1.7f;height*=1.45f;depth=std::max(depth,width*2.f);break;
     case HullProjectileProfile::CumulativeJet:
-        width*=.58f;height*=.58f;depth=std::clamp(std::max(depth*4.5f,14.f),10.f,28.f);break;
+        width=std::max(width*.72f,.85f);height=std::max(height*.72f,.85f);depth=std::clamp(std::max(depth*5.f,16.f),12.f,32.f);break;
     case HullProjectileProfile::Knippel: width*=1.6f;height*=.45f;depth*=.6f;break;
     case HullProjectileProfile::Grape: width*=.45f;height*=.45f;depth*=.25f;break;
     case HullProjectileProfile::RoundShot: break;
@@ -4095,12 +4095,16 @@ bool SHIP::ApplyHullProjectileImpact(const CVECTOR &worldPoint, const CVECTOR &o
     storm_hull_damage::BeamSample field;
     field.start={point.x,point.y,point.z};field.direction={direction.x,direction.y,direction.z};
     field.tangent={tangent.x,tangent.y,tangent.z};field.radius=std::max(width,height);
-    field.backDepth=.025f;field.depth=depth;field.specificWork=specific;field.contactStrength=strength;
+    const bool deepOrdnance = profile == HullProjectileProfile::Bomb ||
+                              profile == HullProjectileProfile::Airburst ||
+                              profile == HullProjectileProfile::CumulativeJet;
+    field.backDepth = deepOrdnance ? 1.8f : .35f;
+    field.depth=depth;field.specificWork=specific;field.contactStrength=strength;
     // Convex broken planking, stretched for chain shot; never a whole cut plane.
     constexpr std::array<std::array<float,2>,8> rim{{{-1.f,-.55f},{-.65f,-1.f},{.45f,-.94f},{1.f,-.45f},
                                                                   {.9f,.6f},{.3f,1.f},{-.7f,.9f},{-1.f,.25f}}};
     for(const auto &corner:rim) field.crossSection.push_back({corner[0]*width,corner[1]*height});
-    storm::ship::phonk::LaserPlane plane;plane.normal=normal;plane.distance=normal|point;plane.charred=false;
+    storm::ship::phonk::LaserPlane plane;plane.normal=normal;plane.distance=normal|point;plane.charred=deepOrdnance;
     plane.beams.push_back(std::move(field));
     return ApplyPhonkLaserCut(plane,false,sourceOwner,nullptr,false);
 }

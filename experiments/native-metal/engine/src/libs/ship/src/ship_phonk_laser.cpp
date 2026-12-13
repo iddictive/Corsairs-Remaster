@@ -1935,12 +1935,12 @@ void SHIP_CUT_FRAGMENTS::AdvanceCutFragments()
                 const float submerged=std::clamp((water-low)/depth,0.f,1.f);piece.wetAge+=submerged*dt;piece.age+=dt;
                 const bool heavyHull=piece.radiusSquared>16.f;
                 float density=fc::waterDensity(piece.wetAge,piece.timber,piece.age);
-                if(heavyHull)density=std::max(density,.94f+.24f*std::clamp(piece.wetAge/14.f,0.f,1.f));
+                if(heavyHull)density=std::max(density,1.08f+.40f*std::clamp(piece.wetAge/10.f,0.f,1.f));
                 float buoyAccel=9.81f*(submerged/density-1.f);
-                if(heavyHull&&buoyAccel>.65f)buoyAccel=.65f;
+                if(heavyHull&&buoyAccel>.45f)buoyAccel=.45f;
                 piece.velocity.y+=buoyAccel*dt;
-                piece.velocity*=std::exp(-(.02f+submerged*(heavyHull?2.4f:1.6f))*dt);
-                if(heavyHull&&submerged>0.f)piece.velocity.y*=std::exp(-submerged*3.5f*dt);
+                piece.velocity*=std::exp(-(.02f+submerged*(heavyHull?2.2f:1.6f))*dt);
+                if(heavyHull&&submerged>0.f)piece.velocity.y*=std::exp(-submerged*2.2f*dt);
                 piece.spin*=std::exp(-(.05f+submerged*(heavyHull?2.2f:1.1f))*dt);
                 if(submerged>0.f){CVECTOR torque(0.f);for(const auto&sample:piece.support){const auto point=piece.world*sample;
                     const float localWater=pSea?pSea->WaveXZ(point.x,point.z):water;
