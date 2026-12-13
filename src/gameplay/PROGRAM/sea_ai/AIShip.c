@@ -3883,20 +3883,20 @@ void Ship_HullHitEvent()
 	// A weak near miss cannot turn into an unscaled magazine explosion.
 	if (bombBlast) bSeriousBoom = false;
 	fTmpCannonDamage = fCannonDamageMultiply * stf(rBall.DamageHull);
-	// Ограничиваем спам взрывов и досок: бомбы взрываются часто, обычные ядра - умеренно
+	// Legacy "blast" spawns blurry 2D brown splinter sprites; use clean smoke only while 3D hull chips own wood debris.
 	if (iBallType == GOOD_BOMBS)
 	{
-		if (rand(2) == 1) Ball_CreateNavalEffect("blast", x, y, z, 0.0, 0.0, 0.0, 0, 9);
+		if (rand(2) == 1) Ball_CreateNavalEffect("blast_inv", x, y, z, 0.0, 0.0, 0.0, 0, 9);
 	}
 	else if (iBallType == GOOD_AIRBURST)
 	{
 		// Airborne bursts must not spawn wood at a rigging-only witness.
 		if (CheckAttribute(AIBalls, "CurrentAirburstHullValid") && sti(AIBalls.CurrentAirburstHullValid) && rand(5) == 0)
-			Ball_CreateNavalEffect("blast", stf(AIBalls.CurrentAirburstHullX), stf(AIBalls.CurrentAirburstHullY), stf(AIBalls.CurrentAirburstHullZ), 0.0, 0.0, 0.0, 0, 9);
+			Ball_CreateNavalEffect("blast_inv", stf(AIBalls.CurrentAirburstHullX), stf(AIBalls.CurrentAirburstHullY), stf(AIBalls.CurrentAirburstHullZ), 0.0, 0.0, 0.0, 0, 9);
 	}
 	else if (iBallType != GOOD_GRAPES && iBallType != GOOD_DARTS)
 	{
-		if (rand(5) == 0) Ball_CreateNavalEffect("blast", x, y, z, 0.0, 0.0, 0.0, 0, 9);
+		if (rand(5) == 0) Ball_CreateNavalEffect("blast_inv", x, y, z, 0.0, 0.0, 0.0, 0, 9);
 	}
 
     if (sti(rOurCharacter.TmpPerks.ShipDefenseProfessional) && rand(1000) < 700) { bSeriousBoom = false; }				// no seriouse boom
@@ -4791,7 +4791,7 @@ void Ship_DetonateSmall()
     RotateAroundY(&x1, &z1, cos(stf(arCharShip.Ang.y)), sin(stf(arCharShip.Ang.y)));
     float y1 = 1.0 + y + frnd() * 3.0;
     Ship_BoomWithReport(x1 + x, y1, z1 + z, "ship_wreck_aftershock");
-    CreateParticleSystem("blast", x1 + x, y1, z1 + z, 0.0, 0.0, 0.0, 0);
+    CreateParticleSystem("blast_inv", x1 + x, y1, z1 + z, 0.0, 0.0, 0.0, 0);
 }
 
 void Ship_Turn180(ref rCharacter)

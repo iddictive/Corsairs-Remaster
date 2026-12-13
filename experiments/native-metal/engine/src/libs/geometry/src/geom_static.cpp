@@ -1383,7 +1383,7 @@ bool GEOM::SetHullCuts(uint64_t owner,const std::vector<storm_ship_hull::Impact>
 void GEOM::SetHullDrawMaterial(int objectIndex,bool cutWall,MATERIAL_FUNC callback) const
 {
     auto appearance=material[object[objectIndex].material];
-    if(cutWall){appearance.texture[0]=appearance.texture[1]=-1;appearance.texture_type[0]=appearance.texture_type[1]=TEXTURE_NONE;appearance.diffuse=.7f;appearance.specular=appearance.selfIllum=0;appearance.gloss=1;}
+    if(cutWall){appearance.texture[1]=-1;appearance.texture_type[1]=TEXTURE_NONE;appearance.diffuse=.50f;appearance.specular=appearance.selfIllum=0;appearance.gloss=1;}
     srv.SetMaterial(appearance);if(callback)callback(appearance);
 }
 bool GEOM::UploadLaserSurface(const storm_ship_laser::Surface&surface,std::map<int,std::vector<HullDraw>>&draws,const std::set<int>*objects,bool fullHull) try
@@ -1406,7 +1406,7 @@ bool GEOM::UploadLaserMesh(const storm_ship_laser::Mesh&mesh,std::map<int,std::v
             draw.vb=srv.CreateVertexBuffer(source.type,draw.vertices*draw.stride);draw.ib=srv.CreateIndexBuffer(draw.vertices*2);
             auto*v=draw.vb>=0?static_cast<uint8_t*>(srv.LockVertexBuffer(draw.vb)):nullptr;if(v)lockedVertex=draw.vb;auto*i=draw.ib>=0?static_cast<uint16_t*>(srv.LockIndexBuffer(draw.ib)):nullptr;if(i)lockedIndex=draw.ib;
             if(!v||!i){if(v){srv.UnlockVertexBuffer(draw.vb);lockedVertex=-1;}if(i){srv.UnlockIndexBuffer(draw.ib);lockedIndex=-1;}ReleaseHullDraws(draws);return false;}
-            for(size_t n=0;n<count;++n)for(unsigned c=0;c<3;++c){size_t index=n*3+c;auto vertex=entry.second[first+n][c];if(cutWall){uint32_t color=vertex.color&0xff000000u;constexpr float timber[3]={.36f,.53f,.72f};for(unsigned channel=0;channel<3;++channel)color|=uint32_t(float((vertex.color>>(channel*8))&255u)*timber[channel])<<(channel*8);vertex.color=color;}storm_ship_hull::encode(vertex,v+index*draw.stride,draw.stride);i[index]=uint16_t(index);}
+            for(size_t n=0;n<count;++n)for(unsigned c=0;c<3;++c){size_t index=n*3+c;auto vertex=entry.second[first+n][c];if(cutWall){uint32_t color=vertex.color&0xff000000u;constexpr float timber[3]={.16f,.21f,.27f};for(unsigned channel=0;channel<3;++channel)color|=uint32_t(float((vertex.color>>(channel*8))&255u)*timber[channel])<<(channel*8);vertex.color=color;}storm_ship_hull::encode(vertex,v+index*draw.stride,draw.stride);i[index]=uint16_t(index);}
             srv.UnlockVertexBuffer(draw.vb);lockedVertex=-1;srv.UnlockIndexBuffer(draw.ib);lockedIndex=-1;first+=count;
         }
     }return true;}catch(...){if(lockedVertex>=0)srv.UnlockVertexBuffer(lockedVertex);if(lockedIndex>=0)srv.UnlockIndexBuffer(lockedIndex);ReleaseHullDraws(draws);return false;}
