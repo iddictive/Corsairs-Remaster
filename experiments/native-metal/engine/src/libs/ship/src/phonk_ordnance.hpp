@@ -99,6 +99,7 @@ struct NuclearMissile
     CVECTOR evasionOffset = CVECTOR(0.f);
     uint8_t overpenetratedCount = 0;
     uint8_t waterRicochetCount = 0;
+    uint8_t waterDentHits = 0;
     entid_t penetrationIgnoreShip = 0;
     float penetrationIgnoreTimer = 0.f;
     CVECTOR evasionPosition = CVECTOR(0.f), evasionVelocity = CVECTOR(0.f);
@@ -556,7 +557,7 @@ inline CVECTOR nuclearPositionCore(const NuclearMissile &missile, float age,
     const float curveAge = mapped ? kinzhalReferenceAge(*missile.kinzhalTiming, baseAge) : baseAge;
     const float t = std::clamp(curveAge / curveDuration, 0.f, 1.f);
     const CVECTOR delta = target - launch;
-    if (missile.manualFlight) return launch + missile.manualVelocity * (t * missile.duration);
+    if (!missile.coasting && missile.manualFlight) return launch + missile.manualVelocity * (t * missile.duration);
     if (missile.coasting || isBallisticSubmunition(missile)) {
         const float elapsed = t * missile.duration;
         const float grav = coastGravity(missile);
@@ -654,7 +655,7 @@ inline CVECTOR nuclearVelocity(const NuclearMissile &missile, float age)
         const float decay = std::exp(-kWaterDrag * elapsed);
         vel = missile.initialVelocity * decay +
             CVECTOR(0.f, -9.81f * (1.f - decay) / kWaterDrag, 0.f);
-    } else if (missile.manualFlight) {
+    } else if (!missile.coasting && missile.manualFlight) {
         vel = missile.manualVelocity;
     } else if (missile.kinzhalReplanned && !missile.coasting && !missile.continueVelocity && age >= missile.evasionStateAge) {
         vel = missile.evasionVelocity;

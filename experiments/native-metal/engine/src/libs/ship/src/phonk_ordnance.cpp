@@ -2999,18 +2999,19 @@ void SHIP::ExecutePhonkMissilesForOwner(SHIP *sourceShip, entid_t fortModel, uin
                 if (std::isfinite(speed) && speed > .001f) {
                     const float yawInput = cameraControl->GetAttributeAsFloat("yaw", 0.f);
                     const float pitchInput = cameraControl->GetAttributeAsFloat("pitch", 0.f);
-                    // Unpowered fins keep modest aerodynamic trim and suffer heavy drag/wobble when damaged.
-                    const float damagePenalty = missile.damageHits > 0 ? 1.f / (1.f + .45f * float(missile.damageHits)) : 1.f;
-                    const float finAuthority = std::clamp(speed / 500.f, .12f, .30f) * damagePenalty;
-                    const float damageYawNoise = missile.damageHits > 0
-                        ? .18f * float(missile.damageHits) * std::sin(missile.flightElapsed * 5.7f + float(missile.shotId % 19u))
+                    // Unpowered fins keep gentle trim authority and subtle drag/tremor when damaged or water-dented.
+                    const uint8_t totalDamage = std::min<uint8_t>(3u, missile.damageHits + missile.waterDentHits);
+                    const float damagePenalty = totalDamage > 0 ? 1.f / (1.f + .26f * float(totalDamage)) : 1.f;
+                    const float finAuthority = std::clamp(speed / 450.f, .18f, .42f) * damagePenalty;
+                    const float damageYawNoise = totalDamage > 0
+                        ? .045f * float(totalDamage) * std::sin(missile.flightElapsed * 5.7f + float(missile.shotId % 19u))
                         : 0.f;
                     CVECTOR steered = steerManualMissileVelocity(
                         missile.type, initialVelocity, speed, aimHeld, aim, yawInput + damageYawNoise, pitchInput, steerDt * finAuthority);
                     if (steered.y > initialVelocity.y)
                         steered.y = initialVelocity.y + (steered.y - initialVelocity.y) * .52f;
                     const float turnFrac = std::sqrt(std::max(0.f, ~(steered - initialVelocity))) / std::max(1.f, speed);
-                    const float speedLoss = std::clamp(1.f - turnFrac * .35f - float(missile.damageHits) * .04f * steerDt, .90f, 1.f);
+                    const float speedLoss = std::clamp(1.f - turnFrac * .35f - float(totalDamage) * .02f * steerDt, .90f, 1.f);
                     missile.initialVelocity = steered * speedLoss;
                     missile.launch = before;
                     missile.duration = remaining;
@@ -3541,6 +3542,15 @@ void SHIP::ExecutePhonkMissilesForOwner(SHIP *sourceShip, entid_t fortModel, uin
                 : (missile.penetrationIgnoreTimer > 0.f ? missile.penetrationIgnoreShip : 0);
             float hit = missile.intercepted ? 2.f : firstSurface(pSea, pIsland, collisionShips, before, after, selfIgnore, &surface, true,
                 &fragmentHitShip, climbingUnderwaterExit || missile.waterPlunging);
+            if (!planning && !missile.intercepted && !climbingUnderwaterExit && !missile.waterPlunging &&
+                !missile.launchedUnderwater && hit > 1.f && pSea) {
+                const float waveBefore = pSea->WaveXZ(before.x, before.z);
+                const float waveAfter = pSea->WaveXZ(after.x, after.z);
+                if (before.y <= waveBefore && after.y <= waveAfter) {
+                    hit = 0.f;
+                    surface = ImpactSurface::Water;
+                }
+            }
             if (missile.waterPlunging && hit > 1.f) {
                 const float floorY = storm_metal::oceanFloorHeight(after.x, after.z);
                 if (after.y <= floorY) {
@@ -3965,7 +3975,7 @@ void SHIP::ExecutePhonkMissilesForOwner(SHIP *sourceShip, entid_t fortModel, uin
                 !missile.continueVelocity && missile::kalibrStarterThrottle(kalibrFlightAge, missile.flightVariation) > 0.f;
             const bool underwaterBubbles = missile.waterPlunging ||
                 (missile.launchedUnderwater && !missile.underwaterBreached);
-            const bool smokeFromSputterOrDamage = (missile.flameSputterRemaining > 0.f || missile.damageHits > 0) &&
+            const bool smokeFromSputterOrDamage = (missile.flameSputterRemaining > 0.f || missile.damageHits > 0 || missile.waterDentHits > 0) &&
                 !missile.waterPlunging;
             if (visualFraction > 0.f && !missile.intercepted && !missile.interceptionFragment && !isBallisticSubmunition(missile) &&
                 (steps-n-1)*seconds/float(steps) <= .20f &&
@@ -3982,7 +3992,9 @@ void SHIP::ExecutePhonkMissilesForOwner(SHIP *sourceShip, entid_t fortModel, uin
                     missile.type == storm::ship::phonk::missile::Type::Kalibr ? 4.f : missile.type == missile::Type::Shtorm ? 6.f : 5.f)*modelScale;
                 const auto tailBefore=before-axisBefore*offset, tailAfter=visualEnd-axisAfter*offset;
                 const unsigned smokeType = (kalibrEject || underwaterBubbles) ? 8u
-                    : (missile.coasting && missile.damageHits > 0) ? 4u : missileVfxType(missile.type);
+                    : (missile.coasting && missile.damageHits > 0) ? 4u
+                    : (missile.coasting && missile.waterDentHits > 0 && missile.flameSputterRemaining <= 0.f) ? 2u
+                    : missileVfxType(missile.type);
                 StormMetalMissileVfxObservedSegment(pRS->GetNativeDevice(), &tailBefore.x, &tailAfter.x,
                     trailSpan.duration, trailSpan.endLag, smokeType);
                 if (kalibr && !planning && visualFraction > 0.f) {
@@ -4388,16 +4400,14 @@ void SHIP::ExecutePhonkMissilesForOwner(SHIP *sourceShip, entid_t fortModel, uin
                 if (skip.ricochet) {
                     const float radiusHint = missile.conventional ? std::max(16.f, missile.blastScale * 24.f) : std::max(32.f, missile.yield.radius * .25f);
                     ++missile.waterRicochetCount;
-                    missile.damageHits = std::min<uint8_t>(3u, missile.damageHits + std::max<uint8_t>(1u, skip.damageHits));
+                    missile.waterDentHits = std::min<uint8_t>(3u, missile.waterDentHits + std::max<uint8_t>(1u, skip.damageHits));
                     missile.flameSputterDuration = .85f;
                     missile.flameSputterRemaining = .85f;
-                    missile.launch = impact + CVECTOR(0.f, .45f, 0.f);
+                    missile.launch = impact + CVECTOR(0.f, .65f, 0.f);
                     missile.initialVelocity = CVECTOR(skip.vx, skip.vy, skip.vz);
-                    // Preserve manualFlight camera continuity on ricochet (avoid abrupt camera snap-out),
-                    // switching smoothly into damaged ballistic coast with the reflected velocity.
-                    if (missile.manualFlight) {
-                        missile.manualVelocity = missile.initialVelocity;
-                    }
+                    // Switch cleanly out of straight-line manual mode into curved ballistic
+                    // coasting (gravity + air drag), while steer() still allows light fin trim.
+                    missile.manualFlight = false;
                     missile.virtualSkyTarget = false;
                     missile.coasting = true;
                     missile.continueVelocity = true;
@@ -7506,25 +7516,53 @@ void SHIP::DrawPhonkOrdnanceForOwner(SHIP *sourceShip, entid_t fortModel, uint64
             }
             const auto add = [&](const storm::ship::phonk::missile::Vertex &v) {
                 uint32_t color = clusterBody ? daylightShade(v.color, sceneLambert) : v.color;
+                auto lp = v.position;
+                if (missile.waterDentHits > 0) {
+                    const float len = std::max(1.f, noseOffset - tailOffset);
+                    const float hitSideSign = shotVariation(missile.shotId, 11u, 0x3a91c7d5u) < .5f ? 1.f : -1.f;
+                    const float dentCenterZ = tailOffset + len * (.35f + .45f * shotVariation(missile.shotId, 17u, 0x51a9d317u));
+                    const float dzNorm = std::abs(lp.z - dentCenterZ) / (len * .22f);
+                    const float sideMatch = (lp.y < 0.f ? 1.f : .35f) * ((lp.x * hitSideSign) > -0.15f ? 1.f : .25f);
+                    const float dentZone = std::exp(-dzNorm * dzNorm * 2.2f) * sideMatch;
+                    const float rad = std::hypot(lp.x, lp.y);
+                    const float dentStrength = std::clamp(.16f * float(missile.waterDentHits), 0.f, .42f);
+                    if (rad > .02f && dentZone > .08f) {
+                        const float cave = 1.f - dentStrength * dentZone * (rad > bodyRadius * .95f ? 1.15f : .72f);
+                        lp.x *= std::max(.58f, cave);
+                        lp.y *= std::max(.58f, cave);
+                        if (rad > bodyRadius * 1.05f) lp.x += hitSideSign * (.12f * dentStrength * dentZone);
+                    }
+                    // Bare scraped metallic scar + subtle crease on the dented patch (no soot/fire charring).
+                    if (dentZone > .48f) {
+                        uint32_t cr = (color >> 16) & 255u, cg = (color >> 8) & 255u, cb = color & 255u;
+                        const float scratch = std::clamp((dentZone - .48f) * 1.9f, 0.f, 1.f);
+                        cr = uint32_t(float(cr) + (152.f - float(cr)) * (.60f * scratch));
+                        cg = uint32_t(float(cg) + (160.f - float(cg)) * (.60f * scratch));
+                        cb = uint32_t(float(cb) + (170.f - float(cb)) * (.60f * scratch));
+                        color = (color & 0xff000000u) | (cr << 16) | (cg << 8) | cb;
+                    }
+                }
                 if (bodyHeat > 0.f) {
-                    color = heatedBodyColor(color, v.position.z, bodyHeat, bodyGlow, tailOffset,
+                    color = heatedBodyColor(color, lp.z, bodyHeat, bodyGlow, tailOffset,
                                             std::max(1.f, noseOffset - tailOffset));
                 }
                 if (missile.damageHits > 0) {
                     uint32_t cr = (color >> 16) & 255u, cg = (color >> 8) & 255u, cb = color & 255u;
-                    const float hitSeed = shotVariation(missile.shotId, uint32_t(std::abs(v.position.z) * 10.f + 50.f), 0x7c21fa91u);
-                    if (hitSeed < 0.40f * float(missile.damageHits)) {
-                        cr = uint32_t(float(cr) * 0.28f);
-                        cg = uint32_t(float(cg) * 0.22f);
-                        cb = uint32_t(float(cb) * 0.18f);
-                    } else if (hitSeed < 0.65f * float(missile.damageHits)) {
-                        cr = std::min(255u, cr + 175u);
-                        cg = uint32_t(float(cg) * 0.45f + 40.f);
+                    const float hitSeed = shotVariation(missile.shotId, uint32_t(std::abs(lp.z) * 10.f + 50.f), 0x7c21fa91u);
+                    const float scorchLimit = std::min(.26f, 0.14f * float(missile.damageHits));
+                    const float emberLimit = std::min(.36f, scorchLimit + 0.08f * float(missile.damageHits));
+                    if (hitSeed < scorchLimit) {
+                        cr = uint32_t(float(cr) * 0.34f);
+                        cg = uint32_t(float(cg) * 0.28f);
+                        cb = uint32_t(float(cb) * 0.24f);
+                    } else if (hitSeed < emberLimit) {
+                        cr = std::min(255u, cr + 160u);
+                        cg = uint32_t(float(cg) * 0.45f + 35.f);
                         cb = uint32_t(float(cb) * 0.15f);
                     }
                     color = (color & 0xff000000u) | (cr << 16) | (cg << 8) | cb;
                 }
-                bodies.push_back({relHead + (side*v.position.x + up*v.position.y + axis*v.position.z)*modelScale,color});
+                bodies.push_back({relHead + (side*lp.x + up*lp.y + axis*lp.z)*modelScale,color});
             };
             add(a); add(b); add(c);
         };
@@ -7631,9 +7669,10 @@ void SHIP::DrawPhonkOrdnanceForOwner(SHIP *sourceShip, entid_t fortModel, uint64
         const bool sputterBurning = !missile.interceptionFragment && !isBallisticSubmunition(missile) &&
             !missile.waterPlunging && !missile.intercepted && missile.coasting && missile.flameSputterRemaining > 0.f;
         float burnThrottle = burning ? 1.f : 0.f;
-        if (burning && missile.damageHits > 0) {
-            const float dmgBase = std::max(.58f, 1.f - .12f * float(missile.damageHits));
-            const float flicker = .86f + .14f * std::sin(continuousAge * 47.f + float(missile.shotId % 13u));
+        const uint8_t flameDamage = std::min<uint8_t>(3u, missile.damageHits + missile.waterDentHits);
+        if (burning && flameDamage > 0) {
+            const float dmgBase = std::max(.62f, 1.f - .10f * float(flameDamage));
+            const float flicker = .88f + .12f * std::sin(continuousAge * 47.f + float(missile.shotId % 13u));
             burnThrottle = dmgBase * flicker;
         } else if (sputterBurning) {
             const float u = std::clamp(missile.flameSputterRemaining / std::max(.05f, missile.flameSputterDuration), 0.f, 1.f);
