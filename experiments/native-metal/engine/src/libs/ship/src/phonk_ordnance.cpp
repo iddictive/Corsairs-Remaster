@@ -549,38 +549,53 @@ bool kalibrDivertPulse(float elapsed, uint32_t shot, uint32_t owner, bool launch
     }
     return false;
 }
-float conventionalWarheadScale(unsigned warhead, missile::Type type)
-{
-    if (warhead == PHONK_WARHEAD_TANDEM) {
-        return type == missile::Type::Oreshnik ? .62f :
-               type == missile::Type::Zircon ? 1.25f :
-               type == missile::Type::Kinzhal ? 1.15f :
-               type == missile::Type::Kalibr ? 1.05f : .95f;
-    }
-    return warhead == 4 ? .55f : warhead == PHONK_WARHEAD_THERMOBARIC ? 1.2f : 1.f;
-}
-float conventionalMissileMultiplier(const NuclearMissile &missile)
-{
-    if (missile::isAirDefense(missile.type)) return 24.f * missile.damageScale;
-    const float baseMultiplier =
-        missile.type == missile::Type::Oreshnik ? 240.f :
-        missile.type == missile::Type::Shtorm ? 96.f :
-        missile.type == missile::Type::Zircon ? 82.f :
-        missile.type == missile::Type::Kinzhal ? 72.f : 48.f;
-    const float multiplier = isBallisticSubmunition(missile) ? baseMultiplier * .20f : baseMultiplier;
-    return multiplier * conventionalWarheadScale(missile.warhead, missile.type) * missile.damageScale;
-}
-uint32_t clusterWarheadCount(missile::Type type, uint32_t baseCount)
+float missilePayloadScale(missile::Type type)
 {
     switch (type)
     {
-    case missile::Type::Zircon: return std::max(14u, baseCount / 2u);
-    case missile::Type::Kalibr: return std::max(16u, (baseCount * 2u) / 3u);
-    case missile::Type::Kinzhal: return std::max(20u, (baseCount * 5u) / 6u);
-    case missile::Type::Oreshnik: return std::min(48u, baseCount + baseCount / 2u);
-    case missile::Type::Shtorm:
-    default: return std::max(12u, baseCount);
+    case missile::Type::Oreshnik: return 8.0f;
+    case missile::Type::Shtorm: return 1.8f;
+    case missile::Type::Zircon: return 1.3f;
+    case missile::Type::Kinzhal: return 1.4f;
+    case missile::Type::Kalibr:
+    default: return 1.0f;
     }
+}
+float conventionalWarheadScale(unsigned warhead, missile::Type type)
+{
+    if (warhead == PHONK_WARHEAD_TANDEM) {
+        return .85f + .15f * std::cbrtf(missilePayloadScale(type));
+    }
+    return warhead == 4 ? .55f : warhead == PHONK_WARHEAD_THERMOBARIC ? 1.2f : 1.f;
+}
+// Note: kinetic energy uses sub-linear sqrt(payload) instead of raw 0.5*m*v^2 MJ:
+// raw MJ at 3800 m/s would push Oreshnik to ~620 bombs (~12k+ HP) and one-shot a Manowar
+// with a conventional warhead. Unburned propellant during boost (age < rampTime) adds up to +45%
+// impact mass before burning off at terminal range.
+float conventionalMissileMultiplier(const NuclearMissile &missile)
+{
+    if (missile::isAirDefense(missile.type)) return 24.f * missile.damageScale;
+    const float payload = missilePayloadScale(missile.type);
+    const CVECTOR vel = missile.manualFlight ? missile.manualVelocity : nuclearVelocity(missile, missile.age);
+    const float speed = std::sqrt(std::max(0.f, ~vel));
+    const float speedNorm = std::clamp(speed / 1300.f, .2f, 4.f);
+    const float burnFrac = std::clamp(missile.age / std::max(.1f, missile::rampTime(missile.type)), 0.f, 1.f);
+    const float fuelMassFactor = 1.f + .45f * (1.f - burnFrac);
+    const bool sub = isBallisticSubmunition(missile);
+    const float carrierExplosive = 48.f * std::pow(payload, .72f);
+    const float explosiveBombs = sub ? std::min(16.f, carrierExplosive * .16f) : carrierExplosive;
+    const float carrierKinetic = 4.2f * std::sqrt(payload) * fuelMassFactor * speedNorm * speedNorm;
+    const float kineticBombs = sub ? carrierKinetic * .20f : carrierKinetic;
+    return (explosiveBombs + kineticBombs) * conventionalWarheadScale(missile.warhead, missile.type) * missile.damageScale;
+}
+uint32_t clusterWarheadCount(missile::Type type, uint32_t baseCount, uint32_t shotSeed = 0u)
+{
+    // Scale submunition count directly from payload mass (default baseCount=24 -> Kalibr 8, Shtorm ~11, Oreshnik ~28)
+    // with +/-30% per-missile variation when shotSeed is provided.
+    const float base = std::max(4.f, float(baseCount) / 3.f);
+    const float jitter = shotSeed ? (.70f + .60f * shotVariation(shotSeed, uint32_t(type), 0x6b2f19d3u)) : 1.f;
+    const float scaled = base * std::pow(missilePayloadScale(type), .60f) * jitter;
+    return std::clamp(static_cast<uint32_t>(std::lround(scaled)), 4u, 48u);
 }
 float interceptorAimSpread(float detectionRange, float flight, float planningSpeed, float targetSpeed = 0.f)
 {
@@ -1732,18 +1747,6 @@ void clusterPatternRadii(missile::Type type, float blastScale, float &along, flo
     along = aim * 1.15f;
     side = aim * .85f;
 }
-float missilePayloadScale(missile::Type type)
-{
-    switch (type)
-    {
-    case missile::Type::Oreshnik: return 8.0f;
-    case missile::Type::Shtorm: return 1.8f;
-    case missile::Type::Zircon: return 1.3f;
-    case missile::Type::Kinzhal: return 1.4f;
-    case missile::Type::Kalibr:
-    default: return 1.0f;
-    }
-}
 float warheadBaseTntKg(unsigned warhead, bool cluster)
 {
     if (cluster) return 18.f;
@@ -1760,8 +1763,8 @@ float conventionalMissileRadius(missile::Type type, bool cluster, unsigned warhe
     const float cubeScale = std::cbrtf(std::max(1.f, tntKg) / 450.f);
     if (cluster)
     {
-        // Oreshnik MIRV buses carry heavy individual warheads; ordinary clusters carry submunitions.
-        const float subBase = type == missile::Type::Oreshnik ? 42.f : 15.0f;
+        // Oreshnik MIRV buses keep a wide 26 m visual/blast footprint while per-warhead multiplier stays bounded.
+        const float subBase = type == missile::Type::Oreshnik ? 26.f : 15.0f;
         return subBase * (warhead == PHONK_WARHEAD_THERMOBARIC ? 1.35f : 1.f);
     }
     if (warhead == PHONK_WARHEAD_TANDEM)
@@ -4010,9 +4013,11 @@ void SHIP::ExecutePhonkMissilesForOwner(SHIP *sourceShip, entid_t fortModel, uin
                             if (outerSpeed > scatterLimit && outerSpeed > .001f) impulse *= scatterLimit / outerSpeed;
                             child.initialVelocity = releaseVelocity + centerCorrection + impulse;
                             const float speedJitter = .97f + .06f * shotVariation(missile.shotId, index ^ uint32_t(missile.owner), 0x51a9d317u);
-                            child.initialVelocity *= speedJitter;
+                            child.initialVelocity.x *= speedJitter;
+                            child.initialVelocity.z *= speedJitter;
                             const float fan = (shotVariation(missile.shotId, index ^ uint32_t(missile.owner), 0x734ac185u) * 2.f - 1.f);
-                            child.initialVelocity.y += fan * 8.5f;
+                            const float maxVerticalFan = std::min(8.5f, std::abs(releaseVelocity.y) * .04f);
+                            child.initialVelocity.y += fan * maxVerticalFan;
                         }
                     }
                     child.continueVelocity = true;
@@ -4154,7 +4159,7 @@ void SHIP::ExecutePhonkMissilesForOwner(SHIP *sourceShip, entid_t fortModel, uin
                     // Random underwater plunge delay scales with explosive charge: ~3-35 ms for small submunitions up to ~35-200 ms for heavy/nuclear.
                     const float minFuse = .003f + .032f * chargeNorm;
                     const float maxFuse = .035f + .165f * chargeNorm;
-                    const float plungeFuse = minFuse + (maxFuse - minFuse) * depthVar;
+                    const float plungeFuse = (minFuse + (maxFuse - minFuse) * depthVar) * (missile.warhead == PHONK_WARHEAD_TANDEM ? .25f : 1.f);
                     const float speedDamp = heavyPenetrator ? .56f : .44f;
                     const CVECTOR plungeVel(entryVel.x * (speedDamp * .75f),
                                             std::min(entryVel.y * speedDamp, heavyPenetrator ? -20.f : -14.f),
@@ -5618,7 +5623,7 @@ void SHIP::ExecutePhonkOrdnance(uint32_t deltaTime)
                 incoming.conventional = true;
                 incoming.warhead = enemyState.testVolleyWarhead;
                 incoming.cluster = incoming.warhead == 2;
-                incoming.warheadCount = incoming.cluster ? clusterWarheadCount(kind, 24u) : 1u;
+                incoming.warheadCount = incoming.cluster ? clusterWarheadCount(kind, 24u, incoming.shotId) : 1u;
                 incoming.split = incoming.warheadCount > 1;
                 const entid_t routeTarget = validShipTarget ? target->GetId() : 0;
                 if (pIsland && !planTerrainRoute(pSea, pIsland, receivers, *testShip, nullptr, incoming,
@@ -6763,7 +6768,7 @@ void SHIP::ExecutePhonkOrdnance(uint32_t deltaTime)
             }
             missile.guidedOffset = state.targetOffset + aimError;
             missile.aimError = aimError;
-            missile.warheadCount = missile.cluster ? clusterWarheadCount(missile.type, state.clusterCount) : (missile.conventional ? 1u : state.warheadCount);
+            missile.warheadCount = missile.cluster ? clusterWarheadCount(missile.type, state.clusterCount, missile.shotId) : (missile.conventional ? 1u : state.warheadCount);
             missile.split = missile.warheadCount > 1;
             if (missile.type == missile::Type::Kalibr &&
                 !planTerrainRoute(pSea, pIsland, receivers, *this, ai, missile,
