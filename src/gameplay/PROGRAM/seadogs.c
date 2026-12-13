@@ -1145,7 +1145,8 @@ void ProcessControls()
 		else if (warhead == 2) warhead = 4;
 		else if (warhead == 4) warhead = PHONK_WARHEAD_THERMOBARIC;
 		else if (warhead == PHONK_WARHEAD_THERMOBARIC) warhead = PHONK_WARHEAD_TANDEM;
-		else if (warhead == PHONK_WARHEAD_TANDEM) warhead = 5;
+		else if (warhead == PHONK_WARHEAD_TANDEM) warhead = PHONK_WARHEAD_KINETIC;
+		else if (warhead == PHONK_WARHEAD_KINETIC) warhead = 5;
 		else warhead = 0;
 		Sea.Phonk.MissileWarhead = warhead;
 		string warheadName = "ядерная";
@@ -1154,6 +1155,7 @@ void ProcessControls()
 		if (warhead == 4) warheadName = "зажигательная";
 		if (warhead == PHONK_WARHEAD_THERMOBARIC) warheadName = "термобарическая";
 		if (warhead == PHONK_WARHEAD_TANDEM) warheadName = XI_ConvertString("PhonkFocusedImpactLower");
+		if (warhead == PHONK_WARHEAD_KINETIC) warheadName = "кинетический лом";
 		if (warhead == 5) warheadName = "случайная";
 		Log_Info("Боеголовка: " + warheadName);
 		return;

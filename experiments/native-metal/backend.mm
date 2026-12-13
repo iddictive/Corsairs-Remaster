@@ -34,6 +34,7 @@ extern "C" void StormMetalLandLocation(void*pointer,bool active);
 #include "ship_deck_surface.hpp"
 #include "terrain_relief.hpp"
 #include "rain_field.hpp"
+#include "rain_occlusion.hpp"
 #include "particles_shaders.hpp"
 #include "particle_atlas_msl.hpp"
 #include "particle_presentation.hpp"
@@ -573,7 +574,7 @@ struct CaptureWriter {
 };
 
 struct Device : storm_render::Device {
- storm_metal::LightingScene lightingScene;LandShadow landShadow;FrameArena frameArena;FFPFrameCache ffpCache;IndexedSpanFrameCache indexedSpanCache;FrameProfile profile;SDL_Window* profileWindow=nullptr;id<MTLDevice> metal; id<MTLCommandQueue> queue; id<MTLLibrary> library; id<MTLLibrary> seaLibrary,particlesLibrary,causticLibrary; bool seaLibraryAttempted=false,seaReflectionDepthKernelAttempted=false; simd_float4 vertexConstants[256]{},pixelConstants[32]{}; SDL_MetalView view; CAMetalLayer* layer;
+ storm_metal::LightingScene lightingScene;LandShadow landShadow;storm_metal::RainOcclusion rainOcclusion;FrameArena frameArena;FFPFrameCache ffpCache;IndexedSpanFrameCache indexedSpanCache;FrameProfile profile;SDL_Window* profileWindow=nullptr;id<MTLDevice> metal; id<MTLCommandQueue> queue; id<MTLLibrary> library; id<MTLLibrary> seaLibrary,particlesLibrary,causticLibrary; bool seaLibraryAttempted=false,seaReflectionDepthKernelAttempted=false; simd_float4 vertexConstants[256]{},pixelConstants[32]{}; SDL_MetalView view; CAMetalLayer* layer;
  id<MTLCommandBuffer> command; id<MTLRenderCommandEncoder> encoder; id<CAMetalDrawable> drawable;GPUFrameCapture gpuCapture;
  const bool offscreen = std::getenv("STORM_BENCH_OFFSCREEN") != nullptr;
  id<MTLTexture> offscreenDisplay=nil;
@@ -2271,7 +2272,7 @@ storm_render::Result applyStateLegacy(uint64_t shaderKey,id<MTLLibrary> shaderLi
   auto e=[command renderCommandEncoderWithDescriptor:pass];if(!e)return false;e.label=@"Water receiver identity";
   [e setRenderPipelineState:entry.pipeline];auto depthState=depthStateFor(rs[storm_render::RenderDepthTest]!=0,false);
   [e setDepthStencilState:depthState];[e setFrontFacingWinding:MTLWindingClockwise];[e setCullMode:rs[storm_render::RenderCullMode]==storm_render::CullNone?MTLCullModeNone:rs[storm_render::RenderCullMode]==storm_render::CullClockwise?MTLCullModeFront:MTLCullModeBack];
-  float bias=0,slope=0;memcpy(&bias,&rs[storm_render::RenderDepthBias],4);memcpy(&slope,&rs[storm_render::RenderSlopeScaleDepthBias],4);if(reverseSceneDepth()){bias=-bias;slope=-slope;}[e setDepthBias:bias slopeScale:slope clamp:0];[e setViewport:rasterViewport(MTLViewport{double(vp.X),double(vp.Y),double(vp.Width),double(vp.Height),vp.MinZ,vp.MaxZ})];
+  float bias=0,slope=0;memcpy(&bias,&rs[storm_render::RenderDepthBias],4);memcpy(&slope,&rs[storm_render::RenderSlopeScaleDepthBias],4);if(reverseSceneDepth()){bias=-bias+2.f;slope=-slope+1.5f;}else{bias-=2.f;slope-=1.5f;}[e setDepthBias:bias slopeScale:slope clamp:0];[e setViewport:rasterViewport(MTLViewport{double(vp.X),double(vp.Y),double(vp.Width),double(vp.Height),vp.MinZ,vp.MaxZ})];
   [e setVertexBuffer:vertices offset:vertexOffset atIndex:0];[e setVertexBuffer:constants offset:constantOffset atIndex:1];const auto identity=aimVolume.modelIdentity();[e setFragmentBytes:&identity length:sizeof(identity) atIndex:7];draw(e);[e endEncoding];
   // Neither resolved scene attachment changed, so retain its MSAA samples.
   return true;
@@ -2642,7 +2643,7 @@ return u;}
   return storm_render::result::ok;
  }
  struct BridgeUniform {simd_float4x4 m,view,projection;simd_float4 viewport;uint32_t stride,fvf,transformed,mode;simd_float4 params;};
- bool drawBridge(const void*data,size_t bytes,NSUInteger vertices,NSString*vertexName,uint64_t key,uint32_t mode=0,simd_float4 params={0,0,0,0},MTLPrimitiveType primitive=MTLPrimitiveTypeTriangle,NSString*fragmentName=@"fs",bool transientUpload=false){
+ bool drawBridge(const void*data,size_t bytes,NSUInteger vertices,NSString*vertexName,uint64_t key,uint32_t mode=0,simd_float4 params={0,0,0,0},MTLPrimitiveType primitive=MTLPrimitiveTypeTriangle,NSString*fragmentName=@"fs",bool transientUpload=false,id<MTLTexture> vertexTexture0=nil){
   if(!vertices)return true;if(!data||!bytes||!library||vertices>UINT32_MAX)return false;
 	  SubmissionSlice buffer{};
   if(transientUpload){
@@ -2658,6 +2659,7 @@ return u;}
   if(solar)bindSolarVisual();
   bridge.view=worldBillboardView();
   for(int i=0;i<8;i++){auto*texture=boundTextures[i].flat;bindMaterialTexture(texture?texture->gpu():nil,i);bindMaterialSampler(samplerFor(i),i);}
+  if(vertexTexture0)[encoder setVertexTexture:vertexTexture0 atIndex:0];
 	  bindVertexBuffer0(buffer.buffer,buffer.offset);bindFixedFunction(u);[encoder setVertexBytes:&bridge length:sizeof(bridge) atIndex:2];
   [encoder drawPrimitives:primitive vertexStart:0 vertexCount:vertices];if(profile.enabled){++profile.draws;profile.vertices+=vertices;}return true;
  }
@@ -3644,8 +3646,50 @@ extern "C" bool StormMetalDrawRainField(void*pointer,const storm_metal::rain::Dr
  const float depth=d->target==d->back ? storm::sea_camera_medium::depth() : NAN;
  const float air=std::isfinite(depth)?std::clamp((.18f-depth)*2.f,0.f,1.f):1.f;
  if(air<=0.f)return true;
- const bool rendered=d->drawBridge(draw,sizeof(*draw),size_t(std::ceil(drops))*6,@"rain_field_vs",31,0,
-                      {drops,vp.z,vp.w,air},MTLPrimitiveTypeTriangle,@"rain_field_fs");
+ storm_metal::rain::Draw patched=*draw;
+ const simd_float3 eyeWorld=d->shadowCameraWorld();
+ patched.roofEye[0]=eyeWorld.x; patched.roofEye[1]=eyeWorld.y; patched.roofEye[2]=eyeWorld.z; patched.roofEye[3]=0.f;
+ id<MTLTexture> roofTex=nil;
+ if(d->target==d->back&&d->sceneColor()&&d->sceneDepth()){
+  const double nowSec=CACurrentMediaTime();
+  d->rainOcclusion.updateWetness(std::clamp(drops/float(storm_metal::rain::Field::limit),0.f,1.f),nowSec);
+  if(d->rainOcclusion.prepare(d->metal,d->sceneColor().pixelFormat)){
+   if(d->rainOcclusion.roofFrame!=d->captureTick&&!d->landShadow.packets.empty()){
+    d->flushPendingClear();d->finish();
+    if(!d->command)d->command=[d->queue commandBuffer];
+    if(d->landShadow.prepare(d->metal,d->sceneColor().pixelFormat,d->sceneDepth().pixelFormat)){
+     d->rainOcclusion.roofValid=d->landShadow.renderTopDownDepth(
+      d->metal,d->command,d->rainOcclusion.roofDepth,storm_metal::RainOcclusion::Resolution,
+      eyeWorld,storm_metal::RainOcclusion::Coverage,storm_metal::RainOcclusion::TopOffset,
+      storm_metal::RainOcclusion::DepthEnvelope,d->rainOcclusion.centerXZ,d->rainOcclusion.topY);
+     d->rainOcclusion.roofFrame=d->captureTick;
+    }
+   }
+   if(d->rainOcclusion.roofValid&&d->rainOcclusion.roofDepth){
+    const auto rb=d->rainOcclusion.roofBounds();
+    patched.roofBounds[0]=rb.x; patched.roofBounds[1]=rb.y; patched.roofBounds[2]=rb.z; patched.roofBounds[3]=rb.w;
+    patched.roofEye[3]=storm_metal::RainOcclusion::DepthEnvelope;
+    roofTex=d->rainOcclusion.roofDepth;
+    if(d->rainOcclusion.wetness>0.004f&&d->sceneDepthReady){
+     d->flushPendingClear();d->finish();
+     if(!d->command)d->command=[d->queue commandBuffer];
+     simd_float4x4 viewM;std::memcpy(&viewM,&d->matrices[storm_render::TransformView],sizeof(viewM));
+     const simd_float4x4 projM=d->physicalProjection();
+     const simd_float4x4 vpM=simd_mul(projM,viewM);
+     const simd_float3 eyeRebased=d->inverseViewForDraw(viewM).columns[3].xyz;
+     const simd_float3 skyC={draw->sky[0],draw->sky[1],draw->sky[2]};
+     const simd_float3 sunD={draw->towardSun[0],draw->towardSun[1],draw->towardSun[2]};
+     const float sunI=std::max({draw->sun[0],draw->sun[1],draw->sun[2]});
+     if(d->rainOcclusion.encodeWetness(d->metal,d->command,d->sceneColor(),d->sceneDepth(),
+        vpM,eyeRebased,d->landShadow.worldOrigin,vp,d->reverseSceneDepth(),skyC,sunD,sunI)){
+      d->sceneAA().invalidate(true,false);
+     }
+    }
+   }
+  }
+ }
+ const bool rendered=d->drawBridge(&patched,sizeof(patched),size_t(std::ceil(drops))*6,@"rain_field_vs",31,0,
+                      {drops,vp.z,vp.w,air},MTLPrimitiveTypeTriangle,@"rain_field_fs",false,roofTex);
  if(rendered&&d->target==d->back){d->rainFrame=d->captureTick;d->tourRain=drops;}
  return rendered;
 }
@@ -3788,9 +3832,9 @@ extern "C" void StormMetalMissileVfxMotorThrottle(void*pointer,const float*tail,
  if(!pointer||!tail||!direction)return;auto*d=static_cast<Device*>(static_cast<storm_render::Device*>(pointer));
  d->missileVfx.motor({tail[0],tail[1],tail[2]},{direction[0],direction[1],direction[2]},storm_metal::MissileVfxType::Kalibr,phase,throttle);
 }
-extern "C" void StormMetalMissileVfxShock(void*pointer,const float*head,const float*direction,float speed,float heat){
+extern "C" void StormMetalMissileVfxShock(void*pointer,const float*head,const float*direction,float speed,float heat,float bodyRadius,float altitude){
  if(!pointer||!head||!direction)return;auto*d=static_cast<Device*>(static_cast<storm_render::Device*>(pointer));
- d->missileVfx.motor({head[0],head[1],head[2]},{direction[0],direction[1],direction[2]},storm_metal::MissileVfxType::ShockCone,speed,heat);
+ d->missileVfx.motor({head[0],head[1],head[2]},{direction[0],direction[1],direction[2]},storm_metal::MissileVfxType::ShockCone,speed,heat,1,0,{0,0,0},-1.f,0.f,bodyRadius,altitude);
 }
 extern "C" void StormMetalMissileVfxMotorBend(void*pointer,const float*tail,const float*direction,const float*bend,unsigned type,float phase,float speed,float motorAge){
  if(!pointer||!tail||!direction||!bend||type>9)return;auto*d=static_cast<Device*>(static_cast<storm_render::Device*>(pointer));

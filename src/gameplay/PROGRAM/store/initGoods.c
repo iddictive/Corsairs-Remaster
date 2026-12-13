@@ -21,58 +21,81 @@
 void NavalAmmo_InitDamage()
 {
     // --- Balls (roundshot) ---
-    Goods[GOOD_BALLS].SpeedV0     = 1.0;
-    Goods[GOOD_BALLS].DamageHull  = 11.5;
-    Goods[GOOD_BALLS].DamageRig   = 1.8;
-    Goods[GOOD_BALLS].DamageCrew  = 0.05;   // 5% of current crew
-    Goods[GOOD_BALLS].Accuracy    = 100.0;   // baseline precision
-    Goods[GOOD_BALLS].ReloadSpeed = 1.0;     // baseline reload
+    Goods[GOOD_BALLS].SpeedV0        = 1.0;
+    Goods[GOOD_BALLS].MassMultiply   = 1.0;
+    Goods[GOOD_BALLS].DragCd         = 0.50;
+    Goods[GOOD_BALLS].SectionScale   = 1.0;
+    Goods[GOOD_BALLS].ExplosiveShare = 0.0;
+    Goods[GOOD_BALLS].DamageHull     = 11.5;
+    Goods[GOOD_BALLS].DamageRig      = 1.8;
+    Goods[GOOD_BALLS].DamageCrew     = 0.05;   // 5% of current crew
+    Goods[GOOD_BALLS].Accuracy       = 100.0;
+    Goods[GOOD_BALLS].ReloadSpeed    = 1.0;
 
     // --- Grapes (canister / картечь, 6 pellets per cannon) ---
-    Goods[GOOD_GRAPES].SpeedV0     = 0.78;  // reduced range (~300 m)
-    Goods[GOOD_GRAPES].DamageHull  = 0.10;  // per pellet; 6 * 0.10 = 0.60/cannon
-    Goods[GOOD_GRAPES].DamageRig   = 0.70;  // per pellet; 6 * 0.70 = 4.20/cannon
-    Goods[GOOD_GRAPES].DamageCrew  = 0.10;  // per pellet; 6 * 0.10 = 0.60/cannon
-    Goods[GOOD_GRAPES].Accuracy    = 50.0;  // half baseline
-    Goods[GOOD_GRAPES].ReloadSpeed = 1.2;   // 20% faster reload
+    Goods[GOOD_GRAPES].SpeedV0        = 0.78;
+    Goods[GOOD_GRAPES].MassMultiply   = 0.0833; // ~1/12 of roundshot mass per pellet
+    Goods[GOOD_GRAPES].DragCd         = 1.80;
+    Goods[GOOD_GRAPES].SectionScale   = 0.25;
+    Goods[GOOD_GRAPES].ExplosiveShare = 0.0;
+    Goods[GOOD_GRAPES].DamageHull     = 0.10;   // per pellet; 6 * 0.10 = 0.60/cannon
+    Goods[GOOD_GRAPES].DamageRig      = 0.70;   // per pellet; 6 * 0.70 = 4.20/cannon
+    Goods[GOOD_GRAPES].DamageCrew     = 0.10;   // per pellet; 6 * 0.10 = 0.60/cannon
+    Goods[GOOD_GRAPES].Accuracy       = 100.0;
+    Goods[GOOD_GRAPES].ReloadSpeed    = 1.0;
 
     // --- Knippels (chain shot / книппели) ---
-    Goods[GOOD_KNIPPELS].SpeedV0     = 0.9;
-    Goods[GOOD_KNIPPELS].DamageHull  = 5.75;
-    Goods[GOOD_KNIPPELS].DamageRig   = 12.6;  // primary anti-sail round
-    Goods[GOOD_KNIPPELS].DamageCrew  = 0.075;
-    Goods[GOOD_KNIPPELS].Accuracy    = 35.0;  // worst precision
-    Goods[GOOD_KNIPPELS].ReloadSpeed = 0.8;   // 20% slower reload
+    Goods[GOOD_KNIPPELS].SpeedV0        = 0.90;
+    Goods[GOOD_KNIPPELS].MassMultiply   = 0.95;
+    Goods[GOOD_KNIPPELS].DragCd         = 1.40;
+    Goods[GOOD_KNIPPELS].SectionScale   = 1.15;
+    Goods[GOOD_KNIPPELS].ExplosiveShare = 0.0;
+    Goods[GOOD_KNIPPELS].DamageHull     = 5.75;
+    Goods[GOOD_KNIPPELS].DamageRig      = 12.6;  // primary anti-sail round
+    Goods[GOOD_KNIPPELS].DamageCrew     = 0.075;
+    Goods[GOOD_KNIPPELS].Accuracy       = 100.0;
+    Goods[GOOD_KNIPPELS].ReloadSpeed    = 1.0;
 
     // --- Bombs (explosive shell / бомбы) ---
-    Goods[GOOD_BOMBS].SpeedV0     = 0.8;
-    Goods[GOOD_BOMBS].DamageHull  = 19.5;
-    Goods[GOOD_BOMBS].DamageRig   = 2.5;
-    Goods[GOOD_BOMBS].DamageCrew  = 0.125;
-    Goods[GOOD_BOMBS].Accuracy    = 80.0;
-    Goods[GOOD_BOMBS].ReloadSpeed = 1.0;
+    Goods[GOOD_BOMBS].SpeedV0        = 0.80;
+    Goods[GOOD_BOMBS].MassMultiply   = 0.85;
+    Goods[GOOD_BOMBS].DragCd         = 0.55;
+    Goods[GOOD_BOMBS].SectionScale   = 1.05;
+    Goods[GOOD_BOMBS].ExplosiveShare = 0.65;
+    Goods[GOOD_BOMBS].DamageHull     = 19.5;
+    Goods[GOOD_BOMBS].DamageRig      = 2.5;
+    Goods[GOOD_BOMBS].DamageCrew     = 0.125;
+    Goods[GOOD_BOMBS].Accuracy       = 100.0;
+    Goods[GOOD_BOMBS].ReloadSpeed    = 1.0;
 
-    // --- Airburst (шрапнель) ---
-    Goods[GOOD_AIRBURST].SpeedV0     = 0.8;
-    Goods[GOOD_AIRBURST].DamageHull  = 39.0;   // 2× bombs
-    Goods[GOOD_AIRBURST].DamageFort  = 180.0;
-    Goods[GOOD_AIRBURST].DamageRig   = 25.2;   // 2× knippels
-    Goods[GOOD_AIRBURST].DamageCrew  = 1.2;
-    Goods[GOOD_AIRBURST].Accuracy    = 80.0;
-    Goods[GOOD_AIRBURST].ReloadSpeed = 1.0 / 1.65;  // ~0.606, slowest reload
+    // --- Airburst (тяжёлая фугасная мина ближнего/среднего боя) ---
+    Goods[GOOD_AIRBURST].SpeedV0        = 0.65;
+    Goods[GOOD_AIRBURST].MassMultiply   = 1.85;
+    Goods[GOOD_AIRBURST].DragCd         = 0.65;
+    Goods[GOOD_AIRBURST].SectionScale   = 1.45;
+    Goods[GOOD_AIRBURST].ExplosiveShare = 0.85;
+    Goods[GOOD_AIRBURST].DamageHull     = 32.0;
+    Goods[GOOD_AIRBURST].DamageFort     = 150.0;
+    Goods[GOOD_AIRBURST].DamageRig      = 22.0;
+    Goods[GOOD_AIRBURST].DamageCrew     = 1.1;
+    Goods[GOOD_AIRBURST].Accuracy       = 100.0;
+    Goods[GOOD_AIRBURST].ReloadSpeed    = 1.0;
 
-    // --- Darts (стрелки) ---
-    Goods[GOOD_DARTS].SpeedV0          = 1.3653124814;  // high velocity
-    Goods[GOOD_DARTS].RangeMultiply    = 2.0;           // fire-angle scaling for 2× range
-    Goods[GOOD_DARTS].MassMultiply     = 0.1;           // light projectile
-    Goods[GOOD_DARTS].HeightMultiply   = 0.5773502692;  // tan(30°), flat arc
-    Goods[GOOD_DARTS].TimeSpeedMultiply = 2.0;          // 2× simulation speed
-    Goods[GOOD_DARTS].DamageHull       = 6.0;
-    Goods[GOOD_DARTS].DamageDistanceMin = 0.65;         // 65% damage retained at max range
-    Goods[GOOD_DARTS].DamageRig        = 1.2;
-    Goods[GOOD_DARTS].DamageCrew       = 0.025;
-    Goods[GOOD_DARTS].Accuracy         = 350.0;         // sniper precision
-    Goods[GOOD_DARTS].ReloadSpeed      = 0.8;           // 20% slower reload
+    // --- Darts (подкалиберный «лом» / стрелки) ---
+    Goods[GOOD_DARTS].SpeedV0           = 1.3653124814;  // high velocity
+    Goods[GOOD_DARTS].RangeMultiply     = 2.0;           // fire-angle scaling for 2× range
+    Goods[GOOD_DARTS].MassMultiply      = 0.10;          // light sub-caliber rod
+    Goods[GOOD_DARTS].DragCd            = 0.20;
+    Goods[GOOD_DARTS].SectionScale      = 0.09;
+    Goods[GOOD_DARTS].ExplosiveShare    = 0.0;
+    Goods[GOOD_DARTS].HeightMultiply    = 0.5773502692;  // tan(30°), flat arc
+    Goods[GOOD_DARTS].TimeSpeedMultiply = 2.0;           // 2× simulation speed
+    Goods[GOOD_DARTS].DamageHull        = 3.2;
+    Goods[GOOD_DARTS].DamageDistanceMin = 0.65;
+    Goods[GOOD_DARTS].DamageRig         = 1.0;
+    Goods[GOOD_DARTS].DamageCrew        = 0.03;
+    Goods[GOOD_DARTS].Accuracy          = 100.0;
+    Goods[GOOD_DARTS].ReloadSpeed       = 1.0;
     // Clean up deprecated attributes from older saves.
     DeleteAttribute(&Goods[GOOD_DARTS], "DispersionMultiply");
     DeleteAttribute(&Goods[GOOD_DARTS], "AccuracyReferenceRange");

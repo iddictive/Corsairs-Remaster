@@ -40,6 +40,13 @@ struct BALL_PARAMS
     bool waterEntered = false;
     float waterPlungeRemaining = -1.f;
     CVECTOR waterVel = CVECTOR(0.f);
+    // Transient air-ballistics caches; recomputed lazily after Save/Load.
+    float airDragK = 0.0f;
+    float airMassKg = 0.0f;
+    float sectionAreaCm2 = 121.5f;
+    float initialSpeedWorld = 0.0f;
+    CVECTOR airVel = CVECTOR(0.f);
+    bool airVelReady = false;
 };
 
 // ============================================================================

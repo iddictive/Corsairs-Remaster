@@ -143,7 +143,8 @@ int PhonkWarhead_Id(int row)
 	if (row == 3) return 4;
 	if (row == 4) return PHONK_WARHEAD_THERMOBARIC;
 	if (row == 5) return PHONK_WARHEAD_TANDEM;
-	if (row == 6) return 5;
+	if (row == 6) return PHONK_WARHEAD_KINETIC;
+	if (row == 7) return 5;
 	return -1;
 }
 
@@ -155,6 +156,7 @@ string PhonkWarhead_Name(int id)
 	if (id == 4) return "Зажигательная";
 	if (id == PHONK_WARHEAD_THERMOBARIC) return "Термобарическая";
 	if (id == PHONK_WARHEAD_TANDEM) return SeaPhonk_FocusedImpactLabel();
+	if (id == PHONK_WARHEAD_KINETIC) return "Кинетический лом";
 	if (id == 5) return "Случайная";
 	return "";
 }
@@ -263,7 +265,7 @@ void PhonkMissile_ListRefresh()
 	if (warheads)
 	{
 		activeRow = 1;
-		for (headRow = 0; headRow < 7; headRow++)
+		for (headRow = 0; headRow < 8; headRow++)
 		{
 			if (PhonkWarhead_Id(headRow) == current) activeRow = headRow + 1;
 		}
@@ -485,16 +487,36 @@ void PhonkMissile_RefreshFull(bool syncSliders)
 				float wRadius = PhonkMissile_WarheadScale(wSetting + ".Radius");
 				int pStep = makeint((wPower - 0.5) / 0.05 + 0.5);
 				int rStep = makeint((wRadius - 0.5) / 0.05 + 0.5);
+				float wBal = -1.0;
+				if (CheckAttribute(&Sea, "Phonk.WarheadBalance")) wBal = stf(Sea.Phonk.WarheadBalance);
+				int bStep = 0;
+				string bText = "Авто";
+				if (wBal >= 0.0)
+				{
+					bStep = 1 + makeint(wBal * 20.0 + 0.5);
+					if (bStep < 1) bStep = 1;
+					if (bStep > 21) bStep = 21;
+					int pct = (bStep - 1) * 5;
+					if (curWarhead == PHONK_WARHEAD_KINETIC) bText = "" + pct + "% (вес)";
+					else bText = "" + (100 - pct) + "/" + pct + " (К/ВВ)";
+				}
 				if (cluster)
 				{
 					PhonkMissile_SetSlider(0, "Суббоеприпасы", "" + sti(Sea.Phonk.ClusterCount), 10, sti(Sea.Phonk.ClusterCount) - 20, syncSliders);
 					PhonkMissile_SetSlider(1, "Множитель урона", "x" + FloatToString(wPower, 2), 30, pStep, syncSliders);
 					PhonkMissile_SetSlider(2, "Радиус поражения", "x" + FloatToString(wRadius, 2), 30, rStep, syncSliders);
+					PhonkMissile_SetSlider(3, "Баланс Кинетика/ВВ", bText, 21, bStep, syncSliders);
+				}
+				else if (curWarhead == PHONK_WARHEAD_KINETIC)
+				{
+					PhonkMissile_SetSlider(0, "Множитель урона", "x" + FloatToString(wPower, 2), 30, pStep, syncSliders);
+					PhonkMissile_SetSlider(1, "Вес лома (Авто/ручн)", bText, 21, bStep, syncSliders);
 				}
 				else
 				{
 					PhonkMissile_SetSlider(0, "Множитель урона", "x" + FloatToString(wPower, 2), 30, pStep, syncSliders);
 					PhonkMissile_SetSlider(1, "Радиус поражения", "x" + FloatToString(wRadius, 2), 30, rStep, syncSliders);
+					PhonkMissile_SetSlider(2, "Баланс Кинетика/ВВ", bText, 21, bStep, syncSliders);
 				}
 			}
 		}
@@ -507,6 +529,7 @@ void PhonkMissile_RefreshFull(bool syncSliders)
 			case 5: label = "Случайная — при каждом пуске подбирает случайную неядерную боеголовку."; break;
 			case PHONK_WARHEAD_TANDEM: label = SeaPhonk_FocusedImpactLabel() + " — направленная кумулятивная струя пробивает корпус и форты по оси, слабый сплэш."; break;
 			case PHONK_WARHEAD_THERMOBARIC: label = "Термобарическая — широкий объёмный взрыв, ударный толчок по корпусу и тяжёлое поражение экипажа."; break;
+			case PHONK_WARHEAD_KINETIC: label = "Кинетический лом — ноль ВВ, чисто инерционный удар массой; лёгкий лом быстрее разгоняется, тяжёлый глубже пробивает и хуже сбивается с курса ПВО."; break;
 		}
 	}
 	else if (PhonkMissileSection == 2)
@@ -823,6 +846,7 @@ void PhonkMissile_Command(string node)
 				else if (warhead == 2) warhead = 4;
 				else if (warhead == 4) warhead = PHONK_WARHEAD_THERMOBARIC;
 				else if (warhead == PHONK_WARHEAD_THERMOBARIC) warhead = PHONK_WARHEAD_TANDEM;
+				else if (warhead == PHONK_WARHEAD_TANDEM) warhead = PHONK_WARHEAD_KINETIC;
 				else warhead = 5;
 				pchar.SeaPhonk.Spawn.Warhead = warhead;
 				pchar.SeaPhonk.Spawn.Custom = 1;
@@ -899,6 +923,21 @@ void PhonkMissile_Slide()
 			if (node == "PHONK_SLIDE0") Sea.Phonk.ClusterCount = 20 + step;
 			if (node == "PHONK_SLIDE1") pchar.SeaPhonk.Warhead2.Power = 0.5 + step * 0.05;
 			if (node == "PHONK_SLIDE2") pchar.SeaPhonk.Warhead2.Radius = 0.5 + step * 0.05;
+			if (node == "PHONK_SLIDE3")
+			{
+				if (step <= 0) Sea.Phonk.WarheadBalance = -1.0;
+				else Sea.Phonk.WarheadBalance = (step - 1) * 0.05;
+			}
+		}
+		else if (warhead == PHONK_WARHEAD_KINETIC)
+		{
+			string kPath = "SeaPhonk.Warhead" + warhead + ".Power";
+			if (node == "PHONK_SLIDE0") pchar.(kPath) = 0.5 + step * 0.05;
+			if (node == "PHONK_SLIDE1")
+			{
+				if (step <= 0) Sea.Phonk.WarheadBalance = -1.0;
+				else Sea.Phonk.WarheadBalance = (step - 1) * 0.05;
+			}
 		}
 		else if (warhead != 5)
 		{
@@ -906,6 +945,11 @@ void PhonkMissile_Slide()
 			string rPath = "SeaPhonk.Warhead" + warhead + ".Radius";
 			if (node == "PHONK_SLIDE0") pchar.(pPath) = 0.5 + step * 0.05;
 			if (node == "PHONK_SLIDE1") pchar.(rPath) = 0.5 + step * 0.05;
+			if (node == "PHONK_SLIDE2")
+			{
+				if (step <= 0) Sea.Phonk.WarheadBalance = -1.0;
+				else Sea.Phonk.WarheadBalance = (step - 1) * 0.05;
+			}
 		}
 	}
 	else if (PhonkMissileSection == 2)

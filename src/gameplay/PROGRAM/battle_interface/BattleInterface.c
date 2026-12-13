@@ -1544,6 +1544,8 @@ ref GetCurrentCharge()
 				BattleInterface.textinfo.Ammo.text = "7: " + missileName + " (термобарическая)";
 			else if (CheckAttribute(&Sea,"Phonk.MissileWarhead") && sti(Sea.Phonk.MissileWarhead) == PHONK_WARHEAD_TANDEM)
 				BattleInterface.textinfo.Ammo.text = "7: " + missileName + " (" + XI_ConvertString("PhonkFocusedImpactLower") + ")";
+			else if (CheckAttribute(&Sea,"Phonk.MissileWarhead") && sti(Sea.Phonk.MissileWarhead) == PHONK_WARHEAD_KINETIC)
+				BattleInterface.textinfo.Ammo.text = "7: " + missileName + " (кинетический лом)";
 			else if (CheckAttribute(&Sea,"Phonk.MissileWarhead") && sti(Sea.Phonk.MissileWarhead) == 2)
 				BattleInterface.textinfo.Ammo.text = "7: " + missileName + " (кассетная)";
 			else if (CheckAttribute(&Sea,"Phonk.MissileWarhead") && sti(Sea.Phonk.MissileWarhead) == 5)
@@ -2845,7 +2847,12 @@ void RemoveRepairGoods(bool bIsHull, ref chref, float matQ)
 float GetRigDamage(int shootIdx, int iBallType, ref damage_chr)
 {
 	ref rBall = GetGoodByType(iBallType);
-	float fDistanceDamageMultiply = Bring2Range(1.2, 0.25, 0.0, stf(AIBalls.CurrentMaxBallDistance), stf(AIBalls.CurrentBallDistance));
+	float explosiveShare = 0.0;
+	if (CheckAttribute(rBall, "ExplosiveShare")) explosiveShare = stf(rBall.ExplosiveShare);
+	float speedRatio = 1.0;
+	if (CheckAttribute(AIBalls, "CurrentBallSpeedRatio") && stf(AIBalls.CurrentBallSpeedRatio) > 0.0)
+		speedRatio = stf(AIBalls.CurrentBallSpeedRatio);
+	float fDistanceDamageMultiply = explosiveShare + (1.0 - explosiveShare) * 1.15 * speedRatio * speedRatio;
 	if (iBallType == GOOD_AIRBURST && sti(AIBalls.CurrentAirburstDetonated))
 		fDistanceDamageMultiply = Ball_AirburstPower(stf(AIBalls.CurrentAirburstDistance));
 	float fDmgRig = fDistanceDamageMultiply * stf(rBall.DamageRig);

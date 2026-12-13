@@ -959,12 +959,17 @@ SEA_BASE::FoamPoint SEA::SampleFoamPoint(float x, float z)
 
 float SEA::WaveXZ(float x, float z, CVECTOR *pNormal)
 {
-    return SampleWave(x, z, pNormal, nullptr);
+    // Buoyancy and gameplay queries must always see true wave height even when
+    // the camera is kilometres away (e.g. riding a missile); only the visual sea
+    // mesh tapers ordinary waves out near the far camera horizon.
+    return SampleWave(x, z, pNormal, nullptr, 0.f, false);
 }
 
-float SEA::SampleWave(float x, float z, CVECTOR *pNormal, float *turbulence, float effectiveStep)
+float SEA::SampleWave(float x, float z, CVECTOR *pNormal, float *turbulence, float effectiveStep, bool applyCameraFade)
 {
-    const float weight=ordinaryEnvelope(Sqr(x-vCamPos.x)+Sqr(z-vCamPos.z),Sqr(fMaxSeaDistance));
+    const float weight = applyCameraFade
+        ? ordinaryEnvelope(Sqr(x - vCamPos.x) + Sqr(z - vCamPos.z), Sqr(fMaxSeaDistance))
+        : 1.f;
     if (weight==0.f) {
         if (pNormal) *pNormal = CVECTOR(0.f, 1.f, 0.f);
         float height = 0.f;
@@ -1619,13 +1624,21 @@ void SEA::Realize(uint32_t dwDeltaTime)
             // zooming camera. This is the pivot of a wind change only:
             // translating the hull must never tow the water along with it.
             CVECTOR pivot(0.f);
+            bool hasFlagship = false;
             for (const auto id : core.GetEntityIds("ship")) {
                 auto *ship = static_cast<SHIP_BASE *>(core.GetEntityPointer(id));
                 auto *character = ship ? ship->GetACharacter() : nullptr;
                 if (!character || !character->GetAttributeAsDword("MainCharacter", 0)) continue;
                 const auto p = ship->GetPos();
-                if (std::isfinite(p.x) && std::isfinite(p.z)) pivot = p;
+                if (std::isfinite(p.x) && std::isfinite(p.z)) { pivot = p; hasFlagship = true; }
                 break;
+            }
+            // When the camera flies far from the flagship (e.g. missile cam), pivoting
+            // wind-angle rotation around the flagship sweeps ripples sideways at R * dTheta/dt.
+            // Anchor to the camera once beyond 900 m so distant water never races sideways.
+            if (std::isfinite(vCamPos.x) && std::isfinite(vCamPos.z) &&
+                (!hasFlagship || Sqr(vCamPos.x - pivot.x) + Sqr(vCamPos.z - pivot.z) > 900.f * 900.f)) {
+                pivot = CVECTOR(vCamPos.x, 0.f, vCamPos.z);
             }
             constexpr float c1 = 0.79863551f, s1 = 0.60181502f;
             const float prevC2 = prevZ * c1 - prevX * s1, prevS2 = prevX * c1 + prevZ * s1;

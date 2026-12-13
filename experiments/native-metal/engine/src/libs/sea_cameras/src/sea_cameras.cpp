@@ -663,8 +663,8 @@ bool SEA_CAMERAS::RealizeMissileView()
     }
     // The shot owner publishes the impact footprint, not the mutable menu selection.
     const float impactRadius = view->GetAttributeAsFloat("impactRadius", 0.f);
-    const bool wideImpact = std::isfinite(impactRadius) && impactRadius > 500.f && (!flight || cluster);
-    if (wideImpact) baseRadius = std::min(3000.f, impactRadius * 2.4f);
+    const bool wideImpact = std::isfinite(impactRadius) && impactRadius > 140.f && (!flight || cluster);
+    if (wideImpact) baseRadius = std::clamp(impactRadius * 2.4f, 280.f, 3000.f);
     const float spectatorDt = std::clamp(std::chrono::duration<float>(now - missileSmoothTime).count(), 0.f, .1f);
     if (!controlView && (missileClusterSeen || wideImpact)) {
         const float blend = storm::spectator_camera::clusterFollowBlend(spectatorDt, flight && missileClusterSeen);
@@ -696,18 +696,36 @@ bool SEA_CAMERAS::RealizeMissileView()
                                                 -std::cos(azimuth)*std::cos(pitch));
     if (auto *water = static_cast<SEA_BASE *>(sea))
         position.y = std::max(position.y, water->WaveXZ(position.x, position.z) + 2.f);
+    const CVECTOR aim = !(focus - position);
+    CVECTOR renderPosition = position;
+    CVECTOR renderFocus = focus;
+    CVECTOR steerAim = aim;
+    if (flight && !cluster && (controlView || missileManual)) {
+        // Lift chase camera slightly above the missile tail so the body doesn't obscure the crosshair,
+        // while converging the missile steering vector onto the exact world point under screen center.
+        CVECTOR camRight = aim ^ CVECTOR(0.f, 1.f, 0.f);
+        if ((~camRight) > 1e-4f) {
+            camRight = !camRight;
+            const CVECTOR camUp = !(camRight ^ aim);
+            const float chaseLift = std::clamp(radius * .075f, 2.2f, 9.5f);
+            renderPosition += camUp * chaseLift;
+            renderFocus += camUp * chaseLift;
+            const CVECTOR convergePoint = renderPosition + aim * 450.f;
+            const CVECTOR toCenter = convergePoint - focus;
+            if ((~toCenter) > 1.f) steerAim = !toCenter;
+        }
+    }
     if (controlView) {
-        // The actual camera ray includes water-height correction and zoom.
-        const CVECTOR aim = !(focus - position);
-        control->SetAttributeUseFloat("aimX", aim.x);
-        control->SetAttributeUseFloat("aimY", aim.y);
-        control->SetAttributeUseFloat("aimZ", aim.z);
+        // Steer the missile straight into the screen-center crosshair convergence point.
+        control->SetAttributeUseFloat("aimX", steerAim.x);
+        control->SetAttributeUseFloat("aimY", steerAim.y);
+        control->SetAttributeUseFloat("aimZ", steerAim.z);
     }
     float ignoredPerspective;
     render->GetCamera(returnPosition, returnAngles, ignoredPerspective);
     returnPerspective = current->GetPerspective();
     returnMagnification = render->GetCameraMagnification();
-    render->SetCamera(position, focus, CVECTOR(0.f, 1.f, 0.f));
+    render->SetCamera(renderPosition, renderFocus, CVECTOR(0.f, 1.f, 0.f));
     render->SetPerspective(targetPerspective, -1.f, 1.f);
     CVECTOR renderedAngles;
     render->GetCamera(dartPosition, renderedAngles, dartPerspective);

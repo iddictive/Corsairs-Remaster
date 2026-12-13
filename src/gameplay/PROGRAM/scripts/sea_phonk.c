@@ -308,6 +308,7 @@ void SeaPhonk_SetActive(bool active)
     }
     if (active && !CheckAttribute(&Sea, "Phonk.MissileType")) Sea.Phonk.MissileType = 3;
     if (active && !CheckAttribute(&Sea, "Phonk.MissileWarhead")) Sea.Phonk.MissileWarhead = 5;
+    if (active && !CheckAttribute(&Sea, "Phonk.WarheadBalance")) Sea.Phonk.WarheadBalance = -1.0;
     if (active && sti(Sea.Phonk.MissileWarhead) == 3) Sea.Phonk.MissileWarhead = 1;
     if (IsEntity(pchar)) pchar.SeaPhonk.Active = active;
     if (!active)
@@ -715,6 +716,7 @@ void SeaPhonk_ApplyConventionalDamage(ref target, int owner, float power, float 
     if (warhead == 4) crewPercent = 5.0;
     if (warhead == PHONK_WARHEAD_THERMOBARIC) crewPercent = 24.0;
     if (warhead == PHONK_WARHEAD_TANDEM) crewPercent = 18.0;
+    if (warhead == PHONK_WARHEAD_KINETIC) crewPercent = 4.0;
     float effectPower = Clampf(power) * bombMultiplier / 48.0;
     Ship_ApplyCrewHitpoints(target, Ship_AmmoCrewLoss(target, crewPercent * effectPower));
     float sailDamage = Ship_SailHitDamageToSP(target, stf(Goods[GOOD_BOMBS].DamageRig) * bombMultiplier * Clampf(power));
@@ -722,6 +724,7 @@ void SeaPhonk_ApplyConventionalDamage(ref target, int owner, float power, float 
     if (warhead == 4) sailDamage *= 1.45;
     if (warhead == PHONK_WARHEAD_THERMOBARIC) sailDamage *= 1.15;
     if (warhead == PHONK_WARHEAD_TANDEM) sailDamage *= 0.35;
+    if (warhead == PHONK_WARHEAD_KINETIC) sailDamage *= 0.20;
     if (sailDamage > 0.0) MakeSailDmg(sti(target.index), sailDamage);
     // GOOD_BOMBS owns the reference HP; ordinary hull perks and kill attribution
     // remain in Ship_ApplyHullHitpoints instead of being reproduced here.
@@ -729,6 +732,7 @@ void SeaPhonk_ApplyConventionalDamage(ref target, int owner, float power, float 
     if (warhead == 4) hullDamage *= 0.85;
     if (warhead == PHONK_WARHEAD_THERMOBARIC) hullDamage *= 1.05;
     if (warhead == PHONK_WARHEAD_TANDEM) hullDamage *= 1.30;
+    if (warhead == PHONK_WARHEAD_KINETIC) hullDamage *= 1.55;
     Ship_ApplyProjectileHullHitpoints(target, hullDamage, damageOwner, surrenderBetrayal);
 }
 

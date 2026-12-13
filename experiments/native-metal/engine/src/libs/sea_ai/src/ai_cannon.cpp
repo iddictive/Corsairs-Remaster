@@ -82,35 +82,127 @@ float AICannon::CalcHeightFireAngle(float _fSpeedV0, const CVECTOR &vOur, const 
     return CalcHeightFireAngle(_fSpeedV0, vOur, vEnemy, fixedFrame, heightScale);
 }
 
+float AICannon::CalcCharacterAirDragK(ATTRIBUTES *ch, uint32_t cannonType)
+{
+    if (!ch) return 0.f;
+    auto *cannons = static_cast<VDATA *>(core.GetScriptVariable("Cannon"));
+    auto *goods = static_cast<VDATA *>(core.GetScriptVariable("Goods"));
+    if (!cannons || !cannons->IsArray() || cannonType >= cannons->GetElementsNum() || !goods || !goods->IsArray())
+        return 0.f;
+    auto *cannon = cannons->GetAClass(cannonType);
+    auto *charge = ch->FindAClass(ch, "Ship.Cannons.Charge.Type");
+    const uint32_t goodIdx = charge ? charge->GetAttributeAsDword() : 0;
+    auto *good = goodIdx < goods->GetElementsNum() ? goods->GetAClass(goodIdx) : nullptr;
+    const float pounds = cannon ? cannon->GetAttributeAsFloat("caliber") : 0.f;
+    if (!(pounds > 0.f) || !good) return 0.f;
+    const float baseMass = std::max(0.5f, pounds * 0.45359237f);
+    const float massMul = std::max(0.01f, good->GetAttributeAsFloat("MassMultiply", 1.f));
+    const float dragCd = std::max(0.05f, good->GetAttributeAsFloat("DragCd", 0.50f));
+    const float sectionScale = std::max(0.02f, good->GetAttributeAsFloat("SectionScale", 1.f));
+    const float rBall = std::cbrt((3.f * baseMass) / (4.f * 3.14159265f * 7200.f));
+    const float areaM2 = 3.14159265f * rBall * rBall * sectionScale;
+    return 0.5f * 1.225f * dragCd * areaM2 / std::max(0.05f, baseMass * massMul);
+}
+
+float AICannon::CalcDragLimitedDistance(float vacuumDistance, float dragK)
+{
+    if (!(vacuumDistance > 1.f) || !(dragK > 1e-5f)) return vacuumDistance;
+    const float kEff = 0.72f * dragK;
+    return std::log1p(kEff * vacuumDistance) / kEff;
+}
+
 float AICannon::CalcHeightFireAngle(float _fSpeedV0, const CVECTOR &vOur, const CVECTOR &vEnemy, bool fixedFrame,
                                     float heightScale) const
 {
     auto vTemp = vOur - vEnemy;
     vTemp.y = 0.0f;
-    const double fDistance = sqrtf(~vTemp);
+    const double rawDist = sqrtf(~vTemp);
+    double fDistance = rawDist;
+    float kDrag = 0.0f;
+    // Compensate air drag so AI and manual aim hold target range accurately.
+    if (fDistance > 1.0 && pAHolder && pAHolder->GetACharacter())
+    {
+        kDrag = CalcCharacterAirDragK(pAHolder->GetACharacter(), CannonType);
+        const double kEff = 0.72 * static_cast<double>(kDrag);
+        if (kEff * fDistance > 1.0e-4)
+            fDistance = std::expm1(std::min(1.6, kEff * fDistance)) / kEff;
+    }
     const auto g = static_cast<double>(AIHelper::fGravity);
     const double fHeight = (vEnemy.y - vOur.y) / (fixedFrame ? heightScale : 1.f);
     const double a = SQR(g) / 4.0f;
     const double b = (fHeight * g - SQR(_fSpeedV0));
     const double c = SQR(fHeight) + SQR(fDistance);
     const double d = b * b - 4 * a * c;
-    if (d < 0)
-        return 0.0f;
-
-    const double x1 = (-b + sqrt(d)) / (2.0 * a);
-    const double x2 = (-b - sqrt(d)) / (2.0 * a);
-
-    const double t1 = sqrt(x1);
-    const double t2 = sqrt(x2);
-
-    const auto T = (CannonType == CANNONTYPE_MORTAR) ? t1 : t2;
-
-    const auto fTemp = fDistance / (_fSpeedV0 * T);
-    const auto fAlpha = acos(Clamp(fTemp));
-
-    const auto sy0 = _fSpeedV0 * T * sin(fAlpha) - g * SQR(T) / 2.0;
-    const auto sy1 = _fSpeedV0 * T * sin(-fAlpha) - g * SQR(T) / 2.0;
-    return (fabs(sy0 - fHeight) < fabs(sy1 - fHeight)) ? static_cast<float>(fAlpha) : static_cast<float>(-fAlpha);
+    float alpha = 0.68f;
+    if (d >= 0.0)
+    {
+        const double x1 = (-b + sqrt(d)) / (2.0 * a);
+        const double x2 = (-b - sqrt(d)) / (2.0 * a);
+        const double t1 = sqrt(std::max(0.0, x1));
+        const double t2 = sqrt(std::max(0.0, x2));
+        const auto T = (CannonType == CANNONTYPE_MORTAR) ? t1 : t2;
+        if (T > 1e-6)
+        {
+            const auto fTemp = fDistance / (_fSpeedV0 * T);
+            const auto fAlpha = acos(Clamp(fTemp));
+            const auto sy0 = _fSpeedV0 * T * sin(fAlpha) - g * SQR(T) / 2.0;
+            const auto sy1 = _fSpeedV0 * T * sin(-fAlpha) - g * SQR(T) / 2.0;
+            alpha = (fabs(sy0 - fHeight) < fabs(sy1 - fHeight)) ? static_cast<float>(fAlpha) : static_cast<float>(-fAlpha);
+        }
+    }
+    if (kDrag > 1e-6f && rawDist > 1.0 && CannonType != CANNONTYPE_MORTAR)
+    {
+        const float targetDist = static_cast<float>(rawDist);
+        const float rawDy = vEnemy.y - vOur.y;
+        const float gF = static_cast<float>(g);
+        const float hScale = (pAHolder && pAHolder->GetACharacter())
+            ? GetBallisticHeightScale(pAHolder->GetACharacter())
+            : heightScale;
+        const float rawSlope = fixedFrame ? 0.f : std::atan2(rawDy, targetDist);
+        const float sR = std::sin(rawSlope), cR = std::cos(rawSlope);
+        const float matA = cR * cR + hScale * sR * sR;
+        const float matB = (1.f - hScale) * sR * cR;
+        const float matC = sR * sR + hScale * cR * cR;
+        const float ax = -gF * matB;
+        const float ay = -gF * matC;
+        auto evalYAtDist = [&](float ang) -> float {
+            float vx = _fSpeedV0 * (matA * std::cos(ang) + matB * std::sin(ang));
+            float vy = _fSpeedV0 * (matB * std::cos(ang) + matC * std::sin(ang));
+            if (vx < 1e-3f) return -1e6f;
+            float rx = 0.f, ry = 0.f;
+            const float estT = targetDist / std::max(1.f, vx * 0.7f);
+            const float dt = std::clamp(estT / 10.f, 0.02f, 0.4f);
+            for (int step = 0; step < 32; ++step)
+            {
+                const float prevX = rx, prevY = ry;
+                const float spd = std::hypot(vx, vy);
+                const float nvx = vx + (ax - kDrag * spd * vx) * dt;
+                const float nvy = vy + (ay - kDrag * spd * vy) * dt;
+                rx += 0.5f * (vx + nvx) * dt;
+                ry += 0.5f * (vy + nvy) * dt;
+                vx = nvx; vy = nvy;
+                if (rx >= targetDist)
+                {
+                    const float frac = (rx > prevX + 1e-5f) ? (targetDist - prevX) / (rx - prevX) : 1.f;
+                    return prevY + (ry - prevY) * frac;
+                }
+            }
+            return ry;
+        };
+        for (int iter = 0; iter < 3; ++iter)
+        {
+            const float curY = evalYAtDist(alpha);
+            const float errY = curY - rawDy;
+            if (std::fabs(errY) < 0.05f) break;
+            const float dAng = 0.006f;
+            const float slope = (evalYAtDist(alpha + dAng) - curY) / dAng;
+            // Never step across or past the maximum-range apex where dy/dAngle <= 0.
+            if (slope <= 0.5f) break;
+            const float delta = std::clamp(errY / slope, -0.25f, 0.25f);
+            alpha = std::clamp(alpha - delta, -0.65f, 0.76f);
+        }
+    }
+    return alpha;
 }
 
 VAI_OBJBASE *AICannon::GetAIObjPointer() const

@@ -156,11 +156,36 @@ class TOUCH_MASTS final:public Entity {
                 frames.push_back(std::move(frame));handling.push_back(ship->GetHullContactHandling());
             }
         }
+        struct ShipBounds { CVECTOR center; float hullRadius = 80.f, mastReach = 0.f; };
+        std::vector<ShipBounds> bounds(frames.size());
+        for(size_t i=0;i<frames.size();++i){
+            const auto &f=frames[i];
+            CMatrix prevM=f.previous,currM=f.current;
+            auto &sb=bounds[i];
+            sb.center=currM.Pos();
+            const float travel=std::sqrt(std::max(0.f,~(currM.Pos()-prevM.Pos())));
+            if(auto *model=dynamic_cast<MODEL *>(core.GetEntityPointer(f.model))){
+                if(auto *node=model->GetNode(0);node&&node->geo){
+                    GEOS::INFO info{};
+                    node->geo->GetInfo(info);
+                    const float cOff=std::sqrt(info.boxcenter.x*info.boxcenter.x+info.boxcenter.y*info.boxcenter.y+info.boxcenter.z*info.boxcenter.z);
+                    sb.hullRadius=std::max(10.f,info.radius+cOff+travel+storm::ship::mast_support::tolerance);
+                }
+            }
+            for(const auto &mast:f.masts){
+                const CVECTOR pts[]={prevM*mast.base,prevM*mast.tip,currM*mast.tip,currM*mast.base};
+                for(const auto &p:pts) sb.mastReach=std::max(sb.mastReach,std::sqrt(std::max(0.f,~(p-sb.center))));
+            }
+            sb.mastReach+=storm::ship::mast_support::tolerance+1.f;
+        }
         struct Impact{size_t own,other,mast;CVECTOR point;double work;};
         std::vector<Impact> impacts;std::set<Key>next;
         const double seconds=double(delta)*.001;
         for(size_t own=0;own<frames.size();++own)for(size_t other=0;!frames[own].masts.empty()&&other<frames.size();++other){
-            if(own==other)continue;const auto &a=frames[own],&b=frames[other];
+            if(own==other)continue;
+            const float pairRange=bounds[own].mastReach+bounds[other].hullRadius;
+            if(~(bounds[own].center-bounds[other].center)>pairRange*pairRange)continue;
+            const auto &a=frames[own],&b=frames[other];
             auto *model=dynamic_cast<MODEL *>(core.GetEntityPointer(b.model));if(!model)continue;
             CMatrix ownPrevious=a.previous,ownCurrent=a.current,receiverPrevious=b.previous,receiverCurrent=b.current;
             for(size_t index=0;index<a.masts.size();++index){const auto &mast=a.masts[index];

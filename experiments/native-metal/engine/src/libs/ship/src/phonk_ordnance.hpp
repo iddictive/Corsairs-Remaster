@@ -51,11 +51,17 @@ struct NuclearMissile
     float waterEntryDepth = 0.f;
     bool intercepted = false;
     bool interceptionFragment = false;
+    bool stageSeparated = false;
+    float stageSeparatedAt = -1.f;
+    bool stage2Ignited = false;
+    bool boosterStage = false;
     CVECTOR interceptedVelocity = CVECTOR(0.f);
     uint32_t shotId = 0;
     float damageScale = 1.f;
     float blastScale = 1.f;
     float customAirDrag = 0.f;
+    float warheadBalance = -1.f; // <0 = auto; 0..1 = kinetic<->explosive or rod mass
+    float fragmentMassScale = 1.f;
     float terrainLift = 0.f;
     float nominalMeanSpeed = 0.f;
     missile::FlightVariation flightVariation{};
@@ -91,6 +97,10 @@ struct NuclearMissile
     CVECTOR kinzhalTerminalVelocity = CVECTOR(0.f);
     unsigned evasionAttempts = 0;
     CVECTOR evasionOffset = CVECTOR(0.f);
+    uint8_t overpenetratedCount = 0;
+    uint8_t waterRicochetCount = 0;
+    entid_t penetrationIgnoreShip = 0;
+    float penetrationIgnoreTimer = 0.f;
     CVECTOR evasionPosition = CVECTOR(0.f), evasionVelocity = CVECTOR(0.f);
     float evasionStateAge = 0.f;
     std::array<EvasionSample, 16> evasionHistory{};
@@ -260,9 +270,9 @@ struct OrdnanceState
     float sonicSoundCooldown = 0.f;
     uint32_t airDefenseScanCursor = 0, airDefenseHitCursor = 0, airDefenseSerial = 0;
     uint32_t fortPatriotLaunches = 0;
-    float fortAaCooldown = 0.f;
+    std::array<float, 3> fortAaCooldowns{};
     uint32_t fortAaSerial = 0;
-    std::array<FortAaShell, 32> fortAaShells{};
+    std::array<FortAaShell, 96> fortAaShells{};
     uint32_t fortAaShellCursor = 0;
     float testEnemyCooldown = 0.f;
     uint32_t testEnemySerial = 0;
@@ -519,6 +529,11 @@ inline float coastAirDrag(missile::Type type)
            missile::isAirDefense(type)     ? .14f : .13f;
 }
 
+inline float coastGravity(const NuclearMissile &missile)
+{
+    return coastGravityFor(isBallisticSubmunition(missile), missile.interceptionFragment);
+}
+
 inline CVECTOR nuclearPositionCore(const NuclearMissile &missile, float age,
                                    const CVECTOR &launch, const CVECTOR &target)
 {
@@ -543,18 +558,18 @@ inline CVECTOR nuclearPositionCore(const NuclearMissile &missile, float age,
     if (missile.manualFlight) return launch + missile.manualVelocity * (t * missile.duration);
     if (missile.coasting || isBallisticSubmunition(missile)) {
         const float elapsed = t * missile.duration;
+        const float grav = coastGravity(missile);
         if (missile.interceptionFragment || isBallisticSubmunition(missile)) {
-            const float drag = missile.interceptionFragment
-                ? interceptionFragmentAirDrag
-                : (missile.customAirDrag > 0.f ? missile.customAirDrag : clusterAirDrag);
+            const float drag = missile.customAirDrag > 0.f ? missile.customAirDrag
+                : (missile.interceptionFragment ? interceptionFragmentAirDrag : clusterAirDrag);
             const float travel = dragTravelTime(drag, elapsed);
             return launch + missile.initialVelocity * travel +
-                CVECTOR(0.f, -9.81f * (elapsed - travel) / drag, 0.f);
+                CVECTOR(0.f, -grav * (elapsed - travel) / drag, 0.f);
         }
         const float drag = coastAirDrag(missile.type);
         const float travel = dragTravelTime(drag, elapsed);
         return launch + missile.initialVelocity * travel +
-            CVECTOR(0.f, -9.81f * (elapsed - travel) / drag, 0.f);
+            CVECTOR(0.f, -grav * (elapsed - travel) / drag, 0.f);
     }
     if (missile.continueVelocity)
         return launch + delta * t +
@@ -645,16 +660,15 @@ inline CVECTOR nuclearVelocity(const NuclearMissile &missile, float age)
     } else if (missile.interceptionFragment || isBallisticSubmunition(missile)) {
         const float t = std::clamp(age / missile.duration, 0.f, 1.f);
         const float elapsed = t * missile.duration;
-        const float drag = missile.interceptionFragment
-            ? interceptionFragmentAirDrag
-            : (missile.customAirDrag > 0.f ? missile.customAirDrag : clusterAirDrag);
+        const float drag = missile.customAirDrag > 0.f ? missile.customAirDrag
+            : (missile.interceptionFragment ? interceptionFragmentAirDrag : clusterAirDrag);
         const float decay = std::exp(-drag * elapsed);
-        vel = missile.initialVelocity * decay + CVECTOR(0.f, -9.81f * (1.f - decay) / drag, 0.f);
+        vel = missile.initialVelocity * decay + CVECTOR(0.f, -coastGravity(missile) * (1.f - decay) / drag, 0.f);
     } else if (missile.coasting) {
         const float elapsed = std::clamp(age, 0.f, missile.duration);
         const float drag = coastAirDrag(missile.type);
         const float decay = std::exp(-drag * elapsed);
-        vel = missile.initialVelocity * decay + CVECTOR(0.f, -9.81f * (1.f - decay) / drag, 0.f);
+        vel = missile.initialVelocity * decay + CVECTOR(0.f, -coastGravity(missile) * (1.f - decay) / drag, 0.f);
     } else if (missile.continueVelocity) {
         const float t = std::clamp(age / missile.duration, 0.f, 1.f);
         const CVECTOR delta = missile.target - missile.launch;
@@ -793,7 +807,7 @@ extern "C" void StormMetalMissileVfxObservedSegment(void *device, const float *f
 extern "C" void StormMetalMissileVfxSegment(void *device, const float *from, const float *to, float dt, unsigned type);
 extern "C" bool StormMetalMissileVfxCapture(void *device);
 extern "C" void StormMetalMissileVfxMotor(void *device, const float *tail, const float *direction, unsigned type, float phase);
-extern "C" void StormMetalMissileVfxShock(void *device, const float *head, const float *direction, float speed, float heat);
+extern "C" void StormMetalMissileVfxShock(void *device, const float *head, const float *direction, float speed, float heat, float bodyRadius, float altitude);
 extern "C" void StormMetalMissileVfxMotorThrottle(void *device, const float *tail, const float *direction, float throttle, float phase);
 extern "C" void StormMetalMissileVfxMotorBend(void *device, const float *tail, const float *direction, const float *bend, unsigned type, float phase, float speed, float motorAge);
 extern "C" void StormMetalMissileVfxReentry(void *device, const float *head, const float *direction, float speed, float heat, unsigned style, unsigned seed, float bodyLength, float bodyRadius);

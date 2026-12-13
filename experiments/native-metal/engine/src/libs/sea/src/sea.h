@@ -237,7 +237,7 @@ class SEA : public SEA_BASE
     float WaveXZ(float x, float z, CVECTOR *pNormal = nullptr) override;
     FoamPoint SampleFoamPoint(float x, float z) override;
     const SeaFoamMesh *GetFoamMesh() const override { return &foamMesh; }
-    float SampleWave(float x, float z, CVECTOR *normal, float *turbulence, float effectiveStep = 0.f);
+    float SampleWave(float x, float z, CVECTOR *normal, float *turbulence, float effectiveStep = 0.f, bool applyCameraFade = true);
     void DisplaceSurface(CVECTOR &p, const CVECTOR &normal, const CVECTOR &origin) const
     {
         p.x -= normal.x * fPosShift * 3.f + origin.x;

@@ -27,7 +27,10 @@ struct FrameArena {
   return {block.buffer,offset,length,static_cast<uint8_t*>(block.buffer.contents)+offset};
  }
  bool rewindAfterCompletion(size_t slot,id<MTLCommandBuffer> command){
-  if(!command||command.status!=MTLCommandBufferStatusCompleted)return false;
-  auto&frame=slots[slot%slots.size()];for(auto&block:frame.blocks)block.used=0;frame.cursor=0;return true;
+  if(!command||command.status<MTLCommandBufferStatusCompleted)return false;
+  auto&frame=slots[slot%slots.size()];
+  // Release excess transient spike blocks once completed so one heavy frame does not pin GPU memory forever.
+  if(frame.blocks.size()>8)frame.blocks.resize(8);
+  for(auto&block:frame.blocks)block.used=0;frame.cursor=0;return true;
  }
 };

@@ -29,7 +29,7 @@ namespace
 struct BallAttributeCodes
 {
     enum Field { Type, AirburstDistance, BombDistance, HullValid, HullDistance, HullX, HullY, HullZ,
-                 Detonated, Fragment, Heated, Energy, CannonType, Distance, MaxDistance, SurrenderEpoch, Count };
+                 Detonated, Fragment, Heated, Energy, SpeedRatio, Penetration, CannonType, Distance, MaxDistance, SurrenderEpoch, Count };
     std::array<uint32_t, Count> codes;
 
     explicit BallAttributeCodes(ATTRIBUTES &attributes)
@@ -38,6 +38,7 @@ struct BallAttributeCodes
             "CurrentAirburstHullValid", "CurrentAirburstHullDistance", "CurrentAirburstHullX",
             "CurrentAirburstHullY", "CurrentAirburstHullZ", "CurrentAirburstDetonated",
             "CurrentAirburstFragment", "CurrentBallHeated", "CurrentBallMaterialEnergy",
+            "CurrentBallSpeedRatio", "CurrentBallPenetration",
             "CurrentBallCannonType", "CurrentBallDistance", "CurrentMaxBallDistance", "CurrentSurrenderEpoch"};
         for (size_t i = 0; i < codes.size(); ++i) codes[i] = attributes.GetStringCodec().Convert(names[i]);
     }
@@ -108,6 +109,7 @@ CVECTOR BallWorldVelocity(const BALL_PARAMS &ball, float time, float timeRate)
 CVECTOR BallCurrentVelocity(const BALL_PARAMS &ball, float timeRate)
 {
     if (ball.waterEntered || ball.launchedUnderwater) return ball.waterVel * timeRate;
+    if (ball.airVelReady) return ball.airVel * timeRate;
     return BallWorldVelocity(ball, ball.fTime, timeRate);
 }
 
@@ -251,8 +253,47 @@ int AirburstGood(const BALL_PARAMS &ball)
     return TaggedGood(ball, "@airburst:");
 }
 
+bool AirburstFragment(const BALL_PARAMS &ball);
+
+void InitBallAerodynamics(BALL_PARAMS &ball, uint32_t laneGood, float timeRate)
+{
+    float massMul = 1.0f;
+    float dragCd = 0.50f;
+    float sectionScale = 1.0f;
+    if (AirburstFragment(ball))
+    {
+        massMul = 0.04f;
+        dragCd = 1.15f;
+        sectionScale = 0.15f;
+    }
+    else
+    {
+        const int goodIdx = ball.dartGood >= 0 ? ball.dartGood
+                            : (AirburstGood(ball) >= 0 ? AirburstGood(ball) : static_cast<int>(laneGood));
+        auto *goods = static_cast<VDATA *>(core.GetScriptVariable("Goods"));
+        auto *good = goods && goods->IsArray() && goodIdx >= 0 && unsigned(goodIdx) < goods->GetElementsNum()
+            ? goods->GetAClass(goodIdx) : nullptr;
+        if (good)
+        {
+            massMul = std::max(0.01f, good->GetAttributeAsFloat("MassMultiply", 1.0f));
+            dragCd = std::max(0.05f, good->GetAttributeAsFloat("DragCd", 0.50f));
+            sectionScale = std::max(0.02f, good->GetAttributeAsFloat("SectionScale", 1.0f));
+        }
+    }
+    const float baseMass = std::max(0.5f, CannonShotMass(ball.dwCannonType));
+    const float rBall = std::cbrt((3.0f * baseMass) / (4.0f * 3.14159265f * 7200.0f));
+    const float baseAreaCm2 = 3.14159265f * (rBall * 100.0f) * (rBall * 100.0f);
+    ball.airMassKg = std::max(0.05f, baseMass * massMul);
+    ball.sectionAreaCm2 = std::max(1.0f, baseAreaCm2 * sectionScale);
+    ball.airDragK = 0.5f * 1.225f * dragCd * (ball.sectionAreaCm2 * 1.0e-4f) / ball.airMassKg;
+    ball.airVel = BallWorldVelocity(ball, 0.0f, 1.0f);
+    ball.initialSpeedWorld = std::sqrt(std::max(1.0f, ~(ball.airVel * std::max(0.1f, timeRate))));
+    ball.airVelReady = true;
+}
+
 float BallShotMass(const BALL_PARAMS &ball)
 {
+    if (ball.airVelReady && ball.airMassKg > 0.0f) return ball.airMassKg;
     float mass = CannonShotMass(ball.dwCannonType);
     if (ball.dartGood < 0) return mass;
     auto *goods = static_cast<VDATA *>(core.GetScriptVariable("Goods"));
@@ -908,8 +949,25 @@ void AIBalls::AddBall(ATTRIBUTES *pABall)
     if (i == aBallTypes.size())
         return;
 
+    const bool isGrapesLane = storm::iEquals(aBallTypes[i].sName, "Grapes");
+    const uint32_t spawnCount = isGrapesLane
+        ? std::clamp(pABall->GetAttributeAsDword("GrapesCount", 6u), 1u, 12u)
+        : 1u;
+    const float baseAngle = pABall->GetAttributeAsFloat("Ang");
+    const float baseDir = pABall->GetAttributeAsFloat("Dir");
+    const float baseSpeedV0 = pABall->GetAttributeAsFloat("SpdV0");
+    if (!pSea)
+    {
+        if (const auto seaId = core.GetEntityId("sea"))
+            pSea = static_cast<CANNON_TRACE_BASE *>(core.GetEntityPointer(seaId));
+    }
+    const auto randUnit = []() -> float {
+        return static_cast<float>(std::rand()) / static_cast<float>(RAND_MAX);
+    };
+
+    for (uint32_t pellet = 0; pellet < spawnCount; ++pellet)
+    {
     aBallTypes[i].Balls.push_back(BALL_PARAMS{});
-    // BALL_PARAMS * pBall = &aBallTypes[i].Balls[aBallTypes[i].Balls.Add()];
     auto *pBall = &aBallTypes[i].Balls.back();
 
     pBall->iBallOwner = pABall->GetAttributeAsDword("CharacterIndex");
@@ -919,25 +977,31 @@ void AIBalls::AddBall(ATTRIBUTES *pABall)
     pBall->fTime = 0.0f;
     pBall->vPos = pBall->vFirstPos =
         CVECTOR(pABall->GetAttributeAsFloat("x"), pABall->GetAttributeAsFloat("y"), pABall->GetAttributeAsFloat("z"));
-    pBall->fSpeedV0 = pABall->GetAttributeAsFloat("SpdV0");
+    float fSpeedV0 = baseSpeedV0;
+    float fAngle = baseAngle;
+    float fDir = baseDir;
+    if (spawnCount > 1u)
+    {
+        const float slot = static_cast<float>(pellet % 6u) - 2.5f;
+        fDir = baseDir + slot * 0.042f + (randUnit() - 0.5f) * 0.025f;
+        fAngle = baseAngle + (randUnit() - 0.5f) * 0.11f;
+        fSpeedV0 = baseSpeedV0 * (0.90f + randUnit() * 0.20f);
+    }
+    pBall->fSpeedV0 = fSpeedV0;
     pBall->fHeightMultiply = pABall->GetAttributeAsFloat("HeightMultiply");
     pBall->fSizeMultiply = pABall->GetAttributeAsFloat("SizeMultiply");
     pBall->fTimeSpeedMultiply = pABall->GetAttributeAsFloat("TimeSpeedMultiply");
     pBall->dwCannonType = pABall->GetAttributeAsDword("CannonType");
     pBall->fMaxFireDistance = pABall->GetAttributeAsFloat("MaxFireDistance");
-    const auto fAngle = pABall->GetAttributeAsFloat("Ang");
     pBall->fCosAngle = cosf(fAngle);
     pBall->fSinAngle = sinf(fAngle);
-    const auto fDir = pABall->GetAttributeAsFloat("Dir");
     pBall->fDirX = cosf(fDir);
     pBall->fDirZ = sinf(fDir);
     pBall->fRawAng = pABall->GetAttributeAsFloat("RawAng");
+    if (isGrapesLane && std::getenv("STORM_DEBUG_GRAPES"))
+        std::fprintf(stderr, "[GrapesAdd] pellet=%u/%u total=%zu dir=%.4f ang=%.4f spd=%.2f\n",
+                     pellet + 1u, spawnCount, aBallTypes[i].Balls.size(), fDir, fAngle, pBall->fSpeedV0);
     pBall->pParticle = nullptr;
-    if (!pSea)
-    {
-        if (const auto seaId = core.GetEntityId("sea"))
-            pSea = static_cast<CANNON_TRACE_BASE *>(core.GetEntityPointer(seaId));
-    }
     pBall->launchedUnderwater = pSea &&
         pBall->vFirstPos.y < static_cast<SEA_BASE *>(pSea)->WaveXZ(pBall->vFirstPos.x, pBall->vFirstPos.z);
     pBall->waterEntered = false;
@@ -973,6 +1037,7 @@ void AIBalls::AddBall(ATTRIBUTES *pABall)
                         pBall->vPos.y, pBall->vPos.z, 0.0f, 1.0f, 0.0f, 100000);
             }
         }
+    }
     }
 }
 
@@ -1125,13 +1190,23 @@ void AIBalls::Execute(uint32_t Delta_Time)
                 {
                     const auto velocity =
                         BallCurrentVelocity(*pBall, fDeltaTimeMultiplier * pBall->fTimeSpeedMultiply);
-                    const float energy = .5f * BallShotMass(*pBall) * (~velocity);
-                    ballAttributeCodes->Set(*AttributesPointer, BallAttributeCodes::Energy,
-                                            std::isfinite(energy) && energy > 0.f ? energy : 0.f);
+                    const float speedSq = std::max(0.0f, ~velocity);
+                    const float energy = .5f * BallShotMass(*pBall) * speedSq;
+                    const float safeEnergy = std::isfinite(energy) && energy > 0.f ? energy : 0.f;
+                    const float speedRatio = pBall->initialSpeedWorld > 1.0f
+                        ? std::clamp(std::sqrt(speedSq) / pBall->initialSpeedWorld, 0.05f, 1.5f)
+                        : 1.0f;
+                    const float penetration = pBall->sectionAreaCm2 > 0.1f ? safeEnergy / pBall->sectionAreaCm2 : 0.0f;
+                    ballAttributeCodes->Set(*AttributesPointer, BallAttributeCodes::Energy, safeEnergy);
+                    ballAttributeCodes->Set(*AttributesPointer, BallAttributeCodes::SpeedRatio, speedRatio);
+                    ballAttributeCodes->Set(*AttributesPointer, BallAttributeCodes::Penetration,
+                                            std::isfinite(penetration) && penetration > 0.f ? penetration : 0.f);
                 }
             };
 
             const float timeRate = fDeltaTimeMultiplier * pBall->fTimeSpeedMultiply;
+            if (!pBall->airVelReady)
+                InitBallAerodynamics(*pBall, pBallsType->dwGoodIndex, timeRate);
             const float stepDt = fDeltaTime * timeRate;
             // update ball time
             pBall->fTime += stepDt;
@@ -1195,24 +1270,12 @@ void AIBalls::Execute(uint32_t Delta_Time)
             }
             else
             {
-                // update positions
-                float fsX = pBall->fSpeedV0 * pBall->fTime * pBall->fCosAngle;
-                float fsY =
-                    (pBall->fSpeedV0 * pBall->fTime * pBall->fSinAngle - AIHelper::fGravity * SQR(pBall->fTime) / 2.0f);
-
-                // HeightMultiply
-                float fCosRaw = cosf(pBall->fRawAng);
-                float fSinRaw = sinf(pBall->fRawAng);
-                float fProjX = fsX * fCosRaw + fsY * fSinRaw;
-                float fProjY = -fsX * fSinRaw + fsY * fCosRaw;
-                fProjY *= pBall->fHeightMultiply;
-                float fX = fProjX * fCosRaw - fProjY * fSinRaw;
-                float fY = fProjX * fSinRaw + fProjY * fCosRaw;
-
-                pBall->vPos = CVECTOR(0.0f, fY, fX);
-                RotateAroundY(pBall->vPos.x, pBall->vPos.z, pBall->fDirX, pBall->fDirZ);
-
-                pBall->vPos += pBall->vFirstPos;
+                const CVECTOR prevAirVel = pBall->airVel;
+                const float airSpd = std::sqrt(std::max(0.0f, ~prevAirVel));
+                const CVECTOR dragAccel = prevAirVel * (-pBall->airDragK * airSpd);
+                const CVECTOR gravAccel = BallWorldAcceleration(*pBall, 1.0f);
+                pBall->airVel += (dragAccel + gravAccel) * stepDt;
+                pBall->vPos += (prevAirVel + pBall->airVel) * (0.5f * stepDt);
             }
 
             vDst = pBall->vPos;
@@ -1528,9 +1591,6 @@ void AIBalls::Execute(uint32_t Delta_Time)
                     {
                         auto *seaBase = static_cast<SEA_BASE *>(pSea);
                         seaBase->StartImpactWave(impact.x, impact.z, 9.5f);
-                        const float waveY = seaBase->WaveXZ(impact.x, impact.z);
-                        if (impact.y > waveY - 8.0f)
-                            core.Event(BALL_WATER_HIT, "lfff", pBall->iBallOwner, impact.x, waveY, impact.z);
                     }
                     BombBlast(*pBall, impact, directShip);
                 }
@@ -1582,15 +1642,28 @@ void AIBalls::Execute(uint32_t Delta_Time)
             }
             else if (pBall->sBallEvent.empty() || airburstGood >= 0 || fragment || heated)
             {
-                if (isGrapesType && !fragment && !pBall->waterEntered && !pBall->launchedUnderwater)
+                if (!fragment && !pBall->waterEntered && !pBall->launchedUnderwater)
                 {
-                    const CVECTOR step = vDst - vSrc;
+                    const CVECTOR velDir = pBall->airVelReady ? pBall->airVel : (vDst - vSrc);
                     const float traveled = (pBall->vPos - pBall->vFirstPos).GetLength();
-                    const float length = std::min(2.8f, traveled);
-                    if ((~step) > 1.e-6f && length > 0.12f)
+                    if ((~velDir) > 1.e-4f && traveled > 0.25f)
                     {
-                        const CVECTOR direction = !step;
-                        tracerRibbons.push_back({vDst, vDst - direction * length, 0.022f, 0.85f, 0x6024201Cu, 0xC8FFDFA8u});
+                        const CVECTOR direction = !velDir;
+                        if (isGrapesType)
+                        {
+                            const float length = std::min(1.6f, traveled);
+                            tracerRibbons.push_back({vDst, vDst - direction * length, 0.028f, 1.15f, 0x7024201Cu, 0xD8FFF0B8u});
+                        }
+                        else if (airburstGood >= 0 || storm::iEquals(pBallsType->sName, "Bombs") || heated)
+                        {
+                            const float length = std::min(3.6f, traveled);
+                            tracerRibbons.push_back({vDst, vDst - direction * length, 0.048f, 1.15f, 0x80281C14u, 0xE8FFB060u});
+                        }
+                        else
+                        {
+                            const float length = std::min(3.2f, traveled);
+                            tracerRibbons.push_back({vDst, vDst - direction * length, 0.040f, 1.15f, 0x68242426u, 0xC8DCE4ECu});
+                        }
                     }
                 }
                 aBallRects.push_back(RS_RECT{});

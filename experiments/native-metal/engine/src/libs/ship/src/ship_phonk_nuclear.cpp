@@ -1,5 +1,6 @@
 #include "ship.h"
 #include "ship_debris_bridge.hpp"
+#include "ship_hull_cleave_policy.hpp"
 #include "../../sea_ai/src/ai_fort.h"
 #include "shared/messages.h"
 #include <algorithm>
@@ -59,7 +60,8 @@ void configureWoodFracturePlane(storm::ship::phonk::LaserPlane &plane, const CVE
     else grain = CVECTOR(0.f, 1.f, 0.f);
     const float timberSpan = std::max(1.2f, std::min(boxSize.x, boxSize.y));
     plane.grain = grain;
-    plane.roughness = std::clamp(timberSpan * .09f, .24f, .65f);
+    // Planar cleavage keeps clipCells AABB culling active and avoids refine() maxKnots overflow on large hulls.
+    plane.roughness = 0.f;
     plane.spacing = std::clamp(timberSpan * .16f, .50f, 1.30f);
     plane.phase = std::clamp(cutCoord * .37f + float(existingCuts) * .61f, -1000.f, 1000.f);
     plane.charred = charred;
@@ -363,18 +365,12 @@ void SHIP::ApplyPhonkNuclearImpact(const CVECTOR &center, float radius, int32_t 
         auto *shipAttr = ship->GetACharacter()->GetAttributeClass("Ship");
         const float curHP = wasDead ? 0.f : std::max(0.f, shipAttr ? shipAttr->GetAttributeAsFloat("HP") : 0.f);
         const float maxHP = std::max(400.f, ship->GetAShip() ? ship->GetAShip()->GetAttributeAsFloat("HP") : std::max(1500.f, curHP));
-        const float hpFrac = std::clamp(curHP / maxHP, 0.f, 1.f);
         const float yieldWork = 4000.f * float(std::max(1u, blast.yield.tier)) * strength;
-        const float yieldBonus = std::clamp((yieldWork / maxHP - .65f) * .25f, 0.f, .35f);
-        const float nukeCleaveProb = strength >= .35f
-            ? 1.f
-            : std::clamp((strength - .10f) * 2.2f + (1.f - hpFrac) * .25f + yieldBonus + (wasDead ? .25f : 0.f), 0.f, .95f);
+        const auto decision = storm::ship::evaluateHullCleavage(yieldWork, maxHP, curHP, wasDead, strength);
         bool cleaved = false;
-        const float roll = float(std::rand()) / float(RAND_MAX);
-        if (roll <= nukeCleaveProb)
+        if (decision.shouldCleave)
         {
-            const bool multiSplit = (strength >= .65f) || (blast.yield.tier >= 3u && strength >= .48f);
-            cleaved = ship->ApplyBlastHullCleavage(center, std::max(strength, .45f), owner, attackerPtr, nullptr, multiSplit);
+            cleaved = ship->ApplyBlastHullCleavage(center, decision.strength, owner, attackerPtr, nullptr, decision.multiSplit);
         }
         if (!cleaved)
         {

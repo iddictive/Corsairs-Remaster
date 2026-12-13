@@ -12,7 +12,7 @@
     const float2 phase = ku * uv.x + kv * uv.y; \
     const float2 t = 2.f * (phase - floor(phase)) - 1.f; \
     const float2 a = abs(t); \
-    const float strength = 32.f * clamp((scale - .4f) * 5.f, 0.f, 1.f); \
+    const float strength = 18.f + 16.f * clamp((scale - .4f) * 5.f, 0.f, 1.f); \
     const float2 position = uv + strength * t * (1.f - a);
 
 struct SeaLattice
@@ -24,7 +24,7 @@ inline SeaLattice seaLattice(simd_float2 uv, float scale)
 {
     using float2 = simd_float2;
     using simd::abs; using simd::floor; using std::clamp;
-    if (scale <= .4f) return {uv, {}, {}};
+    if (scale <= .05f) return {uv, {}, {}};
     SEA_LATTICE_BODY
     const float2 slope = 2.f * strength * (1.f - 2.f * a);
     return {position, ku * slope, kv * slope};
@@ -33,7 +33,7 @@ inline SeaLattice seaLattice(simd_float2 uv, float scale)
 #define SEA_LATTICE_STRING_INNER(...) #__VA_ARGS__
 #define SEA_LATTICE_STRING(value) SEA_LATTICE_STRING_INNER(value)
 inline constexpr char seaLatticeMSL[] =
-    "float2 seaLattice(float2 uv, float scale) { if (scale <= .4f) return uv; "
+    "float2 seaLattice(float2 uv, float scale) { if (scale <= .05f) return uv; "
     SEA_LATTICE_STRING(SEA_LATTICE_BODY)
     " return position; }\n";
 #undef SEA_LATTICE_STRING

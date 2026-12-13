@@ -9,7 +9,7 @@
 struct FFPFrameCache {
  using Key=std::array<uint64_t,14>;
  struct Value {FrameArena::Slice vertices,indices,direct;std::array<float,3> localMin{},localMax{};};
- static constexpr uint64_t byteBudget=512ull*1024*1024;
+ static constexpr uint64_t byteBudget=256ull*1024*1024;
  struct Entry {Value value;std::list<Key>::iterator recent;};
  std::map<Key,Entry> entries;
  std::list<Key> recency;

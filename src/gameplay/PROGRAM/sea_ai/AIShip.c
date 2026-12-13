@@ -3811,10 +3811,39 @@ void Ship_HullHitEvent()
 	if (bombBlast) fCannonDamageMultiply *= Ball_BombBlastPower(stf(AIBalls.CurrentBombBlastDistance));
 
 	ref rBall = GetGoodByType(iBallType);
-	float distanceDamageMin = 0.25;
-	if (CheckAttribute(rBall, "DamageDistanceMin")) distanceDamageMin = stf(rBall.DamageDistanceMin);
-	float fDistanceDamageMultiply = Bring2Range(1.2, distanceDamageMin, 0.0, stf(AIBalls.CurrentMaxBallDistance), stf(AIBalls.CurrentBallDistance));
-	if (airburst) fDistanceDamageMultiply = 1.0;
+	float explosiveShare = 0.0;
+	if (CheckAttribute(rBall, "ExplosiveShare")) explosiveShare = stf(rBall.ExplosiveShare);
+	float speedRatio = 1.0;
+	if (CheckAttribute(AIBalls, "CurrentBallSpeedRatio") && stf(AIBalls.CurrentBallSpeedRatio) > 0.0)
+		speedRatio = stf(AIBalls.CurrentBallSpeedRatio);
+	float ballPen = 0.0;
+	if (CheckAttribute(AIBalls, "CurrentBallPenetration"))
+		ballPen = stf(AIBalls.CurrentBallPenetration);
+	int shipClass = 4;
+	if (CheckAttribute(rOurCharacter, "Ship.Type"))
+	{
+		ref rOurShipType = GetRealShip(sti(rOurCharacter.Ship.Type));
+		if (CheckAttribute(rOurShipType, "Class")) shipClass = sti(rOurShipType.Class);
+	}
+	if (shipClass < 1) shipClass = 1;
+	if (shipClass > 7) shipClass = 7;
+	float armorThreshold = 1050.0 - 135.0 * (shipClass - 1);
+	float penFactor = speedRatio * speedRatio;
+	if (ballPen > 0.0 && armorThreshold > 0.0)
+	{
+		float penRatio = ballPen / armorThreshold;
+		if (penRatio >= 1.0)
+		{
+			float penExcess = penRatio - 1.0;
+			penFactor = 1.0 + 0.18 * (penExcess / (1.0 + penExcess));
+		}
+		else
+			penFactor = Clampf(pow(penRatio, 1.3));
+		if (penFactor < 0.22) penFactor = 0.22;
+	}
+	float fHullDamageScale = (1.0 - explosiveShare) * penFactor + explosiveShare;
+	if (airburst) fHullDamageScale = 1.0;
+	float fDistanceDamageMultiply = fHullDamageScale;
 
     if (sti(rBallCharacter.TmpPerks.CriticalShoot) && rand(19)==10) { bSeriousBoom = true; }		// +5%
 	if (sti(rBallCharacter.TmpPerks.CannonProfessional) && rand(9)==4) { bSeriousBoom = true; }		// +10%

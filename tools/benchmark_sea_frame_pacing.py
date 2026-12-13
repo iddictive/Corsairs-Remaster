@@ -149,6 +149,36 @@ def resolve_binary(installed: bool) -> tuple[Path, Path | None]:
 
 
 def write_metal_graphics_config(run_dir: Path, args: argparse.Namespace) -> None:
+    if getattr(args, "match_player_graphics", False):
+        player_cfg = Path(args.player_dir) / "metal_graphics"
+        if not player_cfg.is_file():
+            raise FileNotFoundError(f"--match-player-graphics requested, but {player_cfg} does not exist")
+        raw_lines = player_cfg.read_text(encoding="utf-8", errors="replace").splitlines()
+        overrides = {
+            "resolution": str(settings.CURRENT_RESOLUTION),
+            "resolution_width": str(TARGET_WIDTH),
+            "resolution_height": str(TARGET_HEIGHT),
+            "display_width": str(TARGET_WIDTH),
+            "display_height": str(TARGET_HEIGHT),
+        }
+        out_lines = []
+        seen = set()
+        for line in raw_lines:
+            if "=" in line:
+                k, _ = line.split("=", 1)
+                k = k.strip()
+                if k in overrides:
+                    out_lines.append(f"{k}={overrides[k]}")
+                    seen.add(k)
+                    continue
+            out_lines.append(line)
+        for k, v in overrides.items():
+            if k not in seen:
+                out_lines.append(f"{k}={v}")
+        if getattr(args, "tour_stage", None):
+            out_lines.append("particle_budget=3")
+        (run_dir / "metal_graphics").write_text("\n".join(out_lines) + "\n", encoding="utf-8")
+        return
     lines = [
         f"dynamic_lighting={int(args.dynamic_lighting)}",
         f"shadow_quality={args.shadow_quality}",
@@ -1257,6 +1287,7 @@ def main() -> int:
     parser.add_argument("--capture-png", type=Path, help="Optional explicit path for STORM_METAL_CAPTURE_PNG")
     parser.add_argument("--capture-frame", type=int, default=320, help="Frame index for STORM_METAL_CAPTURE_PNG (default 320)")
     parser.add_argument("--aa-mode", type=int, default=2, choices=(0, 1, 2, 3), help="0=Off,1=FXAA,2=MSAA4,3=MSAA4FXAA")
+    parser.add_argument("--match-player-graphics", action="store_true", help="Copy live player metal_graphics flags (AA, shadows, lighting, particle_budget) instead of CLI defaults")
     parser.add_argument("--upscaling", type=int, default=0, choices=(0, 1, 2, 3))
     parser.add_argument("--vsync", type=int, default=1, choices=(0, 1))
     parser.add_argument("--fullscreen", type=int, default=1, choices=(0, 1))

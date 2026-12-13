@@ -80,6 +80,8 @@ class AICannon
     float CalcHeightFireAngle(float _fSpeedV0, const CVECTOR &vOur, const CVECTOR &vEnemy) const;
     float CalcHeightFireAngle(float _fSpeedV0, const CVECTOR &vOur, const CVECTOR &vEnemy, bool fixedFrame,
                               float heightScale) const;
+    static float CalcCharacterAirDragK(ATTRIBUTES *ch, uint32_t cannonType);
+    static float CalcDragLimitedDistance(float vacuumDistance, float dragK);
     bool CanFireTo(const CVECTOR &vFirePos, bool horizontalOnly = false) const;
     bool Fire(float fSpeedV0, const CVECTOR &vFirePos, float fireDelay = -1.f, int32_t targetIndex = -1,
               float rawFireAngle = std::numeric_limits<float>::quiet_NaN());

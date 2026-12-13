@@ -371,7 +371,8 @@ fragment float4 aim_volume_fs(float4 pixel [[position]],
   // receiver on that same texel when aiming follows an early HUD boundary.
   uint2 relationSize=uint2(relationDepth.get_width(),relationDepth.get_height());
   uint2 relationPixel=min(uint2((float2(pixelIndex)+.5f)*float2(relationSize)/float2(size)),relationSize-1u);
-  bool depthMatchesModel=hasReceiver&&u.receiverFlags.w&&relationDepth.read(relationPixel).r==depth;
+  float relDepth=u.receiverFlags.w?relationDepth.read(relationPixel).r:-1.f;
+  bool depthMatchesModel=hasReceiver&&u.receiverFlags.w&&abs(relDepth-depth)<=max(1.e-4f,depth*5.e-3f);
   uint2 identity=depthMatchesModel?relation.read(relationPixel).xy:uint2(0u);
   bool actualModel=depthMatchesModel&&identity.x!=0u;
   bool actualWater=actualModel&&(identity.x&0x20000000u);
@@ -392,8 +393,8 @@ fragment float4 aim_volume_fs(float4 pixel [[position]],
   bool coloredReceiver=receiverToken!=0u;
   float daylight=u.surfaceStyle.x;
   float waterStrength=actualWater?mix(.75f,1.f,daylight):1.f;
-  float fillAlpha=(actualWater?.19f:.08f)*coverage*readiness*waterStrength;
-  float lineAlpha=(actualWater?.63f:(coloredReceiver?.42f:.48f))*contour*readiness*waterStrength;
+  float fillAlpha=(actualWater?.18f:.08f)*coverage*readiness*waterStrength;
+  float lineAlpha=(actualWater?.72f:(coloredReceiver?.42f:.48f))*contour*readiness*waterStrength;
   uint rgb=identity.y;
   float3 tint=coloredReceiver?float3(float((rgb>>16)&255u),float((rgb>>8)&255u),float(rgb&255u))/255.f:
       float3(.85098f,.88627f,.89412f);

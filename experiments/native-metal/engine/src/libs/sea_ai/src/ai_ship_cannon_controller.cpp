@@ -512,7 +512,12 @@ float AIShipCannonController::CalcBortFireDistance(const AISHIP_BORT &bort, floa
         height /= AICannon::GetBallisticHeightScale(GetAIShip()->GetACharacter());
         angle = manual_aim::maximumRangeElevation(height, speed, roll + bort.fFireAngMin, angle, AIHelper::fGravity);
     }
-    const float dist = AICannon::CalcMaxFireDistance(height, speed, angle);
+    const float vacDist = AICannon::CalcMaxFireDistance(height, speed, angle);
+    auto *ch = GetAIShip() ? GetAIShip()->GetACharacter() : nullptr;
+    auto *cTypeAttr = ch ? ch->FindAClass(ch, "Ship.Cannons.Type") : nullptr;
+    const uint32_t cannonType = cTypeAttr ? cTypeAttr->GetAttributeAsDword() : 0u;
+    const float dragK = ch ? AICannon::CalcCharacterAirDragK(ch, cannonType) : 0.f;
+    const float dist = AICannon::CalcDragLimitedDistance(vacDist, dragK);
     if (const float overrideRange = GetEnemyCannonRangeOverride(); overrideRange > 0.f)
         return std::min(dist, overrideRange);
     return dist;
@@ -633,8 +638,11 @@ CVECTOR AIShipCannonController::GetFirePos(const CVECTOR &vFireDir, float fDista
         : gun->CalcHeightFireAngle(speed,muzzle,solution.target);
     const float height=AimHeightScale(GetAIShip()->GetACharacter());
     if(height<=0.f)return {1e5f,0.f,1e5f};
+    auto *ch=GetAIShip()->GetACharacter();
+    auto *cTypeAttr=ch?ch->FindAClass(ch,"Ship.Cannons.Type"):nullptr;
+    const float dragK=ch?AICannon::CalcCharacterAirDragK(ch,cTypeAttr?cTypeAttr->GetAttributeAsDword():0u):0.f;
     const auto curve=manual_aim::trajectory(muzzle,solution.target,speed,angle,0.f,height,AIHelper::fGravity,
-        std::isfinite(solution.rawFireAngle) || AICannon::UsesFixedBallisticFrame(GetAIShip()->GetACharacter()));
+        std::isfinite(solution.rawFireAngle) || AICannon::UsesFixedBallisticFrame(GetAIShip()->GetACharacter()), dragK);
     float lo=0.f,hi=curve.timeToHeight(-20.f);
     for(int i=0;i<24;++i){const float mid=(lo+hi)*.5f;if(((curve.at(mid)-muzzle)|flat)<fDistance)lo=mid;else hi=mid;}
     return curve.at((lo+hi)*.5f);
@@ -1449,7 +1457,9 @@ bool AIShipCannonController::ManualGunCanReach(const AICannon &gun,const AISHIP_
     const float heightScale=fixedFrame?AICannon::GetBallisticHeightScale(character):1.f;
     CVECTOR solverTarget=target;
     if(fixedFrame)solverTarget.y=muzzle.y+(target.y-muzzle.y)/heightScale;
-    if(!std::isfinite(rawFireAngle)&&!manual_aim::reachable(muzzle,solverTarget,speed,AIHelper::fGravity))return false;
+    auto *cTypeAttr=character?character->FindAClass(character,"Ship.Cannons.Type"):nullptr;
+    const float dragK=character?AICannon::CalcCharacterAirDragK(character,cTypeAttr?cTypeAttr->GetAttributeAsDword():0u):0.f;
+    if(!std::isfinite(rawFireAngle)&&!manual_aim::reachable(muzzle,solverTarget,speed,AIHelper::fGravity,dragK))return false;
     const float elevation=std::isfinite(rawFireAngle)?rawFireAngle:gun.CalcHeightFireAngle(speed,muzzle,target,fixedFrame,heightScale);
     const float relative=elevation-GetBortHeightAngle(bort);
     const bool subMode=GetAIShip()->GetShipBasePointer()&&GetAIShip()->GetShipBasePointer()->HasSubmarineMode();
@@ -1619,7 +1629,11 @@ bool AIShipCannonController::BuildManualAimSolution(const CVECTOR &camera,const 
         const float angle=manual_aim::maximumRangeElevation(muzzle.y/ballisticHeight,speed,
             fixedFrame ? roll+bort->fFireAngMin : -PI*.5f,
             fixedFrame ? roll+GetBortMaxFireAngle(*bort) : PI*.5f,AIHelper::fGravity);
-        const float reach=AICannon::CalcMaxFireDistance(std::max(.01f,muzzle.y)/ballisticHeight,speed,angle);
+        auto *ch=GetAIShip()->GetACharacter();
+        auto *cTypeAttr=ch?ch->FindAClass(ch,"Ship.Cannons.Type"):nullptr;
+        const float dragK=ch?AICannon::CalcCharacterAirDragK(ch,cTypeAttr?cTypeAttr->GetAttributeAsDword():0u):0.f;
+        const float reach=AICannon::CalcDragLimitedDistance(
+            AICannon::CalcMaxFireDistance(std::max(.01f,muzzle.y)/ballisticHeight,speed,angle), dragK);
         range=std::max(range,reach);
         legalRangeDisks.push_back({muzzle,reach});
         if(!manual_aim::farRayLimit(camera,muzzle,flat,reach,commonFar))return false;
@@ -1634,7 +1648,20 @@ bool AIShipCannonController::BuildManualAimSolution(const CVECTOR &camera,const 
     AimWorld world(GetAIShip());
     const float pickLength=range+(camera-GetAIShip()->GetPos()).GetLength()+world.waveBound;
     const CVECTOR forward=!direction;
-    const AimHit hit=world.traceSelection(camera,camera+forward*pickLength);
+    AimHit hit=world.traceSelection(camera,camera+forward*pickLength);
+    const bool aboveWater = !world.sea || camera.y >= world.sea->WaveXZ(camera.x, camera.z);
+    if(!hit.valid && aboveWater && forward.y < -1e-4f)
+    {
+        const float waterT = -camera.y / forward.y;
+        if(waterT > 0.f && waterT < 8000.f)
+        {
+            hit.valid = true;
+            hit.surface = 0;
+            hit.point = camera + forward * waterT;
+            if(world.sea) hit.point.y = world.sea->WaveXZ(hit.point.x, hit.point.z);
+            hit.normal = CVECTOR(0.f, 1.f, 0.f);
+        }
+    }
     float selectedDepth=hit.valid?((hit.point-camera)|forward):pickLength;
     ATTRIBUTES *rangeCharacter=hit.character;
     // The invisible range region keeps its unzoomed angular support and grows
@@ -1684,13 +1711,13 @@ bool AIShipCannonController::BuildManualAimSolution(const CVECTOR &camera,const 
     }
     std::sort(apertureGeometry.candidates.begin(),apertureGeometry.candidates.end(),
         [](const auto &a,const auto &b){return a.first<b.first;});
-    bool rangePicked=hit.valid && (fixedFrame || hit.surface!=0);
+    bool rangePicked=hit.valid;
     for(const auto &[depth,point]:apertureGeometry.candidates)
     {
         if(depth>=selectedDepth)break;
         const float distance=(point-camera).GetLength();
         const auto real=world.traceSelection(camera,camera+(!(point-camera))*(distance+.05f));
-        if(!real.valid || (!fixedFrame && real.surface==0))continue;
+        if(!real.valid)continue;
         const float actualDepth=(real.point-camera)|forward;
         if(manual_aim::insideRangeAperture(real.point-camera,forward,right,up,tx*1.0001f,ty*1.0001f)&&actualDepth<selectedDepth)
         {selectedDepth=actualDepth;rangeCharacter=real.character;rangePicked=true;}
@@ -1715,7 +1742,16 @@ bool AIShipCannonController::BuildManualAimSolution(const CVECTOR &camera,const 
         }
     }
     const bool subCamera = world.sea && camera.y < world.sea->WaveXZ(camera.x, camera.z);
-    if(rangePicked)solution.target=manual_aim::centerRangeTarget(camera,forward,targetDepth);
+    if(rangePicked)
+    {
+        solution.target=manual_aim::centerRangeTarget(camera,forward,targetDepth);
+        if(!rangeCharacter && hit.valid && hit.surface==0 && !subCamera && ((solution.target-camera)|flat) > commonFar)
+        {
+            CVECTOR clamped(camera.x + flat.x * commonFar, 0.f, camera.z + flat.z * commonFar);
+            if(world.sea) clamped.y = world.sea->WaveXZ(clamped.x, clamped.z);
+            solution.target = clamped;
+        }
+    }
     else if(subCamera)solution.target=camera+forward*std::min(commonFar,pickLength);
     else solution.target=CVECTOR(camera.x,0.f,camera.z)+flat*commonFar;
     if(!rangePicked)
@@ -1774,6 +1810,20 @@ bool AIShipCannonController::BuildManualAimSolution(const CVECTOR &camera,const 
             targetShip=nullptr;
             prepareGuns();
         }
+        else if(!targetShip && hit.valid && hit.surface==0 && !subCamera)
+        {
+            const CVECTOR shipPos = GetAIShip()->GetPos();
+            for(float minDist : {45.f, 80.f, 130.f})
+            {
+                if(minDist > commonFar) break;
+                CVECTOR nearWater(shipPos.x + flat.x * minDist, 0.f, shipPos.z + flat.z * minDist);
+                if(world.sea) nearWater.y = world.sea->WaveXZ(nearWater.x, nearWater.z);
+                solution.target = nearWater;
+                solution.character = nullptr; rangeCharacter = nullptr;
+                prepareGuns();
+                if(!solution.guns.empty()) break;
+            }
+        }
     }
     if(IsSingleFireMode())SelectSingleGun(solution);
     solution.previewCharacter=rangeCharacter;
@@ -1824,8 +1874,24 @@ void AIShipCannonController::DrawManualAimOverlay(const CVECTOR &direction,const
     const bool fixedFrame=std::isfinite(solution.rawFireAngle) ||
         AICannon::UsesFixedBallisticFrame(GetAIShip()->GetACharacter());
     if(height<=0.f)return;
-    const auto spread=AimLiveSpread(GetAIShip()->GetACharacter());
+    auto spread=AimLiveSpread(GetAIShip()->GetACharacter());
     if(spread.azimuth<=0.f||spread.elevation<=0.f||spread.speed<=0.f)return;
+    if(auto *ch=GetAIShip()->GetACharacter())
+    {
+        if(auto *charge=ch->FindAClass(ch,"Ship.Cannons.Charge.Type"))
+        {
+            const uint32_t goodIdx=charge->GetAttributeAsDword();
+            auto *goods=static_cast<VDATA *>(core.GetScriptVariable("Goods"));
+            auto *good=goods&&goods->IsArray()&&goodIdx<goods->GetElementsNum()?goods->GetAClass(goodIdx):nullptr;
+            const char *goodName=good?good->GetAttribute("Name"):nullptr;
+            if(goodName&&storm::iEquals(goodName,"Grapes"))
+            {
+                spread.azimuth=std::hypot(spread.azimuth,0.115f);
+                spread.elevation=std::hypot(spread.elevation,0.055f);
+                spread.speed=std::hypot(spread.speed,speed*0.10f);
+            }
+        }
+    }
     std::vector<AimPath> paths;
     std::vector<std::pair<const AICannon *,AimPath>> nominalPaths;
     paths.reserve(solution.guns.size()+40);
@@ -1838,12 +1904,15 @@ void AIShipCannonController::DrawManualAimOverlay(const CVECTOR &direction,const
     auto angleFor=[&](const AICannon *gun,const CVECTOR &muzzle,const CVECTOR &aim)
     {return std::isfinite(solution.rawFireAngle)?solution.rawFireAngle:gun->CalcHeightFireAngle(speed,muzzle,aim);};
     // Every valid gun participates. Locator order is irrelevant.
+    auto *aimCh=GetAIShip()->GetACharacter();
+    auto *aimCType=aimCh?aimCh->FindAClass(aimCh,"Ship.Cannons.Type"):nullptr;
+    const float aimDragK=aimCh?AICannon::CalcCharacterAirDragK(aimCh,aimCType?aimCType->GetAttributeAsDword():0u):0.f;
     for(const auto *gun:solution.guns)
     {
         const CVECTOR muzzle=gun->GetPos();
         const CVECTOR aim=aimFor(gun);
         const float angle=angleFor(gun,muzzle,aim);
-        const auto path=AimMarch(manual_aim::trajectory(muzzle,aim,speed,angle,0.f,height,AIHelper::fGravity,fixedFrame),world);
+        const auto path=AimMarch(manual_aim::trajectory(muzzle,aim,speed,angle,0.f,height,AIHelper::fGravity,fixedFrame,aimDragK),world);
         paths.push_back(path);nominalPaths.push_back({gun,path});
     }
     // Dispersion samples use the battery's spatial support guns, not first/last
@@ -1879,7 +1948,7 @@ void AIShipCannonController::DrawManualAimOverlay(const CVECTOR &direction,const
             const float elevation=spread.elevation*((n&1)?1.f:-1.f);
             const float yaw=spread.azimuth*((n&2)?1.f:-1.f);
             const float v=speed+spread.speed*((n&4)?1.f:-1.f);
-            paths.push_back(AimMarch(manual_aim::trajectory(muzzle,aim,v,angle+elevation,yaw,height,AIHelper::fGravity,fixedFrame),world));
+            paths.push_back(AimMarch(manual_aim::trajectory(muzzle,aim,v,angle+elevation,yaw,height,AIHelper::fGravity,fixedFrame,aimDragK),world));
         }
     }
     paths.erase(std::remove_if(paths.begin(),paths.end(),[](const AimPath &p){return !p.hit.valid||p.end<=0.f;}),paths.end());
@@ -1911,47 +1980,52 @@ void AIShipCannonController::DrawManualAimOverlay(const CVECTOR &direction,const
         const float da=solution.gunTargets[a]|targetAxis,db=solution.gunTargets[b]|targetAxis;
         return da!=db?da<db:(solution.guns[a]->GetPos()|targetAxis)<(solution.guns[b]->GetPos()|targetAxis);
     });
-    const float nodes[]={-.7745966692f,0.f,.7745966692f};
-    const double weights[]={5./18.,4./9.,5./18.};
-    for(size_t rank=0;rank<targetOrder.size();++rank)
+    // 6-point octahedral quadrature matches the exact 2nd-order covariance (E[x^2]=1/3)
+    // of the 3x3x3 Gauss-Legendre grid at 4.5x lower cost, capped to <=8 evenly spaced guns.
+    constexpr std::array<std::array<float,3>,6> quadOffsets{{
+        {-1.f, 0.f, 0.f}, {1.f, 0.f, 0.f},
+        {0.f, -1.f, 0.f}, {0.f, 1.f, 0.f},
+        {0.f, 0.f, -1.f}, {0.f, 0.f, 1.f}
+    }};
+    const size_t totalGuns = targetOrder.size();
+    const size_t sampleGunCount = std::min<size_t>(totalGuns, 8u);
+    densitySamples.reserve(6 * sampleGunCount);
+    for(size_t sIdx = 0; sIdx < sampleGunCount; ++sIdx)
     {
+        const size_t rank = sampleGunCount > 1 ? (sIdx * (totalGuns - 1)) / (sampleGunCount - 1) : 0;
         const auto *gun=solution.guns[targetOrder[rank]];
-        const size_t group=rank*contactGroups/targetOrder.size();
+        const size_t group=rank*contactGroups/totalGuns;
         const CVECTOR muzzle=gun->GetPos(),aim=aimFor(gun);
         const float angle=angleFor(gun,muzzle,aim);
-        for(unsigned yaw=0;yaw<3;++yaw)for(unsigned v=0;v<3;++v)for(unsigned elevation=0;elevation<3;++elevation)
+        constexpr double weight = 1.0 / 6.0;
+        for(const auto &q : quadOffsets)
         {
-            const auto curve=manual_aim::trajectory(muzzle,aim,speed+spread.speed*nodes[v],
-                angle+spread.elevation*nodes[elevation],spread.azimuth*nodes[yaw],height,AIHelper::fGravity,fixedFrame);
-            const double weight=weights[yaw]*weights[v]*weights[elevation];
+            const auto curve=manual_aim::trajectory(muzzle,aim,speed+spread.speed*q[1],
+                angle+spread.elevation*q[2],spread.azimuth*q[0],height,AIHelper::fGravity,fixedFrame,aimDragK);
             const float bottomFloor = std::min(-world.waveBound - 1.f, curve.origin.y - 12.f);
-    const float limit=curve.timeToHeight(bottomFloor);
+            const float limit=curve.timeToHeight(bottomFloor);
             densitySamples.push_back({curve,weight,limit,{curve,axis,limit}});
             float waterTime=curve.timeToHeight(0.f);
-            // Reproject each sample to the current wave, not the y=0 plane.
-            // Successive height samples account for the horizontal shift of
-            // the descending trajectory without tracing world geometry again.
-            if(world.sea)
-                for(int iteration=0;iteration<3 && waterTime>0.f;++iteration)
+            if(world.sea && std::isfinite(waterTime) && waterTime>0.f)
+            {
+                CVECTOR p, v;
+                curve.integrate(waterTime, p, v);
+                const float waveHeight=world.sea->WaveXZ(p.x,p.z);
+                if(std::isfinite(waveHeight) && v.y < -0.5f)
                 {
-                    const auto p=curve.at(waterTime);
-                    const float waveHeight=world.sea->WaveXZ(p.x,p.z);
-                    if(!std::isfinite(waveHeight))break;
-                    const float adjusted=curve.timeToHeight(waveHeight);
-                    if(!std::isfinite(adjusted)||adjusted<=0.f)break;
-                    if(std::fabs(adjusted-waterTime)<1e-4f){waterTime=adjusted;break;}
-                    waterTime=adjusted;
+                    const float adjusted = waterTime + (waveHeight - p.y) / v.y;
+                    if(std::isfinite(adjusted) && adjusted > 0.f) waterTime = adjusted;
                 }
+            }
             if(std::isfinite(waterTime)&&waterTime>0.f)
             {const auto point=curve.at(waterTime);waterMoments[group].add(point,weight);allWater.add(point,weight);}
             float contactTime=std::numeric_limits<float>::infinity();
-            manual_aim::forEachPlaneTime(curve,axis,aim|axis,
-                limit,
+            densitySamples.back().query.forEach(aim|axis,
                 [&](float t){if(t>1e-5f)contactTime=std::min(contactTime,t);});
             if(std::isfinite(contactTime))
             {
                 solidMoments[group].add(curve.at(contactTime),weight);
-                solidDirections[group]+=(curve.velocity+curve.acceleration*contactTime)*float(weight);
+                solidDirections[group]+=curve.tangent(contactTime)*float(weight);
             }
         }
     }

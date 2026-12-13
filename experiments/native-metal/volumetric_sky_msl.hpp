@@ -637,8 +637,9 @@ SkyAirField skyAirField(float3 direction,constant SkyWeather&weather,texture2d<f
     float3 nightAmbient=mix(float3(.035f,.045f,.065f),float3(.075f,.095f,.135f),0.5f);
     float nightFactor=1.f-max(daylight,twilight);
     
-    // Reduce twilight glow slightly at night to prevent a sharp stripe
-    float glow=twilight*horizon*max(0.f,dot(d,float3(sun.x,0,sun.z)))*.25f;
+    // Reduce twilight glow slightly at night and fade cleanly below geometric y=0
+    // so high-altitude cameras never see a flat smeared solar band below the horizon.
+    float glow=twilight*horizon*max(0.f,dot(d,float3(sun.x,0,sun.z)))*.25f*smoothstep(-.04f,.015f,direction.y);
     float3 color=mix(fog*float3(.22f,.42f,.72f),fog,horizon);
     // Darken sky at horizon explicitly at night if it is a clear sky
     if(nightFactor>0.01f){ color = mix(color, nightAmbient, nightFactor * horizon); }

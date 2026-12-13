@@ -629,6 +629,61 @@ fragment AimReceiverO fs_deck_skyfog_aim(STORM_DECK_INPUT,STORM_DECK_MAPS,STORM_
  sunDepthsReady=true;sunDepthsCoverWater=waterReceiver;sunDepthPacketCount=packets.size();
  return true;
  }
+ // Top-down orthographic roof heightmap rendered from the same shadow-caster packets
+ // (buildings, church roofs, awnings, ship decks/cabins, never sea water).
+ bool renderTopDownDepth(id<MTLDevice>device,id<MTLCommandBuffer>command,id<MTLTexture>targetMap,
+                         uint32_t resolution,simd_float3 eyeWorld,float coverage,float topOffset,
+                         float depthEnvelope,simd_float2&outCenterXZ,float&outTopY){
+  if(!device||!command||!targetMap||packets.empty())return false;
+  if(!caster||!rawCaster||!skinnedCaster||!writeDepth)return false;
+  const float texel=coverage/float(resolution);
+  const float cx=std::round(eyeWorld.x/texel)*texel;
+  const float cz=std::round(eyeWorld.z/texel)*texel;
+  outCenterXZ={cx,cz};
+  outTopY=eyeWorld.y+topOffset;
+  const simd_float3 centerPacket={cx+worldOrigin.x,eyeWorld.y+worldOrigin.y,cz+worldOrigin.z};
+  const float halfCov=coverage*.5f;
+  // Top-down ortho: X -> ndc.x, Z -> ndc.y, -Y -> depth in [0, 1] starting at centerPacket.y + topOffset.
+  simd_float4x4 topLight{};
+  topLight.columns[0]={1.f/halfCov,0.f,0.f,0.f};
+  topLight.columns[1]={0.f,0.f,-1.f/depthEnvelope,0.f};
+  topLight.columns[2]={0.f,1.f/halfCov,0.f,0.f};
+  topLight.columns[3]={-centerPacket.x/halfCov,-centerPacket.z/halfCov,(centerPacket.y+topOffset)/depthEnvelope,1.f};
+  auto pass=[MTLRenderPassDescriptor renderPassDescriptor];
+  pass.depthAttachment.texture=targetMap;
+  pass.depthAttachment.loadAction=MTLLoadActionClear;
+  pass.depthAttachment.storeAction=MTLStoreActionStore;
+  pass.depthAttachment.clearDepth=1.0;
+  auto e=[command renderCommandEncoderWithDescriptor:pass];
+  if(!e)return false;
+  [e setDepthStencilState:writeDepth];
+  [e setFrontFacingWinding:MTLWindingClockwise];
+  [e setViewport:MTLViewport{0,0,double(resolution),double(resolution),0,1}];
+  [e setDepthBias:0 slopeScale:0.5 clamp:0];
+  DrawBindings depthBindings;
+  for(size_t i=0;i<packets.size();++i){
+   const auto&p=packets[i];
+   if(!p.casterEnabled)continue;
+   if(!p.skinPalette&&knownRegistryBounds(p)){
+    const auto&b=p.registryBounds;
+    if(b.maximum.x<centerPacket.x-halfCov-2.f||b.minimum.x>centerPacket.x+halfCov+2.f||
+       b.maximum.z<centerPacket.z-halfCov-2.f||b.minimum.z>centerPacket.z+halfCov+2.f)continue;
+   }
+   Uniform depthU{};
+   depthU.mvp=p.mvp;
+   depthU.lightWorld=simd_mul(topLight,p.world);
+   depthU.parameters={p.modulation,float(p.alphaTest),p.alphaRef,float(p.alphaFunc)};
+   depthBindings.common(e,p,p.skinPalette?skinnedCaster:(p.raw?rawCaster:caster));
+   [e setVertexBytes:&depthU length:sizeof(depthU) atIndex:1];
+   if(p.raw)[e setVertexBytes:&p.rawCaster length:sizeof(p.rawCaster) atIndex:3];
+   if(p.skinPalette){SkinUniform skin{p.boneCount,{0,0,0}};depthBindings.skin(e,p);[e setVertexBytes:&skin length:sizeof(skin) atIndex:5];}
+   [e setFragmentBytes:&depthU length:sizeof(depthU) atIndex:1];
+   depthBindings.material(e,p,0);
+   draw(e,p);
+  }
+  [e endEncoding];
+  return true;
+ }
  bool encode(id<MTLDevice>device,id<MTLCommandBuffer>command,id<MTLTexture>color,id<MTLTexture>depth,simd_float3 eye,simd_float3 direction,bool receivers=true,simd_float4x4*outLight=nullptr){
  if(receivers&&resolved)return applied;if(receivers)resolved=true;if(!renderSunDepths(device,command,color,depth,eye,direction))return false;
  if(outLight)*outLight=cachedNearLight;

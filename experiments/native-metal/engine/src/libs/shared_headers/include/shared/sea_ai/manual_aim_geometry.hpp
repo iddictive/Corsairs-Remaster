@@ -39,10 +39,16 @@ float waterContact(const CVECTOR &a, const CVECTOR &b, Height height)
     }
     return 2.f;
 }
-inline bool reachable(const CVECTOR &from, const CVECTOR &to, float speed, float gravity)
+inline bool reachable(const CVECTOR &from, const CVECTOR &to, float speed, float gravity, float dragK = 0.f)
 {
     const CVECTOR d = to - from;
-    const double r2 = double(d.x)*d.x + double(d.z)*d.z;
+    double r = std::sqrt(double(d.x)*d.x + double(d.z)*d.z);
+    if (dragK > 1e-5f && r > 1.0)
+    {
+        const double kEff = 0.72 * double(dragK);
+        r = std::expm1(std::min(1.6, kEff * r)) / kEff;
+    }
+    const double r2 = r * r;
     const double b = double(gravity)*d.y - double(speed)*speed;
     const double c = r2 + double(d.y)*d.y;
     return finite(from) && finite(to) && std::isfinite(speed) && std::isfinite(gravity) && speed > 0.f && gravity > 0.f && r2 > 1e-8 &&
@@ -69,18 +75,69 @@ inline bool farRayLimit(const CVECTOR &camera,const CVECTOR &muzzle,const CVECTO
 struct Trajectory
 {
     CVECTOR origin, velocity, acceleration;
-    CVECTOR at(float t) const { return origin + velocity*t + acceleration*(0.5f*t*t); }
-    CVECTOR tangent(float t) const { return velocity + acceleration*t; }
+    float dragK = 0.f;
+    void integrate(float t, CVECTOR &pos, CVECTOR &vel) const
+    {
+        if (dragK <= 1e-6f || t <= 0.f)
+        {
+            pos = origin + velocity * t + acceleration * (0.5f * t * t);
+            vel = velocity + acceleration * t;
+            return;
+        }
+        constexpr int substeps = 8;
+        const float dt = t / float(substeps);
+        pos = origin;
+        vel = velocity;
+        for (int i = 0; i < substeps; ++i)
+        {
+            const CVECTOR prev = vel;
+            const float spd = std::sqrt(std::max(0.f, ~prev));
+            vel += (acceleration - prev * (dragK * spd)) * dt;
+            pos += (prev + vel) * (0.5f * dt);
+        }
+    }
+    CVECTOR at(float t) const
+    {
+        if (dragK <= 1e-6f) return origin + velocity*t + acceleration*(0.5f*t*t);
+        CVECTOR p, v; integrate(t, p, v); return p;
+    }
+    CVECTOR tangent(float t) const
+    {
+        if (dragK <= 1e-6f) return velocity + acceleration*t;
+        CVECTOR p, v; integrate(t, p, v); return v;
+    }
     float timeToHeight(float height) const
     {
         const double g = -acceleration.y, h = double(origin.y)-height, v = velocity.y;
         if (g <= 0.0 || h < 0.0) return 0.f;
         const double root = std::sqrt(v*v + 2.0*g*h);
-        return float(v >= 0.0 ? (v+root)/g : 2.0*h/(root-v));
+        const float vacT = float(v >= 0.0 ? (v+root)/g : 2.0*h/(root-v));
+        if (dragK <= 1e-6f) return vacT;
+        const float dt = std::max(0.02f, vacT * 0.11f);
+        CVECTOR pos = origin;
+        CVECTOR vel = velocity;
+        float t = 0.f;
+        for (int iter = 0; iter < 24; ++iter)
+        {
+            const float prevY = pos.y;
+            const CVECTOR prevVel = vel;
+            const float spd = std::sqrt(std::max(0.f, ~prevVel));
+            vel += (acceleration - prevVel * (dragK * spd)) * dt;
+            pos += (prevVel + vel) * (0.5f * dt);
+            if (pos.y <= height)
+            {
+                const float denom = prevY - pos.y;
+                const float frac = denom > 1e-6f ? std::clamp((prevY - height) / denom, 0.f, 1.f) : 0.f;
+                return t + dt * frac;
+            }
+            t += dt;
+        }
+        return t;
     }
 };
 inline Trajectory trajectory(const CVECTOR &muzzle, const CVECTOR &target, float speed, float angle,
-                             float azimuthDelta, float heightScale, float gravity, bool fixedFrame = false)
+                             float azimuthDelta, float heightScale, float gravity, bool fixedFrame = false,
+                             float dragK = 0.f)
 {
     const CVECTOR d = target-muzzle;
     const float raw = fixedFrame ? 0.f : std::atan2(d.y, std::sqrt(d.x*d.x+d.z*d.z));
@@ -91,7 +148,7 @@ inline Trajectory trajectory(const CVECTOR &muzzle, const CVECTOR &target, float
     const float vx = speed*(A*std::cos(angle)+B*std::sin(angle));
     const float vy = speed*(B*std::cos(angle)+C*std::sin(angle));
     return {muzzle, forward*vx+CVECTOR(0.f,vy,0.f),
-            forward*(-gravity*B)+CVECTOR(0.f,-gravity*C,0.f)};
+            forward*(-gravity*B)+CVECTOR(0.f,-gravity*C,0.f), dragK};
 }
 template<class Hit> struct MarchResult { float end; Hit hit; };
 // Preview callers supply a pure nearest-receiver query. A missed hull sample
@@ -262,15 +319,66 @@ inline std::vector<float> angularEvents(const std::vector<Point> &a,const std::v
 struct PlaneQuery
 {
     double a=0.,b=0.,origin=0.;float end;bool valid;
+    bool hasDragSamples=false;
+    std::array<float, 13> dragTimes{};
+    std::array<float, 13> dragStations{};
     PlaneQuery(const Trajectory &path,const CVECTOR &axis,float limit):end(limit),
         valid(finite(path.origin)&&finite(path.velocity)&&finite(path.acceleration)&&finite(axis)&&
             std::isfinite(limit)&&limit>=0.f&&~axis>=1e-12f)
     {
-        if(valid){a=.5*double(path.acceleration|axis);b=double(path.velocity|axis);origin=double(path.origin|axis);}
+        if(valid)
+        {
+            a=.5*double(path.acceleration|axis);b=double(path.velocity|axis);origin=double(path.origin|axis);
+            if(path.dragK > 1e-6f && limit > 1e-5f)
+            {
+                hasDragSamples = true;
+                constexpr int N = 12;
+                constexpr int substeps = 2;
+                const float dt = limit / float(N * substeps);
+                CVECTOR pos = path.origin;
+                CVECTOR vel = path.velocity;
+                dragTimes[0] = 0.f;
+                dragStations[0] = pos | axis;
+                for(int i = 1; i <= N; ++i)
+                {
+                    for(int s = 0; s < substeps; ++s)
+                    {
+                        const CVECTOR prev = vel;
+                        const float spd = std::sqrt(std::max(0.f, ~prev));
+                        vel += (path.acceleration - prev * (path.dragK * spd)) * dt;
+                        pos += (prev + vel) * (0.5f * dt);
+                    }
+                    dragTimes[i] = limit * float(i) / float(N);
+                    dragStations[i] = pos | axis;
+                }
+            }
+        }
     }
     template<class Visit> void forEach(float station,Visit visit) const
     {
         if(!valid||!std::isfinite(station))return;
+        if(hasDragSamples)
+        {
+            constexpr int N = 12;
+            float prevVal = dragStations[0] - station;
+            std::array<float, 4> hits{};
+            size_t hitCount = 0;
+            for(int i = 1; i <= N && hitCount < hits.size(); ++i)
+            {
+                const float curVal = dragStations[i] - station;
+                if((prevVal <= 0.f && curVal >= 0.f) || (prevVal >= 0.f && curVal <= 0.f))
+                {
+                    const float denom = curVal - prevVal;
+                    const float frac = std::fabs(denom) > 1e-9f ? std::clamp(-prevVal / denom, 0.f, 1.f) : 0.5f;
+                    const float hitT = dragTimes[i - 1] + (dragTimes[i] - dragTimes[i - 1]) * frac;
+                    if(hitCount == 0 || std::fabs(hitT - hits[hitCount - 1]) >= 1e-4f)
+                        hits[hitCount++] = hitT;
+                }
+                prevVal = curVal;
+            }
+            for(size_t k = 0; k < hitCount; ++k) visit(hits[k]);
+            return;
+        }
         std::array<float,2> times;size_t count=0;
         const double c=origin-station;
         auto add=[&](double t)

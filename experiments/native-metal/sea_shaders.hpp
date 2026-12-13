@@ -270,8 +270,8 @@ float4 seaWaterHalo(float4 base,SeaO o,constant SeaU& u,float localTrans=1.f) {
     base.rgb=saturate(base.rgb+float3(206.f/255.f,128.f/255.f,1.f)*ring);
     return base;
 }
-struct SeaAimOutput {float4 color [[color(0)]];float depth [[color(1)]];uint2 identity [[color(2)]];float receiverDepth [[depth(any)]];};
-SeaAimOutput seaAimOutput(float4 color,SeaO o,uint2 identity) {return {color,o.position.z,identity,o.position.z};}
+struct SeaAimOutput {float4 color [[color(0)]];float depth [[color(1)]];uint2 identity [[color(2)]];};
+SeaAimOutput seaAimOutput(float4 color,SeaO o,uint2 identity) {return {color,o.position.z,identity};}
 // Auxiliary receiver stamping must not shade water a second time.
 fragment SeaAimOutput sea_identity_fs(SeaO o [[stage_in]],constant uint2& identity [[buffer(7)]]) {
     return seaAimOutput(float4(0),o,identity);

@@ -752,10 +752,13 @@ bool SHIP::StartPhonkLaserWork() try
         CVECTOR contour[128]; int32_t count = 0;
         const auto visible = model->mtx;
         BuildContour(contour, count, 1.f); model->mtx = visible; model->Update();
-        if (count < 3 || count > 128) return false;
-        work.originalContour.assign(contour, contour + count);
-        work.originalArea = contourArea(work.originalContour);
-        if (bKeelContour) work.originalKeel.assign(std::begin(vKeelContour), std::end(vKeelContour));
+        if (count >= 3 && count <= 128)
+        {
+            work.originalContour.assign(contour, contour + count);
+            work.originalArea = contourArea(work.originalContour);
+            if (bKeelContour) work.originalKeel.assign(std::begin(vKeelContour), std::end(vKeelContour));
+        }
+        else if (!plane.beams.empty()) return false;
     }
     if(work.request.releaseOnly||!plane.beams.empty())work.contour=work.originalContour;
     else if (!clipHullWaterline(work.originalContour, cutField(plane), phonkLaser.materialReady, work.contour))
@@ -814,7 +817,11 @@ bool SHIP::StartPhonkLaserWork() try
         // Capture this geometry's remaining buffer allowance. The worker debits
         // only actual outputs; untouched later nodes need no reserved fragment.
         if (!node->geo->CaptureLaserInput(uint64_t(blots_id), nodeCutField(model->mtx, node, plane), budget,
-                                          support, target.input)) return false;
+                                          support, target.input)) {
+            // Never let a non-root decorative/child node abort a planar hull cleavage.
+            if (n != 0 && plane.beams.empty()) continue;
+            return false;
+        }
         target.input.releaseOnly=work.request.releaseOnly;
         // Work is normalized in one whole-hull area domain. Convert that root
         // area to the target node's local metric, including authored node scale.
@@ -856,7 +863,15 @@ bool SHIP::StartPhonkLaserWork() try
                 storm_ship_damage_trace::Phase targetTiming("laser-target",traceOwner,target.node);
                 work.failedNode=target.node;work.failure="prepare";
                 target.input.fragmentLimit = std::min(target.input.fragmentLimit, remaining);
-                if (!(target.input.fingerprint?storm::ship::material::prepare(target.input,target.projection):storm_ship_laser::prepare(target.input, target.projection))) return std::move(work);
+                if (!(target.input.fingerprint?storm::ship::material::prepare(target.input,target.projection):storm_ship_laser::prepare(target.input, target.projection))) {
+                    // Never let a failing secondary child node abort the root hull cleavage.
+                    if (target.node != 0 && work.request.plane.beams.empty()) {
+                        target.projection = {};
+                        target.supportOnly = true;
+                        continue;
+                    }
+                    return std::move(work);
+                }
                 if(target.node==0&&target.input.fingerprint)storm::ship::material::prepareContactProjection(target.input,target.projection,target.input.contactTransform);
                 if (target.node == 0 && !target.projection.result.changed && work.request.plane.beams.empty() && !work.request.releaseOnly) return std::move(work);
                 const auto produced = unsigned(target.projection.result.fragments.size());
@@ -1063,7 +1078,14 @@ void SHIP::PollPhonkLaserWork(uint32_t delta)
             {
                 if(work.targets[n].supportOnly){work.targets[n].result=work.targets[n].projection.result;
                     changed=changed||work.targets[n].result.supportSevered;continue;}
-                if (!geometries[n]->StageLaserProjection(uint64_t(blots_id), std::move(work.targets[n].projection), work.targets[n].result)) { valid = false;work.failedNode=work.targets[n].node;work.failure="stage-publication";break; }
+                if (!geometries[n]->StageLaserProjection(uint64_t(blots_id), std::move(work.targets[n].projection), work.targets[n].result)) {
+                    if (work.targets[n].node != 0 && work.request.plane.beams.empty()) {
+                        work.targets[n].supportOnly = true;
+                        work.targets[n].result = {};
+                        continue;
+                    }
+                    valid = false; work.failedNode = work.targets[n].node; work.failure = "stage-publication"; break;
+                }
                 changed = changed || work.targets[n].result.changed || work.targets[n].result.stateChanged || work.targets[n].result.supportSevered;
             }
             if (valid)
@@ -1088,6 +1110,8 @@ void SHIP::PollPhonkLaserWork(uint32_t delta)
                     auto rejected=std::move(*phonkLaserWork.active);
                     if (work.failure.empty() || work.failure == "unchanged-snapshot" || ++rejected.retryCount > 2) {
                         core.Trace("Ship cut discarded at node %d (%s); queue unblocked", work.failedNode, work.failure.c_str());
+                        if (work.request.plane.beams.empty())
+                            fprintf(stderr, "[HullCleavage] discarded ship=%s node=%d reason=%s\n", cShipIniName, work.failedNode, work.failure.c_str());
                     } else {
                         rejected.rejectedFence=hullWorkFence(model);
                         phonkLaserWork.requests.push_back(std::move(rejected));
@@ -1884,8 +1908,8 @@ void SHIP_CUT_FRAGMENTS::AdvanceCutFragments()
     struct Contact {size_t a=0,b=SIZE_MAX,receiver=SIZE_MAX;float fraction=1.f;CVECTOR normal=CVECTOR(0.f),point=CVECTOR(0.f),velocity=CVECTOR(0.f);};
     for(size_t interval=1;interval<boundaries.size();++interval){
         const float duration=boundaries[interval]-boundaries[interval-1];
-        // Consume the interval with at most 4 bounded steps to prevent main-thread hitches.
-        const unsigned steps=unsigned(std::clamp(std::ceil(duration/.02f),1.f,4.f));const float dt=duration/steps;
+        // Consume the interval with at most 2 bounded steps to prevent main-thread hitches.
+        const unsigned steps=unsigned(std::clamp(std::ceil(duration/.03f),1.f,2.f));const float dt=duration/steps;
         active.clear();for(size_t n=0;n<bodies.size();++n)if(bodies[n].start<=boundaries[interval-1])active.push_back(n);
         for(unsigned step=0;step<steps;++step){
             for(auto n:active){auto&piece=*bodies[n].piece;const auto center=piece.world*piece.center;float low=center.y,high=center.y;
@@ -1904,7 +1928,7 @@ void SHIP_CUT_FRAGMENTS::AdvanceCutFragments()
             // Bounded continuous event solve. The final search freezes only
             // bodies with an unresolved contact; free bodies consume all time.
             // No admitted body is advanced through a contact on budget expiry.
-            for(unsigned iteration=0;iteration<=4&&remaining>1.e-7f;++iteration){
+            for(unsigned iteration=0;iteration<=2&&remaining>1.e-7f;++iteration){
                 Contact nearest;std::fill(blocked.begin(),blocked.end(),false);
                 for(auto n:active){auto&piece=*bodies[n].piece;
                     shapes[n]=fc::transformed(piece.contactShape,[&](storm_ship_hull::Vec3 p){return vector(piece.world*native(p));});
@@ -1913,6 +1937,10 @@ void SHIP_CUT_FRAGMENTS::AdvanceCutFragments()
                     swept[n]=fc::bounds(shapes[n],vector(piece.velocity*remaining),padding[n]);
                     const auto center=piece.world*piece.center;
                     for(size_t r=0;r<receivers.size();++r){const auto&receiver=receivers[r];
+                        // Newborn cleaved hull sections share coincident cut seam faces with their
+                        // parent ship at t=0; skip parent self-collision while separating so the
+                        // detached half actually flies/drifts apart instead of pinning at fraction=0.
+                        if(receiver.ship&&uint64_t(receiver.ship->GetModelEID())==bodies[n].identity.model&&piece.age<1.5f)continue;
                         const float untilEnd=elapsed-(boundaries[interval-1]+step*dt+progress);
                         const auto origin=receiver.model->mtx.Pos();
                         const auto snapshot=[&](const CVECTOR&point,float until){CMatrix rotation;rotation.BuildRotateY(receiver.yaw*until);

@@ -91,7 +91,9 @@ float4 skyLocalMedium(float3 pixel,constant SkyFogDraw&draw,texture3d<float>volu
     float3 world=p.xyz/(abs(p.w)<1.e-8f?1.f:p.w);
     float azimuth=atan2(ray.z,ray.x);
     float column=fmod(azimuth-draw.volumeAngles.x+12.56637061436f,6.28318530718f)/draw.volumeAngles.y;
-    if(column>draw.volumeAngles.z-1.f)return float4(0,0,0,1);
+    float maxCol=max(1.f,draw.volumeAngles.z-1.f);
+    if(column>maxCol)return float4(0,0,0,1);
+    float edgeFade=smoothstep(0.f,min(4.f,maxCol*.15f),column)*smoothstep(0.f,min(4.f,maxCol*.15f),maxCol-column);
     float theta=asin(clamp(ray.y,-1.f,1.f));
     float elevation=skyLocalElevation(theta);
     float2 screen=float2((column+.5f)/float(volume.get_width()),(elevation*float(volume.get_height()-1)+.5f)/float(volume.get_height()));
@@ -101,7 +103,8 @@ float4 skyLocalMedium(float3 pixel,constant SkyFogDraw&draw,texture3d<float>volu
     // the other slices; map endpoints to texel centres, not texture edges.
     constexpr sampler s(coord::normalized,address::clamp_to_edge,filter::linear);
     float slices=float(volume.get_depth()-1);
-    return volume.sample(s,float3(screen,(z*slices+.5f)/float(volume.get_depth())),level(0));
+    float4 med=volume.sample(s,float3(screen,(z*slices+.5f)/float(volume.get_depth())),level(0));
+    return mix(float4(0,0,0,1),med,edgeFade);
 }
 float4 skyLocalComposite(float4 value,float3 pixel,constant SkyFogDraw&draw,texture3d<float>volume,bool additive=false){
     float4 medium=skyLocalMedium(pixel,draw,volume);

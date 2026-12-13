@@ -63,8 +63,8 @@ void CreateBallsEnvironment()
 	Bombs.Particle = "Bomb_Smoke";
 
 	// Grapes
-	Grapes.SubTexIndex = 2;		Grapes.Size = 0.085;		Grapes.GoodIndex = GOOD_GRAPES;
-	Grapes.Particle = "Grapes_Tracer";
+	Grapes.SubTexIndex = 2;		Grapes.Size = 0.14;		Grapes.GoodIndex = GOOD_GRAPES;
+	Grapes.Particle = "";
 
 	// Balls
 	Balls.SubTexIndex = 2;		Balls.Size = 0.2;		Balls.GoodIndex = GOOD_BALLS;
@@ -188,10 +188,6 @@ float Ball_GetAccuracy(aref aCharacter)
 	if (CheckCharacterPerk(aCharacter, "GunProfessional")) { fGunSkill = fGunSkill + 0.12; }
 	if (CheckCharacterPerk(aCharacter, "LongRangeShoot"))  { fGunSkill = fGunSkill + 0.06; }
 	if (fGunSkill > 1.25) { fGunSkill = 1.25; }
-    // Ammunition scales gunner precision before conversion to random scatter.
-    float ammoAccuracy = stf(Goods[sti(aCharacter.Ship.Cannons.Charge.Type)].Accuracy);
-    if (ammoAccuracy < 0.0) ammoAccuracy = 0.0;
-    fGunSkill *= ammoAccuracy / 100.0;
 	float fAccuracy = 1.2 - fGunSkill;
 	if (iArcadeSails == 1) { fAccuracy = fAccuracy - 0.10; }
 	if (fAccuracy < 0.05)  { fAccuracy = 0.05; }
@@ -293,40 +289,18 @@ void Ball_AddBall(aref aCharacter, float fX, float fY, float fZ, float fSpeedV0,
 
 	int debugSalvo = 1;
 	if (globalSGMode && sti(aCharacter.index) == GetMainCharacterIndex()) debugSalvo = 6;
-	if (sti(aCharacter.Ship.Cannons.Charge.Type) == GOOD_GRAPES)
+	AIBalls.GrapesCount = 1;
+	if (sti(aCharacter.Ship.Cannons.Charge.Type) == GOOD_GRAPES) AIBalls.GrapesCount = 6;
+	float baseDirShot = stf(AIBalls.Dir);
+	float baseAngShot = stf(AIBalls.Ang);
+	for (int shot = 0; shot < debugSalvo; shot++)
 	{
-		float baseDir = stf(AIBalls.Dir);
-		float baseAng = stf(AIBalls.Ang);
-		float baseSpd = stf(AIBalls.SpdV0);
-		float baseSize = stf(AIBalls.SizeMultiply);
-		AIBalls.SizeMultiply = baseSize * 0.72;
-
-		int iPellets = 6 * debugSalvo;
-		for (int ig = 0; ig < iPellets; ig++)
-		{
-			// Стратифицированный веерный сноп картечи по азимуту и возвышению
-			float slot = (ig % 6) - 2.5;
-			AIBalls.Dir = baseDir + slot * 0.028 + (frnd() - 0.5) * 0.028;
-			AIBalls.Ang = baseAng + (frnd() - 0.5) * 0.095;
-			AIBalls.SpdV0 = baseSpd * (0.90 + frnd() * 0.20);
-
-			EntityUpdate(1);
-			AIBalls.Add = "";
+		if (shot > 0) {
+			AIBalls.Dir = baseDirShot + (frnd() - 0.5) * 0.035;
+			AIBalls.Ang = baseAngShot + (frnd() - 0.5) * 0.025;
 		}
-	}
-	else
-	{
-		float baseDirShot = stf(AIBalls.Dir);
-		float baseAngShot = stf(AIBalls.Ang);
-		for (int shot = 0; shot < debugSalvo; shot++)
-		{
-			if (shot > 0) {
-				AIBalls.Dir = baseDirShot + (frnd() - 0.5) * 0.035;
-				AIBalls.Ang = baseAngShot + (frnd() - 0.5) * 0.025;
-			}
-			EntityUpdate(1);
-			AIBalls.Add = "";
-		}
+		EntityUpdate(1);
+		AIBalls.Add = "";
 	}
 
 	string sParticleName = "cancloud_fire";		// if (sti(aCharacter.ship.type) < SHIP_CORVETTE)
@@ -440,7 +414,15 @@ void Ball_IslandHit()
 	y = GetEventData();
 	z = GetEventData();
 
-	Ball_CreateNavalEffect("blast_inv", x, y, z, 0.0, 0.0, 0.0, 0, 10);
+	int ammoType = sti(AIBalls.CurrentBallType);
+	if (ammoType == GOOD_GRAPES || ammoType == GOOD_DARTS)
+	{
+		if (rand(5) == 0) Ball_CreateNavalEffect("blast_inv", x, y, z, 0.0, 0.0, 0.0, 0, 10);
+	}
+	else
+	{
+		Ball_CreateNavalEffect("blast_inv", x, y, z, 0.0, 0.0, 0.0, 0, 10);
+	}
 	Play3DSound(Ball_GroundReport(), x, y, z);
 }
 

@@ -41,22 +41,45 @@ float missile_hash(float2 p) { return fract(sin(dot(p,float2(127.1,311.7)))*4375
 float missile_noise(float2 p) { float2 a=floor(p),f=fract(p); f=f*f*(3.-2.*f); return mix(mix(missile_hash(a),missile_hash(a+float2(1,0)),f.x),mix(missile_hash(a+float2(0,1)),missile_hash(a+1.),f.x),f.y); }
 vertex O missile_vfx_vs(uint v [[vertex_id]], uint i [[instance_id]], constant V& view [[buffer(0)]], device const S* s [[buffer(1)]]) {
  constexpr float2 q[6]={float2(-1,-1),float2(1,-1),float2(1,1),float2(-1,-1),float2(1,1),float2(-1,1)};
+ // 12 triangles (36 verts) of a unit cube [-1, 1]^3 with outward face normals for true 3D volumetric raymarching.
+ constexpr float3 boxPos[36]={
+  // +X
+  float3(1,-1,-1),float3(1,1,-1),float3(1,1,1), float3(1,-1,-1),float3(1,1,1),float3(1,-1,1),
+  // -X
+  float3(-1,-1,1),float3(-1,1,1),float3(-1,1,-1), float3(-1,-1,1),float3(-1,1,-1),float3(-1,-1,-1),
+  // +Y
+  float3(-1,1,-1),float3(-1,1,1),float3(1,1,1), float3(-1,1,-1),float3(1,1,1),float3(1,1,-1),
+  // -Y
+  float3(-1,-1,1),float3(-1,-1,-1),float3(1,-1,-1), float3(-1,-1,1),float3(1,-1,-1),float3(1,-1,1),
+  // +Z
+  float3(-1,-1,1),float3(1,-1,1),float3(1,1,1), float3(-1,-1,1),float3(1,1,1),float3(-1,1,1),
+  // -Z
+  float3(1,-1,-1),float3(-1,-1,-1),float3(-1,1,-1), float3(1,-1,-1),float3(-1,1,-1),float3(1,1,-1)
+ };
+ constexpr float3 boxNrm[6]={
+  float3(1,0,0), float3(-1,0,0), float3(0,1,0), float3(0,-1,0), float3(0,0,1), float3(0,0,-1)
+ };
  S a=s[i];
  if(a.params.z>3.5) {
-  // A closed, camera-independent shell: 16 triangles share an apex and
-  // form one surface around the direction of flight.
+  // 3D volumetric bounding box for raymarched ShockCone (params.z == 4) and rocket exhaust plume (params.z == 5).
   float3 axis=normalize(a.axisLength.xyz);
   float3 ref=abs(axis.y)<.9 ? float3(0,1,0) : float3(1,0,0);
   float3 right=normalize(cross(axis,ref)), up=cross(right,axis);
-  uint sector=v/3, corner=v%3;
-  float angle=6.28318530718*(float(sector)+(corner==2 ? 1. : 0.))/16.;
-  float3 radial=right*cos(angle)+up*sin(angle);
-  float along=corner==0 ? 1. : 0.;
-  float3 world=a.positionSize.xyz+axis*a.axisLength.w*(2.*along-1.)+radial*a.positionSize.w*(1.-along);
-  float3 normal=normalize(radial+axis*(a.positionSize.w/max(2.*a.axisLength.w,.001)));
-  float3 sight=normalize(view.eye.xyz-world);
-  float fresnel=pow(clamp(1.-abs(dot(normal,sight)),0.,1.),2.0);
-  O o; o.p=view.vp*float4(world,1); o.uv=float2(angle/6.28318530718,along); o.bend=float2(0.); o.params=a.params; o.color=a.color; o.axial=fresnel; o.mach=a.bend.w; o.wpos=world; o.wnorm=normal; return o;
+  float3 lp=boxPos[v];
+  float3 ln=boxNrm[v/6];
+  float3 world=a.positionSize.xyz + right*(lp.x*a.positionSize.w) + up*(lp.y*a.positionSize.w) + axis*(lp.z*a.axisLength.w);
+  float3 wnorm=normalize(right*ln.x + up*ln.y + axis*ln.z);
+  O o;
+  o.p=view.vp*float4(world,1);
+  o.uv=float2(a.positionSize.w, a.axisLength.w);
+  o.bend=float2(float(i), 0.);
+  o.params=a.params;
+  o.color=a.color;
+  o.axial=0.;
+  o.mach=a.bend.w;
+  o.wpos=world;
+  o.wnorm=wnorm;
+  return o;
  }
  float2 xy=q[v]; float3 r=view.right.xyz, u=view.up.xyz; float bend=0., expansion=1., axial=0.; float3 faceUp=float3(0.);
  if(a.params.z>.5 && a.params.z<1.5 && a.params.y>=9.5) {
@@ -78,6 +101,15 @@ vertex O missile_vfx_vs(uint v [[vertex_id]], uint i [[instance_id]], constant V
    float halfPixels=length((edge.xy/edge.w-center.xy/center.w)*view.viewport.zw*.5);
    r*=clamp(1.5/max(halfPixels,1e-4),1.,4.);
   }
+ } else if(a.params.z>0.5 && a.params.z<1.5 && a.params.y>1.5 && a.params.y<2.5) {
+  // Nozzle-anchored rear throat glow: camera-facing disk locked at the nozzle,
+  // visible only from the rear hemisphere so chase views never show a wandering ball.
+  u=normalize(a.axisLength.xyz);
+  float3 toEye=view.eye.xyz-a.positionSize.xyz;
+  float3 sight=dot(toEye,toEye)>1e-8 ? normalize(toEye) : normalize(cross(view.right.xyz,view.up.xyz));
+  axial=dot(sight,-u);
+  r=view.right.xyz;
+  faceUp=view.up.xyz;
  } else if((a.params.z>0.5 && a.params.z<1.5) || a.params.z>2.5) {
   u=normalize(a.axisLength.xyz); float3 toEye=view.eye.xyz-a.positionSize.xyz;
   float3 sight=dot(toEye,toEye)>1e-8 ? normalize(toEye) : normalize(cross(view.right.xyz,view.up.xyz));
@@ -88,7 +120,7 @@ vertex O missile_vfx_vs(uint v [[vertex_id]], uint i [[instance_id]], constant V
   }
   r=normalize(r);
   if(a.params.z<1.5 || a.params.z>2.5) {
-   axial=smoothstep(.80,.98,abs(dot(u,sight)));
+   axial=abs(dot(u,sight));
    faceUp=normalize(cross(sight,r));
    if(dot(faceUp,u)<0.) faceUp=-faceUp;
   }
@@ -104,7 +136,7 @@ vertex O missile_vfx_vs(uint v [[vertex_id]], uint i [[instance_id]], constant V
    float wScale=clamp((3.2*hotBoost)/max(halfWidth,1e-4),1.,14.);
    float lScale=clamp((7.5*hotBoost)/max(unforeshortenedHalfLen,1e-4),1.,14.);
    r*=wScale;
-   a.positionSize.xyz+=u*a.axisLength.w*.6*(1.-lScale);
+   a.positionSize.xyz+=u*a.axisLength.w*.72*(1.-lScale);
    u*=lScale;
   } else if(a.params.z<1.5 && center.w>1e-4 && edge.w>1e-4) {
    float halfPixels=length((edge.xy/edge.w-center.xy/center.w)*view.viewport.zw*.5);
@@ -118,13 +150,15 @@ vertex O missile_vfx_vs(uint v [[vertex_id]], uint i [[instance_id]], constant V
   float3 along=view.right.xyz*dot(a.axisLength.xyz,view.right.xyz)+view.up.xyz*dot(a.axisLength.xyz,view.up.xyz);
   float amount=length(along); if(amount>1e-4) { along/=amount; r+=along*dot(r,along)*amount; u+=along*dot(u,along)*amount; }
  }
- // Retain the side silhouette and its world-space center, but give an
- // end-on view a finite circular cross-section instead of an edge-on quad.
- float3 span=(a.params.z>.5 && a.params.z<1.5 && a.params.y>=9.5) ? (u*a.axisLength.w) : mix(u*a.axisLength.w,faceUp*a.positionSize.w,axial);
+ // Keep plumes and reentry streaks anchored along the true 3D flight axis;
+ // nozzle throat glow uses a camera-facing disk locked at the nozzle.
+ float3 span=(a.params.z>.5 && a.params.z<1.5 && a.params.y>1.5 && a.params.y<2.5)
+  ? (faceUp*a.positionSize.w)
+  : (u*a.axisLength.w);
  float3 world=a.positionSize.xyz+r*xy.x*a.positionSize.w+span*xy.y;
  O o; o.p=view.vp*float4(world,1); o.uv=xy*.5+.5; o.bend=float2(bend,expansion); o.params=a.params; o.color=a.color; o.axial=axial; o.mach=a.bend.w; o.wpos=0.; o.wnorm=0.; return o;
 }
-fragment float4 missile_vfx_fs(O i [[stage_in]], constant V& view [[buffer(0)]], texture2d<float> smoke [[texture(0)]]) {
+fragment float4 missile_vfx_fs(O i [[stage_in]], constant V& view [[buffer(0)]], device const S* s [[buffer(1)]], texture2d<float> smoke [[texture(0)]]) {
  if(i.params.z<.5) {
   constexpr sampler sm(coord::normalized,address::clamp_to_edge,filter::linear);
   float variation=fract(sin(i.params.w*37.73)*43758.5453);
@@ -149,75 +183,229 @@ fragment float4 missile_vfx_fs(O i [[stage_in]], constant V& view [[buffer(0)]],
  }
  float2 p=i.uv*2.-1.;
  if(i.params.z>3.5) {
-  // Sharp leading shock front / Prandtl-Glauert condensation shell: crisp forward lip,
-  // hollow interior via rim Fresnel, and turbulent trailing breakup.
-  float3 sight=normalize(view.eye.xyz-i.wpos);
-  float3 nrm=length(i.wnorm)>1e-4 ? normalize(i.wnorm) : sight;
-  float fresnel=pow(clamp(1.-abs(dot(nrm,sight)),0.,1.),2.8);
-  float angle=i.uv.x*6.28318530718;
-  float ripple=missile_noise(float2(cos(angle)*3.2+i.uv.y*11.-i.params.w*1.6, sin(angle)*3.2+i.params.w*.6));
-  float frontLip=smoothstep(0.01,0.12,i.uv.y)*(1.-smoothstep(0.14,0.68,i.uv.y));
-  float thinEdge=pow(clamp(1.-abs(i.uv.y-.16)*3.2,0.,1.),2.0);
-  float tailBreakup=mix(.45,1.15,ripple);
-  float alpha=clamp(((.05+.95*fresnel)*frontLip*tailBreakup + thinEdge*(.22+.55*fresnel)),0.,1.)*i.color.a;
-  return float4(i.color.rgb*alpha,alpha);
+  // True 3D volumetric raymarching inside the local bounding box for:
+  //   params.z == 4: transonic Prandtl-Glauert vapor cone
+  //   params.z == 5: rocket exhaust plume & divert jets
+  //   params.z == 6: hypersonic bow-shock plasma reentry envelope
+  bool isPlume=i.params.z>4.5 && i.params.z<5.5;
+  bool isPlasma=i.params.z>5.5;
+  float3 viewToFrag=i.wpos-view.eye.xyz;
+  float faceDot=dot(i.wnorm, viewToFrag);
+  // Plume uses back faces (works even if camera enters box); ShockCone & Plasma use front faces (wrap around fuselage).
+  if(isPlume ? (faceDot<=0.) : (faceDot>=0.)) discard_fragment();
+  S a=s[uint(i.bend.x+.5)];
+  float3 axis=normalize(a.axisLength.xyz);
+  float3 ref=abs(axis.y)<.9 ? float3(0,1,0) : float3(1,0,0);
+  float3 right=normalize(cross(axis,ref)), up=cross(right,axis);
+  float W=max(a.positionSize.w, .05), H=max(a.axisLength.w, .05);
+  float3 rdW=normalize(viewToFrag);
+  float3 relEye=view.eye.xyz-a.positionSize.xyz;
+  float3 ro=float3(dot(relEye,right)/W, dot(relEye,up)/W, dot(relEye,axis)/H);
+  float3 rd=float3(dot(rdW,right)/W, dot(rdW,up)/W, dot(rdW,axis)/H);
+  float3 safeRd=select(rd, float3(1e-6), abs(rd)<1e-6);
+  float3 invRd=1./safeRd;
+  float3 tA=(-1.-ro)*invRd, tB=(1.-ro)*invRd;
+  float3 tMin=min(tA,tB), tMax=max(tA,tB);
+  float t0=max(0., max(tMin.x, max(tMin.y, tMin.z)));
+  float t1=min(tMax.x, min(tMax.y, tMax.z));
+  if(t1<=t0) discard_fragment();
+  float jitter=missile_hash(i.p.xy + fract(i.params.w*17.31));
+  if(isPlasma) {
+   // 3D volumetric hypersonic bow-shock plasma sheath: incandescent nose stagnation cap + glowing turbulent wake.
+   constexpr int N=8;
+   float dt=(t1-t0)/float(N);
+   float stepNorm=clamp(dt/(1.8*W), .02, .45);
+   float hot=clamp(i.params.y, 0., 1.);
+   float3 accRgb=0.; float accA=0.;
+   for(int k=0;k<N;++k) {
+    float t=t0+(float(k)+jitter)*dt;
+    float3 q=ro+rd*t;
+    float d=(1.-q.z)*.5; // 0 at nose front, 1 at trailing wake end
+    float r=length(q.xy);
+    if(r>=.99 || d<=.01 || d>=.99) continue;
+    float n1=missile_noise(float2(q.x*3.0+q.y*1.4, d*8.5-i.params.w*2.8));
+    float n2=missile_noise(float2(q.y*5.5-q.x*2.2, d*16.0-i.params.w*4.2));
+    float turb=n1*.60+n2*.40;
+    // Parabolic bow shock cap wrapping the nosecone (d ~ 0.12..0.30) into a tapered plasma wake.
+    float bowR=mix(.06, .76, pow(clamp((d-.08)/.85, 0., 1.), .52));
+    float bowThick=mix(.14, .26, d);
+    float shell=exp(-pow((r-bowR)/bowThick, 2.));
+    float frontFade=smoothstep(.02, .13, d);
+    float noseCap=exp(-dot(float3(q.xy/.34, (d-.21)/.095), float3(q.xy/.34, (d-.21)/.095)))*frontFade;
+    float axialEnv=smoothstep(.04, .18, d)*pow(1.-smoothstep(.28, .96, d), 1.35);
+    float boxFade=1.-smoothstep(.78, .98, r);
+    float dens=max(shell*axialEnv*(.55+.75*turb), noseCap*1.35)*boxFade*frontFade;
+    float dA=clamp(dens*i.color.a*stepNorm*3.2, 0., 1.);
+    if(dA<.001) continue;
+    float3 tint=mix(i.color.rgb, float3(1.,.62,.24), hot*.18*(1.-noseCap*.7));
+    tint=mix(tint, float3(1.55,1.38,1.12), clamp(noseCap*hot, 0., 1.)*.70);
+    accRgb+=(1.-accA)*tint*dA;
+    accA+=(1.-accA)*dA;
+    if(accA>.97) break;
+   }
+   if(accA<.003) discard_fragment();
+   return float4(accRgb, accA);
+  }
+  if(!isPlume) {
+   // 3D volumetric Prandtl-Glauert condensation cone: soft misty shell wrapping the fuselage.
+   constexpr int N=8;
+   float dt=(t1-t0)/float(N);
+   float stepNorm=dt/(2.*W);
+   float3 accRgb=0.; float accA=0.;
+   for(int k=0;k<N;++k) {
+    float t=t0+(float(k)+jitter)*dt;
+    float3 q=ro+rd*t;
+    float d=(1.-q.z)*.5;
+    float r=length(q.xy);
+    if(r>=.99 || d<=.01 || d>=.99) continue;
+    float rCone=mix(.14, .82, pow(d, .85));
+    float thick=mix(.08, .22, d);
+    float shell=exp(-pow((r-rCone)/thick, 2.));
+    float env=smoothstep(.04, .26, d)*pow(1.-smoothstep(.30, .95, d), 1.45);
+    float boxFade=1.-smoothstep(.82, .99, r);
+    float rip=.62+.56*missile_noise(float2(q.x*3.4+d*7.5-i.params.w*2.2, q.y*3.4+i.params.w*.7));
+    float dA=clamp(shell*env*boxFade*rip*i.color.a*stepNorm*3.2, 0., 1.);
+    accRgb+=(1.-accA)*i.color.rgb*dA;
+    accA+=(1.-accA)*dA;
+    if(accA>.97) break;
+   }
+   if(accA<.003) discard_fragment();
+   return float4(accRgb, accA);
+  }
+  // 3D volumetric rocket exhaust plume: incandescent Mach-diamond core + turbulent billowing fire.
+  constexpr int N=10;
+  float dt=(t1-t0)/float(N);
+  // Normalize optical thickness by plume diameter so side, 3/4, and dead-rear views all read with rich 3D volume.
+  float stepNorm=clamp(dt/(1.85*W), .02, .45);
+  float machVal=max(i.mach, .5);
+  float machFactor=smoothstep(.80, 1.45, machVal);
+  float shockFreq=mix(6.5, 3.6, clamp((machVal-1.)/4.5, 0., 1.));
+  float flowRate=2.0+.85*clamp(machVal-1., 0., 4.);
+  float adv=i.params.w*13.0*flowRate;
+  bool blueJet=i.color.b>i.color.r*1.15;
+  float3 outerCol=blueJet ? float3(.12,.30,.92) : float3(.88,.12,.008);
+  float3 midCol  =blueJet ? float3(.48,.78,1.22) : float3(1.32,.50,.04);
+  float3 hotCol  =blueJet ? float3(1.25,1.40,1.65) : float3(1.68,1.46,1.04);
+  float3 accRgb=0.; float accA=0.;
+  for(int k=0;k<N;++k) {
+   float t=t0+(float(k)+jitter)*dt;
+   float3 q=ro+rd*t;
+   float d=(1.-q.z)*.5;
+   float r=length(q.xy);
+   if(r>=.99 || d<=.002 || d>=.995) continue;
+   float billow=smoothstep(.08, .92, d);
+   float w1=missile_noise(float2(q.x*2.6+q.y*1.2, d*5.8-adv*.82));
+   float n1=missile_noise(float2(q.y*3.6-q.x*1.4+(w1-.5)*1.3, d*9.8-adv));
+   float n2=missile_noise(float2((q.x+q.y)*5.8+(n1-.5)*1.5, d*19.5-adv*1.65));
+   float fbm=n1*.56+n2*.44;
+   float build=smoothstep(d-.10, d+.10, i.params.x)*smoothstep(.04, .24, i.params.x);
+   float shockPos=d*shockFreq;
+   float cellFrac=fract(shockPos);
+   float cellFade=(1.-smoothstep(.04, .65, d))*build*machFactor;
+   float baseR=mix(.26, .52, smoothstep(0., .14, d))*(1.-.42*pow(smoothstep(.26, 1., d), 1.15));
+   float pinch=1.-.18*cellFade*pow(sin(cellFrac*3.14159265), 1.4);
+   float R=baseR*pinch*mix(.95, .62+.86*fbm, billow);
+   // Subtle lateral turbulence sway in 3D cross-section.
+   float2 qSway=q.xy+float2(w1-.5, n1-.5)*(.24*billow);
+   float rs=length(qSway);
+   float outer=1.-smoothstep(R*.18, R*(1.08+.30*n2), rs);
+   float core=pow(clamp(1.-smoothstep(R*.02, R*.46, rs), 0., 1.), 1.25)*(1.-smoothstep(.08, .72, d));
+   float axialDist=abs(cellFrac-.45)*2.05;
+   float radialDist=rs/max(R*.42, .015);
+   float diamonds=pow(clamp(1.-smoothstep(.08, .78, axialDist+radialDist*.95), 0., 1.), 1.5)*cellFade;
+   float ends=smoothstep(0., .035, d)*smoothstep(1., .68, d);
+   float boxFade=1.-smoothstep(.82, .99, r);
+   float tongue=mix(1., smoothstep(.22, .78, fbm+.36*(1.-d)), billow*.80);
+   float dens=outer*ends*boxFade*tongue*(.60+.60*fbm)*(.52+.48*core+diamonds*.55);
+   float dA=clamp(dens*i.color.a*stepNorm*3.8, 0., 1.);
+   if(dA<.001) continue;
+   float heatBand=clamp(core*.85+diamonds*.95+(1.-d)*.42*outer+(fbm-.45)*.32, 0., 1.);
+   float3 col=heatBand<.50
+    ? mix(outerCol, midCol, heatBand/.50)
+    : mix(midCol, hotCol, (heatBand-.50)/.50);
+   accRgb+=(1.-accA)*col*dA;
+   accA+=(1.-accA)*dA;
+   if(accA>.98) break;
+  }
+  if(accA<.003) discard_fragment();
+  return float4(accRgb, accA);
  }
  if(i.params.z>2.5) {
-  // One connected luminous head and short wake, with a soft irregular edge.
+  // One connected luminous bow-shock head and tapered wake, cleanly faded before all quad edges.
   float t=i.uv.y;
   float n=missile_noise(float2(t*9.-i.params.w*1.4,p.x*2.+i.params.w*.19));
-  float width=mix(.08,.32,smoothstep(.12,.82,t))*(.78+.42*n);
-  float wake=(1.-smoothstep(width*.35,width*1.35,abs(p.x+(n-.5)*.07)))*smoothstep(.08,.55,t)*(1.-smoothstep(.88,1.,t));
-  float2 h=float2(p.x/(.49+.12*i.params.x),(t-.80)/(.19+.06*i.params.x));
-  float head=1.-smoothstep(.32,1.1,length(h)+(n-.5)*.16);
-  float alpha=clamp(max(wake*.72,head),0.,1.)*i.color.a;
-  float endGlow=(1.-smoothstep(.12,.96,length(p)))*i.color.a;
-  alpha=mix(alpha,endGlow,i.axial);
+  float width=mix(.08,.30,smoothstep(.10,.74,t))*(.78+.42*n);
+  float wake=(1.-smoothstep(width*.35,width*1.35,abs(p.x+(n-.5)*.07)))*smoothstep(.06,.48,t)*(1.-smoothstep(.76,.92,t));
+  float2 h=float2(p.x/(.46+.10*i.params.x),(t-.72)/(.15+.03*i.params.x));
+  float head=1.-smoothstep(.28,1.05,length(h)+(n-.5)*.14);
+  float edgeMask=smoothstep(1.0,0.88,t)*smoothstep(0.0,0.08,t)*(1.-smoothstep(0.78,1.0,abs(p.x)));
+  float alpha=clamp(max(wake*.72,head),0.,1.)*edgeMask*i.color.a;
   float edgeWarm=i.params.y*.16*(1.-head*.8);
   float3 tint=mix(i.color.rgb,float3(1.,.60,.24),edgeWarm);
-  // Extra incandescent core brightness for genuinely white-hot reentry bodies.
   float coreBoost=clamp(head,0.,1.)*clamp(i.params.y,0.,1.);
   tint=mix(tint,float3(1.42,1.28,1.04),coreBoost*.60);
   return float4(tint*alpha,alpha);
  }
  if(i.params.z>1.5) { float r=length(p); float a=(1.-smoothstep(.12,1.,r))*i.color.a; return float4(mix(i.color.rgb,float3(1.,.95,.78),1.-smoothstep(0.,.45,r))*a,a); }
- // Motor only. The nozzle is at along=1; the supersonic jet forms standing
- // Mach shock diamonds before cooling and tapering downstream.
+ if(i.params.y>1.5 && i.params.y<2.5) {
+  // Nozzle-anchored rear throat glow (visible only when looking into the exhaust from behind).
+  float rearVis=smoothstep(.20,.82,i.axial);
+  float radius=length(p);
+  float endNoise=missile_noise(float2(atan2(p.y,p.x)*2.4,radius*5.-i.params.w*5.5));
+  float endBody=(1.-smoothstep(.10,.95,radius))*(.76+.30*endNoise);
+  float endCore=1.-smoothstep(.04,.46,radius);
+  float machVal=max(i.mach,.5);
+  float3 hotCore=mix(float3(1.,.94,.80),float3(.88,.96,1.),clamp((machVal-1.4)/3.5,0.,1.)*.45);
+  float endAlpha=endBody*i.color.a*rearVis*(.58+.42*endCore);
+  float3 endColor=mix(i.color.rgb*.90,hotCore,endCore*.88);
+  return float4(endColor*endAlpha,endAlpha);
+ }
+ // Motor only. Nozzle is at along=1; dense blinding core expanding into
+ // billowing, ragged, fast-advected fiery tongues rather than a rigid cone.
  float along=(p.y+1.)*.5;
  float downstream=1.-along;
  float machVal=max(i.mach,.5);
- float machFactor=smoothstep(.85,1.50,machVal);
- float shockFreq=mix(8.0,3.6,clamp((machVal-1.)/4.5,0.,1.));
- float flowRate=1.2+.55*clamp(machVal-1.,0.,4.);
- float noise=missile_noise(float2(p.x*3.6,downstream*11.-i.params.w*5.2*flowRate));
- float fine=missile_noise(float2(p.x*6.8+noise,downstream*20.-i.params.w*7.4*flowRate));
- float build=smoothstep(downstream-.08,downstream+.08,i.params.x)*smoothstep(.08,.34,i.params.x);
+ float machFactor=smoothstep(.80,1.45,machVal);
+ float shockFreq=mix(7.0,3.8,clamp((machVal-1.)/4.5,0.,1.));
+ float flowRate=2.1+.85*clamp(machVal-1.,0.,4.);
+ float advect=i.params.w*12.5*flowRate;
+ // Domain-warped 3-octave turbulence so flame eddies roll and lick outward downstream.
+ float w1=missile_noise(float2(p.x*3.0,downstream*6.5-advect*.85));
+ float n1=missile_noise(float2(p.x*4.4+(w1-.5)*1.3,downstream*10.-advect));
+ float n2=missile_noise(float2(p.x*9.2+(n1-.5)*1.8,downstream*21.-advect*1.65));
+ float n3=missile_noise(float2(p.x*18.+(n2-.5)*1.5,downstream*38.-advect*2.35));
+ float fbm=n1*.48+n2*.33+n3*.19;
+ float billow=smoothstep(.08,.95,downstream);
+ float sway=(w1-.5)*.28*billow + (n2-.5)*.16*billow;
+ float build=smoothstep(downstream-.08,downstream+.08,i.params.x)*smoothstep(.06,.30,i.params.x);
  float shockPos=downstream*shockFreq;
  float cellFrac=fract(shockPos);
- float cellFade=(1.-smoothstep(.06,.82,downstream))*build*machFactor;
- float nozzleProfile=mix(.24,.39,smoothstep(0.,.10,downstream))*(1.-.78*smoothstep(.18,1.,downstream));
- float pinch=1.-.18*cellFade*pow(sin(cellFrac*3.14159265),1.3);
- float width=nozzleProfile*pinch*mix(1.,.82+.34*noise,smoothstep(.12,.95,downstream));
- float x=abs(p.x+(noise-.5)*.06*downstream);
- float body=pow(clamp(1.-smoothstep(width*.22,width,x),0.,1.),1.35);
- float core=pow(clamp(1.-smoothstep(width*.04,width*.38,x),0.,1.),1.25);
- float ends=smoothstep(0.,.42,along)*smoothstep(0.,.035,downstream+.02);
- float axialDist=abs(cellFrac-.5)*2.;
- float radialDist=x/max(width*.55,.015);
- float diamonds=(1.-smoothstep(.16,.88,axialDist+radialDist*.82))*cellFade;
- float glow=clamp(core*(.58+.42*along)+diamonds*.75,0.,1.);
- float variation=mix(1.,.72+.42*fine,smoothstep(.08,.90,downstream));
- float alpha=body*ends*i.color.a*variation*(.48+.52*core);
- float3 outer=i.color.rgb*mix(.42,1.05,along);
- float radius=length(i.uv*2.-1.);
- float endBody=1.-smoothstep(.42,.88,radius);
- float endCore=1.-smoothstep(.10,.48,radius);
- float endAlpha=endBody*i.color.a*variation*(.55+.45*endCore);
- float3 hotCore=mix(float3(1.,.94,.80),float3(.88,.96,1.),clamp((machVal-1.4)/3.5,0.,1.)*.45);
- float3 sideColor=mix(outer,hotCore,glow);
- float3 endColor=mix(i.color.rgb*.8,hotCore,endCore*.85);
- float3 premul=mix(sideColor*alpha,endColor*endAlpha,i.axial);
- return float4(premul,mix(alpha,endAlpha,i.axial));
+ float cellFade=(1.-smoothstep(.04,.62,downstream))*build*machFactor;
+ // Under-expanded bell at nozzle -> billowing ragged flame plume -> broken fiery wisps.
+ float baseProfile=mix(.38,.66,smoothstep(0.,.14,downstream))*(1.-.42*pow(smoothstep(.25,1.,downstream),1.1));
+ float pinch=1.-.18*cellFade*pow(sin(cellFrac*3.14159265),1.4);
+ float width=baseProfile*pinch*mix(.95,.55+1.05*fbm,billow);
+ float x=abs(p.x+sway);
+ // Break up outer edges & tail into distinct flickering fire tongues.
+ float tongueMask=smoothstep(.22,.78,fbm+.38*(1.-downstream));
+ float edgeSoft=mix(.25,.65,billow);
+ float body=pow(clamp(1.-smoothstep(width*(1.-edgeSoft),width*(1.05+.35*n2),x),0.,1.),1.15)*mix(1.,tongueMask,billow*.85);
+ float core=pow(clamp(1.-smoothstep(width*.03,width*.40,x),0.,1.),1.30)*(1.-smoothstep(.10,.72,downstream));
+ float axialDist=abs(cellFrac-.45)*2.1;
+ float radialDist=x/max(width*.44,.015);
+ float diamonds=pow(clamp(1.-smoothstep(.08,.76,axialDist+radialDist*.95),0.,1.),1.5)*cellFade;
+ float ends=smoothstep(0.,.32,along)*smoothstep(0.,.02,downstream+.015);
+ float sideVis=1.-smoothstep(.84,.97,i.axial);
+ float alpha=clamp(body*ends*i.color.a*(.68+.55*fbm)*(.58+.42*core+diamonds*.45)*sideVis,0.,1.);
+ bool blueJet=i.color.b>i.color.r*1.15;
+ float heatBand=clamp(core*.82+diamonds*.90+along*.42*body+(fbm-.45)*.38,0.,1.);
+ float3 outerCol=blueJet ? float3(.14,.32,.92) : float3(.82,.10,.005);
+ float3 midCol  =blueJet ? float3(.48,.78,1.18) : float3(1.28,.48,.04);
+ float3 hotCol  =blueJet ? float3(1.20,1.36,1.60) : float3(1.62,1.42,1.00);
+ float3 sideColor=heatBand<.50
+  ? mix(outerCol,midCol,heatBand/.50)
+  : mix(midCol,hotCol,(heatBand-.50)/.50);
+ return float4(sideColor*alpha,alpha);
 }
 )MSL";
 
@@ -519,7 +707,7 @@ public:
     }
     // Submit current motor only while burning; type selects color and scale.
     // Direction points forwards; length is in world metres.
-    void motor(simd_float3 tail, simd_float3 direction, MissileVfxType type, float phase, float heat=1.f, unsigned style=1, uint32_t seed=0, simd_float3 bend={0,0,0}, float jetSpeed=-1.f, float jetAge=0.f) {
+    void motor(simd_float3 tail, simd_float3 direction, MissileVfxType type, float phase, float heat=1.f, unsigned style=1, uint32_t seed=0, simd_float3 bend={0,0,0}, float jetSpeed=-1.f, float jetAge=0.f, float bodyRadius=.6f, float altitude=0.f) {
         if(!canAddHead()||!finite(tail)||!finite(direction)||!std::isfinite(phase)) return;
         if(type==MissileVfxType::Fragment && phase>=2.5f) return;
         float l=simd_length(direction); if(l<1e-4f||!std::isfinite(l)) return; direction/=l;
@@ -533,23 +721,30 @@ public:
         };
         if(type==MissileVfxType::ShockCone) {
             if (!canAddShock()) return;
-            // Transonic Prandtl-Glauert condensation collar around Mach 0.92..1.45,
-            // transitioning to a crisp, thin Mach shock edge at higher supersonic speeds.
-            float onset=std::clamp((phase-315.f)/45.f,0.f,1.f);
-            onset=onset*onset*(3.f-2.f*onset);
-            if(onset<=0.f) return;
-            float load=airLoad();
-            float mach=std::max(std::min(phase,12000.f)/343.f,1.01f);
-            float transonic=std::exp(-std::pow((mach-1.08f)/.32f,2.f));
-            float phaseTime=float(reentryClock)*(6.2831853f/1024.f)*310.f;
-            float pulse=.96f+.04f*std::sin(phaseTime+direction.x*2.f+direction.z);
-            float length=(3.8f+6.2f*load)*(1.f-.30f*transonic)*pulse;
-            float width=std::clamp(length/std::sqrt(mach*mach-1.f),1.1f,6.5f);
-            const float hot=std::isfinite(heat) ? std::clamp(heat,0.f,1.f) : 0.f;
-            const auto color=simd_make_float3(.88f,.94f,1.f)*(1.f-hot*.25f)+simd_make_float3(1.f,.82f,.68f)*(hot*.25f);
-            float baseAlpha=(.08f+.14f*load+.16f*transonic)*onset*(1.f-.45f*hot);
-            heads.push_back({simd_make_float4(tail-direction*(length*.35f),width),
-                simd_make_float4(direction,length*.5f),{0,1,4,phaseTime},simd_make_float4(color,baseAlpha)});
+            // Transonic Prandtl-Glauert vapor cone around Mach 0.90..1.35; dissolves cleanly once supersonic.
+            float alt = altitude > 0.f ? altitude : tail.y;
+            float speedOfSound = std::max(295.f, 340.f - 4.1f * std::min(11.f, std::max(0.f, alt) / 1000.f));
+            float mach = std::clamp(phase, 0.f, 12000.f) / speedOfSound;
+            float airDensity = std::exp(-std::max(0.f, alt) / 8500.f);
+            if (mach < .88f || mach > 1.38f || airDensity < .18f) return;
+            float onset = std::clamp((mach - .88f) / .08f, 0.f, 1.f);
+            onset = onset * onset * (3.f - 2.f * onset);
+            float dissolve = std::clamp((1.38f - mach) / .14f, 0.f, 1.f);
+            dissolve = dissolve * dissolve * (3.f - 2.f * dissolve);
+            float transonic = std::exp(-std::pow((mach - 1.02f) / .14f, 2.f));
+            float visibility = transonic * onset * dissolve * airDensity;
+            if (visibility <= .03f) return;
+            float radiusScale = std::clamp(bodyRadius / .60f, .45f, 2.0f);
+            float phaseTime = float(reentryClock)*(6.2831853f/1024.f)*310.f;
+            float pulse = .96f + .04f * std::sin(phaseTime + direction.x * 2.f + direction.z);
+            float length = (4.2f + 2.8f * transonic) * radiusScale * pulse;
+            float sweep = std::clamp((mach - .90f) / .38f, 0.f, 1.f);
+            float width = (1.9f - .45f * sweep) * radiusScale;
+            const float hot = std::isfinite(heat) ? std::clamp(heat, 0.f, 1.f) : 0.f;
+            const auto color = simd_make_float3(.92f, .96f, 1.f)*(1.f-hot*.22f) + simd_make_float3(1.f, .86f, .74f)*(hot*.22f);
+            float baseAlpha = .26f * visibility * (1.f - .35f * hot);
+            heads.push_back({simd_make_float4(tail - direction * (length * .52f), width),
+                simd_make_float4(direction, length * .50f), {0, 1, 4, phaseTime}, simd_make_float4(color, baseAlpha)});
             ++secondaryCount; ++shockCount;
             return;
         }
@@ -568,24 +763,28 @@ public:
             float cycles=1200.f+std::floor(pulse*601.f);
             float anim=float(reentryClock)*(6.2831853f/1024.f)*cycles+shape*6.2831853f;
             float flicker=.96f+.04f*std::sin(anim);
-            float scale=.35f+.65f*heat;
-            float length=(style==0?3.2f+5.2f*load:4.2f+10.5f*load)*scale*(.84f+.32f*proportion);
-            float width=(.85f+1.55f*load)*scale*(.88f+.24f*shape);
+            float scale=(.35f+.65f*heat) * std::clamp(bodyRadius / .60f, .55f, 2.4f);
+            float lenScale = std::clamp(jetAge > 0.f ? jetAge / 10.f : 1.f, .6f, 2.2f);
+            float length=(style==0?3.8f+6.0f*load:5.2f+12.0f*load)*scale*lenScale*(.84f+.32f*proportion);
+            float width=(.95f+1.65f*load)*scale*(.88f+.24f*shape);
             float opacity=std::clamp(load*2.f,0.f,1.f)*flicker*heat*(.88f+.12f*pulse);
-            float hot=std::clamp((heat-.12f)/.45f,0.f,1.f);
+            float hot=std::clamp((heat-.08f)/.78f,0.f,1.f);
             hot=hot*hot*(3.f-2.f*hot);
-            simd_float3 cold={.65f,.035f,.01f};
+            simd_float3 cold={.70f,.04f,.01f};
+            simd_float3 mid={1.f,.36f,.04f};
             simd_float3 bright=style==0?simd_make_float3(1.f,.82f,.68f):simd_make_float3(1.f,.96f,.84f);
-            auto tint=cold+(bright-cold)*hot;
+            auto tint = hot < .5f
+                ? cold + (mid - cold) * (hot * 2.f)
+                : mid + (bright - mid) * ((hot - .5f) * 2.f);
             tint.y*=.94f+.06f*tone; tint.z*=.92f+.08f*tone;
-            heads.push_back({simd_make_float4(tail-direction*(length*.5f),width),simd_make_float4(direction,length*.5f),{shape,hot,3,proportion*6.2831853f},simd_make_float4(tint,.98f*opacity)});
+            heads.push_back({simd_make_float4(tail-direction*(length*.36f),width),simd_make_float4(direction,length*.5f),{shape,hot,6,anim*.05f+proportion*6.2831853f},simd_make_float4(tint,.92f*opacity)});
             ++secondaryCount;
             return;
         }
-        float length=type==MissileVfxType::KalibrEject?4.f:type==MissileVfxType::Fragment?1.4f:type==MissileVfxType::OreshnikCarrier?28.f:type==MissileVfxType::Patriot?13.f:type==MissileVfxType::Kinzhal?22.f:type==MissileVfxType::Kalibr?7.5f:11.f;
+        float length=type==MissileVfxType::KalibrEject?5.5f:type==MissileVfxType::Fragment?1.6f:type==MissileVfxType::OreshnikCarrier?36.f:type==MissileVfxType::Patriot?16.f:type==MissileVfxType::Kinzhal?28.f:type==MissileVfxType::Kalibr?10.5f:15.f;
         // The shader's nozzle half-width is .42 of this billboard width.
-        // Match the model's tail radius before the plume expands downstream.
-        float width=type==MissileVfxType::KalibrEject?.65f:type==MissileVfxType::Fragment?.28f:type==MissileVfxType::OreshnikCarrier?2.86f:type==MissileVfxType::Patriot?.81f:type==MissileVfxType::Interceptor?.50f:type==MissileVfxType::Kinzhal?1.10f:type==MissileVfxType::Kalibr?1.f:1.67f;
+        // Scale plume width realistically above nozzle diameter so supersonic jets read clearly.
+        float width=type==MissileVfxType::KalibrEject?.95f:type==MissileVfxType::Fragment?.36f:type==MissileVfxType::OreshnikCarrier?4.4f:type==MissileVfxType::Patriot?1.35f:type==MissileVfxType::Interceptor?.85f:type==MissileVfxType::Kinzhal?1.85f:type==MissileVfxType::Kalibr?1.60f:2.55f;
         simd_float4 color=type==MissileVfxType::Kalibr?simd_make_float4(.40f,.68f,1.f,.85f):simd_make_float4(1.f,.30f,.035f,.9f);
         if (type==MissileVfxType::Kalibr && std::isfinite(heat) && heat<1.f) {
             const float throttle=std::clamp(heat,0.f,1.f);
@@ -617,14 +816,14 @@ public:
         if(type==MissileVfxType::Fragment) {
             heads.push_back({simd_make_float4(tail-direction*(length-overlap)*.5f,width),simd_make_float4(direction,(length+overlap)*.5f),{formation,1,1,phase},color,simd_make_float4(bend,mach)});
         } else {
-            heads.push_back({simd_make_float4(tail-direction*(length-overlap)*.5f,width),simd_make_float4(direction,(length+overlap)*.5f),{formation,1,1,phase},color,simd_make_float4(0,0,0,mach)});
+            // Single 3D volumetric bounding box behind the nozzle (params.z == 5) — renders true 3D fire from every angle including dead-rear chase camera.
+            heads.push_back({simd_make_float4(tail-direction*(length*.5f+.05f),width*1.15f),simd_make_float4(direction,length*.5f),{formation,1,5,phase},color,simd_make_float4(0,0,0,mach)});
         }
     }
     // Heat is accumulated and cooled by the caller, not by this renderer.
     void reentry(simd_float3 head, simd_float3 direction, float speed, float heat, unsigned style, uint32_t seed, float bodyLength, float bodyRadius) {
-        (void)bodyLength; (void)bodyRadius;
         if(style>1) return;
-        motor(head,direction,MissileVfxType::OreshnikReentry,speed,heat,style,seed);
+        motor(head,direction,MissileVfxType::OreshnikReentry,speed,heat,style,seed,{0,0,0},-1.f,bodyLength,bodyRadius,head.y);
         if(!canAddSecondary() || !finite(head) || !std::isfinite(heat)) return;
         const float hot=std::clamp((heat-.12f)/.45f,0.f,1.f);
         const float glow=hot*hot*(3.f-2.f*hot);
@@ -638,8 +837,8 @@ public:
         const float width=(style==1 ? 4.8f : 3.1f)*(.65f+.35f*glow);
         const float phase=float(seed&65535u)*(6.2831853f/65536.f);
         const float motion=phase+1.1f*std::sin(float(reentryClock)*(6.2831853f/1024.f)*1200.f+phase);
-        heads.push_back({simd_make_float4(head-axis*(length*.5f),width),simd_make_float4(axis,length*.5f),
-            {.4f,hot,3,motion},{1.f,.38f+.46f*glow,.14f+.36f*glow,.48f*glow}});
+        heads.push_back({simd_make_float4(head-axis*(length*.36f),width),simd_make_float4(axis,length*.5f),
+            {.4f,hot,6,motion},{1.f,.38f+.46f*glow,.14f+.36f*glow,.44f*glow}});
         ++secondaryCount;
     }
     // One instantaneous lateral attitude-motor jet. Caller supplies the
@@ -652,8 +851,8 @@ public:
         if(!std::isfinite(length) || length<1e-4f) return;
         auto axis=exhaustDirection/length;
         float strength=std::clamp(intensity,0.f,1.f), jetLength=2.f+2.f*strength;
-        heads.push_back({simd_make_float4(position+axis*jetLength*.5f,.32f+.18f*strength),
-            simd_make_float4(-axis,jetLength*.5f),{0,1,1,phase},{1.f,.64f,.25f,.9f*strength}});
+        heads.push_back({simd_make_float4(position+axis*jetLength*.5f,.42f+.22f*strength),
+            simd_make_float4(-axis,jetLength*.5f),{.85f,1,5,phase},{1.f,.64f,.25f,.85f*strength},simd_make_float4(0,0,0,1.2f)});
         ++secondaryCount;
     }
     // Explicit launch or ignition flash: call each frame with event age in
@@ -745,12 +944,12 @@ public:
             spriteDistSq[i]=sortKeys[i].distSq;
             sortedSprites.push_back(sprites[sortKeys[i].index]);
         }
-        for(const auto &head:heads) if(head.params.z>3.5f && head.params.z<4.5f) { auto cone=head; cone.positionSize.xyz+=worldOrigin; sortedSprites.push_back(cone); }
+        for(const auto &head:heads) if(head.params.z>3.5f && head.params.z<6.5f) { auto vol=head; vol.positionSize.xyz+=worldOrigin; sortedSprites.push_back(vol); }
         if(sortedSprites.empty())return batch;
         // Render copies only, after rebasing. The shader premultiplies once.
         for(auto& sprite:sortedSprites) {
             const auto center=sprite.positionSize.xyz;
-            if(sprite.params.z<.5f || sprite.params.z>3.5f) {
+            if(sprite.params.z<.5f || (sprite.params.z>3.5f && sprite.params.z<4.5f)) {
                 const auto light=lighting.scatter(eye,center,worldOrigin);
                 sprite.color.xyz*=light.xyz;
                 sprite.color.w*=light.w;
@@ -790,11 +989,13 @@ public:
         [e setViewport:MTLViewport{viewport.x,viewport.y,viewport.z,viewport.w,0,1}]; [e setVertexBytes:&view length:sizeof(view) atIndex:0]; [e setFragmentBytes:&view length:sizeof(view) atIndex:0]; [e setFragmentTexture:atlas atIndex:0];
         if(wantSprites) {
             [e setVertexBuffer:batch.buffer offset:batch.bufferOffset+beginSprite*sizeof(MissileVfxSprite) atIndex:1];
+            [e setFragmentBuffer:batch.buffer offset:batch.bufferOffset+beginSprite*sizeof(MissileVfxSprite) atIndex:1];
             [e drawPrimitives:MTLPrimitiveTypeTriangle vertexStart:0 vertexCount:6 instanceCount:endSprite-beginSprite];
         }
         if(wantCones) {
             [e setVertexBuffer:batch.buffer offset:batch.bufferOffset+batch.spriteCount*sizeof(MissileVfxSprite) atIndex:1];
-            [e drawPrimitives:MTLPrimitiveTypeTriangle vertexStart:0 vertexCount:48 instanceCount:batch.coneCount];
+            [e setFragmentBuffer:batch.buffer offset:batch.bufferOffset+batch.spriteCount*sizeof(MissileVfxSprite) atIndex:1];
+            [e drawPrimitives:MTLPrimitiveTypeTriangle vertexStart:0 vertexCount:36 instanceCount:batch.coneCount];
         }
         [e endEncoding]; return true;
     }
