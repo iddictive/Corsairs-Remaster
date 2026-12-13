@@ -1935,9 +1935,15 @@ void SHIP_CUT_FRAGMENTS::AdvanceCutFragments()
                 const float submerged=std::clamp((water-low)/depth,0.f,1.f);piece.wetAge+=submerged*dt;piece.age+=dt;
                 const bool heavyHull=piece.radiusSquared>16.f;
                 float density=fc::waterDensity(piece.wetAge,piece.timber,piece.age);
-                if(heavyHull)density=std::max(density,1.08f+.40f*std::clamp(piece.wetAge/10.f,0.f,1.f));
                 float buoyAccel=9.81f*(submerged/density-1.f);
-                if(heavyHull&&buoyAccel>.45f)buoyAccel=.45f;
+                if(heavyHull){
+                    const float flood=std::clamp(piece.wetAge/10.f,0.f,1.f);
+                    density=std::max(density,1.08f+.40f*flood);
+                    const float variance=.88f+.24f*std::abs(std::sin(piece.radiusSquared*.73f));
+                    // Match a broken main hull's sinking pace (~0.45-0.65 m/s) instead of plunging like lead.
+                    const float sinkAccel=-(.95f+1.55f*flood)*variance;
+                    buoyAccel=submerged>0.f?std::clamp(9.81f*(submerged-(.55f+.70f*flood)),-2.6f,sinkAccel):-9.81f;
+                }
                 piece.velocity.y+=buoyAccel*dt;
                 piece.velocity*=std::exp(-(.02f+submerged*(heavyHull?2.2f:1.6f))*dt);
                 if(heavyHull&&submerged>0.f)piece.velocity.y*=std::exp(-submerged*2.2f*dt);

@@ -1729,6 +1729,8 @@ void SHIP::SetDead()
 
         vDeadDir.x = pASinkSpeed->GetAttributeAsFloat("x");
         vDeadDir.y = ResolveWreckSinkRate(pASinkSpeed->GetAttributeAsFloat("y"));
+        if ((phonkLaser.fractureCount > 0 || phonkLaser.structuralFailure) && vDeadDir.y > 0.f)
+            vDeadDir.y = std::max(vDeadDir.y, 0.48f + 0.12f * FRAND(1.0f));
         vDeadDir.z = pASinkSpeed->GetAttributeAsFloat("z");
 
         // Transfer the actual live event pose into the existing saved sink pose.

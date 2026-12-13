@@ -121,6 +121,7 @@ bool SHIP::CleaveHullAtLocalZ(float targetLocalZ, const CVECTOR &blastCenter, fl
                                blastCenter, strength, liveSpan, owner, attacker, fragmentImpulse))
         return false;
     ++phonkLaser.fractureCount;
+    if (isDead() && vDeadDir.y > 0.f) vDeadDir.y = std::max(vDeadDir.y, 0.48f + 0.12f * FRAND(1.0f));
     return true;
 }
 
@@ -166,6 +167,7 @@ bool SHIP::CleaveHullAtLocalX(float targetLocalX, const CVECTOR &blastCenter, fl
                                blastCenter, strength, std::max(liveSpan, boxSize.z), owner, attacker, fragmentImpulse))
         return false;
     ++phonkLaser.fractureCount;
+    if (isDead() && vDeadDir.y > 0.f) vDeadDir.y = std::max(vDeadDir.y, 0.48f + 0.12f * FRAND(1.0f));
     return true;
 }
 
