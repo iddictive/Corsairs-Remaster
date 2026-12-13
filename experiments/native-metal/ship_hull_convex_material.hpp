@@ -125,7 +125,9 @@ inline bool components(State&state,Budget&budget){state.components.clear();
             for(size_t at=0;at<group.pieces.size();++at){if(!budget.take(budget.left.graphVisits))return false;const auto key=group.pieces[at];const auto&entry=*state.cells[key.cell];group.volume+=entry.pieces->at(key.piece).volume;for(auto other:entry.edges[key.piece])if(visit(other))group.pieces.push_back(other);}state.components.push_back(std::move(group));}}
     std::stable_sort(state.components.begin(),state.components.end(),[](const auto&a,const auto&b){return a.volume>b.volume;});return true;
 }
-inline bool reconnect(State&state,const std::set<uint32_t>&changed,Budget&budget){std::set<uint32_t>dirty=changed;dirty.insert(state.pendingConnectivity.begin(),state.pendingConnectivity.end());std::set<uint32_t>affected=dirty;std::vector<uint32_t>ids;const Vec3 pad{.000002f,.000002f,.000002f};
+inline bool reconnect(State&state,const std::set<uint32_t>&changed,Budget&budget){std::set<uint32_t>dirty=changed;dirty.insert(state.pendingConnectivity.begin(),state.pendingConnectivity.end());
+    if(!storm_hull_damage::EnableHullSectionRelease){refreshSupportMeasures(state,dirty);state.pendingConnectivity.clear();return true;}
+    std::set<uint32_t>affected=dirty;std::vector<uint32_t>ids;const Vec3 pad{.000002f,.000002f,.000002f};
     for(auto id:dirty){auto box=state.source->material->bounds.at(id);box.lo=box.lo-pad;box.hi=box.hi+pad;state.source->material->index.queryBounds(box,ids);affected.insert(ids.begin(),ids.end());}
     // An edit changes only dirty cells. Neighbour-to-neighbour contacts are
     // still valid; retain them rather than running solid intersections again.

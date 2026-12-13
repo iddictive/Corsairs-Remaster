@@ -335,7 +335,6 @@ bool clipHullWaterline(const std::vector<CVECTOR> &source, const storm_ship_lase
     for (const auto &point : source) waterline.push_back({point.x, point.y, point.z});
     const auto clipped = storm_ship_laser::clipContour(waterline, field);
     if (!clipped.valid) {
-        if (!materialReady) return false;
         out = source;
         return true;
     }
@@ -579,6 +578,7 @@ catch(...){phonkLaser.materialSavePending=true;}
 bool SHIP::EnsureHullMaterial()
 {
 #ifdef STORM_METAL_SHIP_HULL_DAMAGE
+    if (!storm_hull_damage::EnableHullSectionRelease) return false;
     using namespace storm::ship::material;
     auto*model=GetModel();auto*character=GetACharacter();if(!model||!character)return false;
     ConfigureHullContactFrame(model->GetNode(0));
@@ -716,7 +716,7 @@ bool SHIP::StartPhonkLaserWork() try
     auto *model = GetModel();
     auto *root = model ? model->GetNode(0) : nullptr;
     if (!bMounted || !root || !root->geo) return false;
-    if(!EnsureHullMaterial())return true;
+    if (storm_hull_damage::EnableHullSectionRelease && !EnsureHullMaterial()) return true;
     const auto fence=hullWorkFence(model);size_t waiting=phonkLaserWork.requests.size();
     while(waiting&&phonkLaserWork.requests.front().rejectedFence==fence){
         auto rejected=std::move(phonkLaserWork.requests.front());
@@ -2097,7 +2097,14 @@ void SHIP::ExecutePhonkLaser(uint32_t deltaTime)
                 rememberBinding(phonkLaser, node, unsigned(phonkLaser.cuts.size()));
         }
     }
-    EnsureHullMaterial();
+    if (storm_hull_damage::EnableHullSectionRelease) {
+        auto *hullChar = GetACharacter();
+        const bool needsHullMaterial = phonkLaser.materialReady || phonkLaser.materialResetPending ||
+            phonkLaser.materialSavePending || phonkLaser.materialRepairPending ||
+            !phonkLaser.cuts.empty() || !phonkLaserWork.requests.empty() || phonkLaserWork.active.has_value() ||
+            (hullChar && hullChar->FindAClass(hullChar, "Ship.HullMaterial") != nullptr);
+        if (needsHullMaterial) EnsureHullMaterial();
+    }
     if (!deltaTime) return;
     if (PhonkActive() && (phonkLaserWork.active || !phonkLaserWork.requests.empty()))
         CancelPhonkLaserWork();

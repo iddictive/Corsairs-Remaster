@@ -7709,9 +7709,9 @@ void SHIP::DrawPhonkOrdnanceForOwner(SHIP *sourceShip, entid_t fortModel, uint64
                                           missileVfxType(missile.type), continuousAge, std::sqrt(speedSquared), motorAge, burnThrottle);
             if (!missileVfx) missileVfx = StormMetalMissileVfxCapture(pRS->GetNativeDevice());
         }
-#endif
+#else
         if (!missileVfx && burning) strip(relHead - axis * 10.f, relHead - axis * 4.f, trailSide * (cruise ? .8f : 1.4f), cruise ? 0xffa6d8ffu : 0xffffad37u);
-        for (unsigned n = 0; !missileVfx && !missile.interceptionFragment && !isBallisticSubmunition(missile) && n < 12; ++n)
+        for (unsigned n = 0; !missileVfx && burning && !missile.interceptionFragment && !isBallisticSubmunition(missile) && n < 12; ++n)
         {
             const float a = renderAge - float(n) * .025f;
             if (a <= 0.f) break;
@@ -7720,9 +7720,10 @@ void SHIP::DrawPhonkOrdnanceForOwner(SHIP *sourceShip, entid_t fortModel, uint64
             const float fade = 1.f - float(n) / 12.f;
             strip(from, to, trailSide * (1.7f + float(n) * .32f),
                   (uint32_t(85.f * fade) << 24) | 0x009eaaa8u);
-            if (burning) strip(from, to, trailSide * (.4f + float(n) * .08f),
+            strip(from, to, trailSide * (.4f + float(n) * .08f),
                   (uint32_t(160.f * fade * fade) << 24) | (cruise ? 0x00a9c7d4u : 0x00ff7d24u));
         }
+#endif
     }
     const auto drawInterceptors = [&](auto &interceptors) {
     for (auto &interceptor : interceptors)
@@ -7810,8 +7811,10 @@ void SHIP::DrawPhonkOrdnanceForOwner(SHIP *sourceShip, entid_t fortModel, uint64
             submitMotor(motorTail, direction, bend, interceptor.patriot ? 7 : 2, interceptor.age,
                         interceptorVisualSpeed, motorAge);
         }
+#else
+        if (!missileVfx && (!interceptor.patriot || patriotMotor(interceptor.age)))
+            strip(tail - camera, relHead - direction * 3.f, trailSide * 1.1f, 0xbbff9b46u);
 #endif
-        if (!missileVfx) strip(tail - camera, relHead - direction * 3.f, trailSide * 1.1f, 0xbbff9b46u);
     }
     };
     drawInterceptors(phonkOrdnance.interceptors);
