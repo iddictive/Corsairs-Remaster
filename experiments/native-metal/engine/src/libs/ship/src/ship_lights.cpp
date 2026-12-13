@@ -793,6 +793,15 @@ void ShipLights::Realize(uint32_t dwDeltaTime)
 
         RS_RECT r;
         r.vPos = L.vCurPos;
+        if (!bReflection)
+        {
+            // Nudge lantern corona slightly toward the camera so hardware Z-test hides
+            // lanterns behind hulls, sailors, and waves without self-clipping the lamp housing.
+            const CVECTOR toCam = vCamPos - L.vCurPos;
+            const float camDist = sqrtf(~toCam);
+            if (camDist > 0.6f)
+                r.vPos += toCam * (std::min(0.42f, camDist * 0.15f) / camDist);
+        }
         r.fSize = L.pLT->fCoronaSize * L.fCoronaIntensity * fReflSize;
         r.fAngle = 0.0f;
         r.dwSubTexture = 0;

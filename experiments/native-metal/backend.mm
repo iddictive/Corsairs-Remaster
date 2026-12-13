@@ -3694,9 +3694,13 @@ extern "C" bool StormMetalDrawRainField(void*pointer,const storm_metal::rain::Dr
  return rendered;
 }
 extern "C" void StormMetalDrawBillboards(void*pointer,const BridgeBillboard*rects,uint32_t count,const char*technique,uint32_t atlasX,uint32_t atlasY,float scaleX,float scaleY){if(!pointer||!rects||!count||!technique)return;auto*d=static_cast<Device*>(static_cast<storm_render::Device*>(pointer));if(std::strcmp(technique,"stars")==0&&d->drawSkyStars(rects,count,scaleX,scaleY))return;
- if(d->drawBridge(rects,size_t(count)*sizeof(*rects),size_t(count)*6,@"bridge_billboard_vs",1,0,
-      {float(std::max(1u,atlasX)),float(std::max(1u,atlasY)),scaleX,scaleY})&&
-      d->target==d->back&&std::strcmp(technique,"lightning")==0)d->lightningFrame=d->captureTick;
+ const bool coronaDepthTest=d->target==d->back&&d->zbuffer==d->depth&&std::strcmp(technique,"coronas")==0;
+ const uint32_t savedDepthTest=d->rs[storm_render::RenderDepthTest],savedDepthWrite=d->rs[storm_render::RenderDepthWrite];
+ if(coronaDepthTest){d->rs[storm_render::RenderDepthTest]=1u;d->rs[storm_render::RenderDepthWrite]=0u;}
+ const bool drawn=d->drawBridge(rects,size_t(count)*sizeof(*rects),size_t(count)*6,@"bridge_billboard_vs",1,0,
+      {float(std::max(1u,atlasX)),float(std::max(1u,atlasY)),scaleX,scaleY});
+ if(coronaDepthTest){d->rs[storm_render::RenderDepthTest]=savedDepthTest;d->rs[storm_render::RenderDepthWrite]=savedDepthWrite;}
+ if(drawn&&d->target==d->back&&std::strcmp(technique,"lightning")==0)d->lightningFrame=d->captureTick;
 }
 extern "C" void StormMetalBeginShipFireSurface(void*pointer,const float*world,const StormMetalShipFirePoint*points,uint32_t count){
  if(!pointer)return;auto*d=static_cast<Device*>(static_cast<storm_render::Device*>(pointer));

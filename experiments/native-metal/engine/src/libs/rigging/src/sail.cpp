@@ -836,6 +836,16 @@ void SAIL::Realize(uint32_t Delta_Time)
                     !detailShip || detailShip->IsAuxiliaryDetailVisible());
                 RenderService->GetRenderState(storm_render::RenderTextureFactor, &dwOldTextureFactor);
                 RenderService->SetRenderState(storm_render::RenderTextureFactor, gdata[j].dwSailsColor);
+                if (detailShip)
+                {
+                    detailShip->SetLightAndFog(true);
+                    detailShip->SetLights();
+                }
+#ifdef STORM_METAL_SHIP_FIRE
+                auto *fireShip = detailShip;
+                auto *character = fireShip ? fireShip->GetACharacter() : nullptr;
+                auto *state = character ? character->FindAClass(character, "Ship.FireState") : nullptr;
+#endif
                 for (idx = 0; idx < gdata[j].sailQuantity; idx++)
                 {
                     i = gdata[j].sailIdx[idx];
@@ -854,9 +864,6 @@ void SAIL::Realize(uint32_t Delta_Time)
 
 #ifdef STORM_METAL_SHIP_FIRE
                     StormMetalShipFirePoint firePoint{};uint32_t fireCount=0,fireOrder=0;
-                    auto *fireShip=gdata[j].bYesShip?static_cast<SHIP_BASE *>(core.GetEntityPointer(gdata[j].shipEI)):nullptr;
-                    auto *character=fireShip?fireShip->GetACharacter():nullptr;
-                    auto *state=character?character->FindAClass(character,"Ship.FireState"):nullptr;
                     ATTRIBUTES *fireRecord=nullptr;
                     if (state && state->GetAttributeAsDword("schema")==2) {
                         auto *cloth=state->GetAttributeClass("cloth");
@@ -899,12 +906,6 @@ void SAIL::Realize(uint32_t Delta_Time)
                     if (pt)
                         slist[i]->FillIndex(pt);
                     RenderService->UnLockIndexBuffer(sg.indxBuf);
-                    if (gdata[j].bYesShip)
-                    {
-                        static_cast<SHIP_BASE *>(core.GetEntityPointer(gdata[j].shipEI))
-                            ->SetLightAndFog(true);
-                        static_cast<SHIP_BASE *>(core.GetEntityPointer(gdata[j].shipEI))->SetLights();
-                    }
                     if (slist[i]->ss.nholeIndx != 0)
                     {
                         RenderService->DrawBuffer(sg.vertBuf, sizeof(SAILVERTEX), sg.indxBuf, slist[i]->ss.sVert,
@@ -923,12 +924,11 @@ void SAIL::Realize(uint32_t Delta_Time)
 #ifdef STORM_METAL_SHIP_FIRE
                     if (fireShip) StormMetalEndShipFireSurface(RenderService->GetNativeDevice());
 #endif
-                    if (gdata[j].bYesShip)
-                    {
-                        static_cast<SHIP_BASE *>(core.GetEntityPointer(gdata[j].shipEI))->UnSetLights();
-                        static_cast<SHIP_BASE *>(core.GetEntityPointer(gdata[j].shipEI))
-                            ->RestoreLightAndFog();
-                    }
+                }
+                if (detailShip)
+                {
+                    detailShip->UnSetLights();
+                    detailShip->RestoreLightAndFog();
                 }
                 RenderService->SetRenderState(storm_render::RenderTextureFactor, dwOldTextureFactor);
             }

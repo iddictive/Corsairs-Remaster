@@ -60,6 +60,7 @@ class ShipTracks : public Entity
         void Reset();
 
         void Execute(float fDeltaTime);
+        void ExecutePrepared(float fDeltaTime, const CVECTOR &camPos, uint32_t tint);
         void Realize(float fDeltaTime);
 
       private:

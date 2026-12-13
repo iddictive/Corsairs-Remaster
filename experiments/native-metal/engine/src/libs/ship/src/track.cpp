@@ -8,6 +8,9 @@
 
 #include <algorithm>
 #include <limits>
+#ifdef __APPLE__
+#include <dispatch/dispatch.h>
+#endif
 
 namespace
 {
@@ -93,10 +96,37 @@ void ShipTracks::Execute(uint32_t dwDeltaTime)
 
 void ShipTracks::Realize(uint32_t dwDeltaTime)
 {
-    for (int32_t i = 0; i < aShips.size(); i++)
+    const float dt = static_cast<float>(dwDeltaTime) * 0.001f;
+    const size_t count = aShips.size();
+    if (!count) return;
+    const auto *mesh = ShipTrack::pSea ? ShipTrack::pSea->GetFoamMesh() : nullptr;
+#ifdef __APPLE__
+    if (mesh && count > 1 && ShipTrack::pRS)
     {
-        aShips[i]->Execute(static_cast<float>(dwDeltaTime) * 0.001f);
-        aShips[i]->Realize(static_cast<float>(dwDeltaTime) * 0.001f);
+        CVECTOR camPos, camAng;
+        float camPersp = 0.f;
+        ShipTrack::pRS->GetCamera(camPos, camAng, camPersp);
+        static thread_local std::vector<uint32_t> tints;
+        tints.resize(count);
+        for (size_t i = 0; i < count; ++i)
+        {
+            const CVECTOR shipPos = aShips[i]->pShip ? aShips[i]->pShip->GetPos() : CVECTOR(0.f);
+            tints[i] = sea_spray::current(*ShipTrack::pRS, camPos - shipPos).water;
+        }
+        auto **ships = aShips.data();
+        const uint32_t *tintData = tints.data();
+        dispatch_apply(count, dispatch_get_global_queue(QOS_CLASS_USER_INTERACTIVE, 0), ^(size_t i) {
+            ships[i]->ExecutePrepared(dt, camPos, tintData[i]);
+        });
+        for (size_t i = 0; i < count; ++i)
+            aShips[i]->Realize(dt);
+        return;
+    }
+#endif
+    for (size_t i = 0; i < count; ++i)
+    {
+        aShips[i]->Execute(dt);
+        aShips[i]->Realize(dt);
     }
 }
 
@@ -269,6 +299,16 @@ bool ShipTracks::ShipTrack::Reserve2(uint32_t dwSize)
 
 void ShipTracks::ShipTrack::Execute(float fDeltaTime)
 {
+    CVECTOR camPos, camAng;
+    float camPersp = 0.f;
+    pRS->GetCamera(camPos, camAng, camPersp);
+    const CVECTOR vCurPos = pShip ? pShip->GetPos() : CVECTOR(0.f);
+    const auto tint = sea_spray::current(*pRS, camPos - vCurPos).water;
+    ExecutePrepared(fDeltaTime, camPos, tint);
+}
+
+void ShipTracks::ShipTrack::ExecutePrepared(float fDeltaTime, const CVECTOR &camPos, uint32_t tint)
+{
     clippedOuter.clear();
     clippedKeel.clear();
     if (!pShip || !pSea || !std::isfinite(fDeltaTime) || fDeltaTime < 0.f)
@@ -406,15 +446,11 @@ void ShipTracks::ShipTrack::Execute(float fDeltaTime)
     ageRows(aTrack1);
     ageRows(aTrack2);
 
-    CVECTOR camPos, camAng;
-    float camPersp = 0.f;
-    pRS->GetCamera(camPos, camAng, camPersp);
     const float camDx = vCurPos.x - camPos.x, camDz = vCurPos.z - camPos.z;
     const float camDistSq = camDx * camDx + camDz * camDz;
     if (camDistSq > 1200.f * 1200.f)
         return;
 
-    const auto tint = sea_spray::current(*pRS, camPos - vCurPos).water;
     const auto *mesh = pSea->GetFoamMesh();
     const auto project = [&](const std::vector<Track> &strip, int32_t buffer, uint32_t columns,
                              double period, uint32_t salt, float drift, float opacity,
