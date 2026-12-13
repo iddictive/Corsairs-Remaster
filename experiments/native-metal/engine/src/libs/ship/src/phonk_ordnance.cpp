@@ -2741,8 +2741,11 @@ bool SHIP::ApplyPhonkBlastSplash(const storm::ship::phonk::BlastSplashParams &pa
                 const float shipCurHP = wasDead ? 0.f : (hadHP ? std::max(0.f, hp) : 0.f);
                 const auto decision = storm::ship::evaluateHullCleavage(blastWork, shipMaxHP, shipCurHP, wasDead);
                 if (decision.shouldCleave) {
-                    const CVECTOR cleavePush = direction * std::clamp(4.f + decision.strength * 14.f, 4.f, 20.f) +
-                                               CVECTOR(0.f, 1.5f + decision.strength * 5.f, 0.f);
+                    CVECTOR horizDir(direction.x, 0.f, direction.z);
+                    if (~horizDir > 1.e-4f) horizDir = !horizDir;
+                    else horizDir = CVECTOR(1.f, 0.f, 0.f);
+                    const CVECTOR cleavePush = horizDir * std::clamp(1.5f + decision.strength * 3.8f, 1.5f, 5.5f) +
+                                               CVECTOR(0.f, .25f + decision.strength * .75f, 0.f);
                     cleaved = ship->ApplyBlastHullCleavage(params.impact, decision.strength, params.owner, attackerAttr,
                                                            &cleavePush, decision.multiSplit);
                 }

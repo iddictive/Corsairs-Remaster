@@ -41,9 +41,15 @@ bool SHIP::DispatchCleavagePlane(MODEL *model, const storm::ship::phonk::LaserPl
     CVECTOR away = (model->mtx * cutOriginLocal) - blastCenter;
     if (~away > 1.e-4f) away = !away;
     else away = worldNormal;
-    CVECTOR push = !(worldNormal * .75f + away * .45f + CVECTOR(0.f, .28f, 0.f));
-    const CVECTOR defaultImpulse = push * std::clamp(4.5f + strength * 14.f, 4.5f, 22.f);
-    const CVECTOR impulse = fragmentImpulse ? (*fragmentImpulse + push * 3.5f) : defaultImpulse;
+    CVECTOR push = worldNormal * .75f + away * .45f;
+    push.y = std::clamp(push.y, -.15f, .08f);
+    if (~push > 1.e-4f) push = !push;
+    else push = CVECTOR(worldNormal.x, 0.f, worldNormal.z);
+    if (~push > 1.e-4f) push = !push;
+    else push = CVECTOR(1.f, 0.f, 0.f);
+    const CVECTOR defaultImpulse = push * std::clamp(1.6f + strength * 4.2f, 1.6f, 6.0f) +
+                                   CVECTOR(0.f, std::clamp(.25f + strength * .75f, .25f, 1.0f), 0.f);
+    const CVECTOR impulse = fragmentImpulse ? (*fragmentImpulse + push * .85f) : defaultImpulse;
     return ApplyPhonkLaserCut(plane, false, owner, attacker, false, impulse,
                               std::clamp(referenceSpan * .25f, 3.f, 14.f));
 }

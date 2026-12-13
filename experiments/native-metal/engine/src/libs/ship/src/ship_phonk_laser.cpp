@@ -1289,12 +1289,6 @@ bool SHIP::ApplyPhonkLaserCutNow(const storm::ship::phonk::LaserPlane &plane, bo
             piece.center = CVECTOR(body.centroid.x, body.centroid.y, body.centroid.z);
             const CVECTOR offset = piece.world * piece.center - modelWorld.Pos();
             const CVECTOR angular(0.f, State.vRotate.y, 0.f);
-            // Inherit point velocity, including sideways drift and hull yaw.
-            piece.velocity = shipVelocity + (angular ^ offset) + worldNormal * (plane.charred ? .65f : 1.5f);
-            if (prepared) piece.velocity += prepared->request.impulse;
-            piece.spin = angular + ((offset ^ worldNormal) * (plane.charred ? .04f : .12f));
-            const float rate = std::sqrt(~piece.spin);
-            if (rate > .6f) piece.spin *= .6f / rate;
             piece.surfaceArea = body.surfaceArea;
             piece.radiusSquared = .25f;
             piece.contactShape = storm::ship::fragment_contact::makeProxy(body.support);
@@ -1304,6 +1298,24 @@ bool SHIP::ApplyPhonkLaserCutNow(const storm::ship::phonk::LaserPlane &plane, bo
                 piece.support[n] = CVECTOR(p.x, p.y, p.z);
                 piece.radiusSquared = std::max(piece.radiusSquared, ~(piece.support[n] - piece.center));
             }
+            const float fragRadius = std::sqrt(std::max(1.f, piece.radiusSquared));
+            const float massScale = std::clamp(4.0f / fragRadius, .28f, 1.f);
+            // Inherit point velocity, including sideways drift and hull yaw.
+            CVECTOR sepNormal = worldNormal;
+            if (fragRadius > 4.f) sepNormal.y = std::clamp(sepNormal.y, -.2f, .12f);
+            piece.velocity = shipVelocity + (angular ^ offset) + sepNormal * ((plane.charred ? .55f : 1.2f) * massScale);
+            if (prepared) {
+                CVECTOR imp = prepared->request.impulse * massScale;
+                if (fragRadius > 4.f) imp.y = std::min(imp.y, 1.2f);
+                piece.velocity += imp;
+            }
+            if (fragRadius > 4.f) piece.velocity.y = std::min(piece.velocity.y, 1.8f);
+            // Large severed hull halves pitch/roll heavily into the sea rather than spinning like light debris.
+            CVECTOR rollAxis = (offset ^ sepNormal);
+            piece.spin = angular + rollAxis * ((plane.charred ? .035f : .09f) * massScale);
+            const float rate = std::sqrt(~piece.spin);
+            const float maxSpin = fragRadius > 4.f ? .32f : .6f;
+            if (rate > maxSpin) piece.spin *= maxSpin / rate;
             phonkLaser.fragments.push_back(piece);
             --cutBudget;
         }
@@ -1780,9 +1792,14 @@ void SHIP_CUT_FRAGMENTS::Blast(const CVECTOR &center,float radius)
     {
         const auto middle=piece.world*piece.center;auto away=middle-center;
         const float distance=std::sqrt(~away);if(distance>=radius)continue;
-        if(distance<.01f)away=CVECTOR(0.f,1.f,0.f);else away*=1.f/distance;
+        if(distance<.01f)away=CVECTOR(1.f,0.f,0.f);else away*=1.f/distance;
         const float strength=1.f-distance/radius;
-        piece.velocity+=away*(35.f*strength);
+        const float fragRadius=std::sqrt(std::max(1.f,piece.radiusSquared));
+        const float massScale=std::clamp(3.5f/fragRadius,.16f,1.f);
+        CVECTOR shove=away;
+        if(fragRadius>4.f)shove.y=std::clamp(shove.y,-.2f,.16f);
+        piece.velocity+=shove*(16.f*strength*massScale);
+        if(fragRadius>4.f)piece.velocity.y=std::min(piece.velocity.y,2.2f);
         auto *geometry=fragmentGeometry(static_cast<MODEL *>(core.GetEntityPointer(group.model)),piece.node);
         if(!geometry||geometry->GeometryGeneration()!=piece.generation||!fragmentScale(piece.world))continue;
         CVECTOR axis;piece.world.MulToInvNorm(away,axis);axis=!axis;
@@ -1917,8 +1934,12 @@ void SHIP_CUT_FRAGMENTS::AdvanceCutFragments()
                 const float water=pSea?pSea->WaveXZ(center.x,center.z):low-1.f,depth=std::max(.05f,high-low);
                 const float submerged=std::clamp((water-low)/depth,0.f,1.f);piece.wetAge+=submerged*dt;piece.age+=dt;
                 const float density=fc::waterDensity(piece.wetAge,piece.timber,piece.age);
-                piece.velocity.y+=9.81f*(submerged/density-1.f)*dt;
-                piece.velocity*=std::exp(-(.015f+submerged*1.6f)*dt);piece.spin*=std::exp(-(.04f+submerged*1.1f)*dt);
+                float buoyAccel=9.81f*(submerged/density-1.f);
+                if(piece.radiusSquared>16.f&&buoyAccel>2.2f)buoyAccel=2.2f;
+                piece.velocity.y+=buoyAccel*dt;
+                piece.velocity*=std::exp(-(.015f+submerged*1.6f)*dt);
+                if(piece.radiusSquared>16.f&&submerged>0.f)piece.velocity.y*=std::exp(-submerged*2.2f*dt);
+                piece.spin*=std::exp(-(.04f+submerged*1.25f)*dt);
                 if(submerged>0.f){CVECTOR torque(0.f);for(const auto&sample:piece.support){const auto point=piece.world*sample;
                     const float localWater=pSea?pSea->WaveXZ(point.x,point.z):water;
                     torque+=(point-center)^CVECTOR(0.f,9.81f*std::clamp((localWater-point.y)/depth,0.f,1.f)/density,0.f);}
