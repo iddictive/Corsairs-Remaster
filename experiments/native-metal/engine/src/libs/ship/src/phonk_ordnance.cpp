@@ -75,8 +75,10 @@ void updatePhonkCameraTrack(OrdnanceState &state, float remainder, float advance
             carrierPos = pos;
             if ((~vel) > .001f) {
                 carrierDir = vel;
-                // Oreshnik Stage 2 geometry spans z = +4.2..+15.0 (centroid ~+9.6) after Stage 1 detaches.
-                if (missile.type == missile::Type::Oreshnik && missile.stageSeparated && !missile.continueVelocity)
+                // Oreshnik Stage 2 geometry spans z = +4.2..+15.0 (centroid ~+9.6) after Stage 1 detaches;
+                // keep camera centered on Stage 2 through powered flight, burnout coast, and water ricochet.
+                if (missile.type == missile::Type::Oreshnik && missile.stageSeparated &&
+                    !missile.boosterStage && !isClusterSubmunition(missile) && !missile.tandemChild)
                     carrierPos += (!vel) * 9.0f;
             }
         }
@@ -3987,10 +3989,15 @@ void SHIP::ExecutePhonkMissilesForOwner(SHIP *sourceShip, entid_t fortModel, uin
                 const bool kalibr = missile.type == missile::Type::Kalibr && !missile.continueVelocity;
                 const auto axisBefore = kalibr ? missileVisualAxis(missile, substepStartAge, velocity) : movementAxis;
                 const auto axisAfter = kalibr ? missileVisualAxis(missile, visualAge, velocity) : movementAxis;
-                const float modelScale = missile.continueVelocity ? (missile.cluster ? .8f : .6f) : 1.f;
-                const float offset = (missile.continueVelocity && missile.cluster ? 2.f :
-                    missile.type == storm::ship::phonk::missile::Type::Kalibr ? 4.f : missile.type == missile::Type::Shtorm ? 6.f : 5.f)*modelScale;
-                const auto tailBefore=before-axisBefore*offset, tailAfter=visualEnd-axisAfter*offset;
+                const float modelScale = missile.continueVelocity
+                    ? (missile.cluster ? .8f : (missile.waterRicochetCount == 0u && !missile.coasting ? .6f : 1.f))
+                    : 1.f;
+                const float nozzleZ = (missile.type == missile::Type::Oreshnik && missile.stageSeparated &&
+                    !missile.boosterStage && !isClusterSubmunition(missile) && !missile.tandemChild)
+                    ? missile::oreshnikStage2NozzleZ()
+                    : -(missile.continueVelocity && missile.cluster ? 2.f :
+                        missile.type == storm::ship::phonk::missile::Type::Kalibr ? 4.f : missile.type == missile::Type::Shtorm ? 6.f : 5.f);
+                const auto tailBefore=before+axisBefore*(nozzleZ*modelScale), tailAfter=visualEnd+axisAfter*(nozzleZ*modelScale);
                 const unsigned smokeType = (kalibrEject || underwaterBubbles) ? 8u
                     : (missile.coasting && missile.damageHits > 0) ? 4u
                     : (missile.coasting && missile.waterDentHits > 0 && missile.flameSputterRemaining <= 0.f) ? 2u
@@ -7481,8 +7488,11 @@ void SHIP::DrawPhonkOrdnanceForOwner(SHIP *sourceShip, entid_t fortModel, uint64
             clusterBody ? (missile.type == missile::Type::Oreshnik ? 1.25f : .8f) :
             (missile.continueVelocity && missile.waterRicochetCount == 0u && !missile.coasting) ? .6f : 1.f;
         const bool submunition = isClusterSubmunition(missile) || missile.tandemChild;
+        const bool oreshnikUpperStage = !missile.boosterStage && !missile.interceptionFragment && !submunition &&
+            missile.type == missile::Type::Oreshnik && missile.stageSeparated;
         const float noseOffset = submunition ? clusterSubmunitionNose : missile::noseTip(missile.type);
-        const float tailOffset = submunition ? clusterSubmunitionTail : missile::tailTip(missile.type);
+        const float tailOffset = submunition ? clusterSubmunitionTail
+            : (oreshnikUpperStage ? missile::oreshnikStage2NozzleZ() : missile::tailTip(missile.type));
         const float bodyLength = (noseOffset - tailOffset) * modelScale;
         const float bodyRadius = (submunition ? clusterSubmunitionOuterRadius : missile::outerRadius(missile.type)) * modelScale;
         const auto nose = head + axis * (noseOffset * modelScale);
@@ -7623,8 +7633,9 @@ void SHIP::DrawPhonkOrdnanceForOwner(SHIP *sourceShip, entid_t fortModel, uint64
         }
         if (missileVfx && reentry && !reentryEmitted)
             StormMetalMissileVfxReentry(pRS->GetNativeDevice(), &nose.x, &axis.x, speed, missile.visualHeat * clusterVfxHeat, heatStyle, heatSeed, bodyLength, bodyRadius);
-        if (missileVfx && missile.damageHits > 0 && !missile.intercepted) {
-            const auto breach = head - axis * (2.6f * modelScale) + side * (.75f * modelScale);
+        if (missileVfx && missile.damageHits > 0 && !missile.intercepted && !missile.waterPlunging && !missile.boosterStage) {
+            const float breachZ = tailOffset + (noseOffset - tailOffset) * .38f;
+            const auto breach = head + axis * (breachZ * modelScale) + side * (bodyRadius * .75f);
             const float breachPhase = .15f + std::fmod(continuousAge, 1.4f);
             StormMetalMissileVfxMotor(pRS->GetNativeDevice(), &breach.x, &axis.x, 4, breachPhase);
         }
