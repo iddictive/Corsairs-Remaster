@@ -664,7 +664,7 @@ bool SEA_CAMERAS::RealizeMissileView()
     // The shot owner publishes the impact footprint, not the mutable menu selection.
     const float impactRadius = view->GetAttributeAsFloat("impactRadius", 0.f);
     const bool wideImpact = std::isfinite(impactRadius) && impactRadius > 140.f && (!flight || cluster);
-    if (wideImpact) baseRadius = std::clamp(impactRadius * 2.4f, 280.f, 3000.f);
+    if (wideImpact) baseRadius = std::clamp(impactRadius * 1.9f, 260.f, 2200.f);
     const float spectatorDt = std::clamp(std::chrono::duration<float>(now - missileSmoothTime).count(), 0.f, .1f);
     if (!controlView && (missileClusterSeen || wideImpact)) {
         const float blend = storm::spectator_camera::clusterFollowBlend(spectatorDt, flight && missileClusterSeen);

@@ -233,11 +233,12 @@ fragment float4 missile_vfx_fs(O i [[stage_in]], constant V& view [[buffer(0)]],
     float bowR=mix(.06, .76, pow(clamp((d-.08)/.85, 0., 1.), .52));
     float bowThick=mix(.14, .26, d);
     float shell=exp(-pow((r-bowR)/bowThick, 2.));
-    float frontFade=smoothstep(.02, .13, d);
-    float noseCap=exp(-dot(float3(q.xy/.34, (d-.21)/.095), float3(q.xy/.34, (d-.21)/.095)))*frontFade;
-    float axialEnv=smoothstep(.04, .18, d)*pow(1.-smoothstep(.28, .96, d), 1.35);
-    float boxFade=1.-smoothstep(.78, .98, r);
-    float dens=max(shell*axialEnv*(.55+.75*turb), noseCap*1.35)*boxFade*frontFade;
+    float frontFade=smoothstep(.07, .22, d);
+    float rearFade=1.-smoothstep(.80, .98, d);
+    float noseCap=exp(-dot(float3(q.xy/.32, (d-.23)/.085), float3(q.xy/.32, (d-.23)/.085)))*frontFade;
+    float axialEnv=smoothstep(.07, .22, d)*pow(1.-smoothstep(.28, .92, d), 1.45);
+    float boxFade=1.-smoothstep(.66, .95, r);
+    float dens=max(shell*axialEnv*(.55+.75*turb), noseCap*1.35)*boxFade*frontFade*rearFade;
     float dA=clamp(dens*i.color.a*stepNorm*3.2, 0., 1.);
     if(dA<.001) continue;
     float3 tint=mix(i.color.rgb, float3(1.,.62,.24), hot*.18*(1.-noseCap*.7));
@@ -284,7 +285,8 @@ fragment float4 missile_vfx_fs(O i [[stage_in]], constant V& view [[buffer(0)]],
   float machFactor=smoothstep(.80, 1.45, machVal);
   float shockFreq=mix(6.5, 3.6, clamp((machVal-1.)/4.5, 0., 1.));
   float flowRate=2.0+.85*clamp(machVal-1., 0., 4.);
-  float adv=i.params.w*13.0*flowRate;
+  float phaseWrap=fmod(max(i.params.w, 0.), 64.);
+  float adv=phaseWrap*13.0*flowRate;
   bool blueJet=i.color.b>i.color.r*1.15;
   float3 outerCol=blueJet ? float3(.12,.30,.92) : float3(.88,.12,.008);
   float3 midCol  =blueJet ? float3(.48,.78,1.22) : float3(1.32,.50,.04);
@@ -316,8 +318,8 @@ fragment float4 missile_vfx_fs(O i [[stage_in]], constant V& view [[buffer(0)]],
    float axialDist=abs(cellFrac-.45)*2.05;
    float radialDist=rs/max(R*.42, .015);
    float diamonds=pow(clamp(1.-smoothstep(.08, .78, axialDist+radialDist*.95), 0., 1.), 1.5)*cellFade;
-   float ends=smoothstep(0., .035, d)*smoothstep(1., .68, d);
-   float boxFade=1.-smoothstep(.82, .99, r);
+   float ends=smoothstep(.01, .06, d)*smoothstep(.99, .68, d);
+   float boxFade=1.-smoothstep(.76, .98, r);
    float tongue=mix(1., smoothstep(.22, .78, fbm+.36*(1.-d)), billow*.80);
    float dens=outer*ends*boxFade*tongue*(.60+.60*fbm)*(.52+.48*core+diamonds*.55);
    float dA=clamp(dens*i.color.a*stepNorm*3.8, 0., 1.);
@@ -789,14 +791,14 @@ public:
         // Scale plume width realistically above nozzle diameter so supersonic jets read clearly.
         float width=type==MissileVfxType::KalibrEject?.95f:type==MissileVfxType::Fragment?.36f:type==MissileVfxType::OreshnikCarrier?4.4f:type==MissileVfxType::Patriot?1.35f:type==MissileVfxType::Interceptor?.85f:type==MissileVfxType::Kinzhal?1.85f:type==MissileVfxType::Kalibr?1.60f:2.55f;
         simd_float4 color=type==MissileVfxType::Kalibr?simd_make_float4(.40f,.68f,1.f,.85f):simd_make_float4(1.f,.30f,.035f,.9f);
-        if (type==MissileVfxType::Kalibr && std::isfinite(heat) && heat<1.f) {
+        if(type==MissileVfxType::Patriot) color={1.f,.53f,.15f,.96f};
+        if (type!=MissileVfxType::Fragment && std::isfinite(heat) && heat<1.f) {
             const float throttle=std::clamp(heat,0.f,1.f);
             if (throttle<=0.f) return;
             length*=.25f+.75f*throttle;
             width*=.5f+.5f*throttle;
-            color.w*=.35f+.65f*throttle;
+            color.w*=.30f+.70f*throttle;
         }
-        if(type==MissileVfxType::Patriot) color={1.f,.53f,.15f,.96f};
         // One fading streak reads as a fragment. A second bright point on
         // top of every streak made the debris look like a spray of sparks.
         if(type==MissileVfxType::Fragment) {

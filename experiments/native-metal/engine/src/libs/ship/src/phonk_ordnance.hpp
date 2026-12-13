@@ -124,6 +124,7 @@ struct NuclearMissile
     CVECTOR visualExhaustAxis = CVECTOR(0.f);
     float visualExhaustAge = -1.f;
     float kalibrManualAge = -1.f, kalibrManualAccelerationScale = 1.f;
+    float flameSputterRemaining = -1.f, flameSputterDuration = .8f;
     uint8_t durability = 1;
     uint8_t damageHits = 0;
     uint8_t aaBulletHits = 0;
@@ -786,6 +787,7 @@ struct BlastSplashParams
     bool allowIgnite = false;
     bool unsplitClusterHE = false;
     bool isCluster = false;
+    entid_t directHitShip = 0;
     CVECTOR incomingStepAxis{};
 };
 
@@ -809,7 +811,7 @@ extern "C" bool StormMetalMissileVfxCapture(void *device);
 extern "C" void StormMetalMissileVfxMotor(void *device, const float *tail, const float *direction, unsigned type, float phase);
 extern "C" void StormMetalMissileVfxShock(void *device, const float *head, const float *direction, float speed, float heat, float bodyRadius, float altitude);
 extern "C" void StormMetalMissileVfxMotorThrottle(void *device, const float *tail, const float *direction, float throttle, float phase);
-extern "C" void StormMetalMissileVfxMotorBend(void *device, const float *tail, const float *direction, const float *bend, unsigned type, float phase, float speed, float motorAge);
+extern "C" void StormMetalMissileVfxMotorBend(void *device, const float *tail, const float *direction, const float *bend, unsigned type, float phase, float speed, float motorAge, float throttle = 1.f);
 extern "C" void StormMetalMissileVfxReentry(void *device, const float *head, const float *direction, float speed, float heat, unsigned style, unsigned seed, float bodyLength, float bodyRadius);
 extern "C" void StormMetalMissileVfxDivert(void *device, const float *position, const float *direction, float intensity, float phase);
 extern "C" bool StormMetalClusterImpact(void *device, const float *position, const float *direction, unsigned surface, float radius, unsigned warhead);

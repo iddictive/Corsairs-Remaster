@@ -1989,10 +1989,14 @@ float seaVisibleSurface(SeaO o,constant SeaU&u) {
     return u.fogEnabled?smoothstep(.02f,.50f,saturate(o.fog)):1.f;
 }
 float3 seaAngularFog(SeaO o,constant SeaU&u,constant SkyFogDraw&fogDraw,texture2d<float>field) {
-    // Visible water receives directional grazing light. As water vanishes,
-    // converge on the very same lower-air field drawn behind it without adding
-    // solar horizon glow over shadowed shores and storm mountains.
-    return skyFogColor(o.position.xy,u.fogColor.rgb,fogDraw,field,false,seaVisibleSurface(o,u));
+    // Visible water keeps shadowed shore air clean, while the distant horizon
+    // converges smoothly onto the exact sky glow drawn above it.
+    const float visible=seaVisibleSurface(o,u);
+    const float3 base=skyFogColor(o.position.xy,u.fogColor.rgb,fogDraw,field,false,visible);
+    const float farGlow=smoothstep(.65f,.96f,saturate(o.fog));
+    if(farGlow<=0.f)return base;
+    const float3 lit=skyFogColor(o.position.xy,u.fogColor.rgb,fogDraw,field,true,visible);
+    return mix(base,lit,farGlow);
 }
 float4 seaLocalTransport(SeaO o,constant SeaU&u,constant SkyFogDraw&fogDraw,texture3d<float>localVolume) {
     const float visible=seaVisibleSurface(o,u);
@@ -2007,7 +2011,7 @@ float4 seaLocalFallback(float4 color,float4 transport,bool additive=false) {
 }
 fragment float4 seafoam_modern_fs_skyfog(SeaO o [[stage_in]],constant SeaU& u [[buffer(1)]],array<texture2d<float>,8> t [[texture(0)]],array<sampler,8> s [[sampler(0)]],texture3d<float> heights [[texture(8)]],constant SkyFogDraw&fogDraw [[buffer(9)]],texture2d<float>fogEnvironment [[texture(26)]],texture3d<float>localVolume [[texture(27)]]) {
     if(u.stride>=60u&&u.vc[240].x>.5f&&u.vc[240].y<=0.f&&u.vc[245].w<=0.f&&u.vc[243].z<=0.f)discard_fragment();
-    o.fogColor=skyFogColor(o.position.xy,u.fogColor.rgb,fogDraw,fogEnvironment);
+    o.fogColor=skyFogColor(o.position.xy,u.fogColor.rgb,fogDraw,fogEnvironment,true);
     float4 foam=seaFoamModernColor(o,u,t,s,heights);
     return seaUnderSurface(o,u)?foam:skyLocalComposite(foam,o.position.xyz,fogDraw,localVolume,true);
 }
@@ -2019,7 +2023,7 @@ fragment float4 sea2_modern_fs_skyfog(SeaO o [[stage_in]],constant SeaU& u [[buf
     if(!under&&fogDraw.options.x>.5f) {
         float3 horRefl=reflect(-seaNormalize(o.viewToEye),seaNormalize(o.surfaceNormal));
         horRefl.y=max(horRefl.y,.008f);
-        horizonFog=float4(skyFogDirectionColor(seaNormalize(horRefl),o.fogColor,fogDraw,fogEnvironment,false),1.f);
+        horizonFog=float4(skyFogDirectionColor(seaNormalize(horRefl),o.fogColor,fogDraw,fogEnvironment,true),1.f);
     }
     float sunVis=under?1.f:seaSampleSunShadow(o,u,sunNear,sunFar);
     float4 color=sea2ModernColor(o,u,t,bump,reflection,s,scene,sceneDepth,reflectionDepth,reflectionBackground,reflectionDepthCoarse,coastTex,lamps,transport,horizonFog,sunVis);
@@ -2033,14 +2037,14 @@ fragment SeaAimOutput sea2_modern_fs_skyfog_aim(SeaO o [[stage_in]],constant Sea
     if(!under&&fogDraw.options.x>.5f) {
         float3 horRefl=reflect(-seaNormalize(o.viewToEye),seaNormalize(o.surfaceNormal));
         horRefl.y=max(horRefl.y,.008f);
-        horizonFog=float4(skyFogDirectionColor(seaNormalize(horRefl),o.fogColor,fogDraw,fogEnvironment,false),1.f);
+        horizonFog=float4(skyFogDirectionColor(seaNormalize(horRefl),o.fogColor,fogDraw,fogEnvironment,true),1.f);
     }
     float sunVis=under?1.f:seaSampleSunShadow(o,u,sunNear,sunFar);
     float4 color=sea2ModernColor(o,u,t,bump,reflection,s,scene,sceneDepth,reflectionDepth,reflectionBackground,reflectionDepthCoarse,coastTex,lamps,transport,horizonFog,sunVis);
     return seaAimOutput((u.depthRefractionEnabled||under)?color:seaLocalFallback(color,transport),o,identity);
 }
 fragment float4 seasun_modern_fs_skyfog(SeaO o [[stage_in]],constant SeaU& u [[buffer(1)]],array<texture2d<float>,8> t [[texture(0)]],texture3d<float> bump [[texture(8)]],texturecube<float> reflection [[texture(9)]],array<sampler,8> s [[sampler(0)]],texture2d<float> cloudFrom [[texture(12)]],texture2d<float> cloudTo [[texture(13)]],constant SkyFogDraw&fogDraw [[buffer(9)]],texture2d<float>fogEnvironment [[texture(26)]],texture3d<float>localVolume [[texture(27)]],depth2d<float> sceneDepth [[texture(11)]]) {
-    o.fogColor=skyFogColor(o.position.xy,u.fogColor.rgb,fogDraw,fogEnvironment);
+    o.fogColor=skyFogColor(o.position.xy,u.fogColor.rgb,fogDraw,fogEnvironment,true);
     float4 sun=seaSunModernColor(o,u,t,bump,reflection,s,cloudFrom,cloudTo,sceneDepth);
     return seaUnderSurface(o,u)?sun:skyLocalComposite(sun,o.position.xyz,fogDraw,localVolume,true);
 }

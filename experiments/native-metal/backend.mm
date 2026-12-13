@@ -1440,6 +1440,31 @@ flushPendingClear();finish();if(!prepareLocalWeather())return;if(!command)comman
   }
   return true;
  }
+ void ensureSceneSmokeLighting(){
+  if(seaLightCaptured||!modernLighting||interfaceBackSceneActive||target!=back)return;
+  const auto lightField=surfaceLight();
+  const auto marine=marineLight(lightField);
+  auto irradiation=marine.incident;
+  if(lightField.sky==&volumetricSky.surfaceIrradiance){
+   auto toDisplay=[](float x){return std::pow(std::clamp(x,0.f,1.f),1.f/2.2f);};
+   irradiation={toDisplay(irradiation.x),toDisplay(irradiation.y),toDisplay(irradiation.z)};
+  }
+  if(lightField.sky||ambientAssigned||directionalAssigned)
+   sceneSmoke.incident=simd_clamp(irradiation,0.f,1.f);
+  for(unsigned i=0;i<8;++i)if(enabled[i]&&lights[i].Type==storm_render::LightKind::Directional){
+   const auto direction=simd_make_float3(-lights[i].Direction.x,-lights[i].Direction.y,-lights[i].Direction.z);
+   const float norm2=simd_length_squared(direction);
+   if(norm2>1.e-8f&&std::isfinite(norm2)){
+    sceneSmoke.toLight=simd_normalize(direction);
+    break;
+   }
+  }
+  if(skyFogEnvironmentCurrent()&&rs[storm_render::RenderFog]){
+   const float density=std::bit_cast<float>(rs[storm_render::RenderFogDensity]);
+   if(density>0.f)sceneSmoke.extinction=storm_metal::marineAerosol(density)+13.5e-6f;
+  }
+  seaLightCaptured=true;
+ }
  void flushMissileVfx(){
   // The emitting ship can leave the visible set before its world-space smoke
   // expires. The scene's current perspective camera remains usable at HUD.
@@ -1450,6 +1475,7 @@ flushPendingClear();finish();if(!prepareLocalWeather())return;if(!command)comman
    }
   }
   if(missileVfxDrawn||!missileVfxTicked||!missileVfxCameraValid||!missileVfxAtlas||!missileVfx.hasVisible()||!sceneDepthReady||!sceneColor()||!sceneDepth())return;
+  ensureSceneSmokeLighting();
   missileVfxDrawn=true;flushPendingClear();finish();if(!command)command=[queue commandBuffer];
   auto inverse=simd_inverse(missileVfxView);auto eye=inverse.columns[3].xyz;
   auto v=missileVfxViewport;
@@ -1554,7 +1580,7 @@ flushPendingClear();finish();if(!prepareLocalWeather())return;if(!command)comman
   if(!impactsReady){
    flushMissileVfx();flushClusterImpacts();return;
   }
-  missileVfxDrawn=true;clusterImpactDrawn=true;flushPendingClear();finish();if(!command)command=[queue commandBuffer];
+  missileVfxDrawn=true;clusterImpactDrawn=true;flushPendingClear();finish();ensureSceneSmokeLighting();if(!command)command=[queue commandBuffer];
   const auto inverse=simd_inverse(missileVfxView);
   const simd_float3 rebasedEye=inverse.columns[3].xyz;
   const simd_float3 worldEye=rebasedEye-missileVfxOrigin;
@@ -2670,6 +2696,8 @@ return u;}
   const bool magnify=upgraded&&modernEffects&&atlas&&atlas==boundTextures[1].flat;
   const bool closeSmoke=magnify&&blend==1&&rs[storm_render::RenderSeparateAlphaBlend]==0;
   const simd_float4 params={float(magnify),float(closeSmoke),0,0};
+  if(!seaLightCaptured&&modernLighting&&target==back&&!interfaceBackSceneActive&&!shipFireSceneClosed)
+   ensureSceneSmokeLighting();
   const bool lightSmoke=seaLightCaptured&&target==back&&!interfaceBackSceneActive&&!shipFireSceneClosed;
   if(!upgraded&&!lightSmoke){
    drawBridge(particles,count*sizeof(*particles),count*6,@"bridge_advanced_vs",5+blend,0,params,
@@ -3840,9 +3868,9 @@ extern "C" void StormMetalMissileVfxShock(void*pointer,const float*head,const fl
  if(!pointer||!head||!direction)return;auto*d=static_cast<Device*>(static_cast<storm_render::Device*>(pointer));
  d->missileVfx.motor({head[0],head[1],head[2]},{direction[0],direction[1],direction[2]},storm_metal::MissileVfxType::ShockCone,speed,heat,1,0,{0,0,0},-1.f,0.f,bodyRadius,altitude);
 }
-extern "C" void StormMetalMissileVfxMotorBend(void*pointer,const float*tail,const float*direction,const float*bend,unsigned type,float phase,float speed,float motorAge){
+extern "C" void StormMetalMissileVfxMotorBend(void*pointer,const float*tail,const float*direction,const float*bend,unsigned type,float phase,float speed,float motorAge,float throttle){
  if(!pointer||!tail||!direction||!bend||type>9)return;auto*d=static_cast<Device*>(static_cast<storm_render::Device*>(pointer));
- d->missileVfx.motor({tail[0],tail[1],tail[2]},{direction[0],direction[1],direction[2]},static_cast<storm_metal::MissileVfxType>(type),phase,1.f,1,0,{bend[0],bend[1],bend[2]},speed,motorAge);
+ d->missileVfx.motor({tail[0],tail[1],tail[2]},{direction[0],direction[1],direction[2]},static_cast<storm_metal::MissileVfxType>(type),phase,throttle,1,0,{bend[0],bend[1],bend[2]},speed,motorAge);
 }
 extern "C" void StormMetalMissileVfxReentry(void*pointer,const float*head,const float*direction,float speed,float heat,unsigned style,unsigned seed,float bodyLength,float bodyRadius){
  if(!pointer||!head||!direction)return;auto*d=static_cast<Device*>(static_cast<storm_render::Device*>(pointer));
