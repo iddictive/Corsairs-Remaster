@@ -658,13 +658,16 @@ fragment AimReceiverO fs_deck_skyfog_aim(STORM_DECK_INPUT,STORM_DECK_MAPS,STORM_
   if(!e)return false;
   [e setDepthStencilState:writeDepth];
   [e setFrontFacingWinding:MTLWindingClockwise];
+  [e setCullMode:MTLCullModeNone];
   [e setViewport:MTLViewport{0,0,double(resolution),double(resolution),0,1}];
   [e setDepthBias:0 slopeScale:0.5 clamp:0];
   DrawBindings depthBindings;
   for(size_t i=0;i<packets.size();++i){
    const auto&p=packets[i];
-   if(!p.casterEnabled)continue;
-   if(!p.skinPalette&&knownRegistryBounds(p)){
+   // Exclude skinned characters (sailors/NPCs) and alpha-tested rigging/foliage/flags
+   // so only solid roofs, decks, and buildings occlude rain and wetness.
+   if(!p.casterEnabled||p.skinPalette||p.alphaTest)continue;
+   if(knownRegistryBounds(p)){
     const auto&b=p.registryBounds;
     if(b.maximum.x<centerPacket.x-halfCov-2.f||b.minimum.x>centerPacket.x+halfCov+2.f||
        b.maximum.z<centerPacket.z-halfCov-2.f||b.minimum.z>centerPacket.z+halfCov+2.f)continue;
@@ -672,11 +675,10 @@ fragment AimReceiverO fs_deck_skyfog_aim(STORM_DECK_INPUT,STORM_DECK_MAPS,STORM_
    Uniform depthU{};
    depthU.mvp=p.mvp;
    depthU.lightWorld=simd_mul(topLight,p.world);
-   depthU.parameters={p.modulation,float(p.alphaTest),p.alphaRef,float(p.alphaFunc)};
-   depthBindings.common(e,p,p.skinPalette?skinnedCaster:(p.raw?rawCaster:caster));
+   depthU.parameters={p.modulation,0.f,0.f,0.f};
+   depthBindings.common(e,p,p.raw?rawCaster:caster);
    [e setVertexBytes:&depthU length:sizeof(depthU) atIndex:1];
    if(p.raw)[e setVertexBytes:&p.rawCaster length:sizeof(p.rawCaster) atIndex:3];
-   if(p.skinPalette){SkinUniform skin{p.boneCount,{0,0,0}};depthBindings.skin(e,p);[e setVertexBytes:&skin length:sizeof(skin) atIndex:5];}
    [e setFragmentBytes:&depthU length:sizeof(depthU) atIndex:1];
    depthBindings.material(e,p,0);
    draw(e,p);

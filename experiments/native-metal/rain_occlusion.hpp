@@ -110,53 +110,64 @@ fragment float4 rain_wetness_fs(float4 pos [[position]],
     float2 relXZ = (absWorld.xz - u.roofBounds.xy) * u.roofBounds.z;
     if (max(abs(relXZ.x), abs(relXZ.y)) > 0.495f) discard_fragment();
     float2 roofUV = float2(relXZ.x + 0.5f, 0.5f - relXZ.y);
-    constexpr sampler sRoof(coord::normalized, address::clamp_to_edge, filter::linear);
-    float roofD = roofDepth.sample(sRoof, roofUV);
+    constexpr sampler sRaw(coord::normalized, address::clamp_to_edge, filter::nearest);
     // Empty roofDepth (1.0) means open ocean (not in LandShadow packets) -> skip wetness on sea!
-    if (roofD >= 0.9995f) discard_fragment();
+    if (roofDepth.sample(sRaw, roofUV) >= 0.9995f) discard_fragment();
 
-    float roofY = u.roofBounds.w - roofD * u.roofParams.x;
-    // Surface is rain-exposed only if no roof sits more than ~0.55m above it.
-    // Indoors (church, cabin, tavern, under awning) stays 100% dry!
-    float exposed = smoothstep(roofY - 0.55f, roofY - 0.06f, absWorld.y);
-    if (exposed <= 0.005f) discard_fragment();
+    // Hardware 9-tap PCF comparison so roof/eave transitions stay soft and shimmer-free
+    // instead of producing sharp polygon edges or linear-depth interpolation ramps.
+    constexpr sampler sRoofCmp(coord::normalized, address::clamp_to_edge, filter::linear, compare_func::greater_equal);
+    float pixelRoofD = (u.roofBounds.w - (absWorld.y + 0.55f)) / max(u.roofParams.x, 1.f);
+    float2 texel = float2(1.f / float(roofDepth.get_width()), 1.f / float(roofDepth.get_height())) * 2.2f;
+    const float2 pcf[9] = {
+        float2(0.f, 0.f), float2(-1.f, 0.f), float2(1.f, 0.f),
+        float2(0.f, -1.f), float2(0.f, 1.f), float2(-0.75f, -0.75f),
+        float2(0.75f, -0.75f), float2(-0.75f, 0.75f), float2(0.75f, 0.75f)
+    };
+    float exposed = 0.f;
+    for (uint i = 0; i < 9; ++i) {
+        exposed += roofDepth.sample_compare(sRoofCmp, roofUV + pcf[i] * texel, pixelRoofD);
+    }
+    exposed *= (1.f / 9.f);
+    if (exposed <= 0.01f) discard_fragment();
 
-    float distFade = 1.f - smoothstep(38.f, 52.f, viewDist);
-    float upMask = smoothstep(0.28f, 0.72f, N.y);
-    float flatMask = smoothstep(0.76f, 0.95f, N.y);
+    float distFade = 1.f - smoothstep(30.f, 44.f, viewDist);
+    // Broad normal ramps avoid polygon-faceted seams on curved/rolling ship decks.
+    float upMask = smoothstep(0.30f, 0.80f, N.y);
+    float flatMask = smoothstep(0.55f, 0.82f, N.y);
 
     // Multi-scale irrational-angle puddle noise in world XZ (zero repeating lattice).
     float2 p1 = absWorld.xz * 0.27f;
     float2 p2 = float2(absWorld.x * 0.61f - absWorld.z * 0.43f, absWorld.x * 0.43f + absWorld.z * 0.61f);
     float puddleField = rwNoise(p1) * 0.65f + rwNoise(p2) * 0.35f;
-    float puddle = smoothstep(0.56f - 0.22f * wetness, 0.78f - 0.16f * wetness, puddleField) * flatMask;
+    float puddle = smoothstep(0.56f - 0.20f * wetness, 0.80f - 0.14f * wetness, puddleField) * flatMask;
 
     // Animated concentric raindrop ripples inside puddles while actively raining.
     float3 wetN = N;
-    if (puddle > 0.02f && u.roofParams.z > 0.02f && viewDist < 36.f) {
+    if (puddle > 0.02f && u.roofParams.z > 0.02f && viewDist < 34.f) {
         float t = u.roofParams.y;
         float2 rip = rwRippleNormal(absWorld.xz, t, 1.f) + rwRippleNormal(absWorld.xz * 1.37f + float2(4.1f, -2.7f), t * 1.13f, 2.f);
-        float ripFade = (1.f - smoothstep(18.f, 36.f, viewDist)) * puddle * u.roofParams.z;
+        float ripFade = (1.f - smoothstep(16.f, 34.f, viewDist)) * puddle * u.roofParams.z;
         wetN = normalize(N + float3(rip.x, 0.f, rip.y) * ripFade);
     }
 
     float NdotV = saturate(dot(wetN, V));
     float fresnel = 0.03f + 0.97f * pow(1.f - NdotV, 5.f);
     float3 R = reflect(-V, wetN);
-    float3 skyBase = max(u.skyHorizon.rgb, float3(0.06f, 0.08f, 0.11f));
-    float3 skyZenith = skyBase * float3(0.72f, 0.80f, 0.96f);
-    float3 skyRefl = mix(skyBase * 1.15f, skyZenith, saturate(R.y * 1.5f + 0.15f));
+    float3 skyBase = max(u.skyHorizon.rgb, float3(0.05f, 0.07f, 0.10f));
+    float3 skyZenith = skyBase * float3(0.76f, 0.84f, 0.98f);
+    float3 skyRefl = mix(skyBase * 1.10f, skyZenith, saturate(R.y * 1.5f + 0.15f));
 
     // Specular glint from directional sun/overcast highlight on wet decks & puddles.
     float3 L = normalize(u.sunDirColor.xyz);
     float3 H = normalize(L + V);
-    float specExp = mix(28.f, 140.f, puddle);
-    float spec = pow(saturate(dot(wetN, H)), specExp) * u.sunDirColor.w * mix(0.18f, 0.85f, puddle);
+    float specExp = mix(24.f, 120.f, puddle);
+    float spec = pow(saturate(dot(wetN, H)), specExp) * u.sunDirColor.w * mix(0.14f, 0.65f, puddle);
 
     float w = wetness * exposed * distFade;
-    float reflStrength = clamp((fresnel * mix(0.22f, 0.88f, puddle) * upMask) * w, 0.f, 0.78f);
-    float darkenAlpha = clamp(w * (0.14f + 0.22f * upMask + 0.14f * puddle) + reflStrength * 0.55f, 0.f, 0.82f);
-    float3 glossRgb = skyRefl * reflStrength + skyBase * (spec * w * upMask * 1.4f);
+    float reflStrength = clamp((fresnel * mix(0.16f, 0.62f, puddle) * upMask) * w, 0.f, 0.56f);
+    float darkenAlpha = clamp(w * (0.08f + 0.14f * upMask + 0.10f * puddle) + reflStrength * 0.35f, 0.f, 0.48f);
+    float3 glossRgb = skyRefl * reflStrength + skyBase * (spec * w * upMask * 1.2f);
 
     return float4(glossRgb, darkenAlpha);
 }
@@ -164,8 +175,8 @@ fragment float4 rain_wetness_fs(float4 pos [[position]],
 
 class RainOcclusion {
 public:
-    static constexpr uint32_t Resolution = 512;
-    static constexpr float Coverage = 110.f;
+    static constexpr uint32_t Resolution = 1024;
+    static constexpr float Coverage = 80.f;
     static constexpr float TopOffset = 75.f;
     static constexpr float DepthEnvelope = 120.f;
 
@@ -289,7 +300,6 @@ public:
         auto e = [command renderCommandEncoderWithDescriptor:pass];
         if (!e) return false;
         [e setRenderPipelineState:wetnessPipeline];
-        [e setDepthStencilState:noDepthState];
         [e setViewport:MTLViewport{viewport.x, viewport.y, viewport.z, viewport.w, 0, 1}];
         [e setFragmentBytes:&u length:sizeof(u) atIndex:0];
         [e setFragmentTexture:depth atIndex:0];
