@@ -42,10 +42,14 @@ void projectStrip(const SeaFoamMesh &mesh, Edge near, Edge far, Emit emit)
                                          std::max({a.x,b.x,c.x}),std::max({a.z,b.z,c.z})};
         mesh.query(bounds, [&](const auto &p, const auto &q, const auto &r) {
             // A diagonal ribbon can have a large axis-aligned bounding box.
-            // Reject triangles outside its narrow axis before clipping.
-            const auto along = [&](const auto &v) { return ((v.z-a.z)*ux-(v.x-a.x)*uz)*inv; };
-            const float vp = along(p), vq = along(q), vr = along(r);
+            // Reject triangles outside its barycentric triangle before clipping.
+            const auto vCoord = [&](const auto &v) { return ((v.z-a.z)*ux-(v.x-a.x)*uz)*inv; };
+            const float vp = vCoord(p), vq = vCoord(q), vr = vCoord(r);
             if (std::max({vp,vq,vr}) < 0.f || std::min({vp,vq,vr}) > 1.f) return;
+            const auto uCoord = [&](const auto &v) { return ((v.x-a.x)*vz-(v.z-a.z)*vx)*inv; };
+            const float up = uCoord(p), uq = uCoord(q), ur = uCoord(r);
+            if (std::max({up,uq,ur}) < 0.f || std::min({up,uq,ur}) > 1.f) return;
+            if (std::min({up+vp,uq+vq,ur+vr}) > 1.f) return;
             Contact polygon[2][6];
             auto *in = polygon[0], *out = polygon[1];
             in[0] = toLocal(p); in[1] = toLocal(q); in[2] = toLocal(r);

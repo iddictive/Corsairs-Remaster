@@ -1111,6 +1111,28 @@ bool sonicBoom(bool &played, float &cooldown, const CVECTOR &before, const CVECT
     missileSound("phonk_missile_sonic", after);
     return true;
 }
+inline bool rayIntersectsLocalBox(const CVECTOR &from, const CVECTOR &to, const GEOS::INFO &info, float pad = 0.05f)
+{
+    const float minX = info.boxcenter.x - info.boxsize.x * .5f - pad;
+    const float maxX = info.boxcenter.x + info.boxsize.x * .5f + pad;
+    const float minY = info.boxcenter.y - info.boxsize.y * .5f - pad;
+    const float maxY = info.boxcenter.y + info.boxsize.y * .5f + pad;
+    const float minZ = info.boxcenter.z - info.boxsize.z * .5f - pad;
+    const float maxZ = info.boxcenter.z + info.boxsize.z * .5f + pad;
+    float tMin = 0.f, tMax = 1.f;
+    auto slab = [&](float f, float d, float lo, float hi) {
+        if (std::abs(d) < 1.e-8f) return f >= lo && f <= hi;
+        const float inv = 1.f / d;
+        float t0 = (lo - f) * inv, t1 = (hi - f) * inv;
+        if (t0 > t1) std::swap(t0, t1);
+        tMin = std::max(tMin, t0);
+        tMax = std::min(tMax, t1);
+        return tMin <= tMax;
+    };
+    return slab(from.x, to.x - from.x, minX, maxX) &&
+           slab(from.y, to.y - from.y, minY, maxY) &&
+           slab(from.z, to.z - from.z, minZ, maxZ);
+}
 enum class ImpactSurface { Other = 0, Land = 1, Water = 2, Ship = 3, Air = 4 };
 float firstSurface(SEA_BASE *sea, ISLAND_BASE *island, const std::vector<entid_t> &ships,
                    const CVECTOR &from, const CVECTOR &to, entid_t ignore = 0,
@@ -1140,9 +1162,11 @@ float firstSurface(SEA_BASE *sea, ISLAND_BASE *island, const std::vector<entid_t
         if (hullOnly) {
             auto *root = model->GetNode(0);
             if (!root || !root->geo) continue;
+            GEOS::INFO info{}; root->geo->GetInfo(info);
             CVECTOR localFrom, localTo;
             root->glob_mtx.MulToInv(from, localFrom);
             root->glob_mtx.MulToInv(to, localTo);
+            if (!rayIntersectsLocalBox(localFrom, localTo, info)) continue;
             hit = root->geo->Trace(reinterpret_cast<GEOS::VERTEX&>(localFrom), reinterpret_cast<GEOS::VERTEX&>(localTo));
         } else hit = model->Trace(from, to);
         if (hit >= 0.f && hit <= 1.f && hit < contact) {

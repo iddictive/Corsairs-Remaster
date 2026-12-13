@@ -1463,10 +1463,12 @@ SHIP_CUT_FRAGMENTS::Hit SHIP_CUT_FRAGMENTS::Trace(const CVECTOR &from, const CVE
     Hit nearest;
 #ifdef STORM_METAL_SHIP_HULL_DAMAGE
     if (!finite(from) || !finite(to)) return nearest;
-    for (const auto &group : Groups())
-        for (auto &piece : *group.pieces)
+    auto traceGroup = [&](entid_t modelId, uint64_t owner, std::vector<Piece> &pieces) {
+        auto *model = static_cast<MODEL *>(core.GetEntityPointer(modelId));
+        if (!model) return;
+        for (auto &piece : pieces)
         {
-            auto *geometry = fragmentGeometry(static_cast<MODEL *>(core.GetEntityPointer(group.model)), piece.node);
+            auto *geometry = fragmentGeometry(model, piece.node);
             if (!geometry || geometry->GeometryGeneration() != piece.generation) continue;
             const float scale = fragmentScale(piece.world);
             if (!scale) continue;
@@ -1477,11 +1479,19 @@ SHIP_CUT_FRAGMENTS::Hit SHIP_CUT_FRAGMENTS::Trace(const CVECTOR &from, const CVE
             { lo.v[n] = std::min(lo.v[n], p.v[n]); hi.v[n] = std::max(hi.v[n], p.v[n]); }
             if (!storm_ship_hull::rayBounds({{lo.x,lo.y,lo.z},{hi.x,hi.y,hi.z}}, {a.x,a.y,a.z}, {b.x,b.y,b.z})) continue;
             float fraction = 2.f; storm_ship_hull::Vec3 normal;
-            if (!traceFragmentMaterial(*geometry,piece,group.owner,
+            if (!traceFragmentMaterial(*geometry,piece,owner,
                 {a.x,a.y,a.z}, {b.x,b.y,b.z}, fraction, normal) || fraction >= nearest.fraction) continue;
-            nearest = {uint64_t(group.model), group.owner, piece.token, piece.generation, piece.node, fraction,
+            nearest = {uint64_t(modelId), owner, piece.token, piece.generation, piece.node, fraction,
                 a + (b-a)*fraction, CVECTOR(normal.x,normal.y,normal.z)};
         }
+    };
+    for (const auto id : core.GetEntityIds("ship"))
+        if (auto *ship = static_cast<SHIP *>(core.GetEntityPointer(id));
+            ship && ship->bMounted && !ship->phonkLaser.fragments.empty() && ship->GetModel())
+            traceGroup(ship->GetModelEID(), uint64_t(ship->blots_id), ship->phonkLaser.fragments);
+    for (auto &orphan : orphans)
+        if (!orphan.pieces.empty())
+            traceGroup(orphan.model, orphan.owner, orphan.pieces);
 #endif
     return nearest;
 }

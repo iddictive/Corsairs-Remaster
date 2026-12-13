@@ -3712,7 +3712,7 @@ extern "C" bool StormMetalClusterImpact(void*pointer,const float*position,const 
  if(!std::isfinite(length)||length<1.e-5f||!d->prepareClusterImpacts())return false;
  const simd_float3 pos={position[0],position[1],position[2]};
  const simd_float3 dir=incoming/length;
- constexpr size_t MaxActiveClusterImpacts=48;
+ const size_t maxActiveClusterImpacts=storm_metal::activeVisualEffectBudget().clusterImpactLimit();
  const bool isFocused=(warhead==storm_metal::focusedContactStyle);
  const bool isThermo=(warhead==storm_metal::thermobaricWarhead);
  if(!isFocused){
@@ -3733,24 +3733,9 @@ extern "C" bool StormMetalClusterImpact(void*pointer,const float*position,const 
     return true;
    }
   }
-  if(d->clusterImpacts.size()>=MaxActiveClusterImpacts){
-   size_t evictIdx=SIZE_MAX;
-   float worstProgress=-1.f;
-   // Retire distant, exhausted plumes first, not simply the oldest
-   // ignition, which may still be filling the camera. The draw cap stays fixed.
-   const auto eye=d->clusterViewEye;
-   for(size_t i=0;i<d->clusterImpacts.size();++i){
-    const auto &c=d->clusterImpacts[i];
-    if(c.warhead==storm_metal::focusedContactStyle)continue;
-    const float progress=c.age/std::max(0.1f,storm_metal::clusterImpactLife(c.warhead));
-    const float footprint=std::min(1.f,6.f*c.radius/std::max(1.f,simd_distance(eye,c.position)));
-    const float score=progress*(1.35f-.65f*footprint);
-    if(score>worstProgress){worstProgress=score;evictIdx=i;}
-   }
-   if(evictIdx!=SIZE_MAX){
-    d->clusterImpacts[evictIdx]=d->clusterImpacts.back();
-    d->clusterImpacts.pop_back();
-   }
+  if(maxActiveClusterImpacts!=0&&d->clusterImpacts.size()>=maxActiveClusterImpacts){
+   // Never evict an active explosion/impact; reject new arrivals under finite budgets.
+   return false;
   }
  }
  d->clusterImpacts.push_back({pos,dir,0.f,float(++d->clusterImpactSerial%4096u),radius,radius,surface,warhead,0u});

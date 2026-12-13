@@ -15,6 +15,10 @@
 #include "render_device_api.hpp"
 #endif
 
+#ifdef STORM_METAL_PARTICLE_BRIDGE
+#include "shared/visual_effect_budget.hpp"
+#endif
+
 PARTICLES::PARTICLES()
 {
     bSystemDelete = false;
@@ -96,7 +100,13 @@ uint64_t PARTICLES::ProcessMessage(MESSAGE &message)
         if (category < 1 || category > 10)
             return 0;
 
-        const int queueIndex = NavalQueueIndex(category);
+        const bool unlimitedBudget =
+#ifdef STORM_METAL_PARTICLE_BRIDGE
+            storm_metal::activeVisualEffectBudget().isUnlimited();
+#else
+            false;
+#endif
+        const int queueIndex = unlimitedBudget ? -1 : NavalQueueIndex(category);
         if (queueIndex >= 0)
         {
             auto &queue = NavalQueues[queueIndex];
@@ -112,64 +122,27 @@ uint64_t PARTICLES::ProcessMessage(MESSAGE &message)
                     return dx * dx + dy * dy + dz * dz < 0.25f;
                 };
                 size_t activeNear = 0, fadingNear = 0;
-                auto firstNear = queue.Active.end();
-                auto firstFadingNear = queue.Fading.end();
                 for (auto it = queue.Active.begin(); it != queue.Active.end(); ++it)
-                    if (nearby(*it)) { if (firstNear == queue.Active.end()) firstNear = it; ++activeNear; }
+                    if (nearby(*it)) ++activeNear;
                 for (auto it = queue.Fading.begin(); it != queue.Fading.end(); ++it)
-                    if (nearby(*it)) { if (firstFadingNear == queue.Fading.end()) firstFadingNear = it; ++fadingNear; }
-                if (activeNear + fadingNear >= 12)
-                {
-                    SystemInfo *old = nullptr;
-                    for (auto *info : queue.Fading) if (nearby(info) && !info->NavalHasUpdated) { old = info; break; }
-                    if (!old) for (auto *info : queue.Active) if (nearby(info) && !info->NavalHasUpdated) { old = info; break; }
-                    if (old) { bSystemDelete = true; RemoveSystem(old->Self, true); bSystemDelete = false; }
-                    firstNear = std::find_if(queue.Active.begin(), queue.Active.end(), nearby);
-                }
-                if (activeNear >= 3 && firstNear != queue.Active.end() && (*firstNear)->PassedTime >= 32)
-                {
-                    auto *old = *firstNear;
-                    if (queue.Next == firstNear) { queue.Next = std::next(firstNear); if (queue.Next == queue.Active.end() && queue.Active.size() > 1) queue.Next = queue.Active.begin(); }
-                    if (queue.Active.size() == 1) queue.Next = queue.Active.end();
-                    old->pSystem->GetSystem()->BeginNavalFade(0.25f);
-                    queue.Fading.splice(queue.Fading.end(), queue.Active, old->NavalIt);
-                    old->Fading = true;
-                }
-                if (queue.Active.size() >= queue.Soft && !queue.Active.empty())
-                {
-                    auto it = queue.Active.begin();
-                    auto *old = *it;
-                    if (old->PassedTime >= 32)
-                    {
-                        if (queue.Next == it) { queue.Next = std::next(it); if (queue.Next == queue.Active.end() && queue.Active.size() > 1) queue.Next = queue.Active.begin(); }
-                        if (queue.Active.size() == 1) queue.Next = queue.Active.end();
-                        old->pSystem->GetSystem()->BeginNavalFade(0.25f);
-                        queue.Fading.splice(queue.Fading.end(), queue.Active, old->NavalIt);
-                        old->Fading = true;
-                    }
-                }
-                if (queue.Active.size() + queue.Fading.size() >= queue.Hard)
-                {
-                    auto *old = !queue.Fading.empty() ? queue.Fading.front() : queue.Active.front();
-                    bSystemDelete = true;
-                    RemoveSystem(old->Self, true);
-                    bSystemDelete = false;
-                }
+                    if (nearby(*it)) ++fadingNear;
+                if (activeNear + fadingNear >= 12 || queue.Active.size() + queue.Fading.size() >= queue.Hard)
+                    return 0;
                 return reinterpret_cast<uintptr_t>(CreateNavalSystem(queue, category, effect));
             }
             if (queue.Pending.empty() && queue.Active.size() < queue.Soft &&
                 queue.Active.size() + queue.Fading.size() < queue.Hard)
                 return reinterpret_cast<uintptr_t>(CreateNavalSystem(queue, category, effect));
-            if (queue.Pending.size() == queue.PendingLimit)
-                queue.Pending.pop_front();
+            if (queue.Pending.size() >= queue.PendingLimit)
+                return 0;
             queue.Pending.push_back(std::move(effect));
             return 0;
         }
 
         // Projectile-owned systems cannot be evicted: flying balls retain a
         // raw pointer to their emitter. Preserve the original spatial limit
-        // for shrapnel fragments and shrapnel-shell trails instead.
-        if (category == 7 || category == 8)
+        // for shrapnel fragments and shrapnel-shell trails under finite budgets.
+        if (!unlimitedBudget && (category == 7 || category == 8))
         {
             uint32_t nearby = 0;
             for (const auto &info : CreatedSystems)
@@ -181,8 +154,8 @@ uint64_t PARTICLES::ProcessMessage(MESSAGE &message)
         }
 
         // Hull impact splinters persist for several seconds. Bound overlapping
-        // bursts across the fleet without affecting smoke or other effects.
-        if (category == 9 && HullEffects >= 6)
+        // bursts across the fleet under finite budgets without affecting Unlimited.
+        if (!unlimitedBudget && category == 9 && HullEffects >= 6)
             return 0;
 
         auto *system = CreateSystem(name.c_str(), lifetime, CreationCapture);
