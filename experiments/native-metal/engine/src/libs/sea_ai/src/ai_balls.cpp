@@ -655,7 +655,8 @@ bool AIBalls::TryAirburst(BALL_PARAMS &ball, const CVECTOR &src, const CVECTOR &
     {
         // A preceding lethal hit may delete a ship: resolve every id again.
         auto *ship = static_cast<SHIP_BASE *>(core.GetEntityPointer(id));
-        if (!ship || ship->isDead() || !ship->GetACharacter() || !ship->GetModel()) continue;
+        if (!ship || !ship->GetACharacter() || !ship->GetModel()) continue;
+        const bool isWreck = ship->isDead();
         const int32_t target = ship->GetACharacter()->GetAttributeAsDword("index");
         if (target == ball.iBallOwner) continue;
         CVECTOR hit;
@@ -692,20 +693,22 @@ bool AIBalls::TryAirburst(BALL_PARAMS &ball, const CVECTOR &src, const CVECTOR &
         auto *before=character->GetAttributeClass("Ship");
         const bool beforePresent=before&&before->GetAttribute("HP");
         const float beforeHP=beforePresent?before->GetAttributeAsFloat("HP"):0.f;
-        core.Event(SHIP_HULL_HIT, "illffflf", id, ball.iBallOwner, target,
-                   hit.x, hit.y, hit.z, -1, 1e8f);
+        if (!isWreck)
+            core.Event(SHIP_HULL_HIT, "illffflf", id, ball.iBallOwner, target,
+                       hit.x, hit.y, hit.z, -1, 1e8f);
         ship=static_cast<SHIP_BASE *>(core.GetEntityPointer(id));
         if(hullContact&&ship&&ship->GetACharacter()==character) {
             auto *after=character->GetAttributeClass("Ship");
             const bool afterPresent=after&&after->GetAttribute("HP");
-            const float admitted=storm_hull_damage::admittedDamage(beforePresent,beforeHP,afterPresent,
+            const float admitted=isWreck?0.f:storm_hull_damage::admittedDamage(beforePresent,beforeHP,afterPresent,
                 afterPresent?after->GetAttributeAsFloat("HP"):0.f);
             auto direction=hullHit-burst;
             if((~direction)<1.e-8f) direction=dst-src;
-            if(admitted>0.f&&(~direction)>1.e-8f) {
+            const float wreckEnergy=isWreck?std::max(0.f,(1.f-distance/8.f)*1.8e4f):0.f;
+            if((admitted>0.f||wreckEnergy>0.f)&&(~direction)>1.e-8f) {
                 direction=!direction;
                 ship->ApplyHullProjectileImpact(hullHit,-direction,direction,admitted,ball.iBallOwner,
-                                               HullProjectileProfile::Airburst,0.f);
+                                               HullProjectileProfile::Airburst,wreckEnergy);
             }
         }
         ResetAirburstHull(AttributesPointer);
@@ -729,7 +732,8 @@ void AIBalls::BombBlast(BALL_PARAMS &ball, const CVECTOR &burst, entid_t directS
         // The ordinary trace already charged the directly hit hull once.
         if (id == directShip) continue;
         auto *ship = static_cast<SHIP_BASE *>(core.GetEntityPointer(id));
-        if (!ship || ship->isDead() || !ship->GetACharacter() || !ship->GetModel()) continue;
+        if (!ship || !ship->GetACharacter() || !ship->GetModel()) continue;
+        const bool isWreck = ship->isDead();
         const int32_t target = ship->GetACharacter()->GetAttributeAsDword("index");
         if (target == ball.iBallOwner) continue;
         CVECTOR hit;
@@ -743,19 +747,21 @@ void AIBalls::BombBlast(BALL_PARAMS &ball, const CVECTOR &burst, entid_t directS
         auto *before = character->GetAttributeClass("Ship");
         const bool beforePresent = before && before->GetAttribute("HP");
         const float beforeHP = beforePresent ? before->GetAttributeAsFloat("HP") : 0.0f;
-        core.Event(SHIP_HULL_HIT, "illffflf", id, ball.iBallOwner, target,
-                   hit.x, hit.y, hit.z, -1, 1e8f);
+        if (!isWreck)
+            core.Event(SHIP_HULL_HIT, "illffflf", id, ball.iBallOwner, target,
+                       hit.x, hit.y, hit.z, -1, 1e8f);
         AttributesPointer->SetAttributeUseFloat("CurrentBombBlastDistance", -1.0f);
         ship = static_cast<SHIP_BASE *>(core.GetEntityPointer(id));
         if (!ship || ship->GetACharacter() != character) continue;
         auto *after = character->GetAttributeClass("Ship");
         const bool afterPresent = after && after->GetAttribute("HP");
-        const float damage = storm_hull_damage::admittedDamage(beforePresent, beforeHP, afterPresent,
+        const float damage = isWreck ? 0.0f : storm_hull_damage::admittedDamage(beforePresent, beforeHP, afterPresent,
             afterPresent ? after->GetAttributeAsFloat("HP") : 0.0f);
         const auto direction = hit-burst;
-        if (damage > 0.0f && (~direction) > 1e-8f)
+        const float wreckEnergy = isWreck ? std::max(0.0f, (1.0f - distance / radius) * 2.5e4f) : 0.0f;
+        if ((damage > 0.0f || wreckEnergy > 0.0f) && (~direction) > 1e-8f)
             ship->ApplyHullProjectileImpact(hit, -!direction, !direction, damage, ball.iBallOwner,
-                                           HullProjectileProfile::Bomb, 0.0f);
+                                           HullProjectileProfile::Bomb, wreckEnergy);
     }
 }
 

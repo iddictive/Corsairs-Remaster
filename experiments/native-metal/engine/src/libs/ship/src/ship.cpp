@@ -1971,7 +1971,8 @@ std::size_t SHIP::AddFireHull(float x,float y,float z,float radius)
 
 void SHIP::IgniteShipFire(const CVECTOR &world, float energy, int32_t owner, bool cloth)
 {
-    if (!bMounted || isDead()) return;
+    if (!bMounted) return;
+    if (pSea && world.y < pSea->WaveXZ(world.x, world.z)) return;
     CVECTOR p;GetMatrix()->MulToInv(world,p);
     auto i=shipFire.nearest(p.x,p.y,p.z,cloth);
     if (!cloth && fireHulls.size()<fireHullCapacity) {
@@ -4062,15 +4063,21 @@ float SHIP::Cannon_Trace(int32_t iBallOwner, const CVECTOR &vSrc, const CVECTOR 
         if (!wreckBefore)
             core.Event(SHIP_HULL_HIT, "illffflf", identity, iBallOwner, iOurIndex, vTemp.x, vTemp.y, vTemp.z, iBestIndex,
                        fMinDistance);
-        else if (const auto sound = core.GetEntityId("sound"))
+        else
         {
-            const char *cue = profile == HullProjectileProfile::Bomb || profile == HullProjectileProfile::Airburst
-                ? "bomb2bort"
-                : profile == HullProjectileProfile::Knippel ? "naval_hull_chain"
-                : profile == HullProjectileProfile::Grape ? "grapes2bort"
-                : "ball2bort";
-            core.Send_Message(sound, "lsllllllfff", MSG_SOUND_PLAY, cue, SOUND_WAV_3D,
-                              VOLUME_FX, false, false, false, 0, vTemp.x, vTemp.y, vTemp.z);
+            if (const auto sound = core.GetEntityId("sound"))
+            {
+                const char *cue = profile == HullProjectileProfile::Bomb || profile == HullProjectileProfile::Airburst
+                    ? "bomb2bort"
+                    : profile == HullProjectileProfile::Knippel ? "naval_hull_chain"
+                    : profile == HullProjectileProfile::Grape ? "grapes2bort"
+                    : "ball2bort";
+                core.Send_Message(sound, "lsllllllfff", MSG_SOUND_PLAY, cue, SOUND_WAV_3D,
+                                  VOLUME_FX, false, false, false, 0, vTemp.x, vTemp.y, vTemp.z);
+            }
+            if ((profile == HullProjectileProfile::Bomb || profile == HullProjectileProfile::Airburst) &&
+                (!pSea || vTemp.y > pSea->WaveXZ(vTemp.x, vTemp.z) + .25f))
+                IgniteShipFire(vTemp, .55f, iBallOwner, false);
         }
         if(core.GetEntityPointer(identity)!=this) return fRes;
         ATTRIBUTES *shipAfter=GetACharacter()->GetAttributeClass("Ship");
