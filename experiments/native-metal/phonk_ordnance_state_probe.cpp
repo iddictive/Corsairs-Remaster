@@ -11,6 +11,7 @@
 
 using entid_t = uint64_t;
 #include "phonk_ordnance.hpp"
+#include "ship_hull_cleave_policy.hpp"
 
 int main()
 {
@@ -73,6 +74,30 @@ int main()
         const float nozzleZ = missile::oreshnikStage2NozzleZ();
         const float noseZ = missile::noseTip(missile::Type::Oreshnik);
         assert(nozzleZ > 3.5f && noseZ > nozzleZ + 6.f);
+    }
+
+    // 5. Hull cleavage single-source policy:
+    //    - Conventional 20-50% HP hit on a healthy ship MUST NOT split it in half.
+    //    - Catastrophic overkill (>=135% maxHP) or crippled (<=22% HP) + heavy blow splits once.
+    //    - Nuclear distant edge must not split; close/direct ground-zero splits; point-blank overkill multi-splits.
+    {
+        using storm::ship::evaluateHullCleavage;
+        // Healthy 4000 HP ship taking 25% or 50% conventional damage must stay intact.
+        assert(!evaluateHullCleavage(1000.f, 4000.f, 4000.f, false, 0.f).shouldCleave);
+        assert(!evaluateHullCleavage(2000.f, 4000.f, 4000.f, false, 0.f).shouldCleave);
+        // Catastrophic overkill on a small 800 HP ship (>135% max HP) cleaves once, not multiSplit.
+        const auto overkill = evaluateHullCleavage(1200.f, 800.f, 800.f, false, 0.f);
+        assert(overkill.shouldCleave && !overkill.multiSplit);
+        // Already crippled ship (<=22% HP left) taking a heavy conventional hit cleaves.
+        assert(evaluateHullCleavage(1800.f, 4000.f, 2000.f, false, 0.f).shouldCleave);
+        // Nuclear outer blast edge (directStrength 0.25) on healthy ship does not cleave.
+        assert(!evaluateHullCleavage(1000.f, 4000.f, 4000.f, false, 0.25f).shouldCleave);
+        // Nuclear close/direct hit (directStrength 0.72) cleaves cleanly.
+        const auto nukeDirect = evaluateHullCleavage(4000.f, 4000.f, 4000.f, false, 0.72f);
+        assert(nukeDirect.shouldCleave && !nukeDirect.multiSplit);
+        // Point-blank nuclear overkill triggers multiSplit.
+        const auto nukePointBlank = evaluateHullCleavage(8000.f, 4000.f, 4000.f, false, 0.92f);
+        assert(nukePointBlank.shouldCleave && nukePointBlank.multiSplit);
     }
 
     std::printf("All phonk_ordnance state invariants passed.\n");
