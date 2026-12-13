@@ -3035,21 +3035,25 @@ void SHIP::ExecutePhonkMissilesForOwner(SHIP *sourceShip, entid_t fortModel, uin
                             speed += std::min(std::max(0.f, cap - speed), acceleration * steerDt);
                         } else {
                             const float cruise = missile::variedCruise(missile.type, missile.flightVariation);
+                            const float elapsed = std::max(0.f, missile.flightElapsed);
+                            const float vNow = missile::manualProfileSpeed(missile.type, elapsed, missile.flightVariation);
+                            const float vNext = missile::manualProfileSpeed(missile.type, elapsed + steerDt, missile.flightVariation);
+                            const float dSpeed = std::max(0.f, vNext - vNow);
+                            const float cap = std::max(cruise, vNext);
                             if (missile.type == missile::Type::Oreshnik && missile.stageSeparated && missile.stageSeparatedAt >= 0.f) {
-                                const float sinceSep = std::max(0.f, missile.flightElapsed - missile.stageSeparatedAt);
+                                const float sinceSep = std::max(0.f, elapsed - missile.stageSeparatedAt);
                                 const float throttle = missile::oreshnikStage2Throttle(sinceSep);
                                 if (throttle <= 0.f) {
                                     // Cold-staging interstage coast: brief aerodynamic micro-dip before Stage 2 lights.
                                     speed *= std::exp(-.18f * steerDt);
                                 } else {
-                                    const float acceleration = cruise * (1.f - missile::variedInitial(missile.type, missile.flightVariation)) /
-                                        missile::variedRamp(missile.type, missile.flightVariation);
-                                    speed += std::min(std::max(0.f, cruise - speed), std::max(0.f, acceleration) * throttle * steerDt);
+                                    const float stage2Gain = std::max(dSpeed,
+                                        cruise * (1.f - missile::variedInitial(missile.type, missile.flightVariation)) /
+                                        missile::variedRamp(missile.type, missile.flightVariation) * steerDt);
+                                    speed += std::min(std::max(0.f, cap - speed), stage2Gain * throttle);
                                 }
                             } else {
-                                const float acceleration = cruise * (1.f - missile::variedInitial(missile.type, missile.flightVariation)) /
-                                    missile::variedRamp(missile.type, missile.flightVariation);
-                                speed += std::min(std::max(0.f, cruise - speed), std::max(0.f, acceleration) * steerDt);
+                                speed += std::min(std::max(0.f, cap - speed), dSpeed);
                             }
                         }
                     }
@@ -3945,12 +3949,14 @@ void SHIP::ExecutePhonkMissilesForOwner(SHIP *sourceShip, entid_t fortModel, uin
                 : missile.age;
             const bool kalibrEject = missile.type == storm::ship::phonk::missile::Type::Kalibr &&
                 !missile.continueVelocity && kalibrFlightAge <= missile::kalibrEjectionDuration(missile.flightVariation);
+            const bool kalibrStarter = missile.type == storm::ship::phonk::missile::Type::Kalibr &&
+                !missile.continueVelocity && missile::kalibrStarterThrottle(kalibrFlightAge, missile.flightVariation) > 0.f;
             const bool underwaterBubbles = missile.waterPlunging ||
                 (missile.launchedUnderwater && !missile.underwaterBreached);
             if (visualFraction > 0.f && !missile.intercepted && !missile.interceptionFragment && !isBallisticSubmunition(missile) &&
                 (steps-n-1)*seconds/float(steps) <= .20f &&
                 (underwaterBubbles || (!missile.coasting &&
-                 (missile.type != storm::ship::phonk::missile::Type::Kalibr || missile.continueVelocity || missile.ignitionPlayed || kalibrEject)))) {
+                 (missile.type != storm::ship::phonk::missile::Type::Kalibr || missile.continueVelocity || missile.ignitionPlayed || kalibrEject || kalibrStarter)))) {
                 const auto velocity = visualEnd-before;
                 const float visualAge = substepStartAge + (missile.age-substepStartAge)*visualFraction;
                 const auto movementAxis = (~velocity) > .001f ? !velocity : CVECTOR(0.f);
@@ -4366,7 +4372,11 @@ void SHIP::ExecutePhonkMissilesForOwner(SHIP *sourceShip, entid_t fortModel, uin
                     ++missile.waterRicochetCount;
                     missile.launch = impact + CVECTOR(0.f, .45f, 0.f);
                     missile.initialVelocity = CVECTOR(skip.vx, skip.vy, skip.vz);
-                    missile.manualFlight = false;
+                    // Preserve manualFlight camera continuity on ricochet (avoid abrupt camera snap-out),
+                    // switching smoothly into unpowered ballistic coast with the reflected velocity.
+                    if (missile.manualFlight) {
+                        missile.manualVelocity = missile.initialVelocity;
+                    }
                     missile.virtualSkyTarget = false;
                     missile.coasting = true;
                     missile.continueVelocity = true;
@@ -4378,7 +4388,7 @@ void SHIP::ExecutePhonkMissilesForOwner(SHIP *sourceShip, entid_t fortModel, uin
                     missile.duration = 18.f;
                     missile.target = missile.launch + missile.initialVelocity * missile.duration +
                         CVECTOR(0.f, -0.5f * coastGravity(missile) * missile.duration * missile.duration, 0.f);
-                    stopMotorAudio(missile.audioMotorToken, 120);
+                    stopMotorAudio(missile.audioMotorToken, 180);
                     if (simulationSea)
                         simulationSea->StartImpactWave(impact.x, impact.z, std::clamp(radiusHint * .42f, 4.5f, 14.f));
 #ifdef STORM_METAL_SCENE_HUD_BOUNDARY
@@ -4391,6 +4401,31 @@ void SHIP::ExecutePhonkMissilesForOwner(SHIP *sourceShip, entid_t fortModel, uin
 #endif
                     core.Event("SeaPhonk_ClusterFlame", "fffl", impact.x, impact.y, impact.z, 2);
                     missileSound("phonk_missile_water_splash", impact);
+                    if (!sourceLive()) return;
+                    continue;
+                }
+                // Pure kinetic penetrators have no explosive charge: on a non-ricochet water entry,
+                // produce a clean hydrodynamic splash + wave and sink without an explosive fireball.
+                if (missile.conventional && missile.warhead == PHONK_WARHEAD_KINETIC) {
+                    const float entrySpeed = std::sqrt(std::max(1.f, ~entryVel));
+                    const CVECTOR entryDir = entryVel * (1.f / entrySpeed);
+                    const float splashScale = std::clamp(std::sqrt(entrySpeed / 500.f) * 2.2f, 1.4f, 4.8f);
+                    if (simulationSea)
+                        simulationSea->StartImpactWave(impact.x, impact.z, std::clamp(splashScale * 3.8f, 6.f, 22.f));
+#ifdef STORM_METAL_SCENE_HUD_BOUNDARY
+                    StormMetalMissileWaterSplash(pRS->GetNativeDevice(), &impact.x, &entryDir.x, splashScale);
+                    const CVECTOR crownUp(0.f, 1.f, 0.f);
+                    StormMetalMissileWaterSplash(pRS->GetNativeDevice(), &impact.x, &crownUp.x, splashScale * .75f);
+#endif
+                    core.Event("SeaPhonk_ClusterFlame", "fffl", impact.x, impact.y, impact.z, 2);
+                    missileSound("phonk_missile_water_splash", impact);
+                    stopMotorAudio(missile.audioMotorToken, 80);
+                    missile.active = false;
+                    if (missile.shotId == state.cameraShot) {
+                        state.cameraFlightClosed = true;
+                        state.cameraTarget = impact;
+                        state.cameraAfterImpact = 0.f;
+                    }
                     if (!sourceLive()) return;
                     continue;
                 }
@@ -4493,6 +4528,8 @@ void SHIP::ExecutePhonkMissilesForOwner(SHIP *sourceShip, entid_t fortModel, uin
                     if (!sourceLive()) return;
                     missileSound("phonk_missile_water_splash", impact);
                 }
+            } else if (missile.conventional && missile.warhead == PHONK_WARHEAD_KINETIC) {
+                missileSound("phonk_missile_intercept_hit", impact);
             } else missileSound(missileImpactSound(missile.type), impact);
             if (!sourceLive()) return;
             const auto annihilateMissilesInBlast = [&](const CVECTOR &blastCenter, float killRadius, const NuclearMissile *originMissile) {
@@ -7401,7 +7438,7 @@ void SHIP::DrawPhonkOrdnanceForOwner(SHIP *sourceShip, entid_t fortModel, uint64
         else trailSide = side;
         const float modelScale = missile.interceptionFragment ? std::clamp(missile::outerRadius(missile.type) * .75f, .5f, 1.7f) :
             clusterBody ? (missile.type == missile::Type::Oreshnik ? 1.25f : .8f) :
-            missile.continueVelocity ? .6f : 1.f;
+            (missile.continueVelocity && missile.waterRicochetCount == 0u && !missile.coasting) ? .6f : 1.f;
         const bool submunition = isClusterSubmunition(missile) || missile.tandemChild;
         const float noseOffset = submunition ? clusterSubmunitionNose : missile::noseTip(missile.type);
         const float tailOffset = submunition ? clusterSubmunitionTail : missile::tailTip(missile.type);
@@ -7566,7 +7603,7 @@ void SHIP::DrawPhonkOrdnanceForOwner(SHIP *sourceShip, entid_t fortModel, uint64
                     cruise ? 4.f : missile.type == missile::Type::Shtorm ? 6.f : 5.f);
             const auto tail = head + axis * (nozzleZ * modelScale);
             const auto bend = exhaustBend(axis,visualAge,missile.visualExhaustAxis,missile.visualExhaustAge);
-            const float baseMotorAge = cruise ? visualAge - missile::kalibrLaunchDuration(missile.flightVariation) : visualAge;
+            const float baseMotorAge = cruise ? std::max(0.f, visualAge - missile::kalibrLaunchDuration(missile.flightVariation)) : visualAge;
             const float motorAge = (missile.type == missile::Type::Oreshnik && missile.stageSeparated && oreshnikStage2Throttle < 1.f)
                 ? (oreshnikStage2Throttle * .48f)
                 : baseMotorAge;

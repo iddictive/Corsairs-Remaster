@@ -191,8 +191,6 @@ fragment float4 missile_vfx_fs(O i [[stage_in]], constant V& view [[buffer(0)]],
   bool isPlasma=i.params.z>5.5;
   float3 viewToFrag=i.wpos-view.eye.xyz;
   float faceDot=dot(i.wnorm, viewToFrag);
-  // Plume uses back faces (works even if camera enters box); ShockCone & Plasma use front faces (wrap around fuselage).
-  if(isPlume ? (faceDot<=0.) : (faceDot>=0.)) discard_fragment();
   S a=s[uint(i.bend.x+.5)];
   float3 axis=normalize(a.axisLength.xyz);
   float3 ref=abs(axis.y)<.9 ? float3(0,1,0) : float3(1,0,0);
@@ -202,6 +200,11 @@ fragment float4 missile_vfx_fs(O i [[stage_in]], constant V& view [[buffer(0)]],
   float3 relEye=view.eye.xyz-a.positionSize.xyz;
   float3 ro=float3(dot(relEye,right)/W, dot(relEye,up)/W, dot(relEye,axis)/H);
   float3 rd=float3(dot(rdW,right)/W, dot(rdW,up)/W, dot(rdW,axis)/H);
+  // Use front faces when camera is outside the plume box so horizon water behind the box
+  // never depth-clips the flame; switch to back faces only if the camera enters the box.
+  bool eyeInside=max(abs(ro.x), max(abs(ro.y), abs(ro.z))) < 1.02;
+  bool useBackFace=isPlume && eyeInside;
+  if(useBackFace ? (faceDot<=0.) : (faceDot>=0.)) discard_fragment();
   float3 safeRd=select(rd, float3(1e-6), abs(rd)<1e-6);
   float3 invRd=1./safeRd;
   float3 tA=(-1.-ro)*invRd, tB=(1.-ro)*invRd;
@@ -813,12 +816,10 @@ public:
         // the overlap against the missile body rather than leaving a seam.
         constexpr float overlap=.25f;
         if(!finite(bend)) bend={0,0,0};
-        if(type==MissileVfxType::Fragment) {
-            heads.push_back({simd_make_float4(tail-direction*(length-overlap)*.5f,width),simd_make_float4(direction,(length+overlap)*.5f),{formation,1,1,phase},color,simd_make_float4(bend,mach)});
-        } else {
-            // Single 3D volumetric bounding box behind the nozzle (params.z == 5) — renders true 3D fire from every angle including dead-rear chase camera.
-            heads.push_back({simd_make_float4(tail-direction*(length*.5f+.05f),width*1.15f),simd_make_float4(direction,length*.5f),{formation,1,5,phase},color,simd_make_float4(0,0,0,mach)});
-        }
+        // Always use 3D volumetric raymarched fire (params.z == 5) — never 2D camera-facing strips
+        // even for slow/damaged/tumbling fragments.
+        const float boxWidth = type==MissileVfxType::Fragment ? width*1.05f : width*1.15f;
+        heads.push_back({simd_make_float4(tail-direction*(length*.5f+.05f),boxWidth),simd_make_float4(direction,length*.5f),{formation,1,5,phase},color,simd_make_float4(0,0,0,mach)});
     }
     // Heat is accumulated and cooled by the caller, not by this renderer.
     void reentry(simd_float3 head, simd_float3 direction, float speed, float heat, unsigned style, uint32_t seed, float bodyLength, float bodyRadius) {
