@@ -2737,9 +2737,10 @@ bool SHIP::ApplyPhonkBlastSplash(const storm::ship::phonk::BlastSplashParams &pa
             auto *attackerAttr = sourceShip && ATTRIBUTES::IsLive(sourceShip->GetACharacter())
                 ? sourceShip->GetACharacter() : nullptr;
             bool cleaved = false;
+            const float effectiveDamage = wasDead ? blastWork : damage;
             if (!params.cumulative && shipMaxHP > 0.f) {
                 const float shipCurHP = wasDead ? 0.f : (hadHP ? std::max(0.f, hp) : 0.f);
-                const auto decision = storm::ship::evaluateHullCleavage(blastWork, shipMaxHP, shipCurHP, wasDead);
+                const auto decision = storm::ship::evaluateHullCleavage(effectiveDamage, shipMaxHP, shipCurHP, wasDead);
                 if (decision.shouldCleave) {
                     CVECTOR horizDir(direction.x, 0.f, direction.z);
                     if (~horizDir > 1.e-4f) horizDir = !horizDir;
@@ -2751,10 +2752,10 @@ bool SHIP::ApplyPhonkBlastSplash(const storm::ship::phonk::BlastSplashParams &pa
                 }
             }
             if (!cleaved) {
-                const float blastRatio = shipMaxHP > 0.f ? (blastWork / std::max(400.f, shipMaxHP)) : .25f;
-                ship->AccumulateHullZoneStress(hitPoint, blastWork, std::max(craterEnergy, blastWork * 1.2e4f),
+                const float blastRatio = shipMaxHP > 0.f ? (effectiveDamage / std::max(400.f, shipMaxHP)) : .25f;
+                ship->AccumulateHullZoneStress(hitPoint, effectiveDamage, wasDead ? craterEnergy : 0.f,
                                                params.owner, attackerAttr, true,
-                                               std::clamp(blastRatio * .85f, .05f, .55f));
+                                               std::clamp(blastRatio * .55f, .05f, .45f));
             }
             if (params.thermobaric) {
                 const float shove = std::clamp(power * (params.oreshnikShove ? 16.f : 9.f), 2.f, 20.f);

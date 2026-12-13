@@ -243,24 +243,26 @@ void SHIP::AccumulateHullZoneStress(const CVECTOR &worldPoint, float nominalDama
     const float curHP = isDead() ? 0.f : std::max(0.f, shipAttr ? shipAttr->GetAttributeAsFloat("HP") : 0.f);
     const float maxHP = std::max(400.f, GetAShip() ? GetAShip()->GetAttributeAsFloat("HP") : std::max(1200.f, curHP));
     const float hpFraction = std::clamp(curHP / maxHP, 0.f, 1.f);
-    // Only dead wrecks (0 HP left to debit) or high-explosive warheads fall back
-    // to raw kinetic energy. Live hull cannons/chain-shot must pay from real admitted HP.
-    const float keEquiv = (isDead() || isExplosion) ? std::max(0.f, kineticEnergy) * .0018f : 0.f;
+    // Only dead wrecks (0 HP left to debit) fall back to raw kinetic energy.
+    // Live hulls must pay cleavage stress from real admitted HP so a 20-50% hit cannot bypass evaluateHullCleavage.
+    const float keEquiv = isDead() ? std::max(0.f, kineticEnergy) * .0018f : 0.f;
     const float effectiveWork = std::max(std::max(0.f, nominalDamage), keEquiv);
     if (effectiveWork <= 1.f && blastStrength <= .05f) return;
 
     const float integrityScale = isDead() ? .58f : (.65f + .35f * hpFraction);
     const float zoneCapacity = std::max(280.f, maxHP * .42f) * integrityScale;
-    const float deltaStress = effectiveWork / zoneCapacity + std::max(0.f, blastStrength) * (isExplosion ? .55f : 0.f);
+    const float deltaStress = effectiveWork / zoneCapacity + std::max(0.f, blastStrength) * (isExplosion ? .30f : 0.f);
     if (deltaStress <= .005f) return;
 
-    const bool gunLowHpGate = allowLowHpOnly && !isDead() && !isExplosion && hpFraction > .45f;
-    const float stressCap = gunLowHpGate ? .88f : 4.f;
+    // Healthy live hulls (>25% HP) accumulate stress up to 0.88 without splitting prematurely;
+    // cleavage via accumulated stress only triggers once crippled (<=25% HP) or dead.
+    const bool liveHealthyGate = !isDead() && hpFraction > .25f;
+    const float stressCap = liveHealthyGate ? .88f : 4.f;
     phonkLaser.zoneStress[zone] = std::min(stressCap, phonkLaser.zoneStress[zone] + deltaStress);
     if (zone > 0) phonkLaser.zoneStress[zone - 1] = std::min(stressCap, phonkLaser.zoneStress[zone - 1] + deltaStress * .25f);
     if (zone + 1 < zones) phonkLaser.zoneStress[zone + 1] = std::min(stressCap, phonkLaser.zoneStress[zone + 1] + deltaStress * .25f);
 
-    if (gunLowHpGate) return;
+    if (liveHealthyGate) return;
     if (!isExplosion && phonkLaser.time - phonkLaser.lastGunCleavedAt < .75) return;
     if (phonkLaser.time - phonkLaser.zoneLastCleavedAt[zone] < .35) return;
     const uint32_t maxFractures = std::min<uint32_t>(storm_hull_damage::MaxSplitPlanes / 2u, 10u);

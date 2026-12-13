@@ -1935,7 +1935,7 @@ void SHIP_CUT_FRAGMENTS::AdvanceCutFragments()
                 const float submerged=std::clamp((water-low)/depth,0.f,1.f);piece.wetAge+=submerged*dt;piece.age+=dt;
                 const bool heavyHull=piece.radiusSquared>16.f;
                 float density=fc::waterDensity(piece.wetAge,piece.timber,piece.age);
-                if(heavyHull)density=std::max(density,.92f+.18f*std::clamp(piece.wetAge/16.f,0.f,1.f));
+                if(heavyHull)density=std::max(density,.94f+.24f*std::clamp(piece.wetAge/14.f,0.f,1.f));
                 float buoyAccel=9.81f*(submerged/density-1.f);
                 if(heavyHull&&buoyAccel>.65f)buoyAccel=.65f;
                 piece.velocity.y+=buoyAccel*dt;
@@ -2040,7 +2040,7 @@ void SHIP_CUT_FRAGMENTS::AdvanceCutFragments()
         if(!geometry||geometry->GeometryGeneration()!=piece.generation)return true;
         bool submerged=piece.age>.5f;for(const auto&sample:piece.support){const auto point=piece.world*sample;
             const float water=pSea?pSea->WaveXZ(point.x,point.z):-200.f;if(point.y>=water-2.f){submerged=false;break;}}
-        if(!submerged&&piece.age<12.f)return false; // finite stranded-wreck lifetime
+        if(!submerged&&piece.age<75.f)return false; // keep floating halves until they actually sink beneath the waves
         geometry->ReleaseLaserFragment(group.owner,piece.token);return true;
     });
     std::erase_if(orphans,[&](auto &orphan){if(!orphan.pieces.empty()&&core.GetEntityPointer(orphan.model))return false;
@@ -2198,17 +2198,20 @@ void SHIP::ExecutePhonkLaser(uint32_t deltaTime)
             const float depth = pSea->WaveXZ(point.x, point.z) - point.y;
             sample.wetArea = 0.f;
             if (depth <= 0.f) continue;
-            const float slitWidth = std::min(0.08f, 0.02f + sample.age * 0.02f);
+            const float slitWidth = phonkLaser.fractureCount > 0 ? 1.8f : std::min(0.08f, 0.02f + sample.age * 0.02f);
             const float opening = sample.area > 0.f ? sample.area : sample.length * slitWidth;
             sample.wetArea = opening;
             ingressRate += .62f * opening * std::sqrt(2.f * 9.81f * depth);
         }
         float pumpRate = 0.f;
-        if (auto *rate = core.Event("Ship_DewaterRate", "a", GetACharacter()))
+        if (phonkLaser.fractureCount == 0)
         {
-            const float fractionPerSecond = rate->GetFloat();
-            if (std::isfinite(fractionPerSecond) && fractionPerSecond >= 0.f)
-                pumpRate = phonkLaser.floodCapacity * fractionPerSecond;
+            if (auto *rate = core.Event("Ship_DewaterRate", "a", GetACharacter()))
+            {
+                const float fractionPerSecond = rate->GetFloat();
+                if (std::isfinite(fractionPerSecond) && fractionPerSecond >= 0.f)
+                    pumpRate = phonkLaser.floodCapacity * fractionPerSecond;
+            }
         }
         phonkLaser.flooded = std::clamp(phonkLaser.flooded + elapsed * (ingressRate - pumpRate),
                                       0.f, phonkLaser.floodCapacity);
