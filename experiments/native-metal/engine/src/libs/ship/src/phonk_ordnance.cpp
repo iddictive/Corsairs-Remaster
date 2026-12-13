@@ -579,7 +579,10 @@ float conventionalMissileMultiplier(const NuclearMissile &missile)
     const CVECTOR vel = missile.manualFlight ? missile.manualVelocity : nuclearVelocity(missile, missile.age);
     const float speed = std::sqrt(std::max(0.f, ~vel));
     const float speedNorm = std::clamp(speed / 1300.f, .2f, 4.f);
-    const float burnFrac = std::clamp(missile.age / std::max(.1f, missile::rampTime(missile.type)), 0.f, 1.f);
+    const float burnSeconds = missile.type == missile::Type::Kalibr
+        ? std::min(std::max(1.f, missile.duration), 15.f)
+        : std::max(.1f, missile::rampTime(missile.type));
+    const float burnFrac = std::clamp(missile.age / burnSeconds, 0.f, 1.f);
     const float fuelMassFactor = 1.f + .45f * (1.f - burnFrac);
     const bool sub = isBallisticSubmunition(missile);
     const float carrierExplosive = 48.f * std::pow(payload, .72f);
