@@ -4129,7 +4129,7 @@ bool SHIP::ApplyHullProjectileImpact(const CVECTOR &worldPoint, const CVECTOR &o
     if(!(specific>0.f)||!std::isfinite(specific)) return false;
     const float damage=admittedHP>0.f?admittedHP:maximum*specific/(specific+strength);
     const float radius=storm_hull_damage::radius(damage);
-    float width=radius,height=radius*.88f,depth=std::clamp(.06f+.06f*std::sqrt(damage),.10f,1.2f);
+    float width=radius,height=radius*.88f,depth=std::clamp(.05f+.04f*std::sqrt(damage),.08f,.65f);
     switch(profile) {
     case HullProjectileProfile::Bomb:
     case HullProjectileProfile::Airburst: width*=1.6f;height*=1.35f;depth=std::clamp(std::max(depth,width*1.4f),.25f,1.8f);break;

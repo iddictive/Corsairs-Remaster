@@ -4503,9 +4503,10 @@ void SHIP::ExecutePhonkMissilesForOwner(SHIP *sourceShip, entid_t fortModel, uin
                 if (missile.conventional && missile.warhead == PHONK_WARHEAD_KINETIC) {
                     const float entrySpeed = std::sqrt(std::max(1.f, ~entryVel));
                     const CVECTOR entryDir = entryVel * (1.f / entrySpeed);
-                    const float splashScale = std::clamp(std::sqrt(entrySpeed / 500.f) * 2.2f, 1.4f, 4.8f);
+                    const float sizeMul = std::clamp(missilePayloadScale(missile.type) * .85f, .75f, 2.4f);
+                    const float splashScale = std::clamp(std::sqrt(entrySpeed / 420.f) * 2.4f * sizeMul, 1.8f, 8.5f);
                     if (simulationSea)
-                        simulationSea->StartImpactWave(impact.x, impact.z, std::clamp(splashScale * 3.8f, 6.f, 22.f));
+                        simulationSea->StartImpactWave(impact.x, impact.z, std::clamp(splashScale * 4.2f, 8.f, 34.f));
 #ifdef STORM_METAL_SCENE_HUD_BOUNDARY
                     StormMetalMissileWaterSplash(pRS->GetNativeDevice(), &impact.x, &entryDir.x, splashScale);
                     const CVECTOR crownUp(0.f, 1.f, 0.f);
@@ -4580,7 +4581,8 @@ void SHIP::ExecutePhonkMissilesForOwner(SHIP *sourceShip, entid_t fortModel, uin
                         const float entrySpeedSq = ~entryVel;
                         const CVECTOR entryDir = entrySpeedSq > 1.f ? !entryVel : plungeDir;
                         const float entrySpeed = std::sqrt(std::max(0.f, entrySpeedSq));
-                        const float entrySplashScale = std::clamp((radiusHint / 20.f) * std::clamp(std::sqrt(entrySpeed / 600.f), .75f, 1.55f), .75f, 2.5f);
+                        const float sizeMul = std::clamp(missilePayloadScale(missile.type) * .85f, .75f, 2.4f);
+                        const float entrySplashScale = std::clamp((radiusHint / 16.f) * std::clamp(std::sqrt(entrySpeed / 500.f), .85f, 2.2f) * sizeMul, 1.2f, 6.5f);
                         StormMetalMissileWaterSplash(pRS->GetNativeDevice(), &impact.x, &entryDir.x, entrySplashScale);
 #endif
                         missileSound("phonk_missile_water_splash", impact);
@@ -4824,7 +4826,7 @@ void SHIP::ExecutePhonkMissilesForOwner(SHIP *sourceShip, entid_t fortModel, uin
                                 }
                                 const CVECTOR plumeOrigin(visualImpact.x, waveAtImpact, visualImpact.z);
                                 const CVECTOR plumeUp(0.f, 1.f, 0.f);
-                                const float splashScale = std::clamp(missilePayloadScale(missile.type) * .65f + 1.1f, 1.15f, 3.6f);
+                                const float splashScale = std::clamp(missilePayloadScale(missile.type) * 1.75f + 1.5f, 1.8f, 8.5f);
                                 StormMetalMissileWaterSplash(pRS->GetNativeDevice(), &plumeOrigin.x, &plumeUp.x, splashScale);
                             }
                         } else {
