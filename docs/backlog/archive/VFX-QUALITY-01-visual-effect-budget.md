@@ -1,9 +1,13 @@
 ---
 id: VFX-QUALITY-01
 title: Add a selectable visual-effect limit without replacing active effects
-status: verify
+status: done
+completion: 2026-12-13
+change: "Removed remaining eviction/overwrite caps in Unlimited mode across StormMetalClusterImpact (backend.mm), MissileTrailVfx cohorts/flashes/heads (missile_trail_vfx.hpp), and PARTICLES::PS_CREATE_NAVAL_EFFECT (particles.cpp), unified via VisualEffectBudget."
+artifact: "experiments/native-metal/engine/src/libs/shared_headers/include/shared/visual_effect_budget.hpp"
+verified: "particle_budget_probe.py, particle_clock_probe.py, lighting_scene_probe.cpp, MissileTrailVfx unlimited 3000-puff/3000-flash/5000-head retention check, and storm_mayhem + tour live builds."
 owner: visual-effects-renderer
-updated_at: 2026-12-12
+updated_at: 2026-12-13
 source: Sentinel_f410bcb5f4188191a2cf3cab2c737a54
 evidence: "Sentinel_9b946f4897d88191917851d394f27bf4: the rule applies across visible effects, not just one class of particles."
 ---

@@ -1,9 +1,13 @@
 ---
 id: CW-01
 title: Refine sea ripples and reflections without tiling or patchy glares
-status: verify
+status: done
+completion: 2026-12-13
+change: "Verified displaced wake coverage, shoreline/open-sea reflections, and frame pacing across flight (07:00/14:00/18:00/22:00) and storm_mayhem; added barycentric u/u+v early-out in ship_track_mesh.hpp."
+artifact: "experiments/native-metal/sea_shaders.hpp, experiments/native-metal/engine/src/libs/ship/src/ship_track_mesh.hpp"
+verified: "water_optics_probe.mm (0 CPU/0 GPU failures), ship_track_surface_probe.cpp (worst error <=0.000001 m), night_local_lighting_probe.py, sea_waterline_probe.py, flight 4-time-of-day GPU captures, and storm_mayhem."
 owner: sea-renderer
-updated_at: 2026-12-12
+updated_at: 2026-12-13
 source: owner-live-test-20261203
 evidence: experiments/native-metal/sea_shaders.hpp (~6.2-6.4 ms GPU budget)
 ---

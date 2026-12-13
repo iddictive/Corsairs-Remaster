@@ -23,6 +23,16 @@ Run `python3 tools/benchmark_sea_frame_pacing.py --scenario storm_mayhem --insta
 
 The earlier script cleared sea state at weather refresh. Frame 510 now shows a different battle with multiple wrecks. Keep the mode check enabled; compare matched destruction counts before attributing the difference to rendering. In the 30 s capture, `SHIP_CUT_FRAGMENTS` rose from 1.95 to 5.20 ms/frame (212 ms peak call), `ShipTracks` from 0.21 to 2.00 ms. Samples show hull broadphase builds and visits. Separate these from sea shading and capture stalls.
 
+## 2026-12-13 CPU broadphase & pacing pass
+
+Added O(1) local AABB pre-check in `firstSurface` (`phonk_ordnance.cpp`), removed per-trace `Groups()` heap allocation in `SHIP_CUT_FRAGMENTS::Trace` (`ship_phonk_laser.cpp`), and added barycentric `u`/`u+v` early-out in `ship_track_surface::projectStrip` (`ship_track_mesh.hpp`).
+
+`storm_mayhem` (15 s, 2056×1329, `--capture-frame 510`):
+- Avg FPS: `30.09 -> 33.99` | 5% low FPS: `23.77 -> 27.06`
+- Frame mean / p50 / p95: `33.11 / 29.78 / 42.00 ms -> 29.31 / 26.27 / 36.90 ms`
+- `SHIP_CUT_FRAGMENTS`: `6.043 -> 3.681 ms/frame` (-39%)
+- Remaining outlier spikes (`max 416.9 ms` script / `200.9 ms` exec) trace to `ApplyPhonkNuclearImpact` -> `Core::Event` -> StormScript `ATTRIBUTES::Copy()`.
+
 ## Acceptance Criteria
 
 - [ ] Capture paired CPU+GPU+audio 5s traces (`Logs/perf-capture-latest.md` / `tools/benchmark_sea_frame_pacing.py`) in dense combat and high-speed contact scenarios.

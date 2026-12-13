@@ -1,9 +1,13 @@
 ---
 id: CW-02
 title: Fix SeaMorphGrid mosaic artifacts in flight and angled plasticine wave sheen
-status: verify
+status: done
+completion: 2026-12-13
+change: "Verified smooth CDLOD geomorph, high-altitude sea shading, and grazing-angle wave normals/reflections with zero mosaic breakup or repeating sheen."
+artifact: "experiments/native-metal/sea_shaders.hpp, experiments/native-metal/sea_lattice.hpp"
+verified: "water_optics_probe.mm (SeaMorphGrid l=4..18 maxSeamGap=0.007812, wake/grazing/altitude/wrap PASS) and flight GPU captures at 07:00, 14:00, 18:00, and 22:00."
 owner: sea-renderer
-updated_at: 2026-12-12
+updated_at: 2026-12-13
 source: player-voice-feedback-20261204
 evidence: Observed dynamically while flying over ocean mesh and viewing waves at grazing angles
 ---
