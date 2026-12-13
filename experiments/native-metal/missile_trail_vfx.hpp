@@ -603,21 +603,23 @@ public:
             const float colScale = blastPlume ? 1.f : (.25f + .75f * steepSmooth);
             const simd_float3 colAxis = blastPlume ? simd_make_float3(0,1,0)
                 : simd_normalize(simd_make_float3(0,1,0) + fwd * ((1.f - steepSmooth) * .55f));
-            const int columnCount = blastPlume ? std::clamp(int(5.f + s * .55f), 5, 11) : std::clamp(int(4.f + s * .4f), 4, 8);
+            const int columnCount = blastPlume ? std::clamp(int(6.f + s * .65f), 6, 12) : std::clamp(int(5.f + s * .5f), 5, 10);
             for(int i=0;i<columnCount;++i) {
                 const float f=float(i)/float(columnCount-1);
                 const float a=random()*6.2831853f;
-                const float radial=(.3f+1.25f*(1.f-f))*s;
+                // Keep column puffs anchored around the true center (r <= 0.42*s) so large impacts
+                // form a solid full-width central geyser instead of a hollow ring around a tiny dot.
+                const float radial=(.08f+.38f*(1.f-f))*s;
                 Puff p{};
-                p.origin=position+simd_make_float3(std::cos(a)*radial,.25f+f*2.4f*s*colScale,std::sin(a)*radial);
-                const float up=(9.0f+12.5f*f+random()*3.5f)*velScale*colScale;
-                p.drift=colAxis*up+simd_make_float3(std::cos(a)*1.8f*velScale,0.f,std::sin(a)*1.8f*velScale);
-                p.axis=colAxis*(1.5f+.4f*f);
-                p.birth=clock+double(i)*.014;
-                p.life=(1.25f+.70f*f+.25f*random())*lifeScale*(.55f+.45f*colScale);
-                p.size=(1.3f+1.25f*(1.f-f*.35f))*s*(.85f+.3f*random());
+                p.origin=position+simd_make_float3(std::cos(a)*radial,.20f+f*2.6f*s*colScale,std::sin(a)*radial);
+                const float up=(9.5f+13.5f*f+random()*3.5f)*velScale*colScale;
+                p.drift=colAxis*up+simd_make_float3(std::cos(a)*1.4f*velScale,0.f,std::sin(a)*1.4f*velScale);
+                p.axis=colAxis*(1.6f+.45f*f);
+                p.birth=clock+double(i)*.012;
+                p.life=(1.30f+.75f*f+.25f*random())*lifeScale*(.55f+.45f*colScale);
+                p.size=(1.85f+1.35f*(1.f-f*.30f))*s*(.85f+.3f*random());
                 p.seed=random()*6.2831853f;
-                p.density=blastPlume ? .92f : 1.05f;
+                p.density=blastPlume ? 1.12f : 1.25f;
                 p.type=MissileVfxType::WaterSplash;
                 store(p);
             }

@@ -1747,7 +1747,8 @@ void SHIP::SetDead()
         collisionYaw = 0.f;
 
         bDead = true;
-        core.RemoveFromLayer(SEA_REFLECTION2, GetId());
+        // Keep sinking ships in SEA_REFLECTION2 until they actually go under (vPos.y < -50)
+        // so reflections/shadows don't snap off the instant a ship dies.
 
         if (const auto pShipsLights = static_cast<IShipLights *>(core.GetEntityPointer(shipLights)))
             pShipsLights->SetDead(this);
@@ -2430,6 +2431,7 @@ void SHIP::Execute(uint32_t DeltaTime)
         if (isVisible() && vPos.y < -50.0f)
         {
             bVisible = false;
+            core.RemoveFromLayer(SEA_REFLECTION2, GetId());
 
             // stop all fireplaces
             for (uint32_t i = 0; i < aFirePlaces.size(); i++)
@@ -4156,13 +4158,18 @@ bool SHIP::ApplyHullProjectileImpact(const CVECTOR &worldPoint, const CVECTOR &o
     for(const auto &corner:rim) field.crossSection.push_back({corner[0]*width,corner[1]*height});
     storm::ship::phonk::LaserPlane plane;plane.normal=normal;plane.distance=normal|point;plane.charred=deepOrdnance;
     plane.beams.push_back(std::move(field));
-    const bool cutOk = ApplyPhonkLaserCut(plane, false, sourceOwner, nullptr, false);
+    // Avoid destructive CSG carving on thin decorative stern transoms from ordinary cannonballs
+    // (prevents warping/hollowing the stern gallery on ships-of-the-line while keeping blots + 3D chips).
+    const bool thinSternOrdinary = !deepOrdnance &&
+        (profile == HullProjectileProfile::RoundShot || profile == HullProjectileProfile::Knippel) &&
+        (point.z < -State.vBoxSize.z * .32f || (profile == HullProjectileProfile::RoundShot && damage < 160.f));
+    const bool cutOk = !thinSternOrdinary && ApplyPhonkLaserCut(plane, false, sourceOwner, nullptr, false);
     // Always apply a visible splintered hull blot decal alongside the 3D bore so live
     // ships immediately show cannonball/bomb damage instead of tiny dark pinholes.
     if (blots_id)
         core.Send_Message(blots_id, "lffffff", MSG_BLOTS_HIT, worldPoint.x, worldPoint.y, worldPoint.z,
                           worldDirection.x, worldDirection.y, worldDirection.z);
-    if (cutOk && ExecuteLayer >= 0 && RealizeLayer >= 0)
+    if ((cutOk || thinSternOrdinary) && ExecuteLayer >= 0 && RealizeLayer >= 0)
     {
         if (auto chips = core.CreateEntity("ship_hull_chips"))
         {

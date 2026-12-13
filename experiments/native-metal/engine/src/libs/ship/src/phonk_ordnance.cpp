@@ -53,13 +53,23 @@ void updatePhonkCameraTrack(OrdnanceState &state, float remainder, float advance
         return;
     }
     CVECTOR carrierPos(0.f), carrierDir(0.f), groupPosSum(0.f), groupVelSum(0.f);
+    CVECTOR fragPosSum(0.f), fragVelSum(0.f);
     bool hasCarrier = false;
     unsigned groupCount = 0;
+    unsigned fragCount = 0;
     for (const auto &missile : state.missiles) {
-        if (!missile.active || missile.interceptionFragment ||
-            missile.shotId != state.cameraShot ||
+        if (!missile.active || missile.shotId != state.cameraShot ||
             (isClusterSubmunition(missile) && (missile.waterPlunging || missile.age >= clusterFollowSeconds)))
             continue;
+        if (missile.interceptionFragment) {
+            if (!missile.boosterStage) {
+                const float renderAge = missileRenderAge(missile, remainder);
+                fragPosSum += nuclearPosition(missile, renderAge);
+                fragVelSum += nuclearVelocity(missile, renderAge);
+                ++fragCount;
+            }
+            continue;
+        }
         flightOut = true;
         const float renderAge = missileRenderAge(missile, remainder);
         const CVECTOR pos = nuclearPosition(missile, renderAge);
@@ -82,6 +92,13 @@ void updatePhonkCameraTrack(OrdnanceState &state, float remainder, float advance
                     carrierPos += (!vel) * 9.0f;
             }
         }
+    }
+    if (!hasCarrier && !groupCount && fragCount > 0) {
+        flightOut = true;
+        clusterOut = true;
+        groupPosSum = fragPosSum;
+        groupVelSum = fragVelSum;
+        groupCount = fragCount;
     }
     if (hasCarrier && !groupCount) {
         state.cameraPosition = carrierPos;
@@ -4512,7 +4529,6 @@ void SHIP::ExecutePhonkMissilesForOwner(SHIP *sourceShip, entid_t fortModel, uin
                     const CVECTOR crownUp(0.f, 1.f, 0.f);
                     StormMetalMissileWaterSplash(pRS->GetNativeDevice(), &impact.x, &crownUp.x, splashScale * .75f);
 #endif
-                    core.Event("SeaPhonk_ClusterFlame", "fffl", impact.x, impact.y, impact.z, 2);
                     missileSound("phonk_missile_water_splash", impact);
                     stopMotorAudio(missile.audioMotorToken, 80);
                     missile.active = false;
