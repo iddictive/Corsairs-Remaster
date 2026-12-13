@@ -47,7 +47,9 @@ void CreateRiggingEnvironment()
 
 	CreateEntity(&Rope, "Rope");
 	LayerAddObject(sCurrentSeaExecute, &Rope, iShipPriorityExecute + 2);
-	LayerAddObject(sCurrentSeaRealize, &Rope, iShipPriorityRealize + 2);
+	// Draw after Sea (65530) so alpha-blended distant ropes/vants (ZWrite=false)
+	// composite over water below the horizon instead of being overwritten by Sea.
+	LayerAddObject(sCurrentSeaRealize, &Rope, 65531);
 	
 	CreateEntity(&Flag, "Flag");
 	LayerAddObject(sCurrentSeaExecute, &Flag, iShipPriorityExecute + 3);
@@ -56,15 +58,15 @@ void CreateRiggingEnvironment()
 	
 	CreateEntity(&Vant, "Vant");
 	LayerAddObject(sCurrentSeaExecute, &Vant, iShipPriorityExecute + 4);
-	LayerAddObject(sCurrentSeaRealize, &Vant, iShipPriorityRealize + 4);
+	LayerAddObject(sCurrentSeaRealize, &Vant, 65531);
 	
 	CreateEntity(&VantL, "VantL");
 	LayerAddObject(sCurrentSeaExecute, &VantL, iShipPriorityExecute + 4);
-	LayerAddObject(sCurrentSeaRealize, &VantL, iShipPriorityRealize + 4);
+	LayerAddObject(sCurrentSeaRealize, &VantL, 65531);
 	
 	CreateEntity(&VantZ, "VantZ");
 	LayerAddObject(sCurrentSeaExecute, &VantZ, iShipPriorityExecute + 4);
-	LayerAddObject(sCurrentSeaRealize, &VantZ, iShipPriorityRealize + 4);
+	LayerAddObject(sCurrentSeaRealize, &VantZ, 65531);
 	
 	iNumShips = 0;
 }

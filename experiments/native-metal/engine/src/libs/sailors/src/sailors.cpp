@@ -1495,7 +1495,8 @@ void ShipWalk::OnHullHit(const CVECTOR &v, float radius, float lethalRadius, flo
     // Low-poly sailors represent the real crew, not one person each. Preserve
     // at most two unrepresented bodies when a hit misses the deck proxies;
     // the next positive-loss deck hit can spend them without a delayed swarm.
-    casualtyVisualRemainder = std::min(2.f, float(visibleCrew) * std::clamp(casualtyFraction, 0.f, 1.f) + casualtyVisualRemainder);
+    const float maxVisualBodies = impulse >= 14.f ? 5.f : 2.f;
+    casualtyVisualRemainder = std::min(maxVisualBodies, float(visibleCrew) * std::clamp(casualtyFraction, 0.f, 1.f) + casualtyVisualRemainder);
     int deathsRemaining = casualtyFraction > 0.f && casualtyVisualCooldown <= 0.f ? int(casualtyVisualRemainder) : 0;
     CVECTOR localHit;
     shipModel->mtx.MulToInv(v, localHit);
@@ -1529,7 +1530,7 @@ void ShipWalk::OnHullHit(const CVECTOR &v, float radius, float lethalRadius, flo
     }
     // A fractional real casualty can bleed without deleting a whole deck
     // sailor. A represented death already emitted this hit's blood feedback.
-    if (deathEmitted) casualtyVisualCooldown = 1.5f;
+    if (deathEmitted) casualtyVisualCooldown = .35f;
     else if (wounded) BleedMan(*wounded, woundedImpulse);
 }
 

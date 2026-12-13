@@ -288,25 +288,44 @@ bool CrewGore::capture(MODEL &model, VDX9RENDER &renderer, CVECTOR impulse, bool
     const auto size = bounds.hi - bounds.lo;
     if (size.y < .1f || size.x < .05f) return false;
     std::vector<Mesh> pieces;
-    // One casualty leaves one body. Occasional blast dismemberment and laser
-    // cuts separate it once, retaining both complementary parts exactly once.
-    if (laser || randomUnit(impl_->seed) < .2f)
+    const float impulseMag = std::sqrt(std::max(0.f, ~impulse));
+    const float splitChance = laser ? 1.f : std::clamp(.35f + (impulseMag - 8.f) * .035f, .35f, .88f);
+    if (laser || randomUnit(impl_->seed) < splitChance)
     {
         Vec3 normal{0, 1, 0};
-        float distance = bounds.lo.y + size.y * .48f;
+        float distance = bounds.lo.y + size.y * (.42f + .16f * randomUnit(impl_->seed));
         if (!laser)
         {
             const float anatomy = randomUnit(impl_->seed);
-            if (anatomy < .4f) distance = bounds.lo.y + size.y * .82f; // Head.
-            else if (anatomy < .8f)
+            if (anatomy < .32f) distance = bounds.lo.y + size.y * .78f; // Head/shoulders.
+            else if (anatomy < .64f)
             {
                 normal = {1, 0, 0};
-                distance = bounds.lo.x + size.x * (randomUnit(impl_->seed) < .5f ? .14f : .86f); // Arm.
+                distance = bounds.lo.x + size.x * (randomUnit(impl_->seed) < .5f ? .24f : .76f); // Arm/side.
             }
         }
         auto body = split(source, normal, distance);
-        pieces.push_back(std::move(body.first));
-        pieces.push_back(std::move(body.second));
+        if (!laser && impulseMag >= 16.f && randomUnit(impl_->seed) < .55f)
+        {
+            // Heavy blast: split the larger half a second time so bodies visibly blow apart.
+            Mesh &larger = triangleCount(body.first) >= triangleCount(body.second) ? body.first : body.second;
+            Mesh &smaller = triangleCount(body.first) >= triangleCount(body.second) ? body.second : body.first;
+            const auto subBounds = storm_ship_laser::bounds(larger);
+            const auto subSize = subBounds.hi - subBounds.lo;
+            const Vec3 subNormal = std::abs(normal.y) > .5f ? Vec3{1, 0, 0} : Vec3{0, 1, 0};
+            const float subDist = std::abs(subNormal.x) > .5f
+                ? (subBounds.lo.x + subSize.x * (.35f + .30f * randomUnit(impl_->seed)))
+                : (subBounds.lo.y + subSize.y * (.40f + .25f * randomUnit(impl_->seed)));
+            auto sub = split(larger, subNormal, subDist);
+            pieces.push_back(std::move(smaller));
+            pieces.push_back(std::move(sub.first));
+            pieces.push_back(std::move(sub.second));
+        }
+        else
+        {
+            pieces.push_back(std::move(body.first));
+            pieces.push_back(std::move(body.second));
+        }
     }
     else pieces.push_back(std::move(source));
     auto flesh = std::make_shared<Material>();
@@ -327,10 +346,10 @@ bool CrewGore::capture(MODEL &model, VDX9RENDER &renderer, CVECTOR impulse, bool
         fragment.position = modelWorld * vector(properties.centroid);
         const auto radial = normalized(vector(fragment.position - modelWorld.Pos()) + Vec3{0, .2f, 0});
         const auto random = [&]() { return randomUnit(impl_->seed); };
-        // The caller already supplies blast direction and upward lift. Retain
-        // a fraction of it for body parts, with only local piece separation.
-        fragment.velocity = impulse * .45f + vector(radial) * (.15f + .35f * random());
-        const float spin = pieces.size() == 1 ? 2.4f : 4.f;
+        const float scatter = pieces.size() > 1 ? (1.4f + 2.8f * random()) : (.35f + .65f * random());
+        fragment.velocity = impulse * .52f + vector(radial) * scatter +
+            CVECTOR((random() - .5f) * scatter, .4f + 1.2f * random(), (random() - .5f) * scatter);
+        const float spin = pieces.size() == 1 ? 4.2f : (5.5f + 3.5f * random());
         fragment.spin = CVECTOR(random() - .5f, random() - .5f, random() - .5f) * spin;
         fragment.life = 6.f + 3.f * random();
         for (const auto &object : piece)
