@@ -120,11 +120,11 @@ vertex RainOut rain_field_vs(uint id [[vertex_id]], const device RainDraw &d [[b
     o.p=mix(t,h,atHead);
     o.p.xy+=(side*(q.x*width)+axis*(q.y*.48f))*(2.f/viewport)*o.p.w;
     float toward=saturate(dot(head/max(.001f,distance),d.towardSun.xyz));
-    float3 light=sqrt(max(d.sky.rgb,float3(0.f)))*float3(.90f,.96f,1.f)
+    float3 light=sqrt(max(d.sky.rgb,float3(.18f,.21f,.26f)))*float3(.90f,.96f,1.f)
                  +d.sun.rgb*(.09f+.82f*toward*toward*toward*toward);
     // Unresolved streaks lose energy; looking along a falling drop still
     // gives a small glint rather than exploding a degenerate projected quad.
-    o.tint=float4(min(light,float3(1.f)),admission*exp(-d.sky.w*distance)*mix(.34f,.76f,size)*
+    o.tint=float4(min(light,float3(1.f)),admission*exp(-d.sky.w*distance)*mix(.44f,.86f,size)*
                   saturate(footprint/width)*(1.f-.64f*blur));
     o.uv=float2(q.x,atHead); return o;
 }

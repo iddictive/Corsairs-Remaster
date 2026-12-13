@@ -136,38 +136,45 @@ fragment float4 rain_wetness_fs(float4 pos [[position]],
     float upMask = smoothstep(0.30f, 0.80f, N.y);
     float flatMask = smoothstep(0.55f, 0.82f, N.y);
 
-    // Multi-scale irrational-angle puddle noise in world XZ (zero repeating lattice).
-    float2 p1 = absWorld.xz * 0.27f;
-    float2 p2 = float2(absWorld.x * 0.61f - absWorld.z * 0.43f, absWorld.x * 0.43f + absWorld.z * 0.61f);
-    float puddleField = rwNoise(p1) * 0.65f + rwNoise(p2) * 0.35f;
-    float puddle = smoothstep(0.56f - 0.20f * wetness, 0.80f - 0.14f * wetness, puddleField) * flatMask;
+    // Multi-scale domain-warped puddle field in world XZ (organic edges, zero repeating lattice).
+    float2 warp = float2(rwNoise(absWorld.xz * 0.19f + float2(3.1f, -1.7f)),
+                         rwNoise(absWorld.xz * 0.23f + float2(-2.4f, 5.3f))) - 0.5f;
+    float2 wp = absWorld.xz + warp * 1.35f;
+    float2 p1 = wp * 0.24f;
+    float2 p2 = float2(wp.x * 0.57f - wp.y * 0.41f, wp.x * 0.41f + wp.y * 0.57f);
+    float2 p3 = wp * 1.18f + float2(7.3f, -4.1f);
+    float puddleField = rwNoise(p1) * 0.54f + rwNoise(p2) * 0.30f + rwNoise(p3) * 0.16f;
+    float puddle = smoothstep(0.50f - 0.18f * wetness, 0.72f - 0.14f * wetness, puddleField) * flatMask;
 
-    // Animated concentric raindrop ripples inside puddles while actively raining.
+    // Animated concentric raindrop ripples + subtle surface splash glint inside puddles.
     float3 wetN = N;
-    if (puddle > 0.02f && u.roofParams.z > 0.02f && viewDist < 34.f) {
+    float rippleGlint = 0.f;
+    if (puddle > 0.02f && u.roofParams.z > 0.02f && viewDist < 36.f) {
         float t = u.roofParams.y;
         float2 rip = rwRippleNormal(absWorld.xz, t, 1.f) + rwRippleNormal(absWorld.xz * 1.37f + float2(4.1f, -2.7f), t * 1.13f, 2.f);
-        float ripFade = (1.f - smoothstep(16.f, 34.f, viewDist)) * puddle * u.roofParams.z;
-        wetN = normalize(N + float3(rip.x, 0.f, rip.y) * ripFade);
+        float ripFade = (1.f - smoothstep(16.f, 36.f, viewDist)) * puddle * u.roofParams.z;
+        wetN = normalize(N + float3(rip.x, 0.f, rip.y) * (ripFade * 1.35f));
+        rippleGlint = saturate(length(rip) * 3.8f) * ripFade;
     }
 
     float NdotV = saturate(dot(wetN, V));
-    float fresnel = 0.03f + 0.97f * pow(1.f - NdotV, 5.f);
+    float fresnel = 0.05f + 0.95f * pow(1.f - NdotV, 4.2f);
     float3 R = reflect(-V, wetN);
-    float3 skyBase = max(u.skyHorizon.rgb, float3(0.05f, 0.07f, 0.10f));
-    float3 skyZenith = skyBase * float3(0.76f, 0.84f, 0.98f);
-    float3 skyRefl = mix(skyBase * 1.10f, skyZenith, saturate(R.y * 1.5f + 0.15f));
+    // Keep overcast/twilight puddle reflections legible instead of vanishing to black.
+    float3 skyBase = max(u.skyHorizon.rgb, float3(0.14f, 0.17f, 0.22f));
+    float3 skyZenith = skyBase * float3(0.80f, 0.87f, 1.00f);
+    float3 skyRefl = mix(skyBase * 1.25f, skyZenith, saturate(R.y * 1.5f + 0.15f));
 
     // Specular glint from directional sun/overcast highlight on wet decks & puddles.
     float3 L = normalize(u.sunDirColor.xyz);
     float3 H = normalize(L + V);
-    float specExp = mix(24.f, 120.f, puddle);
-    float spec = pow(saturate(dot(wetN, H)), specExp) * u.sunDirColor.w * mix(0.14f, 0.65f, puddle);
+    float specExp = mix(24.f, 110.f, puddle);
+    float spec = pow(saturate(dot(wetN, H)), specExp) * max(u.sunDirColor.w, 0.18f) * mix(0.14f, 0.70f, puddle);
 
     float w = wetness * exposed * distFade;
-    float reflStrength = clamp((fresnel * mix(0.16f, 0.62f, puddle) * upMask) * w, 0.f, 0.56f);
-    float darkenAlpha = clamp(w * (0.08f + 0.14f * upMask + 0.10f * puddle) + reflStrength * 0.35f, 0.f, 0.48f);
-    float3 glossRgb = skyRefl * reflStrength + skyBase * (spec * w * upMask * 1.2f);
+    float reflStrength = clamp((fresnel * mix(0.14f, 0.78f, puddle) * upMask) * w, 0.f, 0.68f);
+    float darkenAlpha = clamp(w * (0.09f + 0.15f * upMask + 0.14f * puddle) + reflStrength * 0.42f, 0.f, 0.56f);
+    float3 glossRgb = skyRefl * (reflStrength + rippleGlint * 0.38f * w) + skyBase * (spec * w * upMask * 1.25f);
 
     return float4(glossRgb, darkenAlpha);
 }
@@ -205,15 +212,15 @@ public:
         rainRate = std::clamp(targetRate, 0.f, 1.f);
         if (lastUpdateTime < 0.0 || nowSec < lastUpdateTime) {
             lastUpdateTime = nowSec;
-            if (rainRate > 0.05f && wetness < 0.35f) wetness = 0.35f;
+            if (rainRate > 0.05f && wetness < 0.62f) wetness = 0.62f;
             return;
         }
         const float dt = std::clamp(float(nowSec - lastUpdateTime), 0.f, 0.25f);
         lastUpdateTime = nowSec;
         rainClock = std::fmod(rainClock + double(dt), 10000.0);
         if (rainRate > 0.01f) {
-            const float target = std::clamp(0.35f + 0.65f * rainRate, 0.f, 1.f);
-            wetness += (target - wetness) * (1.f - std::exp(-dt * 0.22f));
+            const float target = std::clamp(0.55f + 0.45f * rainRate, 0.f, 1.f);
+            wetness += (target - wetness) * (1.f - std::exp(-dt * 0.45f));
         } else {
             wetness = std::max(0.f, wetness - dt * 0.05f);
         }

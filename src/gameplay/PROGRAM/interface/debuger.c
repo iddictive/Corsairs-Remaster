@@ -1104,8 +1104,9 @@ bool DebugMenu_Enabled(string action)
 		case "TSUNAMI_START": return !bAbordageStarted && ((bSeaActive && IsEntity(&Sea)) || IsEntity(&worldMap)); break;
 		case "TSUNAMI_RING": return !bAbordageStarted && IsEntity(&worldMap); break;
 		case "WEATHER_TORNADO": return seaEffects; break;
-		case "WEATHER_STORM": return !bAbordageStarted && bSeaActive && IsEntity(&Weather); break;
-		case "WEATHER_NEXT": return !bAbordageStarted && bSeaActive && IsEntity(&Weather); break;
+		case "WEATHER_RAIN": return !bAbordageStarted && IsEntity(&Weather); break;
+		case "WEATHER_STORM": return !bAbordageStarted && IsEntity(&Weather); break;
+		case "WEATHER_NEXT": return !bAbordageStarted && IsEntity(&Weather); break;
 		case "PHONK": return !bAbordageStarted && !IsEntity(&worldMap); break;
 		case "PHONK_SUBMARINE": return seaEffects; break;
 		case "PHONK_MUSIC": return seaEffects; break;
@@ -1290,6 +1291,11 @@ void DebugEffects_Run(string node)
 		break;
 		case "TSUNAMI_START": resume = DebugWeather_Tsunami(0); break;
 		case "TSUNAMI_RING": resume = DebugWeather_Tsunami(1); break;
+		case "WEATHER_RAIN":
+			Whr_RequestWeather(0.85, 0.0, 8.5, 600.0, false, false);
+			Whr_UpdateWeather();
+			resume = true;
+		break;
 		case "WEATHER_STORM":
 			float strength = 1.0;
 			float wind = 1.0;
@@ -1560,6 +1566,7 @@ void CalculateInfoData()
 	DebugMenu_Add(1,"TSUNAMI_START","Цунами");
 	DebugMenu_Add(1,"TSUNAMI_RING","Цунами: кольцо (карта)");
 	DebugMenu_Add(1,"WHIRLPOOL","Водоворот");
+	DebugMenu_Add(1,"WEATHER_RAIN","Дождь (без шторма)");
 	DebugMenu_Add(1,"WEATHER_STORM","Шторм (10 мин)");
 	DebugMenu_Add(1,"WEATHER_TORNADO","Показать торнадо");
 	DebugMenu_Add(1,"WEATHER_NEXT","Сменить погоду");
@@ -1660,7 +1667,7 @@ void DebugMenu_ExecuteAction(string nodName)
 		return;
 	}
 	if (nodName == "PERF_CAPTURE" || nodName == "PERF_STRESS" || nodName == "TSUNAMI_START" || nodName == "TSUNAMI_RING" || nodName == "PHONK" || nodName == "PHONK_MUSIC" || nodName == "WHIRLPOOL" ||
-		nodName == "WEATHER_STORM" || nodName == "WEATHER_TORNADO" || nodName == "WEATHER_NEXT" ||
+		nodName == "WEATHER_RAIN" || nodName == "WEATHER_STORM" || nodName == "WEATHER_TORNADO" || nodName == "WEATHER_NEXT" ||
 		nodName == "AUTOPILOT_TRADE" || nodName == "AUTOPILOT_HUNT" || nodName == "AUTOPILOT_OFF")
 	{
 		DebugEffects_Run(nodName);

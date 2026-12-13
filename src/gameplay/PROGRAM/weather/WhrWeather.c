@@ -254,7 +254,8 @@ void Whr_LoadNextWeather(int nPlus)
 
 	iNextWeatherNum = iCurWeatherNum;
 	int toggledWeather = iCurWeatherNum;
-	if (CheckAttribute(&Weathers[toggledWeather], "Hour.Min")) {
+	bool toggledIsStorm = Whr_GetLong(&Weathers[toggledWeather], "Storm") != 0;
+	if (!toggledIsStorm && CheckAttribute(&Weathers[toggledWeather], "Hour.Min")) {
 		iCurWeatherHour = sti(Weathers[toggledWeather].Hour.Min);
 		SetCurrentTime(iCurWeatherHour, 0);
 	}
