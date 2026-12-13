@@ -3972,9 +3972,11 @@ void SHIP::ExecutePhonkMissilesForOwner(SHIP *sourceShip, entid_t fortModel, uin
                 ? missile.kalibrManualAge
                 : missile.age;
             const bool kalibrEject = missile.type == storm::ship::phonk::missile::Type::Kalibr &&
-                !missile.continueVelocity && kalibrFlightAge <= missile::kalibrEjectionDuration(missile.flightVariation);
+                !missile.coasting && !missile.continueVelocity && !missile.ignitionPlayed &&
+                kalibrFlightAge <= missile::kalibrEjectionDuration(missile.flightVariation);
             const bool kalibrStarter = missile.type == storm::ship::phonk::missile::Type::Kalibr &&
-                !missile.continueVelocity && missile::kalibrStarterThrottle(kalibrFlightAge, missile.flightVariation) > 0.f;
+                !missile.coasting && !missile.continueVelocity && !missile.ignitionPlayed &&
+                missile::kalibrStarterThrottle(kalibrFlightAge, missile.flightVariation) > 0.f;
             const bool underwaterBubbles = missile.waterPlunging ||
                 (missile.launchedUnderwater && !missile.underwaterBreached);
             const bool smokeFromSputterOrDamage = (missile.flameSputterRemaining > 0.f || missile.damageHits > 0 || missile.waterDentHits > 0) &&
@@ -4482,7 +4484,7 @@ void SHIP::ExecutePhonkMissilesForOwner(SHIP *sourceShip, entid_t fortModel, uin
                     missile.type == missile::Type::Zircon ||
                     missile.type == missile::Type::Oreshnik;
                 const float plungeRoll = shotVariation(missile.shotId, uint32_t(missile.submunitionVariant) + 1u, 0x3a91c7d5u);
-                const bool shouldPlunge = heavyPenetrator ? (plungeRoll < .70f) : (plungeRoll < .58f);
+                const bool shouldPlunge = !skip.shattered && (heavyPenetrator ? (plungeRoll < .70f) : (plungeRoll < .58f));
                 if (shouldPlunge) {
                     const float radiusHint = missile.conventional
                         ? conventionalMissileRadius(missile.type, isBallisticSubmunition(missile), missile.warhead) * missile.blastScale
@@ -7644,7 +7646,8 @@ void SHIP::DrawPhonkOrdnanceForOwner(SHIP *sourceShip, entid_t fortModel, uint64
             StormMetalMissileVfxMotor(pRS->GetNativeDevice(), &head.x, &axis.x, 4, missile.age);
             if (!missileVfx) missileVfx = StormMetalMissileVfxCapture(pRS->GetNativeDevice());
         }
-        if (missileVfx && cruise && !burning && visualAge < missile::kalibrEjectionDuration(missile.flightVariation) && !missile.interceptionFragment && !isBallisticSubmunition(missile)) {
+        if (missileVfx && cruise && !burning && !missile.coasting && !missile.continueVelocity && !missile.ignitionPlayed &&
+            visualAge < missile::kalibrEjectionDuration(missile.flightVariation) && !missile.interceptionFragment && !isBallisticSubmunition(missile)) {
             const auto tail = head - axis * (4.f * modelScale);
             StormMetalMissileVfxMotor(pRS->GetNativeDevice(), &tail.x, &axis.x, 8, visualAge);
         }
