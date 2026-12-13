@@ -1235,11 +1235,12 @@ enum class ImpactSurface { Other = 0, Land = 1, Water = 2, Ship = 3, Air = 4 };
 float firstSurface(SEA_BASE *sea, ISLAND_BASE *island, const std::vector<entid_t> &ships,
                    const CVECTOR &from, const CVECTOR &to, entid_t ignore = 0,
                    ImpactSurface *surface = nullptr, bool hullOnly = false, entid_t *hitShip = nullptr,
-                   bool ignoreWater = false)
+                   bool ignoreWater = false, CVECTOR *hitNormal = nullptr)
 {
     float contact = 2.f;
     if (surface) *surface = ImpactSurface::Other;
     if (hitShip) *hitShip = 0;
+    if (hitNormal) *hitNormal = CVECTOR(0.f, 1.f, 0.f);
     if (const auto debris = storm::ship::debris::Trace(from, to)) contact = debris.fraction;
     if (island)
     {
@@ -1248,6 +1249,19 @@ float firstSurface(SEA_BASE *sea, ISLAND_BASE *island, const std::vector<entid_t
         if (hit >= 0.f && hit <= 1.f && hit < contact) {
             contact = hit;
             if (surface) *surface = ImpactSurface::Land;
+            if (hitNormal && receiver) {
+                if (auto *model = static_cast<MODEL *>(core.GetEntityPointer(receiver))) {
+                    TRIANGLE tri{};
+                    if (model->GetCollideTriangle(tri)) {
+                        CVECTOR n = (tri.vrt[1] - tri.vrt[0]) ^ (tri.vrt[2] - tri.vrt[0]);
+                        if ((~n) > 1e-8f) {
+                            n = !n;
+                            if ((n | (to - from)) > 0.f) n = -n;
+                            *hitNormal = n;
+                        }
+                    }
+                }
+            }
         }
     }
     for (const auto id : ships)
@@ -3598,12 +3612,13 @@ void SHIP::ExecutePhonkMissilesForOwner(SHIP *sourceShip, entid_t fortModel, uin
             const bool climbingUnderwaterExit = missile.launchedUnderwater && after.y >= before.y;
             ImpactSurface surface = ImpactSurface::Other;
             entid_t fragmentHitShip = 0;
+            CVECTOR surfaceNormal(0.f, 1.f, 0.f);
             const bool clearOfOwnShip = !sourceShip || (missile.flightElapsed >= 1.15f &&
                 (missile.flightElapsed >= 2.2f || (~(after - sourceShip->GetPos())) >= 55.f * 55.f));
             const entid_t selfIgnore = !clearOfOwnShip ? sourceId
                 : (missile.penetrationIgnoreTimer > 0.f ? missile.penetrationIgnoreShip : 0);
             float hit = missile.intercepted ? 2.f : firstSurface(pSea, pIsland, collisionShips, before, after, selfIgnore, &surface, true,
-                &fragmentHitShip, climbingUnderwaterExit || missile.waterPlunging);
+                &fragmentHitShip, climbingUnderwaterExit || missile.waterPlunging, &surfaceNormal);
             if (!planning && !missile.intercepted && !climbingUnderwaterExit && !missile.waterPlunging &&
                 !missile.launchedUnderwater && hit > 1.f && pSea) {
                 const float waveBefore = pSea->WaveXZ(before.x, before.z);
@@ -4132,32 +4147,42 @@ void SHIP::ExecutePhonkMissilesForOwner(SHIP *sourceShip, entid_t fortModel, uin
             if (missile.interceptionFragment && (hit <= 1.f || missile.age >= missile.duration)) {
                 const float impactAge = substepStartAge + (missile.age - substepStartAge) * std::clamp(hit, 0.f, 1.f);
                 const CVECTOR entryVel = nuclearVelocity(missile, impactAge);
-                if (!planning && !missile.boosterStage && hit <= 1.f && surface == ImpactSurface::Water) {
+                if (!planning && !missile.boosterStage && hit <= 1.f &&
+                    (surface == ImpactSurface::Water || surface == ImpactSurface::Land)) {
+                    const bool isLand = surface == ImpactSurface::Land;
                     const auto impact = before + (after - before) * std::clamp(hit, 0.f, 1.f);
-                    CVECTOR waveNormal(0.f, 1.f, 0.f);
-                    if (simulationSea) simulationSea->WaveXZ(impact.x, impact.z, &waveNormal);
+                    CVECTOR surfNormal = isLand ? surfaceNormal : CVECTOR(0.f, 1.f, 0.f);
+                    if (!isLand && simulationSea) simulationSea->WaveXZ(impact.x, impact.z, &surfNormal);
                     const float dragVar = shotVariation(missile.shotId,
                         uint32_t(missile.submunitionVariant) + missile.waterRicochetCount * 17u, 0x6b2c91a3u);
                     const auto skip = evaluateWaterRicochet(
                         entryVel.x, entryVel.y, entryVel.z,
-                        waveNormal.x, waveNormal.y, waveNormal.z,
-                        PHONK_WARHEAD_KINETIC, missile.waterRicochetCount, dragVar);
+                        surfNormal.x, surfNormal.y, surfNormal.z,
+                        PHONK_WARHEAD_KINETIC, missile.waterRicochetCount, dragVar, isLand);
                     if (skip.ricochet) {
                         ++missile.waterRicochetCount;
-                        missile.launch = impact + CVECTOR(0.f, .5f, 0.f);
+                        missile.launch = impact + surfNormal * .65f;
                         missile.initialVelocity = CVECTOR(skip.vx, skip.vy, skip.vz);
                         missile.age = 0.f;
                         missile.duration = 14.f;
                         missile.target = missile.launch + missile.initialVelocity * missile.duration +
                             CVECTOR(0.f, -0.5f * coastGravity(missile) * missile.duration * missile.duration, 0.f);
-                        if (simulationSea) simulationSea->StartImpactWave(impact.x, impact.z, 4.5f);
+                        if (!isLand && simulationSea) simulationSea->StartImpactWave(impact.x, impact.z, 4.5f);
 #ifdef STORM_METAL_SCENE_HUD_BOUNDARY
-                        const float spdSq = ~entryVel;
-                        const CVECTOR splashDir = spdSq > 1.f ? !entryVel : CVECTOR(0.f, -1.f, 0.f);
-                        const float fragSplash = std::clamp(std::sqrt(std::sqrt(std::max(1.f, spdSq)) / 420.f) * 1.45f, .95f, 2.8f);
-                        StormMetalMissileWaterSplash(pRS->GetNativeDevice(), &impact.x, &splashDir.x, fragSplash);
+                        if (isLand) {
+                            StormMetalMissileVfxContactFlash(pRS->GetNativeDevice(), &impact.x, 3u);
+                            const CVECTOR outDir(skip.vx, skip.vy, skip.vz);
+                            const float outSpd = std::sqrt(std::max(1.f, ~outDir));
+                            const CVECTOR sparkEnd = impact + (outDir * (1.f / outSpd)) * 9.f + surfNormal * 2.f;
+                            StormMetalMissileVfxSegment(pRS->GetNativeDevice(), &impact.x, &sparkEnd.x, .20f, 4u);
+                        } else {
+                            const float spdSq = ~entryVel;
+                            const CVECTOR splashDir = spdSq > 1.f ? !entryVel : CVECTOR(0.f, -1.f, 0.f);
+                            const float fragSplash = std::clamp(std::sqrt(std::sqrt(std::max(1.f, spdSq)) / 420.f) * 1.45f, .95f, 2.8f);
+                            StormMetalMissileWaterSplash(pRS->GetNativeDevice(), &impact.x, &splashDir.x, fragSplash);
+                        }
 #endif
-                        missileSound("debris_splash", impact);
+                        missileSound(isLand ? "ball_land_hit" : "debris_splash", impact, isLand ? .85f : 1.f);
                         if (!sourceLive()) return;
                         continue;
                     }
@@ -4496,6 +4521,53 @@ void SHIP::ExecutePhonkMissilesForOwner(SHIP *sourceShip, entid_t fortModel, uin
                 break;
             }
             auto impact = hit <= 1.f ? before + (after - before) * hit : missile.target;
+            if (!planning && !missile.intercepted && !missile.interceptionFragment &&
+                !missile.waterPlunging && hit <= 1.f && surface == ImpactSurface::Land) {
+                const float impAge = substepStartAge + (missile.age - substepStartAge) * std::clamp(hit, 0.f, 1.f);
+                const CVECTOR entryVel = missile.manualFlight ? missile.manualVelocity : nuclearVelocity(missile, impAge);
+                const float dragVar = shotVariation(missile.shotId,
+                    uint32_t(missile.submunitionVariant) + missile.waterRicochetCount * 17u, 0x6b2c91a3u);
+                const auto skip = evaluateWaterRicochet(
+                    entryVel.x, entryVel.y, entryVel.z,
+                    surfaceNormal.x, surfaceNormal.y, surfaceNormal.z,
+                    missile.warhead, missile.waterRicochetCount, dragVar, true);
+                if (skip.ricochet) {
+                    ++missile.waterRicochetCount;
+                    missile.waterDentHits = std::min<uint8_t>(3u, missile.waterDentHits + std::max<uint8_t>(1u, skip.damageHits));
+                    missile.flameSputterDuration = .85f;
+                    missile.flameSputterRemaining = .85f;
+                    missile.launch = impact + surfaceNormal * .85f;
+                    missile.initialVelocity = CVECTOR(skip.vx, skip.vy, skip.vz);
+                    missile.manualFlight = false;
+                    missile.virtualSkyTarget = false;
+                    missile.coasting = true;
+                    missile.continueVelocity = true;
+                    missile.hasGuidanceClock = false;
+                    missile.seeker = false;
+                    missile.guidedShip = 0;
+                    missile.split = false;
+                    missile.age = 0.f;
+                    missile.duration = 18.f;
+                    missile.target = missile.launch + missile.initialVelocity * missile.duration +
+                        CVECTOR(0.f, -0.5f * coastGravity(missile) * missile.duration * missile.duration, 0.f);
+                    stopMotorAudio(missile.audioMotorToken, 420);
+                    const CVECTOR outDir(skip.vx, skip.vy, skip.vz);
+                    const float outSpeed = std::sqrt(std::max(1.f, ~outDir));
+#ifdef STORM_METAL_SCENE_HUD_BOUNDARY
+                    StormMetalMissileVfxContactFlash(pRS->GetNativeDevice(), &impact.x, 3u);
+                    const CVECTOR sparkEnd = impact + (outDir * (1.f / outSpeed)) * 14.f + surfaceNormal * 3.f;
+                    StormMetalMissileVfxSegment(pRS->GetNativeDevice(), &impact.x, &sparkEnd.x, .26f, 4u);
+#endif
+                    missileSound("ball_land_hit", impact);
+                    if (missile.shotId == state.cameraShot && !isClusterSubmunition(missile)) {
+                        state.cameraPosition = missile.launch;
+                        state.cameraTarget = missile.launch + (outDir * (1.f / outSpeed)) * 25.f;
+                        state.cameraAfterImpact = 1.5f;
+                    }
+                    if (!sourceLive()) return;
+                    continue;
+                }
+            }
             if (!planning && !missile.intercepted && !missile.interceptionFragment &&
                 !missile.waterPlunging && hit <= 1.f && surface == ImpactSurface::Water) {
                 const float impAge = substepStartAge + (missile.age - substepStartAge) * std::clamp(hit, 0.f, 1.f);
