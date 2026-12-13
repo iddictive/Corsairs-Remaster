@@ -4536,9 +4536,6 @@ void SHIP::ExecutePhonkMissilesForOwner(SHIP *sourceShip, entid_t fortModel, uin
                         const float entrySpeed = std::sqrt(std::max(0.f, entrySpeedSq));
                         const float entrySplashScale = std::clamp((radiusHint / 20.f) * std::clamp(std::sqrt(entrySpeed / 600.f), .75f, 1.55f), .75f, 2.5f);
                         StormMetalMissileWaterSplash(pRS->GetNativeDevice(), &impact.x, &entryDir.x, entrySplashScale);
-#else
-                        core.Event("SeaPhonk_ClusterFlame", "fffl", impact.x, impact.y, impact.z, 2);
-                        if (!sourceLive()) return;
 #endif
                         missileSound("phonk_missile_water_splash", impact);
                         if (!sourceLive()) return;
@@ -4805,11 +4802,6 @@ void SHIP::ExecutePhonkMissilesForOwner(SHIP *sourceShip, entid_t fortModel, uin
                             StormMetalMissileWaterSplash(pRS->GetNativeDevice(), &plumeOrigin.x, &plumeUp.x, splashScale);
                         }
                         }
-                    }
-#else
-                    if (underwaterBlast) {
-                        core.Event("SeaPhonk_ClusterFlame", "fffl", visualImpact.x, waveAtImpact, visualImpact.z, 2);
-                        if (!sourceLive()) return;
                     }
 #endif
                     if (!rendered) {
@@ -6472,10 +6464,6 @@ void SHIP::ExecutePhonkOrdnance(uint32_t deltaTime)
 #endif
                     state.airDefenseCooldown = defenseInterval;
                     missileSound(playerPatriot ? "phonk_missile_interceptor_patriot" : "phonk_missile_interceptor", start);
-#ifndef STORM_METAL_SCENE_HUD_BOUNDARY
-                    core.Event("Ball_BombExplosion", "fffl", start.x, start.y, start.z, 0);
-                    if (core.GetEntityPointer(sourceId) != this || phonkOrdnanceGeneration != generation || !seaLive()) return;
-#endif
                     }
                 }
             }
@@ -7303,11 +7291,6 @@ void SHIP::ExecutePhonkOrdnance(uint32_t deltaTime)
                 }
                 if (state.missileType == storm::ship::phonk::missile::Type::Kalibr)
                     core.Event("SeaPhonk_MissilePuff", "fff", shotLaunch.x, shotLaunch.y, shotLaunch.z);
-#ifndef STORM_METAL_SCENE_HUD_BOUNDARY
-                else {
-                    core.Event("Ball_BombExplosion", "fffl", shotLaunch.x, shotLaunch.y, shotLaunch.z, 0);
-                }
-#endif
                 if (core.GetEntityPointer(sourceId) != this || phonkOrdnanceGeneration != generation || !seaLive()) return;
             }
             if (canBurst) state.burstDebt -= 1.0;
@@ -7401,12 +7384,6 @@ void SHIP::DrawPhonkOrdnanceForOwner(SHIP *sourceShip, entid_t fortModel, uint64
     };
     StormMetalClusterImpactCapture(pRS->GetNativeDevice());
 #endif
-    const auto strip = [&](const CVECTOR &a, const CVECTOR &b, const CVECTOR &side, uint32_t color)
-    {
-        if (at + 6 > vertices.size()) return;
-        for (const Vertex &v : {Vertex{a-side,color}, {a+side,color}, {b+side,color},
-                               {a-side,color}, {b+side,color}, {b-side,color}}) vertices[at++] = v;
-    };
     // Autocannon rounds are not missile motors. Draw their current ballistic
     // segment here, once per view, so zero-ms slow-motion frames retain the
     // tracer and fractional frame time advances it without changing collision.
@@ -7709,20 +7686,6 @@ void SHIP::DrawPhonkOrdnanceForOwner(SHIP *sourceShip, entid_t fortModel, uint64
                                           missileVfxType(missile.type), continuousAge, std::sqrt(speedSquared), motorAge, burnThrottle);
             if (!missileVfx) missileVfx = StormMetalMissileVfxCapture(pRS->GetNativeDevice());
         }
-#else
-        if (!missileVfx && burning) strip(relHead - axis * 10.f, relHead - axis * 4.f, trailSide * (cruise ? .8f : 1.4f), cruise ? 0xffa6d8ffu : 0xffffad37u);
-        for (unsigned n = 0; !missileVfx && burning && !missile.interceptionFragment && !isBallisticSubmunition(missile) && n < 12; ++n)
-        {
-            const float a = renderAge - float(n) * .025f;
-            if (a <= 0.f) break;
-            const auto from = nuclearPosition(missile, std::max(0.f, a - .025f)) - camera;
-            const auto to = nuclearPosition(missile, a) - camera;
-            const float fade = 1.f - float(n) / 12.f;
-            strip(from, to, trailSide * (1.7f + float(n) * .32f),
-                  (uint32_t(85.f * fade) << 24) | 0x009eaaa8u);
-            strip(from, to, trailSide * (.4f + float(n) * .08f),
-                  (uint32_t(160.f * fade * fade) << 24) | (cruise ? 0x00a9c7d4u : 0x00ff7d24u));
-        }
 #endif
     }
     const auto drawInterceptors = [&](auto &interceptors) {
@@ -7811,9 +7774,6 @@ void SHIP::DrawPhonkOrdnanceForOwner(SHIP *sourceShip, entid_t fortModel, uint64
             submitMotor(motorTail, direction, bend, interceptor.patriot ? 7 : 2, interceptor.age,
                         interceptorVisualSpeed, motorAge);
         }
-#else
-        if (!missileVfx && (!interceptor.patriot || patriotMotor(interceptor.age)))
-            strip(tail - camera, relHead - direction * 3.f, trailSide * 1.1f, 0xbbff9b46u);
 #endif
     }
     };
