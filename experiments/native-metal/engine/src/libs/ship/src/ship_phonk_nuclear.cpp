@@ -47,9 +47,9 @@ bool SHIP::DispatchCleavagePlane(MODEL *model, const storm::ship::phonk::LaserPl
     else push = CVECTOR(worldNormal.x, 0.f, worldNormal.z);
     if (~push > 1.e-4f) push = !push;
     else push = CVECTOR(1.f, 0.f, 0.f);
-    const CVECTOR defaultImpulse = push * std::clamp(1.6f + strength * 4.2f, 1.6f, 6.0f) +
-                                   CVECTOR(0.f, std::clamp(.25f + strength * .75f, .25f, 1.0f), 0.f);
-    const CVECTOR impulse = fragmentImpulse ? (*fragmentImpulse + push * .85f) : defaultImpulse;
+    const CVECTOR defaultImpulse = push * std::clamp(.8f + strength * 2.0f, .8f, 2.8f) +
+                                   CVECTOR(0.f, std::clamp(.08f + strength * .22f, .08f, .30f), 0.f);
+    const CVECTOR impulse = fragmentImpulse ? (*fragmentImpulse * .45f + push * .45f) : defaultImpulse;
     return ApplyPhonkLaserCut(plane, false, owner, attacker, false, impulse,
                               std::clamp(referenceSpan * .25f, 3.f, 14.f));
 }
@@ -66,10 +66,11 @@ void configureWoodFracturePlane(storm::ship::phonk::LaserPlane &plane, const CVE
     else grain = CVECTOR(0.f, 1.f, 0.f);
     const float timberSpan = std::max(1.2f, std::min(boxSize.x, boxSize.y));
     plane.grain = grain;
-    // Planar cleavage keeps clipCells AABB culling active and avoids refine() maxKnots overflow on large hulls.
-    plane.roughness = 0.f;
-    plane.spacing = std::clamp(timberSpan * .16f, .50f, 1.30f);
-    plane.phase = std::clamp(cutCoord * .37f + float(existingCuts) * .61f, -1000.f, 1000.f);
+    // Jagged splintered timber fracture along the hull beam; spacing >= 1.15 m keeps knot counts
+    // well below refine()'s 256-knot cap on even the largest Manowar hulls.
+    plane.roughness = std::clamp(timberSpan * .14f, .55f, 1.85f);
+    plane.spacing = std::clamp(timberSpan * .18f, 1.15f, 2.40f);
+    plane.phase = std::clamp(cutCoord * .73f + float(existingCuts) * 3.17f, -1000.f, 1000.f);
     plane.charred = charred;
     plane.laserGlow = false;
 }
@@ -106,7 +107,10 @@ bool SHIP::CleaveHullAtLocalZ(float targetLocalZ, const CVECTOR &blastCenter, fl
     const float margin = std::clamp(liveSpan * .18f, .9f, liveSpan * .34f);
     const float cutZ = std::clamp(targetLocalZ, liveMinZ + margin, liveMaxZ - margin);
     const float dirZ = (cutZ >= liveCenter) ? 1.f : -1.f;
-    CVECTOR localNormal(tiltSign * .22f, -.16f, dirZ);
+    // Organic per-cut slant variation so broken hulls never share an identical straight-line angle.
+    const float slantVar = std::sin(cutZ * 1.91f + float(phonkLaser.cuts.size()) * 2.37f);
+    const float pitchVar = std::cos(cutZ * 1.37f - float(phonkLaser.cuts.size()) * 1.73f);
+    CVECTOR localNormal(tiltSign * (.26f + .16f * slantVar), -.22f + .12f * pitchVar, dirZ);
     localNormal = !localNormal;
     storm::ship::phonk::LaserPlane plane{};
     plane.normal = localNormal;

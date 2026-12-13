@@ -27,12 +27,28 @@ inline HullCleavageDecision evaluateHullCleavage(
     const float safeDirect = std::clamp(std::isfinite(directStrength) ? directStrength : 0.f, 0.f, 1.f);
     const float damageFrac = damageWork / safeMax;
     const float remainingFrac = wasDead ? 0.f : std::clamp((safeCur - damageWork) / safeMax, 0.f, 1.f);
-    const bool overkill = !wasDead && damageWork >= std::max(safeCur * 1.15f, safeMax * .32f);
-    const float effectiveLoad = damageFrac + (wasDead ? .30f : (1.f - remainingFrac) * .35f) + safeDirect * .45f;
-    if (effectiveLoad < .55f && !overkill && safeDirect < .35f) return out;
+    const bool isNuclear = safeDirect > 0.f;
+
+    bool shouldCleave = false;
+    if (isNuclear)
+    {
+        // Nuclear blasts cleave only near ground zero (or closer-mid on already crippled/dead hulls).
+        shouldCleave = (safeDirect >= .58f) || ((wasDead || remainingFrac <= .30f) && safeDirect >= .40f);
+    }
+    else
+    {
+        // Conventional ordnance never chops a healthy ship in half on one hit unless it is
+        // catastrophic overkill (>135% max HP on a small hull); otherwise requires crippled/dead hull + heavy blow.
+        const bool catastrophicOverkill = !wasDead && damageFrac >= 1.35f;
+        const bool crippledBreak = (wasDead || remainingFrac <= .22f) &&
+            (damageFrac >= .45f || (!wasDead && damageWork >= safeCur * 1.45f && damageFrac >= .35f));
+        shouldCleave = catastrophicOverkill || crippledBreak;
+    }
+    if (!shouldCleave) return out;
+
     out.shouldCleave = true;
-    out.multiSplit = (effectiveLoad >= 1.25f) || (safeDirect >= .65f);
-    out.strength = std::clamp(std::max(safeDirect, (effectiveLoad - .25f) * .65f), .38f, .98f);
+    out.multiSplit = (isNuclear && safeDirect >= .86f && damageFrac >= 1.5f);
+    out.strength = std::clamp(isNuclear ? safeDirect : std::min(.85f, damageFrac * .55f), .30f, .95f);
     return out;
 }
 }

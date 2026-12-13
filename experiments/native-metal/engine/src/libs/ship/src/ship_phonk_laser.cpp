@@ -1299,22 +1299,22 @@ bool SHIP::ApplyPhonkLaserCutNow(const storm::ship::phonk::LaserPlane &plane, bo
                 piece.radiusSquared = std::max(piece.radiusSquared, ~(piece.support[n] - piece.center));
             }
             const float fragRadius = std::sqrt(std::max(1.f, piece.radiusSquared));
-            const float massScale = std::clamp(4.0f / fragRadius, .28f, 1.f);
+            const float massScale = std::clamp(3.2f / fragRadius, .18f, 1.f);
             // Inherit point velocity, including sideways drift and hull yaw.
             CVECTOR sepNormal = worldNormal;
-            if (fragRadius > 4.f) sepNormal.y = std::clamp(sepNormal.y, -.2f, .12f);
-            piece.velocity = shipVelocity + (angular ^ offset) + sepNormal * ((plane.charred ? .55f : 1.2f) * massScale);
+            if (fragRadius > 4.f) sepNormal.y = std::clamp(sepNormal.y, -.15f, .06f);
+            piece.velocity = shipVelocity + (angular ^ offset) + sepNormal * ((plane.charred ? .35f : .9f) * massScale);
             if (prepared) {
                 CVECTOR imp = prepared->request.impulse * massScale;
-                if (fragRadius > 4.f) imp.y = std::min(imp.y, 1.2f);
+                if (fragRadius > 4.f) imp.y = std::min(imp.y, .45f);
                 piece.velocity += imp;
             }
-            if (fragRadius > 4.f) piece.velocity.y = std::min(piece.velocity.y, 1.8f);
+            if (fragRadius > 4.f) piece.velocity.y = std::min(piece.velocity.y, .65f);
             // Large severed hull halves pitch/roll heavily into the sea rather than spinning like light debris.
             CVECTOR rollAxis = (offset ^ sepNormal);
-            piece.spin = angular + rollAxis * ((plane.charred ? .035f : .09f) * massScale);
+            piece.spin = angular + rollAxis * ((plane.charred ? .018f : .055f) * massScale);
             const float rate = std::sqrt(~piece.spin);
-            const float maxSpin = fragRadius > 4.f ? .32f : .6f;
+            const float maxSpin = fragRadius > 4.f ? .16f : .55f;
             if (rate > maxSpin) piece.spin *= maxSpin / rate;
             phonkLaser.fragments.push_back(piece);
             --cutBudget;
@@ -1933,17 +1933,20 @@ void SHIP_CUT_FRAGMENTS::AdvanceCutFragments()
                 for(const auto&sample:piece.support){const float y=(piece.world*sample).y;low=std::min(low,y);high=std::max(high,y);}
                 const float water=pSea?pSea->WaveXZ(center.x,center.z):low-1.f,depth=std::max(.05f,high-low);
                 const float submerged=std::clamp((water-low)/depth,0.f,1.f);piece.wetAge+=submerged*dt;piece.age+=dt;
-                const float density=fc::waterDensity(piece.wetAge,piece.timber,piece.age);
+                const bool heavyHull=piece.radiusSquared>16.f;
+                float density=fc::waterDensity(piece.wetAge,piece.timber,piece.age);
+                if(heavyHull)density=std::max(density,.92f+.18f*std::clamp(piece.wetAge/16.f,0.f,1.f));
                 float buoyAccel=9.81f*(submerged/density-1.f);
-                if(piece.radiusSquared>16.f&&buoyAccel>2.2f)buoyAccel=2.2f;
+                if(heavyHull&&buoyAccel>.65f)buoyAccel=.65f;
                 piece.velocity.y+=buoyAccel*dt;
-                piece.velocity*=std::exp(-(.015f+submerged*1.6f)*dt);
-                if(piece.radiusSquared>16.f&&submerged>0.f)piece.velocity.y*=std::exp(-submerged*2.2f*dt);
-                piece.spin*=std::exp(-(.04f+submerged*1.25f)*dt);
+                piece.velocity*=std::exp(-(.02f+submerged*(heavyHull?2.4f:1.6f))*dt);
+                if(heavyHull&&submerged>0.f)piece.velocity.y*=std::exp(-submerged*3.5f*dt);
+                piece.spin*=std::exp(-(.05f+submerged*(heavyHull?2.2f:1.1f))*dt);
                 if(submerged>0.f){CVECTOR torque(0.f);for(const auto&sample:piece.support){const auto point=piece.world*sample;
                     const float localWater=pSea?pSea->WaveXZ(point.x,point.z):water;
                     torque+=(point-center)^CVECTOR(0.f,9.81f*std::clamp((localWater-point.y)/depth,0.f,1.f)/density,0.f);}
-                    piece.spin+=torque*(dt/(piece.support.size()*piece.radiusSquared));}
+                    const float torqueScale=heavyHull?.22f:1.f;
+                    piece.spin+=torque*(torqueScale*dt/(piece.support.size()*piece.radiusSquared));}
             }
             float remaining=dt,progress=0.f;
             // Bounded continuous event solve. The final search freezes only
