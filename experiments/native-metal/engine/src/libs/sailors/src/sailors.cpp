@@ -1151,14 +1151,21 @@ void ShipWalk::ReconcileMastWaypoints()
         man.path = {};
         man.fireResponding = man.fireWorker = man.fireWorkRise = false;
         man.moveTo = MOVE_TO_POINT;
-        man.mode = start < 0 ? MAN_STAY : MAN_WALK;
         if (start >= 0)
         {
+            man.mode = MAN_WALK;
             man.newWayPoint = man.lastWayPoint = man.targetWayPoint = start;
             man.ApplyTargetPoint(CrewPoint(sailorsPoints.points.point[start]), false, ship);
         }
         else
-            man.ptTo = man.pos;
+        {
+            // Both endpoints were severed or disabled: drop the sailor instead of freezing in mid-air.
+            ReleaseWork(man);
+            man.mode = MAN_JUMP;
+            man.jumpSpeedX = JUMP_SPEED_X_MASTFALL;
+            man.jumpSpeedY = 0.f;
+            man.spos = CVECTOR(0.f, 0.f, 0.f);
+        }
         man.lastMode = MAN_OFF;
     }
 }
@@ -1245,6 +1252,22 @@ bool ShipWalk::Init(entid_t _shipID, int editorMode, const char *shipType, std::
                 SetMastBroken(((iNumMasts - 1) - i) + 1); // ??? The masts are opposite ???
         }
 
+        // Also disable deck/rigging waypoints on any hull section already severed (e.g. loaded save).
+        bool disabledCutPoints = false;
+        const int initPointCount = std::min(sailorsPoints.points.count, MAX_POINTS);
+        for (int i = 0; i < initPointCount; ++i)
+        {
+            auto &pt = sailorsPoints.points.point[i];
+            if (!pt.disabled && !ship->IsHullPositionRetained(CVECTOR(pt.x, pt.y, pt.z)))
+            {
+                pt.hullRetained = false;
+                pt.disabled = true;
+                disabledCutPoints = true;
+            }
+        }
+        if (disabledCutPoints)
+            sailorsPoints.UpdateLinks();
+
         if (!shipManModels.empty())
         {
             shipManModels_ = std::move(shipManModels);
@@ -1299,9 +1322,14 @@ void ShipWalk::SetMastBroken(int iMastIndex)
 
     for (auto &man : shipMan)
     {
-        if (sailorsPoints.points.point[man.newWayPoint].disabled ||
-            sailorsPoints.points.point[man.lastWayPoint].disabled)
+        if (man.inWater || man.mode == MAN_SWIM || man.mode == MAN_JUMP || man.mode == MAN_OFF) continue;
+        const bool badNew = man.newWayPoint >= 0 && man.newWayPoint < sailorsPoints.points.count &&
+                            sailorsPoints.points.point[man.newWayPoint].disabled;
+        const bool badLast = man.lastWayPoint >= 0 && man.lastWayPoint < sailorsPoints.points.count &&
+                             sailorsPoints.points.point[man.lastWayPoint].disabled;
+        if (badNew || badLast)
         {
+            ReleaseWork(man);
             man.mode = MAN_JUMP;
             man.jumpSpeedX = JUMP_SPEED_X_MASTFALL;
         }
@@ -1509,12 +1537,15 @@ void ShipWalk::OnHullCut(const CVECTOR &normal, float distance, int cutMode,
                          CrewGore &gore, VDX9RENDER &renderer)
 {
     const float length = std::sqrt(~normal);
-    if (!CrewCombatEnabled(ship) || !shipModel || !std::isfinite(length) || !std::isfinite(distance) || length < .001f) return;
+    if (!ship || !shipModel || !std::isfinite(length) || !std::isfinite(distance) || length < .001f) return;
+    const bool combatCrew = CrewCombatEnabled(ship);
     const CVECTOR n = normal * (1.f / length);
+    const float d = distance / length;
     const CVECTOR worldNormal = shipModel->mtx * n - shipModel->mtx.Pos();
     std::vector<storm_hull_damage::BeamSample> samples;
     if (cutMode == 2 || cutMode == 3)
     {
+        if (!combatCrew) return;
         // Mode 2's distance slot identifies the just-committed finite record;
         // modes 0/1 retain the original message arity and plane semantics.
         auto *saved = ship->GetACharacter()->FindAClass(ship->GetACharacter(),cutMode==3?"Ship.HullMaterial":"Ship.PhonkLaserCuts");
@@ -1523,6 +1554,31 @@ void ShipWalk::OnHullCut(const CVECTOR &normal, float distance, int cutMode,
         if (!entry) return;
         if (!storm_hull_damage::readBeamSamples(entry, samples) || samples.empty()) return;
         for (const auto &beam : samples) if (!storm_ship_laser::valid(beam)) return;
+    }
+    else
+    {
+        // Planar hull cleavage: disable every deck & rigging waypoint on the detached half (offset > 0)
+        // in O(points) once at cut time — zero per-frame raycasts, no sailors walking on invisible decks.
+        bool disabledAny = false;
+        const int pointCount = std::min(sailorsPoints.points.count, MAX_POINTS);
+        for (int i = 0; i < pointCount; ++i)
+        {
+            auto &pt = sailorsPoints.points.point[i];
+            if (pt.disabled) continue;
+            const float ptOffset = (CVECTOR(pt.x, pt.y, pt.z) | n) - d;
+            if (ptOffset > -.35f || !ship->IsHullPositionRetained(CVECTOR(pt.x, pt.y, pt.z)))
+            {
+                pt.hullRetained = false;
+                pt.disabled = true;
+                disabledAny = true;
+            }
+        }
+        if (disabledAny)
+        {
+            sailorsPoints.UpdateLinks();
+            fireModelSeconds = -1.f;
+            ReconcileMastWaypoints();
+        }
     }
     for (auto &man : shipMan)
     {
@@ -1540,12 +1596,21 @@ void ShipWalk::OnHullCut(const CVECTOR &normal, float distance, int cutMode,
             else if (nearby) FleeImpact(man, body - n, 3.f);
             continue;
         }
-        const float offset = (body | n) - distance / length;
+        const float offset = (body | n) - d;
         // Project the upright body envelope onto the same hull-cut plane.
         const float bodyRadius = .3f + .65f * std::abs(n.y);
-        if (std::abs(offset) <= bodyRadius)
+        const bool onDisabledNode =
+            (man.newWayPoint >= 0 && man.newWayPoint < sailorsPoints.points.count && sailorsPoints.points.point[man.newWayPoint].disabled) ||
+            (man.lastWayPoint >= 0 && man.lastWayPoint < sailorsPoints.points.count && sailorsPoints.points.point[man.lastWayPoint].disabled);
+        if (combatCrew && std::abs(offset) <= bodyRadius)
             KillMan(man, worldNormal * (offset < 0.f ? -5.f : 5.f) + CVECTOR(0.f, 3.f, 0.f), cutMode != 0, gore, renderer);
-        else if (std::abs(offset) < 5.f)
+        else if (offset > -.25f || onDisabledNode)
+        {
+            ReleaseWork(man);
+            man.mode = MAN_JUMP;
+            man.jumpSpeedX = JUMP_SPEED_X_MASTFALL;
+        }
+        else if (combatCrew && std::abs(offset) < 5.f)
             FleeImpact(man, body - n * offset, 3.f);
     }
 }

@@ -1961,10 +1961,9 @@ void SHIP_CUT_FRAGMENTS::AdvanceCutFragments()
                     swept[n]=fc::bounds(shapes[n],vector(piece.velocity*remaining),padding[n]);
                     const auto center=piece.world*piece.center;
                     for(size_t r=0;r<receivers.size();++r){const auto&receiver=receivers[r];
-                        // Newborn cleaved hull sections share coincident cut seam faces with their
-                        // parent ship at t=0; skip parent self-collision while separating so the
-                        // detached half actually flies/drifts apart instead of pinning at fraction=0.
-                        if(receiver.ship&&uint64_t(receiver.ship->GetModelEID())==bodies[n].identity.model&&piece.age<1.5f)continue;
+                        // Cleaved hull sections share jagged cut seam faces with their parent ship;
+                        // skip parent self-collision so detached halves never pin at fraction=0 and sink cleanly.
+                        if(receiver.ship&&uint64_t(receiver.ship->GetModelEID())==bodies[n].identity.model)continue;
                         const float untilEnd=elapsed-(boundaries[interval-1]+step*dt+progress);
                         const auto origin=receiver.model->mtx.Pos();
                         const auto snapshot=[&](const CVECTOR&point,float until){CMatrix rotation;rotation.BuildRotateY(receiver.yaw*until);
@@ -1993,13 +1992,14 @@ void SHIP_CUT_FRAGMENTS::AdvanceCutFragments()
                 order=active;std::stable_sort(order.begin(),order.end(),[&](size_t a,size_t b){return swept[a].lo.x<swept[b].lo.x;});
                 for(size_t i=0;i<order.size();++i)for(size_t j=i+1;j<order.size();++j){const auto a=order[i],b=order[j];
                     if(swept[b].lo.x>swept[a].hi.x)break;if(!storm_ship_hull::overlaps(swept[a],swept[b]))continue;
+                    if(bodies[a].identity.model==bodies[b].identity.model)continue;
                     auto&pa=*bodies[a].piece;auto&pb=*bodies[b].piece;
                     const auto hit=fc::sweepPair(shapes[a],vector(pa.velocity*remaining),shapes[b],vector(pb.velocity*remaining),
                         padding[a]+padding[b],vector(pa.spin*remaining),vector(pa.world*pa.center),vector(pb.spin*remaining),vector(pb.world*pb.center));
                     if(!hit.hit)continue;blocked[a]=blocked[b]=true;
                     if(hit.fraction<nearest.fraction)nearest={a,b,SIZE_MAX,hit.fraction,native(hit.normal),native(hit.point),CVECTOR(0.f)};
                 }
-                if(iteration==8){for(auto n:active)if(!blocked[n])bodies[n].piece->world=fragmentPose(*bodies[n].piece,remaining);break;}
+                if(iteration==2){for(auto n:active)if(!blocked[n])bodies[n].piece->world=fragmentPose(*bodies[n].piece,remaining);break;}
                 const float advance=remaining*nearest.fraction;
                 for(auto n:active)if(shapes[n].valid())bodies[n].piece->world=fragmentPose(*bodies[n].piece,advance);
                 progress+=advance;remaining-=advance;if(nearest.fraction>=1.f)break;

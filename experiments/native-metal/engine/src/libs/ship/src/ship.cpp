@@ -2757,6 +2757,12 @@ void SHIP::MastFall(mast_t *pM)
                     pAMasts->SetAttributeUseFloat(str, 1.0f);
                     pMast->bBroken = true;
                     pMast->fDamage = 1.0f;
+                    if (auto sailors = core.GetEntityId("sailors"))
+                    {
+                        const int32_t baseMast = iMastNum < TOPMAST_BEGIN ? iMastNum : iBase;
+                        if (baseMast >= 1 && baseMast <= 5)
+                            core.Send_Message(sailors, "lal", MSG_PEOPLES_ON_SHIP_MASTFALL, GetACharacter(), baseMast);
+                    }
                 }
             }
         }
