@@ -4116,8 +4116,17 @@ void SHIP::ExecutePhonkMissilesForOwner(SHIP *sourceShip, entid_t fortModel, uin
                 if (hit <= 1.f) {
                     const auto impact = before + (after - before) * std::clamp(hit, 0.f, 1.f);
                     if (surface == ImpactSurface::Water) {
-                        pSea->StartImpactWave(impact.x, impact.z, 3.5f);
-                        missileSound("debris_splash", impact);
+                        const float waveRad = missile.boosterStage ? 7.5f : 3.5f;
+                        pSea->StartImpactWave(impact.x, impact.z, waveRad);
+#ifdef STORM_METAL_SCENE_HUD_BOUNDARY
+                        const CVECTOR entryVel = nuclearVelocity(missile, impactAge);
+                        const float spdSq = ~entryVel;
+                        const CVECTOR splashDir = spdSq > 1.f ? !entryVel : CVECTOR(0.f, -1.f, 0.f);
+                        const float splashScale = missile.boosterStage ? 1.35f : .75f;
+                        StormMetalMissileWaterSplash(pRS->GetNativeDevice(), &impact.x, &splashDir.x, splashScale);
+#endif
+                        missileSound(missile.boosterStage ? "phonk_missile_water_splash" : "debris_splash",
+                                     impact, missile.boosterStage ? .75f : 1.f);
                     } else if (surface == ImpactSurface::Ship) {
                         missileSound("ball2bort", impact, .55f);
                     } else {

@@ -4129,13 +4129,13 @@ bool SHIP::ApplyHullProjectileImpact(const CVECTOR &worldPoint, const CVECTOR &o
     if(!(specific>0.f)||!std::isfinite(specific)) return false;
     const float damage=admittedHP>0.f?admittedHP:maximum*specific/(specific+strength);
     const float radius=storm_hull_damage::radius(damage);
-    float width=radius,height=radius*.88f,depth=std::clamp(.04f+.08f*std::sqrt(damage),.08f,2.f);
+    float width=radius,height=radius*.88f,depth=std::clamp(.06f+.06f*std::sqrt(damage),.10f,1.2f);
     switch(profile) {
     case HullProjectileProfile::Bomb:
-    case HullProjectileProfile::Airburst: width*=1.7f;height*=1.45f;depth=std::max(depth,width*2.f);break;
+    case HullProjectileProfile::Airburst: width*=1.6f;height*=1.35f;depth=std::clamp(std::max(depth,width*1.4f),.25f,1.8f);break;
     case HullProjectileProfile::CumulativeJet:
         width=std::max(width*.72f,.85f);height=std::max(height*.72f,.85f);depth=std::clamp(std::max(depth*5.f,16.f),12.f,32.f);break;
-    case HullProjectileProfile::Knippel: width*=1.6f;height*=.45f;depth*=.6f;break;
+    case HullProjectileProfile::Knippel: width*=1.6f;height*=.45f;depth*=.5f;break;
     case HullProjectileProfile::Grape: width*=.45f;height*=.45f;depth*=.25f;break;
     case HullProjectileProfile::RoundShot: break;
     }
@@ -4148,7 +4148,7 @@ bool SHIP::ApplyHullProjectileImpact(const CVECTOR &worldPoint, const CVECTOR &o
     const bool deepOrdnance = profile == HullProjectileProfile::Bomb ||
                               profile == HullProjectileProfile::Airburst ||
                               profile == HullProjectileProfile::CumulativeJet;
-    field.backDepth = deepOrdnance ? 1.8f : .35f;
+    field.backDepth = profile == HullProjectileProfile::CumulativeJet ? 1.8f : (deepOrdnance ? .45f : .25f);
     field.depth=depth;field.specificWork=specific;field.contactStrength=strength;
     // Convex broken planking, stretched for chain shot; never a whole cut plane.
     constexpr std::array<std::array<float,2>,8> rim{{{-1.f,-.55f},{-.65f,-1.f},{.45f,-.94f},{1.f,-.45f},
@@ -4156,14 +4156,26 @@ bool SHIP::ApplyHullProjectileImpact(const CVECTOR &worldPoint, const CVECTOR &o
     for(const auto &corner:rim) field.crossSection.push_back({corner[0]*width,corner[1]*height});
     storm::ship::phonk::LaserPlane plane;plane.normal=normal;plane.distance=normal|point;plane.charred=deepOrdnance;
     plane.beams.push_back(std::move(field));
-    if (ApplyPhonkLaserCut(plane, false, sourceOwner, nullptr, false)) return true;
+    const bool cutOk = ApplyPhonkLaserCut(plane, false, sourceOwner, nullptr, false);
+    // Always apply a visible splintered hull blot decal alongside the 3D bore so live
+    // ships immediately show cannonball/bomb damage instead of tiny dark pinholes.
     if (blots_id)
-    {
         core.Send_Message(blots_id, "lffffff", MSG_BLOTS_HIT, worldPoint.x, worldPoint.y, worldPoint.z,
                           worldDirection.x, worldDirection.y, worldDirection.z);
-        return true;
+    if (cutOk && ExecuteLayer >= 0 && RealizeLayer >= 0)
+    {
+        if (auto chips = core.CreateEntity("ship_hull_chips"))
+        {
+            const uint32_t seed = uint32_t(rand());
+            core.Send_Message(chips, "lfffffffl", storm_hull_damage::ChipBurstMessage,
+                              worldPoint.x, worldPoint.y, worldPoint.z,
+                              outwardNormal.x, outwardNormal.y, outwardNormal.z,
+                              std::clamp(width, .12f, .65f), seed);
+            core.AddToLayer(ExecuteLayer, chips, 0);
+            core.AddToLayer(RealizeLayer, chips, iShipPriorityRealize + 5);
+        }
     }
-    return false;
+    return cutOk || bool(blots_id);
 }
 
 uint32_t SHIP::AttributeChanged(ATTRIBUTES *pAttribute)

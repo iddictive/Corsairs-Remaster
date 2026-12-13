@@ -2055,8 +2055,27 @@ void AIShipCannonController::DrawManualAimOverlay(const CVECTOR &direction,const
         for(const auto &[gun,path]:nominalPaths)
             if(path.hit.surface>0)
             {const float d=std::fabs((path.hit.point-solution.target)|axis);if(d<nearest){nearest=d;surface=path.hit.surface;}}
-        if(surface)for(const auto &path:paths)if(path.hit.surface==surface)
-        {contactBounds.push_back(path.hit.point);}
+        if(surface)
+        {
+            // For terrain/land targets, anchor solidMoments directly to the actual
+            // marched terrain impacts instead of a vertical aim|axis slice (which
+            // shifts upward on sloping hillsides or angled broadsides).
+            AimContactMoments terrainMoments;
+            CVECTOR terrainDir(0.f);
+            for(const auto &path:paths)if(path.hit.surface==surface)
+            {
+                contactBounds.push_back(path.hit.point);
+                terrainMoments.add(path.hit.point, 1.0);
+                terrainDir += path.curve.tangent(path.end);
+            }
+            if(~terrainDir > 1e-8f)
+            {
+                for(auto &m : solidMoments) m = AimContactMoments{};
+                for(auto &d : solidDirections) d = CVECTOR(0.f);
+                solidMoments[0] = terrainMoments;
+                solidDirections[0] = terrainDir;
+            }
+        }
     }
     for(size_t group=0;!contactBounds.empty()&&group<contactGroups;++group)
     {
@@ -2076,8 +2095,13 @@ void AIShipCannonController::DrawManualAimOverlay(const CVECTOR &direction,const
             2.f*contactNormal.x*contactNormal.z*cov[2]+contactNormal.y*contactNormal.y*cov[3]+
             2.f*contactNormal.y*contactNormal.z*cov[4]+contactNormal.z*contactNormal.z*cov[5];
         const float margin=std::max(.02f,std::sqrt(std::max(0.f,normalVariance)));
+        // Never allow a close-range contact field to extend backward into our own ship's bulwark/muzzles.
+        float maxMuzzleDepth = -1e20f;
+        for(const auto *gun : solution.guns) maxMuzzleDepth = std::max(maxMuzzleDepth, gun->GetPos() | contactNormal);
+        const float clampedNear = std::max(nearDepth - margin, maxMuzzleDepth + 2.0f);
+        const float clampedFar = std::max(farDepth + margin, clampedNear + 0.25f);
         const CVECTOR center(field.center[0],field.center[1],field.center[2]);
-        field.reserved[0]=nearDepth-margin-(center|contactNormal);field.reserved[1]=farDepth+margin-(center|contactNormal);
+        field.reserved[0]=clampedNear-(center|contactNormal);field.reserved[1]=clampedFar-(center|contactNormal);
         contactSections.push_back(field);
     }
     if(contactSections.empty())return;

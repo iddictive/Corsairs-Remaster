@@ -757,9 +757,9 @@ class SoftAimVolume {
       // current-depth equality below still rejects foreground/HUD occluders.
       const simd_float4 scale={float(currentDepth.width)/model_.depth.width,float(currentDepth.height)/model_.depth.height,
           float(currentDepth.width)/model_.depth.width,float(currentDepth.height)/model_.depth.height};
-      modelReady=std::memcmp(&model_.stamp.viewProjection,&frame.stamp.viewProjection,sizeof(frame.stamp.viewProjection))==0&&
-          std::memcmp(&model_.stamp.worldOrigin,&frame.stamp.worldOrigin,sizeof(frame.stamp.worldOrigin))==0&&
-          simd_all(simd_abs(model_.stamp.viewport*scale-frame.stamp.viewport)<.001f);
+      modelReady=sameMatrix(model_.stamp.viewProjection,frame.stamp.viewProjection)&&
+          simd_all(simd_abs(model_.stamp.worldOrigin-frame.stamp.worldOrigin)<=1.e-4f)&&
+          simd_all(simd_abs(model_.stamp.viewport*scale-frame.stamp.viewport)<.01f);
     }
     uniforms.receiverFlags={1u,0u,1u,uint32_t(modelReady)};
     if(!depthSnapshot_||depthSnapshot_.width!=currentDepth.width||depthSnapshot_.height!=currentDepth.height) {
@@ -854,7 +854,15 @@ class SoftAimVolume {
   struct OwnerDepth {id<MTLTexture>before=nil,depth=nil;AimReceiverStamp stamp{},captureStamp{};bool ready=false,active=false;};
   struct ModelIdentity {id<MTLTexture>before=nil,depth=nil,identity=nil;AimReceiverStamp stamp{},captureStamp{};simd_uint2 identityValue{};bool ready=false,active=false;}model_;
   std::vector<aim_volume::AimRenderedReceiver>receivers_;
-  static bool sameStamp(const AimReceiverStamp&a,const AimReceiverStamp&b){return std::memcmp(&a,&b,sizeof(a))==0;}
+  static bool sameMatrix(const simd_float4x4&a,const simd_float4x4&b){
+    for(int c=0;c<4;++c)if(simd_any(simd_abs(a.columns[c]-b.columns[c])>1.e-4f))return false;
+    return true;
+  }
+  static bool sameStamp(const AimReceiverStamp&a,const AimReceiverStamp&b){
+    return sameMatrix(a.viewProjection,b.viewProjection)&&
+        simd_all(simd_abs(a.worldOrigin-b.worldOrigin)<=1.e-4f)&&
+        simd_all(simd_abs(a.viewport-b.viewport)<.01f);
+  }
   bool prepare(id<MTLDevice>device,MTLPixelFormat format) {
     if(pipeline_&&airPipeline_&&airCompositePipeline_&&modelPipeline_&&ownerPipeline_&&format_==format)return true;
     if(shaderFailed_)return false;
