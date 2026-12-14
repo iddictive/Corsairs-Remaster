@@ -164,6 +164,18 @@ struct Engine {
         }
     }
     void release() { locked=false; requestRemaining=0.f; requestedTornado=false; }
+    // Advance regional/background fronts across skipped hours without snapping
+    // live current/seaWind/swellEnergy so [ / ] transitions glide smoothly.
+    void advanceFront(float hours) {
+        if (!std::isfinite(hours) || hours==0.f) return;
+        calendarHours+=double(hours);
+        elapsed+=std::abs(hours)*180.f;
+        while (elapsed>=duration) {
+            const float remainder=elapsed-duration;
+            nextFront();
+            elapsed=remainder;
+        }
+    }
     void advanceHours(float hours) {
         if (!std::isfinite(hours) || hours<=0.f) return;
         calendarHours+=hours;
@@ -204,13 +216,13 @@ struct Engine {
         current.speed+=(target.speed-current.speed)*a;
         current.angle+=std::remainder(target.angle-current.angle,6.2831853f)*a;
         current.storm+=(target.storm-current.storm)*a;
-        // Ocean sea-state inertia: waves build faster than they subside, leaving
-        // heavy long-period dead swell rolling after a squall or storm passes.
+        // Ocean sea-state inertia: waves track rising wind responsively while
+        // subsiding more slowly so long-period dead swell lingers after squalls.
         const auto c=local();
-        const float windTau=c.speed>seaWind?35.f:140.f;
+        const float windTau=c.speed>seaWind?18.f:70.f;
         seaWind+=(c.speed-seaWind)*(1.f-std::exp(-dt/windTau));
         const float swellTarget=std::clamp(std::max(c.storm,(c.speed-8.f)/20.f),0.f,1.f);
-        const float swellTau=swellTarget>swellEnergy?45.f:240.f;
+        const float swellTau=swellTarget>swellEnergy?28.f:140.f;
         swellEnergy+=(swellTarget-swellEnergy)*(1.f-std::exp(-dt/swellTau));
     }
   public:

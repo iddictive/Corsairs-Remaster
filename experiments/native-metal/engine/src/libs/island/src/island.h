@@ -80,6 +80,12 @@ class ISLAND : public ISLAND_BASE
     bool legacyExposureFallback = false;
     bool BindLegacySeaExposure();
     entid_t selectedRegion = 0;
+    entid_t regionReflectionModel = 0;
+    bool siblingSuppressed = false;
+    static int SharedContinentGroup(std::string_view regionId);
+    const std::string &RegionKey() const { return !logicalRegionID.empty() ? logicalRegionID : cModelsID; }
+    void SetSiblingSuppressed(bool suppressed);
+    void UpdateSharedBodyVisibility();
     CVECTOR regionOffset = CVECTOR(0.f);
     storm_sea_atlas::Frame regionPose, regionInverse;
     bool regionRotated = false;

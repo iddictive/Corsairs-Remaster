@@ -259,10 +259,47 @@ void Whr_LoadNextWeather(int nPlus)
 		iCurWeatherHour = sti(Weathers[toggledWeather].Hour.Min);
 		SetCurrentTime(iCurWeatherHour, 0);
 	}
+	bool liveSeaSmooth = bSeaActive && !bAbordageStarted && IsEntity(&Sea);
 	if (toggledIsStorm && toggledWeather >= 0 && toggledWeather < MAX_WEATHERS) {
 		iNextWeatherNum = toggledWeather;
 		float toggledRain = Whr_GetFloat(&Weathers[toggledWeather], "Rain.NumDrops") / 5000.0;
-		Whr_RequestWeather(toggledRain, 1.0, Whr_GetFloat(&Weathers[toggledWeather], "Wind.Speed"), -1.0, Whr_GetLong(&Weathers[toggledWeather], "Tornado"), true);
+		if (toggledRain < 0.75) toggledRain = 0.85;
+		float toggledWind = Whr_GetFloat(&Weathers[toggledWeather], "Wind.Speed");
+		if (toggledWind < 24.0) toggledWind = 25.0;
+		float toggledDuration = -1.0;
+		if (liveSeaSmooth) toggledDuration = 300.0;
+		Whr_RequestWeather(toggledRain, 1.0, toggledWind, toggledDuration, Whr_GetLong(&Weathers[toggledWeather], "Tornado"), true);
+	} else {
+		// Release any locked storm/rain preset when stepping back to a normal hour.
+		SendMessage(&Weather, "l", 1464336390);
+		WhrStopWeatherTornado();
+		if (liveSeaSmooth) {
+			float stepHours = 1.0;
+			if (nPlus < 0) stepHours = -1.0;
+			SendMessage(&Weather, "lf", 1464336392, stepHours);
+		}
+	}
+	if (liveSeaSmooth) {
+		aref aLiveWeather = GetCurrentWeather();
+		sLightingPath = Whr_GetString(aLiveWeather, "Lighting");
+		sLmLightingPath = Whr_GetString(aLiveWeather, "LightingLm");
+		sInsideBack = Whr_GetString(aLiveWeather, "InsideBack");
+		if (toggledIsStorm) {
+			bStorm = true;
+			bWeatherIsStorm = true;
+			bCurWeatherStorm = true;
+		}
+		Weather.Time.time = GetTime();
+		if (IsEntity(&Sky)) {
+			Sky.TimeUpdate = GetTime();
+		}
+		Whr_ApplySkyTint(GetTime());
+		Whr_UpdateSunAppearance(iCurWeatherNum, -1, false);
+		Whr_UpdateWeatherHour();
+		Whr_RefreshClockDisplay();
+		doShipLightChange(aLiveWeather);
+		iNextWeatherNum = -1;
+		return;
 	}
 	CreateWeatherEnvironment();
 	MoveWeatherToLayers(sti(sNewExecuteLayer), sti(sNewRealizeLayer));
@@ -663,8 +700,12 @@ void Whr_RequestWeatherPreset(int index)
 {
     float rain=Whr_GetFloat(&Weathers[index],"Rain.NumDrops")/5000.0;
     float storm=0.0;
-    if (Whr_GetLong(&Weathers[index],"Storm")) storm=1.0;
-    Whr_RequestWeather(rain,storm,Whr_GetFloat(&Weathers[index],"Wind.Speed"),-1.0,Whr_GetLong(&Weathers[index],"Tornado"),true);
+    float wind=Whr_GetFloat(&Weathers[index],"Wind.Speed");
+    if (Whr_GetLong(&Weathers[index],"Storm")) {
+        storm=1.0;
+        if (wind < 24.0) wind = 25.0;
+    }
+    Whr_RequestWeather(rain,storm,wind,-1.0,Whr_GetLong(&Weathers[index],"Tornado"),true);
 }
 #event_handler("NativeWeatherChanged","Whr_NativeChanged");
 void Whr_NativeChanged()

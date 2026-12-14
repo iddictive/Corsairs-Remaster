@@ -668,20 +668,21 @@ float3 seaSwellBody(SeaO o,constant SeaU& u,float3 n,float3 eye,float sunVis) {
     // Broad storm swells are thick even high up the face. Do not turn a
     // fixed height contour into a strip of luminous translucent water.
     const float storm=saturate(u.seaOpticsParams.z);
-    const float exposure=mix(smoothstep(.31f,.58f,h),.5f,.48f*storm);
-    const float crest=smoothstep(.45f,.65f,h)*smoothstep(1.5f,5.f,h*o.t4.x)*(1.f-.70f*storm);
+    const float exposure=mix(smoothstep(.30f,.58f,h),.5f,.46f*storm);
+    const float thinRidge=mix(.48f,1.f,smoothstep(.003f,.055f,1.f-n.y));
+    const float crest=smoothstep(.44f,.66f,h)*smoothstep(1.3f,4.8f,h*o.t4.x)*thinRidge*(1.f-.68f*storm);
     const float3 light=seaNormalize(dot(u.solarDirectionBlend.xyz,u.solarDirectionBlend.xyz)>.25f
                                    ?u.solarDirectionBlend.xyz:u.pc[31].xyz);
     const float back=saturate(dot(-eye,light));
     const float lee=saturate(.5f-2.f*dot(n.xz,light.xz));
-    const float direct=saturate(u.pc[31].w)*sunVis*(1.f-.75f*storm);
+    const float direct=saturate(u.pc[31].w)*sunVis*(1.f-.72f*storm);
     const float3 spectrum=u.solarSpectrum.w>0.f?u.solarSpectrum.rgb:float3(1.f);
     const float3 incident=modernSeaLinear(saturate(u.weatherFoam.rgb));
-    // White water gives the incident sky level. The sheltered face returns
-    // more blue than green; a thin backlit ridge also passes green light.
-    float3 deep=o.waterBody*mix(float3(.50f,.58f,.79f),float3(.95f,1.09f,1.06f),exposure);
-    float3 fill=float3(.002f,.024f,.058f)*(.24f+.76f*exposure);
-    float3 through=float3(.012f,.26f,.21f)*crest*(.12f+direct*spectrum*(.23f+back*back)*(.24f+.76f*lee));
+    // White water gives the incident sky level. Sheltered troughs stay rich
+    // oceanic blue while thin sunlit ridges pass vivid Caribbean turquoise.
+    float3 deep=o.waterBody*mix(float3(.43f,.53f,.76f),float3(.96f,1.12f,1.08f),exposure);
+    float3 fill=float3(.002f,.028f,.064f)*(.22f+.78f*exposure);
+    float3 through=float3(.018f,.35f,.29f)*crest*(.14f+direct*spectrum*(.28f+back*back*1.15f)*(.22f+.78f*lee));
     return mix(o.waterBody,deep+incident*(fill+through),wave);
 }
 // Part of the sky seen by a tilted facet is masked by the next swell.
@@ -816,9 +817,39 @@ SeaUnderwaterOptics evalSeaUnderwaterOptics(SeaO o,constant SeaU&u,float3 normal
     return out;
 }
 struct SeaFoamResult {float3 color;float alpha;};
+float3 seaFoamHash3(float2 cell) {
+    float3 p3=fract(float3(cell.x,cell.y,cell.x)*float3(.1031f,.1030f,.0973f));
+    p3+=dot(p3,p3.yzx+33.33f);
+    return fract((p3.xxy+p3.yzz)*p3.zyx);
+}
+// Heitz-style variance-preserving 4-corner stochastic tile blending: random
+// per-cell rotation + offset eliminates directional strips in pena.tga and
+// removes visible repetition even from a 55 m chase camera.
+float seaFoamAntiTile(texture2d<float> tex,sampler smp,float2 uv,float2 dux,float2 duy) {
+    float2 cell=floor(uv);
+    float2 f=fract(uv);
+    float2 w=f*f*(3.f-2.f*f);
+    float weights[4]={(1.f-w.x)*(1.f-w.y),w.x*(1.f-w.y),(1.f-w.x)*w.y,w.x*w.y};
+    float2 offs[4]={float2(0,0),float2(1,0),float2(0,1),float2(1,1)};
+    float sum=0.f,sumW2=0.f;
+    for(uint i=0u;i<4u;++i) {
+        float3 h=seaFoamHash3(cell+offs[i]);
+        float ang=h.z*6.2831853f;
+        float ca=cos(ang),sa=sin(ang);
+        float2 local=uv-(cell+offs[i]);
+        float2 ruv=float2(ca*local.x-sa*local.y,sa*local.x+ca*local.y)+h.xy;
+        float2 rdx=float2(ca*dux.x-sa*dux.y,sa*dux.x+ca*dux.y);
+        float2 rdy=float2(ca*duy.x-sa*duy.y,sa*duy.x+ca*duy.y);
+        float sVal=tex.sample(smp,ruv,gradient2d(rdx,rdy)).r;
+        sum+=sVal*weights[i];
+        sumW2+=weights[i]*weights[i];
+    }
+    const float kMean=.36f;
+    return saturate(kMean+(sum-kMean)*rsqrt(max(sumW2,.28f)));
+}
 SeaFoamResult modernSeaEvaluateFoam(SeaO o,constant SeaU& u,float3 macroN,float3 eye,float viewDist,
                                     bool bottom,float thickness,float coastDist,float cell,
-                                    float2 foamDx,float2 foamDy) {
+                                    float2 foamDx,float2 foamDy,texture2d<float> foamTex,bool allowFoamTex) {
     float surfPot=0.f,contactPot=0.f,crestPot=0.f,wakePot=0.f;
     if(bottom&&u.stride>=60u&&u.vc[225].z==1.f&&u.bumpIsVolume) {
         float vertDepth=thickness*max(eye.y,.02f);
@@ -826,10 +857,10 @@ SeaFoamResult modernSeaEvaluateFoam(SeaO o,constant SeaU& u,float3 macroN,float3
             float shoreScale=(u.coastSpec.w>.5f)?(1.f-smoothstep(12.f,60.f,coastDist)):1.f;
             if(shoreScale>.001f) {
                 float waveEnergy=saturate((o.t4.x-1.2f)/6.5f);
-                float swashEdge=(1.f-smoothstep(.02f,.24f,vertDepth))*mix(.22f,.78f,waveEnergy);
+                float swashEdge=(1.f-smoothstep(.02f,.24f,vertDepth))*mix(.24f,.82f,waveEnergy);
                 float surfPhase=vertDepth*2.15f-u.seaOpticsParams.x*1.45f;
                 float surfBand=pow(saturate(.5f+.5f*sin(surfPhase)),2.2f);
-                float shoreReach=(1.f-smoothstep(.20f,3.6f,vertDepth))*mix(.18f,.72f,waveEnergy);
+                float shoreReach=(1.f-smoothstep(.20f,3.6f,vertDepth))*mix(.20f,.76f,waveEnergy);
                 float crestBoost=.55f+.45f*smoothstep(.30f,.72f,o.t4.y);
                 surfPot=max(swashEdge,shoreReach*surfBand*crestBoost)*shoreScale;
             }
@@ -838,83 +869,148 @@ SeaFoamResult modernSeaEvaluateFoam(SeaO o,constant SeaU& u,float3 macroN,float3
             float seaEnergy=saturate((o.t4.x-.5f)/6.0f);
             float crestBoost=.58f+.42f*smoothstep(.15f,.82f,o.t4.y);
             float wakeAid=smoothstep(.04f,.55f,o.t4.z);
-            float reach=mix(.22f,.52f,seaEnergy)+.14f*wakeAid;
-            contactPot=(1.f-smoothstep(.02f,reach,thickness*eye.y))*(.42f+.46f*seaEnergy*crestBoost+.24f*wakeAid);
+            float reach=mix(.22f,.54f,seaEnergy)+.14f*wakeAid;
+            contactPot=(1.f-smoothstep(.02f,reach,thickness*eye.y))*(.44f+.46f*seaEnergy*crestBoost+.24f*wakeAid);
         }
     }
-    if(seaHasOrdinaryWaveFields(u)) {
-        float storm=saturate(u.seaOpticsParams.z);
-        // The authored sea atlas peaks at ~.74 *before* blending two trains
-        // and swell. Select the upper tail of the blended surface, not 100%.
-        float energy=smoothstep(1.8f,13.f,o.t4.x);
-        float steep=smoothstep(.002f,.048f,1.f-macroN.y);
-        // High water alone does not imply a breaker. On a large swell,
-        // concentrated whitecaps occur on steep faces in gusty patches.
-        float threshold=.567f-.031f*energy-.035f*steep*storm;
-        float crest=smoothstep(threshold,threshold+.10f,o.t4.y);
-        crestPot=crest*(.55f+.45f*steep)*smoothstep(1.8f,5.f,o.t4.x)
-                  *mix(.43f,.68f,energy)*mix(1.f,1.06f,storm);
-    }
+    const float wind=saturate(u.seaOpticsParams.y);
+    const float storm=saturate(u.seaOpticsParams.z);
+    // Broad coarse gate so flat water still exits early before noise/texture taps.
+    const float waveEnergy=seaHasOrdinaryWaveFields(u)?smoothstep(1.8f,11.5f,o.t4.x):0.f;
+    const float coarseCrest=(waveEnergy>.001f)?smoothstep(.34f,.58f,o.t4.y):0.f;
     if(u.stride>=64u&&u.vc[240].x>.5f) {
-        wakePot=smoothstep(.03f,.52f,o.t4.z)*.90f;
+        wakePot=smoothstep(.03f,.52f,o.t4.z)*.92f;
     }
-    float distFade=1.f-smoothstep(750.f,2400.f,viewDist);
-    float foamPotential=max(max(surfPot,contactPot),max(crestPot,wakePot))*distFade;
-    if(foamPotential<=.001f)return {float3(0.f),0.f};
+    float distFade=1.f-smoothstep(780.f,2450.f,viewDist);
+    float coarsePotential=max(max(surfPot,contactPot),max(coarseCrest,wakePot))*distFade;
+    if(coarsePotential<=.001f)return {float3(0.f),0.f};
 
-    float2 pw=seaWindPosition(o.worldXZ+float2(.28f,-.45f)*o.worldPos.y,modernSeaWindDir(u),u);
-    float2 fuv=float2(pw.x*.34f-u.seaOpticsParams.x*.05f,pw.y*.78f+u.seaOpticsParams.x*.02f);
-    float f0=saturate(.5f+.5f*seaGradNoiseD(fuv).x);
-    float2 fuv1=float2(fuv.x*2.45f+f0*.95f,fuv.y*2.65f-f0*.75f)+float2(3.7f,-2.3f);
-    float f1=saturate(.5f+.5f*seaGradNoiseD(fuv1).x);
-    // Crisp cellular web/lace octave + downwind foam streaks (windrows) so
-    // breakers read as aerated frothy lace rather than soft grey fog smears.
-    float2 fuv2=float2(pw.x*1.45f-u.seaOpticsParams.x*.12f,pw.y*2.85f)+float2(f1,-f0)*1.1f;
-    float web=1.f-abs(seaGradNoiseD(fuv2).x);
-    float lace=smoothstep(.42f,.88f,web*web);
-    float2 streakUV=float2(pw.x*.10f-u.seaOpticsParams.x*.06f,pw.y*.72f+f0*.45f);
-    float windrow=smoothstep(.12f,.72f,.5f+.5f*seaGradNoiseD(streakUV).x);
-    float fbmFroth=saturate(f0*.36f+f1*.34f+lace*.30f);
-    float footprint=max(length(foamDx),length(foamDy));
-    if(crestPot>.001f) {
-        float2 packet=float2(pw.x*.032f-u.seaOpticsParams.x*.092f,pw.y*.068f);
-        float breaking=smoothstep(-.22f,.32f,seaGradNoiseD(packet).x);
-        crestPot*=mix(.42f,1.f,breaking)*mix(.72f,1.15f,windrow);
+    float2 windDir=modernSeaWindDir(u);
+    float2 crossDir=float2(-windDir.y,windDir.x);
+    float2 pw=seaWindPosition(o.worldXZ+float2(.28f,-.45f)*o.worldPos.y,windDir,u);
+    float2 pwDx=float2(dot(foamDx,windDir),dot(foamDx,crossDir));
+    float2 pwDy=float2(dot(foamDy,windDir),dot(foamDy,crossDir));
+    float t=u.seaOpticsParams.x;
+
+    // Two-scale organic eddy swirl twists foam patches into natural turbulent lace.
+    float2 swirlCoordA=float2(pw.x*.058f-t*.024f,pw.y*.078f);
+    float3 swA=seaGradNoiseD(swirlCoordA);
+    float3 swB=seaGradNoiseD(swirlCoordA*2.41f+float2(4.1f,-2.7f));
+    float2 eddy=float2(swA.z,-swA.y)*1.75f+float2(swB.z,-swB.y)*.62f;
+    float2 pDrift=pw+eddy-float2(t*.42f,0.f);
+
+    // Subtle downwind Langmuir windrow modulation + multi-scale squall packets
+    // (incommensurate wavelengths ~31 m and ~89 m prevent overhead patterning).
+    float2 streakUV=float2(pw.x*.046f-t*.038f,pw.y*.36f+swA.x*.75f);
+    float windrow=smoothstep(.10f,.78f,.5f+.5f*seaGradNoiseD(streakUV).x);
+
+    if(waveEnergy>.001f) {
+        // Perturb the crest height with turbulent noise + leeward breaking-face
+        // bias so whitecaps tear asymmetrically along ridges instead of forming
+        // smooth oval snow-caps around wave domes.
+        float steep=smoothstep(.0025f,.048f,1.f-macroN.y);
+        float leeFace=smoothstep(-.25f,.28f,dot(macroN.xz,windDir)+.14f*swA.x);
+        float raggedH=o.t4.y+swA.x*.062f+swB.x*.036f;
+        float threshold=mix(.52f,.45f,waveEnergy)-.042f*steep-.038f*storm;
+        float crest=smoothstep(threshold,threshold+.11f,raggedH);
+        float2 pktA=float2(pw.x*.031f-t*.085f,pw.y*.064f)+float2(swA.x,-swB.x)*.38f;
+        float2 pktB=float2(pw.x*.0113f-t*.031f,pw.y*.021f)+float2(-5.3f,7.1f);
+        float breaking=smoothstep(-.26f,.34f,seaGradNoiseD(pktA).x*.66f+seaGradNoiseD(pktB).x*.34f);
+        crestPot=crest*mix(.38f,1.f,steep)*mix(.66f,1.15f,leeFace)
+                  *smoothstep(1.8f,4.5f,o.t4.x)*mix(.70f,1.02f,waveEnergy)
+                  *mix(.95f,1.15f,storm)*mix(.34f,1.10f,breaking)*mix(.76f,1.20f,windrow);
+        // Delicate broken wind-driven foam streaks (Langmuir spume) in gales/storms
+        float spumeGate=smoothstep(.52f,.92f,max(wind,storm*.95f))*smoothstep(3.8f,10.0f,o.t4.x);
+        if(spumeGate>.001f) {
+            float2 spUV=float2(pw.x*.036f-t*.042f,pw.y*.30f+swA.x*.95f);
+            float2 spUV2=float2(pw.x*.017f-t*.018f,pw.y*.14f-swB.x*.75f)+float2(7.3f,-4.1f);
+            float ribbon=smoothstep(.42f,.82f,.5f+.5f*seaGradNoiseD(spUV).x)
+                        *smoothstep(.20f,.72f,.5f+.5f*seaGradNoiseD(spUV2).x);
+            float upperSwell=smoothstep(.32f,.56f,raggedH);
+            crestPot=max(crestPot,spumeGate*ribbon*upperSwell*mix(.36f,.62f,storm));
+        }
+        crestPot=min(crestPot,.88f);
     }
     float effPotential=max(max(surfPot,contactPot),crestPot)*distFade;
-    float pattern=mix(fbmFroth,cell,.28f);
-    float feather=clamp(.045f+footprint*.14f,.045f,.32f);
-    float edge=mix(.78f,.32f,saturate(effPotential));
+    if(max(effPotential,wakePot*distFade)<=.001f)return {float3(0.f),0.f};
+
+    float fbmFroth,microDetail;
+    if(allowFoamTex) {
+        constexpr sampler foamSmp(coord::normalized,address::repeat,filter::linear,mip_filter::linear,max_anisotropy(8));
+        // Anisotropic stretch along wind + variance-preserving stochastic pena.tga
+        float2 anisoScale=float2(.072f,.122f);
+        float2 macroUV=pDrift*anisoScale;
+        float foamMacro=seaFoamAntiTile(foamTex,foamSmp,macroUV,pwDx*anisoScale,pwDy*anisoScale);
+        // Non-orthogonal 38 deg fine bubble tap breaks any residual structure up close
+        const float c38=.7880f,s38=.6157f;
+        float2 pFineRaw=pDrift*.26f+float2(swB.x*1.15f,-swA.x*.95f);
+        float2 fineUV=float2(c38*pFineRaw.x-s38*pFineRaw.y,s38*pFineRaw.x+c38*pFineRaw.y);
+        float2 fDx=float2(c38*pwDx.x-s38*pwDx.y,s38*pwDx.x+c38*pwDx.y)*.26f;
+        float2 fDy=float2(c38*pwDy.x-s38*pwDy.y,s38*pwDy.x+c38*pwDy.y)*.26f;
+        float foamMicro=foamTex.sample(foamSmp,fineUV,gradient2d(fDx,fDy)).r;
+        // Thin procedural cellular spiderweb keeps foam lacy right up to the hull
+        float2 webUV=float2(pDrift.x*1.45f,pDrift.y*2.25f)+float2(foamMacro,-foamMicro)*.80f;
+        float web=1.f-abs(seaGradNoiseD(webUV).x);
+        float lace=smoothstep(.48f,.92f,web*web);
+        microDetail=foamMicro;
+        fbmFroth=saturate(foamMacro*.56f+foamMicro*.30f+lace*.14f);
+    } else {
+        float2 fuv=float2(pw.x*.34f-t*.05f,pw.y*.78f+t*.02f);
+        float f0=saturate(.5f+.5f*seaGradNoiseD(fuv).x);
+        float2 fuv1=float2(fuv.x*2.45f+f0*.95f,fuv.y*2.65f-f0*.75f)+float2(3.7f,-2.3f);
+        float f1=saturate(.5f+.5f*seaGradNoiseD(fuv1).x);
+        float2 fuv2=float2(pw.x*1.45f-t*.12f,pw.y*2.85f)+float2(f1,-f0)*1.1f;
+        float web=1.f-abs(seaGradNoiseD(fuv2).x);
+        float lace=smoothstep(.42f,.88f,web*web);
+        microDetail=f1;
+        fbmFroth=saturate(f0*.36f+f1*.34f+lace*.30f);
+    }
+
+    float footprint=max(length(foamDx),length(foamDy));
+    float pattern=mix(fbmFroth,cell,allowFoamTex?.10f:.28f);
+    float feather=clamp(.055f+footprint*.14f,.055f,.32f);
+    // Keep crest threshold floor >= .35 so pena.tga's dark seawater pockets
+    // always cut clean lacy holes through breaking ridges (never snow-caps).
+    float shoreOrContact=max(surfPot,contactPot)*distFade;
+    float edgeFloor=mix(.35f,.24f,smoothstep(.08f,.40f,shoreOrContact));
+    float edge=mix(.66f,edgeFloor,saturate(effPotential));
     float lacy=smoothstep(edge-feather,edge+feather,pattern);
-    float coreBubble=smoothstep(edge+.08f,edge+.26f,pattern);
-    float foamAlpha=saturate(effPotential*(lacy*.72f+coreBubble*.38f));
-    // Subpixel breakers retain partial coverage. Attenuating their
-    // potential before the lacy threshold erased entire distant crests.
+    float coreBubble=smoothstep(edge+.07f,edge+.24f,pattern);
+    float foamAlpha=saturate(effPotential*(lacy*.72f+coreBubble*.50f));
+    // Subpixel breakers retain partial coverage so distant ridges don't pop out.
     float unresolved=smoothstep(.45f,2.8f,footprint);
     float breaker=smoothstep(0.f,.12f,crestPot-max(surfPot,contactPot));
-    foamAlpha=mix(foamAlpha,effPotential*effPotential*.24f,unresolved*breaker);
+    foamAlpha=mix(foamAlpha,effPotential*effPotential*.26f,unresolved*breaker);
     if(wakePot>0.f) {
-        // The trail is an aerated volume, not disconnected breaking crests.
-        // Filter detail toward its mean without losing the bed at grazing angles.
         float fine=1.f-smoothstep(.08f,.35f,footprint);
         float coarse=1.f-smoothstep(.30f,1.2f,footprint);
-        float grain=seaGradNoiseD(o.worldXZ*1.53f+float2(f1,-f0)*.65f).x;
-        float aeration=.31f+coarse*.32f*(fbmFroth-.5f)+fine*.19f*grain;
-        float filaments=1.f-smoothstep(.02f,.18f,abs(grain+.6f*(f0-.5f)));
-        aeration+=fine*.14f*(filaments-.27f);
+        float grain=seaGradNoiseD(o.worldXZ*1.53f+eddy*.45f).x;
+        float aeration=.30f+coarse*.34f*(fbmFroth-.46f)+fine*.20f*grain;
+        float filaments=1.f-smoothstep(.02f,.18f,abs(grain+.55f*(microDetail-.5f)));
+        aeration+=fine*.15f*(filaments-.27f);
         foamAlpha=max(foamAlpha,wakePot*distFade*max(.10f,aeration));
     }
 
     float3 foamTint=(u.weatherFoam.w>0.f)?modernSeaLinear(saturate(u.weatherFoam.rgb)):float3(.45f);
     float3 specTint=(u.solarSpectrum.w>0.f)?u.solarSpectrum.rgb:float3(1.f);
-    float stormDamp=mix(1.f,.74f,saturate(u.seaOpticsParams.z));
-    float skyFill=mix(.38f,.82f,saturate(macroN.y))*stormDamp;
+    float foamLuma=dot(foamTint,float3(.2126f,.7152f,.0722f));
+    float dayFactor=smoothstep(.025f,.18f,foamLuma);
+    // At night keep open-sea crest fringes tighter so dark storm waves never
+    // read as chalky grey patches; preserve hull contact and ship wake readability.
+    float crestShare=smoothstep(0.f,.15f,crestPot-max(max(surfPot,contactPot),wakePot));
+    foamAlpha*=mix(1.f,mix(.74f,1.f,dayFactor),crestShare);
+    float stormDamp=mix(1.f,.76f,storm);
+    float skyFill=mix(.36f,.84f,saturate(macroN.y))*stormDamp;
     float sunDot=0.f;
     const float dynLen2=dot(u.solarDirectionBlend.xyz,u.solarDirectionBlend.xyz);
     const float pcLen2=dot(u.pc[31].xyz,u.pc[31].xyz);
     if(dynLen2>.25f)sunDot=saturate(dot(macroN,u.solarDirectionBlend.xyz*rsqrt(dynLen2)));
     else if(pcLen2>.25f)sunDot=saturate(dot(macroN,u.pc[31].xyz*rsqrt(pcLen2)));
-    float3 foamLit=foamTint*skyFill+foamTint*specTint*(sunDot*saturate(u.pc[31].w)*.22f);
+    float relief=mix(.84f,1.12f,microDetail);
+    float3 crownLit=(foamTint*skyFill+foamTint*specTint*(sunDot*saturate(u.pc[31].w)*.26f))*relief;
+    // Thin outer lace fringes carry aerated turquoise subsurface tint in daylight.
+    float3 aeratedTint=crownLit*float3(.76f,1.02f,1.04f)+foamTint*float3(.01f,.07f,.065f)*dayFactor*(1.f-.55f*storm);
+    float3 foamLit=mix(aeratedTint,crownLit,smoothstep(.08f,.44f,foamAlpha));
     return {foamLit,foamAlpha};
 }
 float seaSunShadowSample(depth2d<float> depthMap,float4 coord,float texelSize) {
@@ -979,6 +1075,7 @@ float4 modernUnderDepthComposite(SeaO o,constant SeaU&u,SeaUnderwaterOptics opti
 }
 float4 modernSeaDepthComposite(SeaO o,constant SeaU&u,float3 normal,float3 env,float3 sun,
                                texture2d<float> scene,depth2d<float> depth,texture2d<float> coastTex,
+                               texture2d<float> foamTex,bool allowFoamTex,
                                float cell,float4 localTransport=float4(0,0,0,1),float sunVis=1.f,float reflectedGeometry=0.f) {
     constexpr sampler depthSampler(coord::normalized,address::clamp_to_edge,filter::nearest);
     constexpr sampler sceneSampler(coord::normalized,address::clamp_to_edge,filter::linear);
@@ -1037,7 +1134,7 @@ float4 modernSeaDepthComposite(SeaO o,constant SeaU&u,float3 normal,float3 env,f
             body+=(returned*float3(.012f,.045f,.038f)+irr*(beam.g*(1.f-beam.g*.75f)*.010f*shallowLight*bgMask))*scatterWeight;
         }
     }
-    SeaFoamResult foam=modernSeaEvaluateFoam(o,u,macroN,eye,viewDist,bottom,thickness,coastDist,cell,foamDx,foamDy);
+    SeaFoamResult foam=modernSeaEvaluateFoam(o,u,macroN,eye,viewDist,bottom,thickness,coastDist,cell,foamDx,foamDy,foamTex,allowFoamTex);
     foam.color*=mix(.72f,1.f,sunVis);
     float3 waterOnly=modernSeaLinear(env)*fresnel+body*(float3(1.f-fresnel)-transmission);
     float3 newWater=mix(waterOnly,foam.color,foam.alpha)+modernSeaLinear(sun)*(1.f-foam.alpha*.75f);
@@ -1113,10 +1210,14 @@ float2 modernSeaShortSlope(SeaO o,constant SeaU& u,texture3d<float> bump,sampler
     // Never rescale an entire short-wave lattice when that happens.
     float2 baseUV=o.worldXZ*.08f;
     float2 p=seaWhirlpoolUV(o,u,baseUV);
+    // Low-frequency organic domain warp breaks parallel bump-tile bands overhead.
+    float2 warp=float2(seaGradNoiseD(p*.21f+float2(1.7f,-2.3f)).x,
+                       seaGradNoiseD(p*.21f+float2(-3.1f,4.2f)).x)*.26f;
+    float2 pw=p+warp;
     const float c1=.7986f,s1=.6018f; // ~37 deg
-    float2 uv1=float2(c1*p.x-s1*p.y,s1*p.x+c1*p.y)*4.35f;
+    float2 uv1=float2(c1*pw.x-s1*pw.y,s1*pw.x+c1*pw.y)*4.35f;
     const float c2=-.3907f,s2=.9205f; // ~113 deg
-    float2 uv2=float2(c2*p.x-s2*p.y,s2*p.x+c2*p.y)*9.15f;
+    float2 uv2=float2(c2*pw.x-s2*pw.y,s2*pw.x+c2*pw.y)*9.15f;
     float2 dx1=dfdx(uv1),dy1=dfdy(uv1),dx2=dfdx(uv2),dy2=dfdy(uv2);
     float signal=(1.f-smoothstep(.09f,.52f,fp.aniso))*
                  (1.f-smoothstep(110.f,340.f,length(o.viewToEye)));
@@ -1790,11 +1891,12 @@ float4 sea2ModernColor(SeaO o,constant SeaU& u,array<texture2d<float>,8> t,textu
         float3 lamp=seaLampRadiance(o,u,n,eye,toksvigVar,lamps);
         sheen=modernSeaDisplay(modernSeaLinear(sheen)+lamp);
     }
-    if(u.depthRefractionEnabled)return seaWaterHalo(modernSeaDepthComposite(o,u,n,env,sheen,scene,sceneDepth,coastTex,cell,localTransport,sunVis,cubeSample.a),o,u,localTransport.a);
+    const bool allowFoamTex=u.vc[223].z>.5f;
+    if(u.depthRefractionEnabled)return seaWaterHalo(modernSeaDepthComposite(o,u,n,env,sheen,scene,sceneDepth,coastTex,t[1],allowFoamTex,cell,localTransport,sunVis,cubeSample.a),o,u,localTransport.a);
     // SunRoad fallback when depth refraction is disabled (e.g. sea_probe).
     float2 foamDx=dfdx(o.worldXZ),foamDy=dfdy(o.worldXZ);
     float4 material=modernSeaMaterial(o,u,n,eye,env,cubeSample.a);
-    SeaFoamResult foam=modernSeaEvaluateFoam(o,u,macroN,eye,viewDist,false,0.f,2400.f,cell,foamDx,foamDy);
+    SeaFoamResult foam=modernSeaEvaluateFoam(o,u,macroN,eye,viewDist,false,0.f,2400.f,cell,foamDx,foamDy,t[1],allowFoamTex);
     foam.color*=mix(.72f,1.f,sunVis);
     if(foam.alpha>0.f) {
         material.rgb=mix(material.rgb,foam.color,foam.alpha);
@@ -1984,7 +2086,7 @@ float4 sea3ModernColor(SeaO o,constant SeaU& u,array<texture2d<float>,8> t,textu
     float3 env=weatherBoundedReflection(rawEnv*envDamp,u);
     float3 sun=t[3].sample(s[3],screenUV+seaBumpOffset(perturb,u.bump3)).rgb;
     sun=modernSeaDisplay(modernSeaLinear(sun*seaRoadEnergy(u))*spec*visibility*.42f);
-    if(u.depthRefractionEnabled)return seaWaterHalo(modernSeaDepthComposite(o,u,n,env,sun,scene,sceneDepth,coastTex,.58f*samples.coarse.a+.42f*samples.fine.a,localTransport),o,u,localTransport.a);
+    if(u.depthRefractionEnabled)return seaWaterHalo(modernSeaDepthComposite(o,u,n,env,sun,scene,sceneDepth,coastTex,t[0],false,.58f*samples.coarse.a+.42f*samples.fine.a,localTransport),o,u,localTransport.a);
     float4 material=modernSeaMaterial(o,u,n,eye,env);
     // Preserve the previous linear-space sun energy without the redundant
     // display -> linear round trip, and without attenuating sun by water transmission.

@@ -18,6 +18,7 @@
 #include "tga.h"
 #include <cstdio>
 #include <cmath>
+#include <cctype>
 #include <stdexcept>
 #include <algorithm>
 #include <typeinfo>
@@ -111,6 +112,8 @@ void ISLAND::Uninit()
     legacyExposureRoot = 0;
     legacyExposureFallback = false;
     selectedRegion = 0;
+    regionReflectionModel = 0;
+    siblingSuppressed = false;
 #ifdef STORM_METAL_SHIP_HULL_DAMAGE
     CancelWorldCutWork();
     worldCutState = nullptr;
@@ -156,12 +159,121 @@ bool ISLAND::OwnsModel(entid_t id) const
         std::find(aForts.begin(), aForts.end(), id) != aForts.end());
 }
 
+int ISLAND::SharedContinentGroup(std::string_view regionId)
+{
+    if (regionId.empty()) return 0;
+    std::string lower;
+    lower.reserve(regionId.size());
+    for (unsigned char c : regionId) lower.push_back(static_cast<char>(std::tolower(c)));
+    if (lower == "beliz" || lower == "santacatalina" || lower == "portobello" ||
+        lower == "cartahena" || lower == "maracaibo" || lower == "caracas" || lower == "cumana")
+        return 1;
+    if (lower == "cuba1" || lower == "cuba2")
+        return 2;
+    if (lower == "hispaniola1" || lower == "hispaniola2")
+        return 3;
+    return 0;
+}
+
+void ISLAND::SetSiblingSuppressed(bool suppressed)
+{
+    const bool changed = siblingSuppressed != suppressed;
+    siblingSuppressed = suppressed;
+    if (suppressed)
+    {
+        if (model_id)
+        {
+            core.RemoveFromLayer(ISLAND_TRACE, model_id);
+            core.RemoveFromLayer(RAIN_DROPS, model_id);
+        }
+        if (seabed_id) core.RemoveFromLayer(ISLAND_TRACE, seabed_id);
+        if (regionReflectionModel) core.RemoveFromLayer(SEA_REFLECTION2, regionReflectionModel);
+    }
+    else if (changed)
+    {
+        if (model_id)
+        {
+            core.AddToLayer(ISLAND_TRACE, model_id, 10);
+            core.AddToLayer(RAIN_DROPS, model_id, 100);
+        }
+        if (seabed_id) core.AddToLayer(ISLAND_TRACE, seabed_id, 10);
+        if (regionReflectionModel) core.AddToLayer(SEA_REFLECTION2, regionReflectionModel, -1);
+    }
+}
+
+void ISLAND::UpdateSharedBodyVisibility()
+{
+    if (dynamic_cast<const IslandRegion *>(this) != nullptr) return;
+    if (AttributesPointer && AttributesPointer->GetAttributeClass("SeaAtlas")) return;
+    if (residentRegions.empty()) return;
+
+    std::vector<ISLAND *> all;
+    all.reserve(1 + residentRegions.size());
+    all.push_back(this);
+    for (const auto id : residentRegions)
+        if (auto *region = Region(id)) all.push_back(region);
+
+    CVECTOR camPos(0.f);
+    if (pRS)
+    {
+        CVECTOR camAng;
+        float persp = 0.f;
+        pRS->GetCamera(camPos, camAng, persp);
+    }
+    const entid_t activeSelectedId = selectedRegion ? selectedRegion : GetId();
+    bool anyChanged = false;
+
+    for (int group = 1; group <= 3; ++group)
+    {
+        std::vector<ISLAND *> members;
+        for (auto *region : all)
+            if (SharedContinentGroup(region->RegionKey()) == group)
+                members.push_back(region);
+        if (members.empty()) continue;
+
+        ISLAND *winner = nullptr;
+        for (auto *region : members)
+        {
+            if (region->GetId() == activeSelectedId)
+            {
+                winner = region;
+                break;
+            }
+        }
+        if (!winner)
+        {
+            float bestScore = 1e30f;
+            for (auto *region : members)
+            {
+                const float dx = camPos.x - region->regionOffset.x;
+                const float dz = camPos.z - region->regionOffset.z;
+                float dist = std::sqrt(dx * dx + dz * dz);
+                // Keep hysteresis so offshore sailing midway between ports never flickers.
+                if (!region->siblingSuppressed) dist -= 1000.f;
+                if (dist < bestScore)
+                {
+                    bestScore = dist;
+                    winner = region;
+                }
+            }
+        }
+        for (auto *region : members)
+        {
+            const bool suppress = (region != winner);
+            if (region->siblingSuppressed != suppress) anyChanged = true;
+            region->SetSiblingSuppressed(suppress);
+        }
+    }
+    if (anyChanged)
+        storm_metal::clearOceanCoastIfTag(uint64_t(GetId()));
+}
+
 std::vector<entid_t> ISLAND::GetIslandModels()
 {
     std::vector<entid_t> result;
-    if (model_id) result.push_back(model_id);
+    if (!siblingSuppressed && model_id) result.push_back(model_id);
     for (const auto id : residentRegions) if (auto *region = Region(id))
-        if (region->model_id) result.push_back(region->model_id);
+        if (!region->siblingSuppressed && region->model_id) result.push_back(region->model_id);
     return result;
 }
 
@@ -169,6 +281,7 @@ std::vector<entid_t> ISLAND::GetCameraObstacles(const CVECTOR &from, const CVECT
 {
     std::vector<entid_t> models;
     const auto append = [&](const ISLAND &region) {
+        if (region.siblingSuppressed) return;
         // Standalone location shells have collision models but no terrain
         // box. Their own model hierarchy applies the next broad-phase.
         if (region.bForeignModels || region.RegionIntersects(from, to, radius))
@@ -183,9 +296,9 @@ std::vector<entid_t> ISLAND::GetCameraObstacles(const CVECTOR &from, const CVECT
 std::vector<entid_t> ISLAND::GetSeabedModels()
 {
     std::vector<entid_t> result;
-    if (seabed_id) result.push_back(seabed_id);
+    if (!siblingSuppressed && seabed_id) result.push_back(seabed_id);
     for (const auto id : residentRegions) if (auto *region = Region(id))
-        if (region->seabed_id) result.push_back(region->seabed_id);
+        if (!region->siblingSuppressed && region->seabed_id) result.push_back(region->seabed_id);
     return result;
 }
 
@@ -465,8 +578,11 @@ void ISLAND::Realize(uint32_t Delta_Time)
 #ifdef STORM_METAL_RENDERER_CONSUMERS
     IslandTraceScope traceScope;
 #endif
+    if (!bDrawReflections && dynamic_cast<const IslandRegion *>(this) == nullptr)
+        UpdateSharedBodyVisibility();
     for (const auto id : residentRegions) if (auto *region = Region(id))
     {
+        if (region->siblingSuppressed) continue;
         region->bDrawReflections = bDrawReflections;
         region->Realize(Delta_Time);
         region->bDrawReflections = false;
@@ -484,7 +600,7 @@ void ISLAND::Realize(uint32_t Delta_Time)
     }
     uint32_t dwAmbient, dwAmbientOld;
 
-    if (bForeignModels || !model_id)
+    if (siblingSuppressed || bForeignModels || !model_id)
     {
 #ifdef STORM_METAL_RENDERER_CONSUMERS
         if (islandTrace.record()) core.Trace("IslandTrace region=%s skipped=foreign_or_missing reflection=%d residents=%zu", logicalRegionID.c_str(), int(bDrawReflections), residentRegions.size());
@@ -751,6 +867,7 @@ uint64_t ISLAND::ProcessMessage(MESSAGE &message)
             residentRegions.push_back(id);
             const auto &models = Region(id)->traceModels;
             aggregateTraceModels.insert(aggregateTraceModels.end(), models.begin(), models.end());
+            UpdateSharedBodyVisibility();
         }
         break;
     }
@@ -771,11 +888,15 @@ uint64_t ISLAND::ProcessMessage(MESSAGE &message)
         const auto id = message.EntityID();
         if (id == GetId()) selectedRegion = 0;
         else if (std::find(residentRegions.begin(), residentRegions.end(), id) != residentRegions.end()) selectedRegion = id;
+        UpdateSharedBodyVisibility();
         break;
     }
     case MSG_ISLAND_WORLD_STATE: {
         auto *state = message.AttributePointer();
         const auto reflection = message.EntityID();
+        regionReflectionModel = reflection;
+        if (siblingSuppressed && regionReflectionModel)
+            core.RemoveFromLayer(SEA_REFLECTION2, regionReflectionModel);
         const auto *regionID = state ? static_cast<const char *>(state->GetAttribute("id")) : nullptr;
         logicalRegionID = regionID ? regionID : "";
         if (AttributesPointer && AttributesPointer->GetAttributeClass("SeaAtlas"))
@@ -915,9 +1036,10 @@ inline float ISLAND::GetDepthCheck(uint32_t iX, uint32_t iZ)
 bool ISLAND::Check2DBoxDepth(CVECTOR vPos, CVECTOR vSize, float fAngY, float fMinDepth)
 {
     for (const auto id : residentRegions) if (auto *region = Region(id))
-        if (region->IsWithinRange(vPos, std::sqrt(vSize.x * vSize.x + vSize.z * vSize.z)) &&
+        if (!region->siblingSuppressed &&
+            region->IsWithinRange(vPos, std::sqrt(vSize.x * vSize.x + vSize.z * vSize.z)) &&
             region->Check2DBoxDepth(vPos, vSize, fAngY, fMinDepth)) return true;
-    if (!model_id && !bForeignModels) return false;
+    if (siblingSuppressed || (!model_id && !bForeignModels)) return false;
     if (!residentRegions.empty() && !IsWithinRange(vPos, std::sqrt(vSize.x * vSize.x + vSize.z * vSize.z))) return false;
     // if (!mzDepth.isLoaded()) return false;
 
@@ -949,7 +1071,7 @@ bool ISLAND::GetDepthFast(float x, float z, float *fRes)
 
 bool ISLAND::LocalDepth(float x, float z, float *fRes)
 {
-    if (!model_id && !bForeignModels) { if (fRes) *fRes = -50.f; return false; }
+    if (siblingSuppressed || (!model_id && !bForeignModels)) { if (fRes) *fRes = -50.f; return false; }
     // if (!mzDepth.isLoaded()) { if (fRes) *fRes = -50.0f; return false; }
     CVECTOR extent = vRealBoxSize;
     if (regionRotated)
@@ -1587,21 +1709,23 @@ float ISLAND::Trace(const CVECTOR &vSrc, const CVECTOR &vDst)
     if (residentRegions.empty()) return LocalTrace(vSrc, vDst);
     aggregateTraceModels.clear();
     // 500m margin ensures incoming cannonballs and distant trajectories are never pruned
-    if (RegionIntersects(vSrc, vDst, 500.f)) aggregateTraceModels.insert(aggregateTraceModels.end(), traceModels.begin(), traceModels.end());
+    if (!siblingSuppressed && RegionIntersects(vSrc, vDst, 500.f))
+        aggregateTraceModels.insert(aggregateTraceModels.end(), traceModels.begin(), traceModels.end());
     for (const auto id : residentRegions)
     {
         auto *entity = core.GetEntityPointer(id);
         auto *region = entity && typeid(*entity) == typeid(IslandRegion)
             ? static_cast<ISLAND *>(entity) : dynamic_cast<ISLAND *>(entity);
-        if (region && region->RegionIntersects(vSrc, vDst, 500.f))
+        if (region && !region->siblingSuppressed && region->RegionIntersects(vSrc, vDst, 500.f))
             aggregateTraceModels.insert(aggregateTraceModels.end(), region->traceModels.begin(), region->traceModels.end());
     }
     if (aggregateTraceModels.empty())
     {
-        // Safe fallback: test all available collision meshes so projectiles never clip into terrain
-        aggregateTraceModels.insert(aggregateTraceModels.end(), traceModels.begin(), traceModels.end());
+        // Safe fallback: test all available active collision meshes so projectiles never clip into terrain
+        if (!siblingSuppressed)
+            aggregateTraceModels.insert(aggregateTraceModels.end(), traceModels.begin(), traceModels.end());
         for (const auto id : residentRegions)
-            if (auto *r = Region(id))
+            if (auto *r = Region(id); r && !r->siblingSuppressed)
                 aggregateTraceModels.insert(aggregateTraceModels.end(), r->traceModels.begin(), r->traceModels.end());
     }
     if (aggregateTraceModels.empty()) return 2.f;
@@ -1610,20 +1734,21 @@ float ISLAND::Trace(const CVECTOR &vSrc, const CVECTOR &vDst)
 
 float ISLAND::LocalTrace(const CVECTOR &src, const CVECTOR &dst)
 {
-    return traceModels.empty() ? 2.f : pCollide->Trace(traceModels, src, dst, nullptr, 0);
+    return (siblingSuppressed || traceModels.empty()) ? 2.f : pCollide->Trace(traceModels, src, dst, nullptr, 0);
 }
 
 // Path section
 bool ISLAND::GetMovePoint(CVECTOR &vSrc, CVECTOR &vDst, CVECTOR &vRes)
 {
-    ISLAND *obstacle = this;
-    float nearest = LocalTrace(vSrc, vDst);
+    ISLAND *obstacle = siblingSuppressed ? nullptr : this;
+    float nearest = siblingSuppressed ? 2.f : LocalTrace(vSrc, vDst);
     for (const auto id : residentRegions) if (auto *region = Region(id))
     {
-        if (!region->RegionIntersects(vSrc, vDst)) continue;
+        if (region->siblingSuppressed || !region->RegionIntersects(vSrc, vDst)) continue;
         const float hit = region->LocalTrace(vSrc, vDst);
         if (hit < nearest) { nearest = hit; obstacle = region; }
     }
+    if (!obstacle) { vRes = vDst; return false; }
     const bool blocked = obstacle->LocalMovePoint(vSrc, vDst, vRes);
     if (blocked && ~(vRes-vDst) == 0.f && AttributesPointer && AttributesPointer->GetAttributeClass("SeaAtlas"))
     {

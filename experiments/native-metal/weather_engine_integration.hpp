@@ -97,9 +97,11 @@ uint64_t WEATHER::ProcessMessage(MESSAGE &message)
         UpdateSunMoonPos();
         UpdateVisualState(0,true);
     } else if (code==1464336389) { SaveWeatherEngine();
-    } else if (code==1464336390) { weatherEngine.locked=false; SaveWeatherEngine();
+    } else if (code==1464336390) { weatherEngine.release(); SaveWeatherEngine();
     } else if (code==1464336391) {
         weatherEngine.mapX=message.Float(); weatherEngine.mapZ=message.Float();
+    } else if (code==1464336392) {
+        weatherEngine.advanceFront(message.Float()); SaveWeatherEngine();
     }
     return 0;
 }

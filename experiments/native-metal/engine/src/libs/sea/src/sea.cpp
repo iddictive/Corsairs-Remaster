@@ -1506,8 +1506,16 @@ void SEA::UpdateWeatherWaveProfile(float wind, float storm, float seconds, float
     fPosShift = std::min(fPosShift, 2.2f);
     const float sum = _fAmp1 + _fAmp2;
     const float allowed = sum > 0.f ? std::min(1.f, std::max(0.f, fMaxSeaHeight) / sum) : 0.f;
-    if (initialize || allowed < weatherWaveHeightGain) weatherWaveHeightGain = allowed;
-    else weatherWaveHeightGain += (allowed - weatherWaveHeightGain) * blend;
+    if (initialize) {
+        weatherWaveHeightGain = allowed;
+    } else if (allowed < weatherWaveHeightGain) {
+        // Smoothly tighten into coastal/post-storm caps over ~2.5 s so sailing
+        // near islands or clearing a storm never pops wave heights in 1 frame.
+        const float tighten = 1.f - expf(-std::max(0.f, seconds) / 2.5f);
+        weatherWaveHeightGain += (allowed - weatherWaveHeightGain) * tighten;
+    } else {
+        weatherWaveHeightGain += (allowed - weatherWaveHeightGain) * blend;
+    }
     for (size_t i = 0; i < weatherWaveSampleCount; ++i) {
         weatherWaveSamples[i].amp1 *= weatherWaveHeightGain;
         weatherWaveSamples[i].amp2 *= weatherWaveHeightGain;
@@ -1525,11 +1533,13 @@ void SEA::UpdateWeatherWaveProfile(float wind, float storm, float seconds, float
 
 void SEA::LimitWaveAmplitudes()
 {
-    // Tightening a limit is immediate; raising it leaves the continuous weather
-    // transition in charge, including the inherited shore-to-storm cap change.
+    // Leave gradual coastal/weather cap transitions to weatherWaveHeightGain;
+    // only hard-clamp legacy (unprofiled) waves or extreme safety overshoots.
     const float actual = fAmp1 + fAmp2;
-    if (actual > std::max(0.f, fMaxSeaHeight)) {
-        const float limit = std::max(0.f, fMaxSeaHeight) / actual;
+    const float cap = std::max(0.f, fMaxSeaHeight);
+    const float hardLimit = weatherWaveSampleCount ? cap * 1.45f : cap;
+    if (actual > hardLimit && hardLimit >= 0.f) {
+        const float limit = hardLimit / actual;
         fAmp1 *= limit; fAmp2 *= limit;
         if (weatherWaveSampleCount) weatherWaveHeightGain *= limit;
         for (size_t i = 0; i < weatherWaveSampleCount; ++i) {
@@ -2074,7 +2084,8 @@ void SEA::Realize(uint32_t dwDeltaTime)
             : std::clamp((fAmp1 + fAmp2 - 4.f) / 10.f, 0.f, 1.f);
         const CVECTOR4 opticsParams(static_cast<float>(seaPhaseSeconds), windNorm, stormFactor, 1.f);
         rs->SetVertexShaderConstantF(235, (const float *)&opticsParams, 1);
-        const CVECTOR4 rippleOffset(float(rippleAlong), float(rippleAcross), 0.f, 1.f);
+        const bool hasFoamTex = !bSimpleSea && iFoamTexture >= 0;
+        const CVECTOR4 rippleOffset(float(rippleAlong), float(rippleAcross), hasFoamTex ? 1.f : 0.f, 1.f);
         rs->SetVertexShaderConstantF(223, (const float *)&rippleOffset, 1);
         const CVECTOR4 windVec(waveWindDirX, waveWindDirZ, waveWindAngle, 1.f);
         rs->SetVertexShaderConstantF(236, (const float *)&windVec, 1);
@@ -2140,6 +2151,7 @@ void SEA::Realize(uint32_t dwDeltaTime)
 
             rs->SetTexture(0, (pVolumeTexture) ? static_cast<storm_render::BaseTexture *>(pVolumeTexture)
                                                : static_cast<storm_render::BaseTexture *>(pRenderTargetBumpMap));
+            if (iFoamTexture >= 0) rs->TextureSet(1, iFoamTexture);
             rs->SetTexture(3, pEnvMap);
             publishSeaDrawMatrices();
             rs->DrawIndexedPrimitiveNoVShader(storm_render::PrimitiveTriangleList, iVSeaBuffer, sizeof(SeaVertex), iISeaBuffer, 0,

@@ -20,13 +20,17 @@ CMatrix ISLAND::WorldAuthoredMatrix(entid_t id) const
 std::vector<ISLAND_BASE::WorldSurface> ISLAND::GetWorldSurfaces() const
 {
     std::vector<WorldSurface> result;
+    if (!siblingSuppressed)
+    {
 #ifdef STORM_METAL_SHIP_HULL_DAMAGE
-    for(const auto id:WorldModels())if(id!=worldReflection)result.push_back({id,WorldAuthoredMatrix(id)});
+        for(const auto id:WorldModels())if(id!=worldReflection)result.push_back({id,WorldAuthoredMatrix(id)});
 #else
-    if(model_id)result.push_back({model_id,WorldAuthoredMatrix(model_id)});
+        if(model_id)result.push_back({model_id,WorldAuthoredMatrix(model_id)});
 #endif
+    }
     for (const auto id : residentRegions) if (auto *region = Region(id))
     {
+        if (region->siblingSuppressed) continue;
         auto surfaces = region->GetWorldSurfaces();
         result.insert(result.end(), surfaces.begin(), surfaces.end());
     }
@@ -670,21 +674,24 @@ float ISLAND::TraceWorldWeapon(const CVECTOR &from, const CVECTOR &to, entid_t &
         worldTraceCacheRevision = worldCutRevision;
     }
     float nearest = 2.f;
-    for (const auto &entry : worldTraceCache)
+    if (!siblingSuppressed)
     {
-        if (entry.hasBounds && !segmentIntersectsWorldBox(entry.minB, entry.maxB)) continue;
-        auto *model = entry.model;
-        const auto visible = model->mtx;
-        const bool matrixDiffers = std::memcmp(&visible, &entry.authored, sizeof(CMatrix)) != 0;
-        if (matrixDiffers) { model->mtx = entry.authored; model->Update(); }
-        const auto hit = model->Trace(from, to);
-        if (matrixDiffers) { model->mtx = visible; model->Update(); }
-        if (std::isfinite(hit) && hit >= 0.f && hit <= 1.f && hit < nearest)
-        { nearest = hit; receiver = entry.id; }
+        for (const auto &entry : worldTraceCache)
+        {
+            if (entry.hasBounds && !segmentIntersectsWorldBox(entry.minB, entry.maxB)) continue;
+            auto *model = entry.model;
+            const auto visible = model->mtx;
+            const bool matrixDiffers = std::memcmp(&visible, &entry.authored, sizeof(CMatrix)) != 0;
+            if (matrixDiffers) { model->mtx = entry.authored; model->Update(); }
+            const auto hit = model->Trace(from, to);
+            if (matrixDiffers) { model->mtx = visible; model->Update(); }
+            if (std::isfinite(hit) && hit >= 0.f && hit <= 1.f && hit < nearest)
+            { nearest = hit; receiver = entry.id; }
+        }
     }
     for (const auto id : residentRegions) if (auto *region = Region(id))
     {
-        if (!region->RegionIntersects(from, to)) continue;
+        if (region->siblingSuppressed || !region->RegionIntersects(from, to)) continue;
         entid_t other = 0;
         const float hit = region->TraceWorldWeapon(from, to, other);
         if (hit < nearest) { nearest = hit; receiver = other; }
@@ -728,10 +735,10 @@ bool ISLAND::BlastWorldWeapon(const CVECTOR &center, float radius, int32_t owner
 {
     bool accepted = true;
     for (const auto id : residentRegions) if (auto *region = Region(id))
-        if (region->RegionIntersects(center, center, radius + 50.f))
+        if (!region->siblingSuppressed && region->RegionIntersects(center, center, radius + 50.f))
             accepted = region->BlastWorldWeapon(center, radius, owner) && accepted;
 #ifdef STORM_METAL_SHIP_HULL_DAMAGE
-    if (!worldCutState && !model_id) return accepted;
+    if (siblingSuppressed || (!worldCutState && !model_id)) return accepted;
     WorldCutRecord record;
     record.scope = "*"; record.cut.kind = storm_world_cut::Cut::Sphere;
     record.owner = owner;
