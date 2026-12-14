@@ -151,8 +151,21 @@ void WEATHER::ApplyWeatherConditions()
         const uint32_t end=weatherPaletteValid?weatherPalette[next][channel]:start;
         const uint32_t clear=WeatherBlendColor(start,end,fraction);
         if (!authoredStorm) return clear;
-        const uint32_t storm=WeatherBlendColor(weatherStormPalette[stormPhase.current][channel],
-                                             weatherStormPalette[stormPhase.next][channel],stormPhase.blend);
+        uint32_t storm=WeatherBlendColor(weatherStormPalette[stormPhase.current][channel],
+                                         weatherStormPalette[stormPhase.next][channel],stormPhase.blend);
+        // Storm clouds at night/twilight must never brighten fog/ambient above
+        // clear night sky (prevents bright grey-olive island cutouts at night).
+        const float clearLuma=0.2126f*float((clear>>16)&255u)+0.7152f*float((clear>>8)&255u)+0.0722f*float(clear&255u);
+        const float stormLuma=0.2126f*float((storm>>16)&255u)+0.7152f*float((storm>>8)&255u)+0.0722f*float(storm&255u);
+        if (clearLuma < 55.f && stormLuma > clearLuma + 2.f) {
+            const float scale=(clearLuma*.82f)/std::max(stormLuma,1.f);
+            uint32_t capped=storm&0xff000000u;
+            for (unsigned shift=0;shift<24;shift+=8) {
+                const float v=float((storm>>shift)&255u)*scale;
+                capped|=uint32_t(std::clamp(v,0.f,255.f))<<shift;
+            }
+            storm=capped;
+        }
         return WeatherBlendColor(clear,storm,stormAmount);
     };
     dwColors[whc_fog_color]=color(0,dwColors[whc_fog_color]);

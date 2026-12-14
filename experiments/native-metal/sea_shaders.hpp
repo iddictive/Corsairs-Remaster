@@ -862,24 +862,32 @@ SeaFoamResult modernSeaEvaluateFoam(SeaO o,constant SeaU& u,float3 macroN,float3
     float foamPotential=max(max(surfPot,contactPot),max(crestPot,wakePot))*distFade;
     if(foamPotential<=.001f)return {float3(0.f),0.f};
 
-    float2 pw=seaWindPosition(o.worldXZ,modernSeaWindDir(u),u);
-    float2 fuv=float2(pw.x*.22f-u.seaOpticsParams.x*.035f,pw.y*.56f+u.seaOpticsParams.x*.015f);
+    float2 pw=seaWindPosition(o.worldXZ+float2(.28f,-.45f)*o.worldPos.y,modernSeaWindDir(u),u);
+    float2 fuv=float2(pw.x*.34f-u.seaOpticsParams.x*.05f,pw.y*.78f+u.seaOpticsParams.x*.02f);
     float f0=saturate(.5f+.5f*seaGradNoiseD(fuv).x);
-    float2 fuv1=float2(fuv.x*2.25f+f0*.85f,fuv.y*2.45f-f0*.65f)+float2(3.7f,-2.3f);
+    float2 fuv1=float2(fuv.x*2.45f+f0*.95f,fuv.y*2.65f-f0*.75f)+float2(3.7f,-2.3f);
     float f1=saturate(.5f+.5f*seaGradNoiseD(fuv1).x);
-    float fbmFroth=saturate(f0*.58f+f1*.42f);
+    // Crisp cellular web/lace octave + downwind foam streaks (windrows) so
+    // breakers read as aerated frothy lace rather than soft grey fog smears.
+    float2 fuv2=float2(pw.x*1.45f-u.seaOpticsParams.x*.12f,pw.y*2.85f)+float2(f1,-f0)*1.1f;
+    float web=1.f-abs(seaGradNoiseD(fuv2).x);
+    float lace=smoothstep(.42f,.88f,web*web);
+    float2 streakUV=float2(pw.x*.10f-u.seaOpticsParams.x*.06f,pw.y*.72f+f0*.45f);
+    float windrow=smoothstep(.12f,.72f,.5f+.5f*seaGradNoiseD(streakUV).x);
+    float fbmFroth=saturate(f0*.36f+f1*.34f+lace*.30f);
     float footprint=max(length(foamDx),length(foamDy));
     if(crestPot>.001f) {
-        float2 packet=float2(pw.x*.028f-u.seaOpticsParams.x*.092f,pw.y*.061f);
-        float breaking=smoothstep(-.27f,.28f,seaGradNoiseD(packet).x);
-        crestPot*=mix(.50f,1.f,breaking);
+        float2 packet=float2(pw.x*.032f-u.seaOpticsParams.x*.092f,pw.y*.068f);
+        float breaking=smoothstep(-.22f,.32f,seaGradNoiseD(packet).x);
+        crestPot*=mix(.42f,1.f,breaking)*mix(.72f,1.15f,windrow);
     }
     float effPotential=max(max(surfPot,contactPot),crestPot)*distFade;
-    float pattern=mix(fbmFroth,cell,.18f);
-    float feather=clamp(.09f+footprint*.22f,.09f,.45f);
-    float edge=mix(.82f,.36f,saturate(effPotential));
+    float pattern=mix(fbmFroth,cell,.28f);
+    float feather=clamp(.045f+footprint*.14f,.045f,.32f);
+    float edge=mix(.78f,.32f,saturate(effPotential));
     float lacy=smoothstep(edge-feather,edge+feather,pattern);
-    float foamAlpha=saturate(effPotential*lacy*.90f);
+    float coreBubble=smoothstep(edge+.08f,edge+.26f,pattern);
+    float foamAlpha=saturate(effPotential*(lacy*.72f+coreBubble*.38f));
     // Subpixel breakers retain partial coverage. Attenuating their
     // potential before the lacy threshold erased entire distant crests.
     float unresolved=smoothstep(.45f,2.8f,footprint);

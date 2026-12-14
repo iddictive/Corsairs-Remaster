@@ -1905,13 +1905,16 @@ float SetMaxSeaHeight(int islandIdx)
 	
 	if (CheckAttribute(Islands[islandIdx], "MaxSeaHeight")) return stf(Islands[islandIdx].MaxSeaHeight);
 
-	// Smooth harbor shelter: keep waves calm right at the pier/anchorage, then
-	// smoothly release to full wind-driven open-sea height as the ship clears shore.
+	// Proportional shallow-water damping: bays and shores reduce heavy ocean
+	// swells without forcing artificial flat calm during strong winds.
 	aref arReloadLoc, arLocator;	
 	makearef(arReloadLoc, Islands[islandIdx].reload);
 	string  sLabel;
 	iQty = GetAttributesNum(arReloadLoc); 
 	float fCap = 200.0;
+	float fInnerCap = 8.0 + Whr_GetWindSpeed() * 0.65;
+	if (fInnerCap < 8.0) fInnerCap = 8.0;
+	if (fInnerCap > 26.0) fInnerCap = 26.0;
 	float fDist, fInner, fOuter, fBlend, fLocalCap;
 	for (i=0; i<iQty; i++)
 	{
@@ -1920,25 +1923,25 @@ float SetMaxSeaHeight(int islandIdx)
 		fInner = 0.0;
 		if (findsubstr(sLabel, "Shore" , 0) != -1 || findsubstr(sLabel, "Mayak" , 0) != -1)
 		{
-			fInner = 380.0;
+			fInner = 300.0;
 		}
 		if (findsubstr(sLabel, "Fort" , 0) != -1)
 		{
-			fInner = 420.0;
+			fInner = 340.0;
 		}
 		if (findsubstr(sLabel, "Port" , 0) != -1)
 		{
-			fInner = 520.0;
+			fInner = 420.0;
 		}
 		if (fInner > 0.0)
 		{
 			if (CheckAttribute(pchar, "Ship.Pos.x") && CheckAttribute(arLocator, "x"))
 			{
 				fDist = GetDistance2D(stf(pchar.Ship.Pos.x), stf(pchar.Ship.Pos.z), Sea_RegionX(sIslandID, stf(arLocator.x), stf(arLocator.z)), Sea_RegionZ(sIslandID, stf(arLocator.x), stf(arLocator.z)));
-				fOuter = fInner + 650.0;
+				fOuter = fInner + 500.0;
 				if (fDist <= fInner)
 				{
-					fLocalCap = 6.0;
+					fLocalCap = fInnerCap;
 				}
 				else
 				{
@@ -1946,7 +1949,7 @@ float SetMaxSeaHeight(int islandIdx)
 					{
 						fBlend = (fDist - fInner) / (fOuter - fInner);
 						fBlend = fBlend * fBlend * (3.0 - 2.0 * fBlend);
-						fLocalCap = 6.0 + 194.0 * fBlend;
+						fLocalCap = fInnerCap + (200.0 - fInnerCap) * fBlend;
 					}
 					else
 					{

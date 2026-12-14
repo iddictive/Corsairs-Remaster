@@ -64,29 +64,29 @@ struct Engine {
         out.id=id; out.age=age*static_cast<float>(cohortHours); out.windAngle=direction;
         out.x=(value(3)-.5f)*worldSizeX+std::sin(direction)*travel;
         out.z=(value(4)-.5f)*worldSizeZ+std::cos(direction)*travel;
-        out.radius=std::min(worldSizeX,worldSizeZ)*(.12f+.10f*value(5));
-        out.coverage=(.45f+.50f*value(6))*life;
+        out.radius=std::min(worldSizeX,worldSizeZ)*(.18f+.14f*value(5));
+        out.coverage=(.48f+.50f*value(6))*life;
         // Season belongs to the cell's birth, so month rollover cannot switch it.
         double yearHour=std::fmod(double(birth)*cohortHours,365.0*24.0);
         if (yearHour<0.0) yearHour+=365.0*24.0;
         const bool wetSeason=yearHour>=120.0*24.0 && yearHour<304.0*24.0;
-        const float moisture=value(7)<(wetSeason?.52f:.28f)?(.28f+.72f*value(8)):0.f;
-        // A slow synoptic cloud system contains short convective showers, not
-        // days of uninterrupted rain. Parcel phases use the same saved seed/time.
+        const float moisture=value(7)<(wetSeason?.68f:.45f)?(.32f+.68f*value(8)):0.f;
+        // Active convective windows wide enough that sailing across the map
+        // genuinely encounters changing rain/squall/storm fronts.
         const float showerPhase=std::fmod(out.age+24.f*value(9),24.f);
-        const float shower=smooth(showerPhase/2.f)*smooth((8.f-showerPhase)/2.f);
+        const float shower=smooth(showerPhase/2.f)*smooth((12.f-showerPhase)/2.5f);
         out.rain=moisture*life*shower;
         // Separate tropical rain showers from thunderstorms: only unstable moist
         // cells build into full storms, leaving non-storm downpours distinct.
         const float instability=value(11);
-        out.storm=(instability>.58f)
-            ?smooth((moisture-.42f)/.30f)*smooth((instability-.58f)/.28f)*life*shower
+        out.storm=(instability>.52f)
+            ?smooth((moisture-.40f)/.30f)*smooth((instability-.52f)/.28f)*life*shower
             :0.f;
         // Derived from the saved climate seed and cohort, not the frame RNG.
         // Dry fronts may carry mist or brisk trade-wind ridges independently.
-        out.mist=smooth((value(10)-.55f)/.45f)*life;
-        const float tradeRidge=moisture<=0.f&&value(12)>.55f?(4.f+6.5f*value(13))*life:0.f;
-        const float frontGradient=(3.5f+6.5f*out.coverage)*life*(moisture>0.f?1.f:.45f);
+        out.mist=smooth((value(10)-.52f)/.48f)*life;
+        const float tradeRidge=moisture<=0.f&&value(12)>.45f?(5.f+8.f*value(13))*life:0.f;
+        const float frontGradient=(4.5f+8.f*out.coverage)*life*(moisture>0.f?1.f:.50f);
         out.windBoost=std::max(tradeRidge,frontGradient);
         return true;
     }

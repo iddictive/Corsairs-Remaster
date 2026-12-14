@@ -252,18 +252,17 @@ void Whr_LoadNextWeather(int nPlus)
 	Log_TestInfo("ПОГОДА: " + Weathers[iCurWeatherNum].id + " ОСВЕЩЕНИЕ: " + Weathers[iCurWeatherNum].Lighting);
 	Log_TestInfo("Sun: HeightAngle: " + Weathers[iCurWeatherNum].Sun.HeightAngle);
 
-	iNextWeatherNum = iCurWeatherNum;
+	iNextWeatherNum = -1;
 	int toggledWeather = iCurWeatherNum;
 	bool toggledIsStorm = Whr_GetLong(&Weathers[toggledWeather], "Storm") != 0;
 	if (!toggledIsStorm && CheckAttribute(&Weathers[toggledWeather], "Hour.Min")) {
 		iCurWeatherHour = sti(Weathers[toggledWeather].Hour.Min);
 		SetCurrentTime(iCurWeatherHour, 0);
 	}
-	if (toggledWeather >= 0 && toggledWeather < MAX_WEATHERS) {
+	if (toggledIsStorm && toggledWeather >= 0 && toggledWeather < MAX_WEATHERS) {
+		iNextWeatherNum = toggledWeather;
 		float toggledRain = Whr_GetFloat(&Weathers[toggledWeather], "Rain.NumDrops") / 5000.0;
-		float toggledStorm = 0.0;
-		if (Whr_GetLong(&Weathers[toggledWeather], "Storm")) toggledStorm = 1.0;
-		Whr_RequestWeather(toggledRain, toggledStorm, Whr_GetFloat(&Weathers[toggledWeather], "Wind.Speed"), -1.0, Whr_GetLong(&Weathers[toggledWeather], "Tornado"), true);
+		Whr_RequestWeather(toggledRain, 1.0, Whr_GetFloat(&Weathers[toggledWeather], "Wind.Speed"), -1.0, Whr_GetLong(&Weathers[toggledWeather], "Tornado"), true);
 	}
 	CreateWeatherEnvironment();
 	MoveWeatherToLayers(sti(sNewExecuteLayer), sti(sNewRealizeLayer));

@@ -232,10 +232,14 @@ bool WorldMap::PrepareMapView()
     switch (mapViewPhase)
     {
     case 0:
-        AddObject(new WdmSea(true));
+        if (!wdmObjects->sea) AddObject(new WdmSea(true));
         ++mapViewPhase;
         return false;
     case 1:
+        if (!wdmObjects->sea) {
+            AddObject(new WdmSea(true));
+            return false;
+        }
         if (!wdmObjects->sea->LoadNext()) return false;
         AddPObject(wdmObjects->sea, 10);
         AddLObject(wdmObjects->sea, wdm::render_levels::Sea);
