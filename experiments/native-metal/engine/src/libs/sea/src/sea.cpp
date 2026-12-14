@@ -1620,25 +1620,21 @@ void SEA::Realize(uint32_t dwDeltaTime)
             waveWindAngle = liveWindAngle;
             waveWindDirX = sinf(waveWindAngle);
             waveWindDirZ = cosf(waveWindAngle);
-            // Preserve phase under the flagship, not under an orbiting or
-            // zooming camera. This is the pivot of a wind change only:
-            // translating the hull must never tow the water along with it.
+            // Pivot wind-angle rotation around the active camera position so
+            // visible ripples never sweep sideways at R * dTheta/dt when the
+            // camera flies away from the flagship (e.g. missile cam or fast sail).
             CVECTOR pivot(0.f);
-            bool hasFlagship = false;
-            for (const auto id : core.GetEntityIds("ship")) {
-                auto *ship = static_cast<SHIP_BASE *>(core.GetEntityPointer(id));
-                auto *character = ship ? ship->GetACharacter() : nullptr;
-                if (!character || !character->GetAttributeAsDword("MainCharacter", 0)) continue;
-                const auto p = ship->GetPos();
-                if (std::isfinite(p.x) && std::isfinite(p.z)) { pivot = p; hasFlagship = true; }
-                break;
-            }
-            // When the camera flies far from the flagship (e.g. missile cam), pivoting
-            // wind-angle rotation around the flagship sweeps ripples sideways at R * dTheta/dt.
-            // Anchor to the camera once beyond 900 m so distant water never races sideways.
-            if (std::isfinite(vCamPos.x) && std::isfinite(vCamPos.z) &&
-                (!hasFlagship || Sqr(vCamPos.x - pivot.x) + Sqr(vCamPos.z - pivot.z) > 900.f * 900.f)) {
+            if (std::isfinite(vCamPos.x) && std::isfinite(vCamPos.z)) {
                 pivot = CVECTOR(vCamPos.x, 0.f, vCamPos.z);
+            } else {
+                for (const auto id : core.GetEntityIds("ship")) {
+                    auto *ship = static_cast<SHIP_BASE *>(core.GetEntityPointer(id));
+                    auto *character = ship ? ship->GetACharacter() : nullptr;
+                    if (!character || !character->GetAttributeAsDword("MainCharacter", 0)) continue;
+                    const auto p = ship->GetPos();
+                    if (std::isfinite(p.x) && std::isfinite(p.z)) pivot = p;
+                    break;
+                }
             }
             constexpr float c1 = 0.79863551f, s1 = 0.60181502f;
             const float prevC2 = prevZ * c1 - prevX * s1, prevS2 = prevX * c1 + prevZ * s1;

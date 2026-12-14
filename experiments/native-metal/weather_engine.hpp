@@ -120,7 +120,7 @@ struct Engine {
         to.coverage=.18f+random()*.80f;
         // Ordinary precipitation is owned by the regional cells, never a global gate.
         to.rain=0.f; to.storm=0.f;
-        to.speed=4.f+random()*13.f;
+        to.speed=3.f+random()*17.5f;
         to.angle=current.angle+(random()-.5f)*1.4f;
     }
     void initialize(uint32_t value, unsigned season) {

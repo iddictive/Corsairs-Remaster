@@ -1901,57 +1901,62 @@ float SetMaxSeaHeight(int islandIdx)
 	if (bStorm) return 200.0;
 	string sIslandID = Islands[islandIdx].id;
 
-	float  fMaxViewDist;
     int    i, iQty;
 	
 	if (CheckAttribute(Islands[islandIdx], "MaxSeaHeight")) return stf(Islands[islandIdx].MaxSeaHeight);
 
-	// поиск мин расстояния до городов по фортам -->
-    //fMaxViewDist = 2000; // послужит временно дистанцией
-	
+	// Smooth harbor shelter: keep waves calm right at the pier/anchorage, then
+	// smoothly release to full wind-driven open-sea height as the ship clears shore.
 	aref arReloadLoc, arLocator;	
 	makearef(arReloadLoc, Islands[islandIdx].reload);
 	string  sLabel;
 	iQty = GetAttributesNum(arReloadLoc); 
-    //Log_TestInfo("Sea.MaxSeaHeight " + Sea.MaxSeaHeight);
+	float fCap = 200.0;
+	float fDist, fInner, fOuter, fBlend, fLocalCap;
 	for (i=0; i<iQty; i++)
 	{
 		arLocator = GetAttributeN(arReloadLoc, i);
 		sLabel = arLocator.label;
-
-		//расстояние до бухт и маяков
+		fInner = 0.0;
 		if (findsubstr(sLabel, "Shore" , 0) != -1 || findsubstr(sLabel, "Mayak" , 0) != -1)
 		{
-			if (CheckAttribute(pchar, "Ship.Pos.x") && CheckAttribute(arLocator, "x"))  // fix кривых локаторов у острова, правка должна быть в модели to_do
-			{
-				if (GetDistance2D(stf(pchar.Ship.Pos.x), stf(pchar.Ship.Pos.z), Sea_RegionX(sIslandID, stf(arLocator.x), stf(arLocator.z)), Sea_RegionZ(sIslandID, stf(arLocator.x), stf(arLocator.z))) < 1500)
-					return 6.0;
-			}
-			else
-			{
-				trace("Error: проблема определения SetMaxSeaHeight для " + sLabel);
-			}
+			fInner = 380.0;
 		}
-		//расстояние до форта
-		if (findsubstr(sLabel, "Fort" , 0) != -1)  
+		if (findsubstr(sLabel, "Fort" , 0) != -1)
 		{
-			if (CheckAttribute(pchar, "Ship.Pos.x") && CheckAttribute(arLocator, "x"))  // fix кривых локаторов у острова, правка должна быть в модели to_do
-			{
-				if (GetDistance2D(stf(pchar.Ship.Pos.x), stf(pchar.Ship.Pos.z), Sea_RegionX(sIslandID, stf(arLocator.x), stf(arLocator.z)), Sea_RegionZ(sIslandID, stf(arLocator.x), stf(arLocator.z))) < 1700)
-					return 6.0;
-			}
-			else
-			{
-				trace("Error: проблема определения SetMaxSeaHeight для " + sLabel);
-			}				
+			fInner = 420.0;
 		}
-		//расстояние до порта
 		if (findsubstr(sLabel, "Port" , 0) != -1)
 		{
-			if (CheckAttribute(pchar, "Ship.Pos.x") && CheckAttribute(arLocator, "x"))  // fix кривых локаторов у острова, правка должна быть в модели to_do
+			fInner = 520.0;
+		}
+		if (fInner > 0.0)
+		{
+			if (CheckAttribute(pchar, "Ship.Pos.x") && CheckAttribute(arLocator, "x"))
 			{
-				if (GetDistance2D(stf(pchar.Ship.Pos.x), stf(pchar.Ship.Pos.z), Sea_RegionX(sIslandID, stf(arLocator.x), stf(arLocator.z)), Sea_RegionZ(sIslandID, stf(arLocator.x), stf(arLocator.z))) < 2000)
-					return 6.0;
+				fDist = GetDistance2D(stf(pchar.Ship.Pos.x), stf(pchar.Ship.Pos.z), Sea_RegionX(sIslandID, stf(arLocator.x), stf(arLocator.z)), Sea_RegionZ(sIslandID, stf(arLocator.x), stf(arLocator.z)));
+				fOuter = fInner + 650.0;
+				if (fDist <= fInner)
+				{
+					fLocalCap = 6.0;
+				}
+				else
+				{
+					if (fDist < fOuter)
+					{
+						fBlend = (fDist - fInner) / (fOuter - fInner);
+						fBlend = fBlend * fBlend * (3.0 - 2.0 * fBlend);
+						fLocalCap = 6.0 + 194.0 * fBlend;
+					}
+					else
+					{
+						fLocalCap = 200.0;
+					}
+				}
+				if (fLocalCap < fCap)
+				{
+					fCap = fLocalCap;
+				}
 			}
 			else
 			{
@@ -1959,8 +1964,7 @@ float SetMaxSeaHeight(int islandIdx)
 			}
 		}
 	}
-    //Log_TestInfo("Sea.MaxSeaHeight Max 200");
-	return 200.0;
+	return fCap;
 }
 // boal <--
 ref Sea_GetRegionIsland(int index)

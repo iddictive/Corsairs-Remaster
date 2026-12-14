@@ -740,6 +740,7 @@ void Whr_UpdateWeatherPosition()
     if (!isEntity(&Weather)) return;
     object position; Whr_GetMapPosition(&position);
     SendMessage(&Weather,"lff",1464336391,stf(position.x),stf(position.z));
+    if (bSeaActive && !bAbordageStarted && isEntity(&Sea)) WhrUpdateNativeSeaCap();
 }
 
 // Clear tropical nights retain black silhouettes and warm local lanterns.
