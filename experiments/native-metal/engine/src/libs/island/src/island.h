@@ -81,6 +81,8 @@ class ISLAND : public ISLAND_BASE
     bool BindLegacySeaExposure();
     entid_t selectedRegion = 0;
     entid_t regionReflectionModel = 0;
+    entid_t sharedBodyActive[4] = {0, 0, 0, 0};
+    bool sharedBodyRendered = false;
     bool siblingSuppressed = false;
     static int SharedContinentGroup(std::string_view regionId);
     const std::string &RegionKey() const { return !logicalRegionID.empty() ? logicalRegionID : cModelsID; }

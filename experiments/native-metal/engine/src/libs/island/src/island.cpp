@@ -113,6 +113,8 @@ void ISLAND::Uninit()
     legacyExposureFallback = false;
     selectedRegion = 0;
     regionReflectionModel = 0;
+    for (auto &id : sharedBodyActive) id = 0;
+    sharedBodyRendered = false;
     siblingSuppressed = false;
 #ifdef STORM_METAL_SHIP_HULL_DAMAGE
     CancelWorldCutWork();
@@ -213,15 +215,20 @@ void ISLAND::UpdateSharedBodyVisibility()
     for (const auto id : residentRegions)
         if (auto *region = Region(id)) all.push_back(region);
 
-    CVECTOR camPos(0.f);
-    if (pRS)
+    const entid_t activeSelectedId = selectedRegion ? selectedRegion : GetId();
+    CVECTOR refPos = regionOffset;
+    if (sharedBodyRendered && pRS)
     {
         CVECTOR camAng;
         float persp = 0.f;
-        pRS->GetCamera(camPos, camAng, persp);
+        pRS->GetCamera(refPos, camAng, persp);
     }
-    const entid_t activeSelectedId = selectedRegion ? selectedRegion : GetId();
+    else if (auto *selected = Region(selectedRegion))
+    {
+        refPos = selected->regionOffset;
+    }
     bool anyChanged = false;
+    constexpr float visibleLimitSq = 12000.f * 12000.f;
 
     for (int group = 1; group <= 3; ++group)
     {
@@ -231,13 +238,39 @@ void ISLAND::UpdateSharedBodyVisibility()
                 members.push_back(region);
         if (members.empty()) continue;
 
-        ISLAND *winner = nullptr;
-        for (auto *region : members)
+        ISLAND *currentActive = nullptr;
+        if (sharedBodyActive[group])
         {
-            if (region->GetId() == activeSelectedId)
+            for (auto *region : members)
             {
-                winner = region;
-                break;
+                if (region->GetId() == sharedBodyActive[group])
+                {
+                    currentActive = region;
+                    break;
+                }
+            }
+        }
+
+        ISLAND *winner = nullptr;
+        // Once the sea scene has rendered, never swap an active Mainland, Cuba,
+        // or Hispaniola copy while it is within visual horizon (~12 km), even
+        // when direct-sailing SeaTraffic_PublishRegion sends MSG_ISLAND_SELECT_REGION
+        // for a neighboring shifted sibling — otherwise the whole coastline visibly
+        // teleports during fast sailing.
+        if (sharedBodyRendered && currentActive &&
+            currentActive->DistanceToRegionSquared(refPos) < visibleLimitSq)
+        {
+            winner = currentActive;
+        }
+        if (!winner)
+        {
+            for (auto *region : members)
+            {
+                if (region->GetId() == activeSelectedId)
+                {
+                    winner = region;
+                    break;
+                }
             }
         }
         if (!winner)
@@ -245,18 +278,23 @@ void ISLAND::UpdateSharedBodyVisibility()
             float bestScore = 1e30f;
             for (auto *region : members)
             {
-                const float dx = camPos.x - region->regionOffset.x;
-                const float dz = camPos.z - region->regionOffset.z;
+                const float dx = refPos.x - region->regionOffset.x;
+                const float dz = refPos.z - region->regionOffset.z;
                 float dist = std::sqrt(dx * dx + dz * dz);
-                // Keep hysteresis so offshore sailing midway between ports never flickers.
-                if (!region->siblingSuppressed) dist -= 1000.f;
+                if (region == currentActive) dist -= 1200.f;
                 if (dist < bestScore)
                 {
                     bestScore = dist;
                     winner = region;
                 }
             }
+            if (sharedBodyRendered && currentActive && winner && winner != currentActive &&
+                winner->DistanceToRegionSquared(refPos) < visibleLimitSq)
+            {
+                winner = currentActive;
+            }
         }
+        sharedBodyActive[group] = winner ? winner->GetId() : 0;
         for (auto *region : members)
         {
             const bool suppress = (region != winner);
@@ -579,7 +617,10 @@ void ISLAND::Realize(uint32_t Delta_Time)
     IslandTraceScope traceScope;
 #endif
     if (!bDrawReflections && dynamic_cast<const IslandRegion *>(this) == nullptr)
+    {
         UpdateSharedBodyVisibility();
+        sharedBodyRendered = true;
+    }
     for (const auto id : residentRegions) if (auto *region = Region(id))
     {
         if (region->siblingSuppressed) continue;

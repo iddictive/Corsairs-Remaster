@@ -587,9 +587,13 @@ float modernSeaRippleEnvelope(SeaO o,constant SeaU& u,SeaFootprint fp) {
     const float2 gustP1=float2(pw.x*.025f-t*.022f,pw.y*.058f)+float2(5.3f,-2.9f);
     const float gRaw=seaGradNoiseD(gustP0).x*.68f+seaGradNoiseD(gustP1).x*.32f;
     const float gust=smoothstep(-.38f,.42f,gRaw);
+    const float wind=saturate(u.seaOpticsParams.y);
     const float storm=saturate(u.seaOpticsParams.z);
-    const float base=mix(mix(.08f,.54f,storm),1.f,gust);
-    const float resolved=1.f-smoothstep(2.4f,9.0f,fp.aniso);
+    // Keep calm mirror slicks only at genuinely light winds; windy/stormy seas
+    // stay rippled across the whole surface instead of flattening into glossy puddles.
+    const float windFloor=mix(.08f,.64f,smoothstep(.16f,.82f,max(wind,storm)));
+    const float base=mix(windFloor,1.f,gust);
+    const float resolved=1.f-smoothstep(4.5f,15.5f,fp.aniso);
     return base*resolved;
 }
 float modernSeaRippleEnvelope(SeaO o,constant SeaU& u) {
@@ -892,12 +896,12 @@ SeaFoamResult modernSeaEvaluateFoam(SeaO o,constant SeaU& u,float3 macroN,float3
     float2 pwDy=float2(dot(foamDy,windDir),dot(foamDy,crossDir));
     float t=u.seaOpticsParams.x;
 
-    // Two-scale organic eddy swirl twists foam patches into natural turbulent lace.
+    // Two-scale organic eddy swirl twists foam softly without stretching texels.
     float2 swirlCoordA=float2(pw.x*.058f-t*.024f,pw.y*.078f);
     float3 swA=seaGradNoiseD(swirlCoordA);
     float3 swB=seaGradNoiseD(swirlCoordA*2.41f+float2(4.1f,-2.7f));
-    float2 eddy=float2(swA.z,-swA.y)*1.75f+float2(swB.z,-swB.y)*.62f;
-    float2 pDrift=pw+eddy-float2(t*.42f,0.f);
+    float2 eddy=float2(swA.z,-swA.y)*.55f+float2(swB.z,-swB.y)*.22f;
+    float2 pDrift=pw+eddy-float2(t*.38f,0.f);
 
     // Subtle downwind Langmuir windrow modulation + multi-scale squall packets
     // (incommensurate wavelengths ~31 m and ~89 m prevent overhead patterning).
@@ -927,9 +931,9 @@ SeaFoamResult modernSeaEvaluateFoam(SeaO o,constant SeaU& u,float3 macroN,float3
             float ribbon=smoothstep(.42f,.82f,.5f+.5f*seaGradNoiseD(spUV).x)
                         *smoothstep(.20f,.72f,.5f+.5f*seaGradNoiseD(spUV2).x);
             float upperSwell=smoothstep(.32f,.56f,raggedH);
-            crestPot=max(crestPot,spumeGate*ribbon*upperSwell*mix(.36f,.62f,storm));
+            crestPot=max(crestPot,spumeGate*ribbon*upperSwell*mix(.34f,.56f,storm));
         }
-        crestPot=min(crestPot,.88f);
+        crestPot=min(crestPot,.86f);
     }
     float effPotential=max(max(surfPot,contactPot),crestPot)*distFade;
     if(max(effPotential,wakePot*distFade)<=.001f)return {float3(0.f),0.f};
@@ -937,23 +941,23 @@ SeaFoamResult modernSeaEvaluateFoam(SeaO o,constant SeaU& u,float3 macroN,float3
     float fbmFroth,microDetail;
     if(allowFoamTex) {
         constexpr sampler foamSmp(coord::normalized,address::repeat,filter::linear,mip_filter::linear,max_anisotropy(8));
-        // Anisotropic stretch along wind + variance-preserving stochastic pena.tga
-        float2 anisoScale=float2(.072f,.122f);
-        float2 macroUV=pDrift*anisoScale;
-        float foamMacro=seaFoamAntiTile(foamTex,foamSmp,macroUV,pwDx*anisoScale,pwDy*anisoScale);
-        // Non-orthogonal 38 deg fine bubble tap breaks any residual structure up close
+        // Isotropic physical bubble scale (~3.7 m stochastic random-rotated cells
+        // + ~1.4 m crisp fine bubble tap): zero stretched-texture smear!
+        const float kMacroScale=.27f;
+        float foamMacro=seaFoamAntiTile(foamTex,foamSmp,pDrift*kMacroScale,pwDx*kMacroScale,pwDy*kMacroScale);
         const float c38=.7880f,s38=.6157f;
-        float2 pFineRaw=pDrift*.26f+float2(swB.x*1.15f,-swA.x*.95f);
+        const float kFineScale=.70f;
+        float2 pFineRaw=pDrift*kFineScale+float2(swB.x*.35f,-swA.x*.30f);
         float2 fineUV=float2(c38*pFineRaw.x-s38*pFineRaw.y,s38*pFineRaw.x+c38*pFineRaw.y);
-        float2 fDx=float2(c38*pwDx.x-s38*pwDx.y,s38*pwDx.x+c38*pwDx.y)*.26f;
-        float2 fDy=float2(c38*pwDy.x-s38*pwDy.y,s38*pwDy.x+c38*pwDy.y)*.26f;
+        float2 fDx=float2(c38*pwDx.x-s38*pwDx.y,s38*pwDx.x+c38*pwDx.y)*kFineScale;
+        float2 fDy=float2(c38*pwDy.x-s38*pwDy.y,s38*pwDy.x+c38*pwDy.y)*kFineScale;
         float foamMicro=foamTex.sample(foamSmp,fineUV,gradient2d(fDx,fDy)).r;
         // Thin procedural cellular spiderweb keeps foam lacy right up to the hull
-        float2 webUV=float2(pDrift.x*1.45f,pDrift.y*2.25f)+float2(foamMacro,-foamMicro)*.80f;
+        float2 webUV=pDrift*1.85f+float2(foamMacro,-foamMicro)*.55f;
         float web=1.f-abs(seaGradNoiseD(webUV).x);
-        float lace=smoothstep(.48f,.92f,web*web);
+        float lace=smoothstep(.46f,.90f,web*web);
         microDetail=foamMicro;
-        fbmFroth=saturate(foamMacro*.56f+foamMicro*.30f+lace*.14f);
+        fbmFroth=saturate(foamMacro*.52f+foamMicro*.32f+lace*.16f);
     } else {
         float2 fuv=float2(pw.x*.34f-t*.05f,pw.y*.78f+t*.02f);
         float f0=saturate(.5f+.5f*seaGradNoiseD(fuv).x);
@@ -967,12 +971,12 @@ SeaFoamResult modernSeaEvaluateFoam(SeaO o,constant SeaU& u,float3 macroN,float3
     }
 
     float footprint=max(length(foamDx),length(foamDy));
-    float pattern=mix(fbmFroth,cell,allowFoamTex?.10f:.28f);
-    float feather=clamp(.055f+footprint*.14f,.055f,.32f);
-    // Keep crest threshold floor >= .35 so pena.tga's dark seawater pockets
+    float pattern=mix(fbmFroth,cell,allowFoamTex?.08f:.28f);
+    float feather=clamp(.052f+footprint*.14f,.052f,.32f);
+    // Keep crest threshold floor >= .36 so pena.tga's dark seawater pockets
     // always cut clean lacy holes through breaking ridges (never snow-caps).
     float shoreOrContact=max(surfPot,contactPot)*distFade;
-    float edgeFloor=mix(.35f,.24f,smoothstep(.08f,.40f,shoreOrContact));
+    float edgeFloor=mix(.36f,.24f,smoothstep(.08f,.40f,shoreOrContact));
     float edge=mix(.66f,edgeFloor,saturate(effPotential));
     float lacy=smoothstep(edge-feather,edge+feather,pattern);
     float coreBubble=smoothstep(edge+.07f,edge+.24f,pattern);
@@ -982,13 +986,13 @@ SeaFoamResult modernSeaEvaluateFoam(SeaO o,constant SeaU& u,float3 macroN,float3
     float breaker=smoothstep(0.f,.12f,crestPot-max(surfPot,contactPot));
     foamAlpha=mix(foamAlpha,effPotential*effPotential*.26f,unresolved*breaker);
     if(wakePot>0.f) {
-        float fine=1.f-smoothstep(.08f,.35f,footprint);
-        float coarse=1.f-smoothstep(.30f,1.2f,footprint);
-        float grain=seaGradNoiseD(o.worldXZ*1.53f+eddy*.45f).x;
-        float aeration=.30f+coarse*.34f*(fbmFroth-.46f)+fine*.20f*grain;
-        float filaments=1.f-smoothstep(.02f,.18f,abs(grain+.55f*(microDetail-.5f)));
-        aeration+=fine*.15f*(filaments-.27f);
-        foamAlpha=max(foamAlpha,wakePot*distFade*max(.10f,aeration));
+        float wakeStrength=wakePot*distFade;
+        float wakeEdge=mix(.64f,.24f,saturate(wakeStrength));
+        float wakeFeather=clamp(.055f+footprint*.14f,.055f,.30f);
+        float wakeLace=smoothstep(wakeEdge-wakeFeather,wakeEdge+wakeFeather,fbmFroth);
+        float wakeCore=smoothstep(wakeEdge+.10f,wakeEdge+.28f,fbmFroth);
+        float wakeBase=wakeStrength*mix(.10f,.22f,smoothstep(.2f,1.2f,footprint));
+        foamAlpha=max(foamAlpha,saturate(max(wakeBase,wakeStrength*(wakeLace*.62f+wakeCore*.38f))));
     }
 
     float3 foamTint=(u.weatherFoam.w>0.f)?modernSeaLinear(saturate(u.weatherFoam.rgb)):float3(.45f);
@@ -1219,8 +1223,8 @@ float2 modernSeaShortSlope(SeaO o,constant SeaU& u,texture3d<float> bump,sampler
     const float c2=-.3907f,s2=.9205f; // ~113 deg
     float2 uv2=float2(c2*pw.x-s2*pw.y,s2*pw.x+c2*pw.y)*9.15f;
     float2 dx1=dfdx(uv1),dy1=dfdy(uv1),dx2=dfdx(uv2),dy2=dfdy(uv2);
-    float signal=(1.f-smoothstep(.09f,.52f,fp.aniso))*
-                 (1.f-smoothstep(110.f,340.f,length(o.viewToEye)));
+    float signal=(1.f-smoothstep(.20f,1.25f,fp.aniso))*
+                 (1.f-smoothstep(240.f,700.f,length(o.viewToEye)));
     if(signal<=0.f||envelope<=0.f)return float2(0.f);
     float2 phase=modernSeaBumpPhases(o,u);
     float3 n1=bump.sample(sampleState,float3(uv1,fract(phase.y+.471f)),gradient3d(float3(dx1,0.f),float3(dy1,0.f))).bgr*2.f-1.f;
@@ -1230,7 +1234,7 @@ float2 modernSeaShortSlope(SeaO o,constant SeaU& u,texture3d<float> bump,sampler
 
     float3 n2=bump.sample(sampleState,float3(uv2,fract(1.f-phase.x+.613f)),gradient3d(float3(dx2,0.f),float3(dy2,0.f))).bgr*2.f-1.f;
     float2 w2=float2(c2*n2.x+s2*n2.z,-s2*n2.x+c2*n2.z)*(planar?.10f:1.f/max(n2.y,.38f));
-    float w2Fade=1.f-smoothstep(.045f,.24f,fp.aniso);
+    float w2Fade=1.f-smoothstep(.09f,.48f,fp.aniso);
 
     float rough=smoothstep(.4f,8.f,o.t4.x);
     float stormMix=saturate(u.seaOpticsParams.z);
@@ -1267,7 +1271,7 @@ float2 modernSeaCapillarySlope(SeaO o,constant SeaU& u,float envelope,SeaFootpri
 // wind waves. Differentiate the advected height field in its own basis, so
 // no repeating sine fronts or camera-relative UV shifts enter reflections.
 float2 modernSeaWindSlope(SeaO o,constant SeaU& u,float envelope,SeaFootprint fp) {
-    float resolved=1.f-smoothstep(.48f,2.1f,fp.maxAxis);
+    float resolved=1.f-smoothstep(1.05f,4.6f,fp.maxAxis);
     float strength=envelope*o.t4.w*resolved*smoothstep(.5f,4.f,o.t4.x);
     if(strength<=.001f||seaUnderSurface(o,u))return float2(0.f);
     float2 wind=modernSeaWindDir(u),across=float2(-wind.y,wind.x);
@@ -1284,8 +1288,8 @@ float3 seaCubeFacetNormal(SeaO o,float3 broad,float3 fine,float envelope,SeaFoot
     float rough=smoothstep(1.2f,12.f,o.t4.x);
     // Anisotropic wave-octave filtering preserves crisp mid/far grazing facets
     // for reflections and sun glints while damping high-altitude mip aliasing.
-    float broadFade=1.f-smoothstep(.85f,3.60f,fp.aniso);
-    float fineFade=1.f-smoothstep(.42f,2.10f,fp.aniso);
+    float broadFade=1.f-smoothstep(1.75f,8.20f,fp.aniso);
+    float fineFade=1.f-smoothstep(.85f,4.00f,fp.aniso);
     float2 grad=broad.xz/max(broad.y,.35f)*(mix(.62f,1.38f,rough)*broadFade)
                +seaDetailToWorld(fine.xz)/max(fine.y,.35f)*(mix(.94f,1.36f,rough)*fineFade);
     float3 n=seaNormalize(o.surfaceNormal);
@@ -1295,7 +1299,7 @@ float3 seaCubeFacetNormal(SeaO o,float3 broad,float3 fine,float envelope,SeaFoot
 float3 modernSeaCubeNormal(SeaO o,constant SeaU& u,texture2d<float> flat,texture3d<float> bump,sampler sampleState,thread float &cell,thread float &returnLight,thread float &toksvigVariance) {
     SeaBumpSamples samples=modernSeaBumps(o,u,flat,bump,sampleState);
     SeaFootprint fp=modernSeaFootprint(o,u);
-    float detailFade=1.f-smoothstep(.55f,2.40f,fp.aniso);
+    float detailFade=1.f-smoothstep(.95f,4.40f,fp.aniso);
     cell=mix(.5f,.58f*samples.coarse.a+.42f*samples.fine.a,detailFade); // avoid 4-mip subpixel shimmer from altitude
     // BuildVolumeTexture writes ARGB(blue, green, red): restore world XYZ order.
     const float envelope=modernSeaRippleEnvelope(o,u,fp);
@@ -1836,7 +1840,7 @@ float4 sea2ModernColor(SeaO o,constant SeaU& u,array<texture2d<float>,8> t,textu
     // No angular jump when a grazing facet turns over. Once a pixel
     // covers several wave cells, converge on the mirrored camera ray.
     ray.y=max(rawRayY,-.55f*rawRayY);
-    float unresolved=smoothstep(3.f,26.f,fp.maxAxis)*(1.f-smoothstep(.04f,.23f,abs(eye.y)));
+    float unresolved=smoothstep(5.f,36.f,fp.maxAxis)*(1.f-smoothstep(.04f,.23f,abs(eye.y)));
     ray=seaNormalize(mix(ray,float3(-eye.x,abs(eye.y),-eye.z),unresolved));
     const float troughOcc=mix(mix(.92f,.68f,storm),1.f,smoothstep(.05f,.62f,o.t4.y));
     const float bounceAtten=mix(mix(.72f,.45f,storm),1.f,smoothstep(-.24f,.02f,rawRayY))*troughOcc;

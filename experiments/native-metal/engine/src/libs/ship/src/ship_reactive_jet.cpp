@@ -264,11 +264,12 @@ const char *SHIP::PreparePhonkJetWorld()
         auto *model = bMounted ? GetModel() : nullptr;
         auto *root = model ? model->GetNode(0) : nullptr;
         if (!root || !root->geo) return "retained hull root missing";
-        // Reconstruction can commit the native collision surface with no
-        // optional fine contact projection. Never fly an unrestored save's
-        // authored mesh instead of its current physical surface.
-        if (!root->geo->HullMaterialReady())
-            return root->geo->HasPendingHullRebuild() ? "retained hull restore pending" : "retained hull restore did not publish";
+        if (root->geo->HasPendingHullRebuild())
+            return "retained hull restore pending";
+        // Only require fine HullMaterialReady when section release is enabled;
+        // planar-cleave mode publishes its live collision directly on root->geo.
+        if (storm_hull_damage::EnableHullSectionRelease && !root->geo->HullMaterialReady())
+            return "retained hull restore did not publish";
         const auto nativeStamp = PublishedRetainedHullStamp(*root);
         if (phonkJet.nativeHullStamp != nativeStamp)
         {
@@ -785,7 +786,8 @@ bool SHIP::AdvancePhonkJet(uint32_t milliseconds, bool prediction)
         {
             auto *model = ship->GetModel();
             auto *root = model ? model->GetNode(0) : nullptr;
-            if (root && root->geo && root->geo->HullMaterialReady())
+            if (root && root->geo && !root->geo->HasPendingHullRebuild() &&
+                (!storm_hull_damage::EnableHullSectionRelease || root->geo->HullMaterialReady()))
             {
                 const auto stamp = PublishedRetainedHullStamp(*root);
                 admitted = cached.nativeStamp == stamp;

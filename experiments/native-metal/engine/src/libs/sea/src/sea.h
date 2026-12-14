@@ -117,6 +117,7 @@ class SEA : public SEA_BASE
     double seaPhaseSeconds = 0.0;
     double rippleAlong = 0.0, rippleAcross = 0.0;
     SeaSwell swell;
+    SeaOrganicChop organicChop;
     float waveWindAngle = 0.f;
     float waveWindDirX = 0.f, waveWindDirZ = 1.f;
     bool waveWindInitialized = false;

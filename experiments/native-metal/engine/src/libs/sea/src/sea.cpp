@@ -99,7 +99,7 @@ SEA::SEA()
     fMaxSeaHeight = 20.0f;
     fMaxSeaDistance = 1600.0f;
     fGridStep = 0.06f;
-    fLodScale = 0.4f;
+    fLodScale = 0.25f;
 
     fAmp1 = 1.0f;
     fFrame1 = 0.0f;
@@ -833,8 +833,10 @@ void SEA::SampleOrdinaryWaves(float x, float z, float &height, CVECTOR *normal, 
             const auto &move = layer == 0 ? vMove1 : vMove2;
             const float *heights = layer == 0 ? pSeaFrame1 : pSeaFrame2;
             const float *normals = layer == 0 ? pSeaNormalsFrame1 : pSeaNormalsFrame2;
-            const float wavelength = 8.0f / std::max(scale, 1.e-4f);
-            const float fade = (effectiveStep > 0.f) ? (1.f - smoothstepLocal(0.35f * wavelength, 0.90f * wavelength, effectiveStep)) : 1.f;
+            // True crest wavelength across the 128-texel heightmap is ~24/scale
+            // (previously 8/scale killed layer 2 at ~70 m and flattened sea too early).
+            const float wavelength = 24.0f / std::max(scale, 1.e-4f);
+            const float fade = (effectiveStep > 0.f) ? (1.f - smoothstepLocal(0.45f * wavelength, 1.15f * wavelength, effectiveStep)) : 1.f;
             totalRange += amp;
             if (fade == 0.f) {
                 // Outside this layer's LOD band only its mean and up vector survive.
@@ -882,6 +884,7 @@ void SEA::SampleOrdinaryWaves(float x, float z, float &height, CVECTOR *normal, 
         for (size_t i = 0; i < weatherWaveSampleCount; ++i) sample(weatherWaveSamples[i]);
     }
     swell.blend(x, z, effectiveStep, totalRange, height, normal, seaSwellEnergy);
+    organicChop.blend(x, z, effectiveStep, totalRange, height, normal, seaSwellEnergy);
 }
 
 // Ordinary waves have a positive mean displacement. Dropping it at
@@ -1639,6 +1642,7 @@ void SEA::Realize(uint32_t dwDeltaTime)
             waveWindDirX = sinf(waveWindAngle);
             waveWindDirZ = cosf(waveWindAngle);
             swell.turn(waveWindDirX, waveWindDirZ, 0.f, 0.f);
+            organicChop.turn(waveWindDirX, waveWindDirZ, 0.f, 0.f);
             waveWindInitialized = true;
         } else if (liveWindAngle != waveWindAngle && std::isfinite(liveWindAngle)) {
             const float prevX = waveWindDirX, prevZ = waveWindDirZ;
@@ -1673,12 +1677,14 @@ void SEA::Realize(uint32_t dwDeltaTime)
             vMove2.x -= float(cross.y);
             vMove2.z += float(cross.x);
             swell.turn(waveWindDirX, waveWindDirZ, pivot.x, pivot.z);
+            organicChop.turn(waveWindDirX, waveWindDirZ, pivot.x, pivot.z);
         }
     }
     if (waveDeltaTime > 0.f && std::isfinite(waveDeltaTime)) {
         // Advected noise is not angular; wrapping at a multiple of 2π teleports it.
         seaPhaseSeconds += double(waveDeltaTime);
         swell.advance(waveDeltaTime);
+        organicChop.advance(waveDeltaTime);
     }
     const float speed1 = std::hypot(vMoveSpeed1.x, vMoveSpeed1.z);
     const float speed2 = std::hypot(vMoveSpeed2.x, vMoveSpeed2.z);
@@ -2848,7 +2854,8 @@ uint32_t SEA::AttributeChanged(ATTRIBUTES *pAttribute)
         }
         if (*pAttribute == "LodScale")
         {
-            fLodScale = pAttribute->GetAttributeAsFloat();
+            // Keep denser mid/far mesh LOD so 3D waves stay sculpted 2-3x farther ahead.
+            fLodScale = std::min(pAttribute->GetAttributeAsFloat(), 0.25f);
             return 0;
         }
         if (*pAttribute == "GridStep")
