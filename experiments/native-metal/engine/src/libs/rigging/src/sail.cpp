@@ -1904,16 +1904,19 @@ float SAIL::Pick(const CVECTOR &src, const CVECTOR &dst, entid_t excludeShip, en
 {
     float nearest = 2.f;
     hitShip = 0;
-    if (!bUse) return nearest;
+    if (!bUse || worldMapVisualOnly) return nearest;
     for (int i = 0; i < groupQuantity; ++i)
     {
         const auto &group = gdata[i];
-        if (group.bDeleted || group.shipEI == excludeShip) continue;
+        if (group.bDeleted || !group.bYesShip || group.shipEI == excludeShip ||
+            !dynamic_cast<VAI_OBJBASE *>(core.GetEntityPointer(group.shipEI))) continue;
         if (!manual_aim::segmentBox(src, dst, group.boxCenter - group.boxSize, group.boxCenter + group.boxSize))
             continue;
         for (int j = 0; j < group.sailQuantity; ++j)
         {
-            const float fraction = slist[group.sailIdx[j]]->Trace(src, dst, false);
+            auto *sail = slist[group.sailIdx[j]];
+            if (!sail) continue;
+            const float fraction = sail->Trace(src, dst, false);
             if (std::isfinite(fraction) && fraction >= 0.f && fraction <= 1.f && fraction < nearest)
             {
                 nearest = fraction;
@@ -1934,7 +1937,7 @@ storm::ship::laser_cloth::Hit SAIL::TraceLaserCloth(const CVECTOR &src, const CV
             !core.GetEntityPointer(group.shipEI)) continue;
         if (!manual_aim::segmentBox(src, dst, group.boxCenter-group.boxSize, group.boxCenter+group.boxSize)) continue;
         for (int j=0; j<group.sailQuantity; ++j) {
-            const auto *sail = slist[group.sailIdx[j]];
+            auto *sail = slist[group.sailIdx[j]];
             if (!sail) continue;
             auto hit = sail->TraceLaserCloth(src, dst);
             if (hit.incarnation && hit.fraction < nearest.fraction) {
@@ -2112,11 +2115,12 @@ float SAIL::Cannon_Trace(int32_t iBallOwner, const CVECTOR &src, const CVECTOR &
 
     if (retVal < 2.f)
     {
-        if (!slist[traceSail]->bFreeSail && !gdata[slist[traceSail]->HostNum].bDeleted)
+        const int hostNum = slist[traceSail]->HostNum;
+        if (!slist[traceSail]->bFreeSail && hostNum >= 0 && hostNum < groupQuantity &&
+            gdata[hostNum].bYesShip && !gdata[hostNum].bDeleted)
         {
             const CVECTOR damagePoint = src + (dst - src) * retVal;
-            auto *pvai =
-                static_cast<VAI_OBJBASE *>(core.GetEntityPointer(gdata[slist[traceSail]->HostNum].shipEI));
+            auto *pvai = dynamic_cast<VAI_OBJBASE *>(core.GetEntityPointer(gdata[hostNum].shipEI));
             ATTRIBUTES *pA = nullptr;
             if (pvai != nullptr)
                 pA = pvai->GetACharacter();
@@ -2228,7 +2232,7 @@ void SAIL::DoSailToNewHost(entid_t newModelEI, entid_t newHostEI, int grNum, NOD
     // remove the only sail together with the group
     {
         // write down the value of the state of the sails = 0 for the ship
-        auto *pVai = static_cast<VAI_OBJBASE *>(core.GetEntityPointer(gdata[oldg].shipEI));
+        auto *pVai = gdata[oldg].bYesShip ? dynamic_cast<VAI_OBJBASE *>(core.GetEntityPointer(gdata[oldg].shipEI)) : nullptr;
         if (pVai && pVai->GetACharacter())
         {
             ATTRIBUTES *pA = pVai->GetACharacter()->GetAttributeClass("Ship");

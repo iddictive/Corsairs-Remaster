@@ -1384,7 +1384,7 @@ bool pickManualMissileShip(VDX9RENDER *renderer, SEA_BASE *sea, ISLAND_BASE *isl
                 hit = sailHit; hitShip = sailShip;
             }
         }
-        auto *ship = hitShip ? static_cast<SHIP *>(core.GetEntityPointer(hitShip)) : nullptr;
+        auto *ship = hitShip ? dynamic_cast<SHIP *>(core.GetEntityPointer(hitShip)) : nullptr;
         if (!ship || ship == &owner || static_cast<SHIP_BASE *>(ship)->isDead()) continue;
         const auto relative = ship->GetPos() - owner.GetPos();
         if (relative.x*relative.x + relative.z*relative.z > range*range) continue;
@@ -7110,7 +7110,7 @@ void SHIP::ExecutePhonkOrdnance(uint32_t deltaTime)
                     state.manualAssistTarget, state.manualAssistShip, firingRange);
             }
             if (state.manualAssistShip) {
-                auto *ship = static_cast<SHIP *>(core.GetEntityPointer(state.manualAssistShip));
+                auto *ship = dynamic_cast<SHIP *>(core.GetEntityPointer(state.manualAssistShip));
                 const auto offset = state.manualAssistTarget - GetPos();
                 if (ship && ship->bMounted && !ship->isDead() &&
                     offset.x * offset.x + offset.z * offset.z <= firingRange * firingRange) {
