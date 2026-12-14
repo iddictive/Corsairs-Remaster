@@ -8,7 +8,6 @@ extern "C" void StormMetalPreloadSeaImpacts(void *device);
 #ifdef STORM_METAL_RENDERER_CONSUMERS
 extern "C" bool StormMetalGetSeaPhysicalProjection(void *device, float outProjection[16]);
 extern "C" bool StormMetalSetSeaDrawMatrices(void *device, const float physicalWvp[16], const float logicalWvp[16]);
-extern "C" bool StormMetalPublishSeaSpectrum(void *device, const uint16_t *rgba16fSlices, uint32_t width, uint32_t height, uint32_t sliceCount);
 #endif
 #include "ship_base.h"
 #include "sea_geomorph.h"
@@ -918,16 +917,6 @@ void SEA::SSE_WaveXZ(SeaVertex **pArray, const SeaNuclearWave *const *nuclearSli
         if (vertex.ordinaryActive==0.f) {
             vertex.vPos.y = 0.f;
             normals[i] = CVECTOR(0.f, 1.f, 0.f);
-        } else if (spectrumActive) {
-            const auto sample = spectrum.sampleMesh(vertex.vPos.x, vertex.vPos.z, waveWindDirX, waveWindDirZ,
-                                                    rippleAlong, rippleAcross, effectiveSteps ? effectiveSteps[i] : 0.f);
-            vertex.vPos.x += sample.dxWorld * vertex.ordinaryActive;
-            vertex.vPos.y = sample.height * vertex.ordinaryActive;
-            vertex.vPos.z += sample.dzWorld * vertex.ordinaryActive;
-            normals[i] = CVECTOR(sample.nxWorld * vertex.ordinaryActive,
-                                 1.f + vertex.ordinaryActive * (sample.nyWorld - 1.f),
-                                 sample.nzWorld * vertex.ordinaryActive);
-            distancePass = true;
         } else {
             SampleOrdinaryWaves(vertex.vPos.x, vertex.vPos.z, vertex.vPos.y, &normals[i], effectiveSteps ? effectiveSteps[i] : 0.f);
             taperOrdinary(vertex.ordinaryActive,vertex.vPos.y,&normals[i]);
@@ -961,21 +950,8 @@ void SEA::SSE_WaveXZ(SeaVertex **pArray, const SeaNuclearWave *const *nuclearSli
 SEA_BASE::FoamPoint SEA::SampleFoamPoint(float x, float z)
 {
     CVECTOR normal;
-    float turbulence = 0.f;
+    float turbulence;
     const float step = SeaSurfaceStep(CalcLod(x, fMaxSeaHeight * .5f, z), fGridStep, fLodScale);
-    if (spectrumActive) {
-        const float weight = ordinaryEnvelope(Sqr(x - vCamPos.x) + Sqr(z - vCamPos.z), Sqr(fMaxSeaDistance));
-        const auto s = spectrum.sampleMesh(x, z, waveWindDirX, waveWindDirZ, rippleAlong, rippleAcross, step);
-        CVECTOR position(x + s.dxWorld * weight, s.height * weight, z + s.dzWorld * weight);
-        normal = CVECTOR(s.nxWorld * weight, 1.f + weight * (s.nyWorld - 1.f), s.nzWorld * weight);
-        normal = !normal;
-        if (tsunami.Frame().active || whirlpool.Frame().active || nuclearWavesActive)
-            ApplyTsunami(position.x, position.z, position.y, &normal);
-        if (impactWaves.Active())
-            ApplyImpactWaves(position.x, position.z, position.y, &normal);
-        ApplyShipWake(position.x, position.z, position.y, &normal, &turbulence);
-        return {position, turbulence};
-    }
     CVECTOR position(x, SampleWave(x, z, &normal, &turbulence, step), z);
     DisplaceSurface(position, normal, CVECTOR(0.f));
     return {position, turbulence};
@@ -1002,14 +978,9 @@ float SEA::SampleWave(float x, float z, CVECTOR *pNormal, float *turbulence, flo
         ApplyShipWake(x,z,height,pNormal,turbulence);
         return height;
     }
-    float height = 0.f;
-    CVECTOR normal(0.f, 1.f, 0.f);
-    if (spectrumActive) {
-        spectrum.sampleWorld(x, z, waveWindDirX, waveWindDirZ, rippleAlong, rippleAcross, height,
-                             pNormal ? &normal.x : nullptr, pNormal ? &normal.y : nullptr, pNormal ? &normal.z : nullptr);
-    } else {
-        SampleOrdinaryWaves(x, z, height, pNormal ? &normal : nullptr, effectiveStep);
-    }
+    float height;
+    CVECTOR normal;
+    SampleOrdinaryWaves(x, z, height, pNormal ? &normal : nullptr, effectiveStep);
     taperOrdinary(weight,height,pNormal ? &normal : nullptr);
     if (pNormal) *pNormal = !normal;
     if (tsunami.Frame().active || whirlpool.Frame().active || nuclearWavesActive) ApplyTsunami(x, z, height, pNormal);
@@ -1222,10 +1193,6 @@ void SEA::SSE_WaveXZBlock(SeaBlock &pB)
                          pB.iLOD, fGridStep, fLodScale, &effSteps[iCurrentV]);
             vTmp[iCurrentV]->vPos.x = renderX;
             vTmp[iCurrentV]->vPos.z = renderZ;
-            if (spectrumActive) {
-                vTmp[iCurrentV]->tu = renderX - vWorldOffset.x;
-                vTmp[iCurrentV]->tv = renderZ - vWorldOffset.z;
-            }
             foamMesh.vertices[dwVIndex].x = renderX;
             foamMesh.vertices[dwVIndex].z = renderZ;
 
@@ -1238,14 +1205,9 @@ void SEA::SSE_WaveXZBlock(SeaBlock &pB)
 
                 for (int32_t i = 0; i < 4; i++)
                 {
-                    if (spectrumActive) {
-                        vTmp[i]->vPos.x -= vWorldOffset.x;
-                        vTmp[i]->vPos.z -= vWorldOffset.z;
-                    } else {
-                        vTmp[i]->tu = (vTmp[i]->vPos.x - vTmp[i]->vNormal.x * 5.3f) * fBumpScale;
-                        vTmp[i]->tv = (vTmp[i]->vPos.z - vTmp[i]->vNormal.z * 5.3f) * fBumpScale;
-                        DisplaceSurface(vTmp[i]->vPos, vTmp[i]->vNormal, vWorldOffset);
-                    }
+                    vTmp[i]->tu = (vTmp[i]->vPos.x - vTmp[i]->vNormal.x * 5.3f) * fBumpScale;
+                    vTmp[i]->tv = (vTmp[i]->vPos.z - vTmp[i]->vNormal.z * 5.3f) * fBumpScale;
+                    DisplaceSurface(vTmp[i]->vPos, vTmp[i]->vNormal, vWorldOffset);
                 }
             }
 
@@ -1263,14 +1225,10 @@ void SEA::SSE_WaveXZBlock(SeaBlock &pB)
         SSE_WaveXZ(&vTmp[0], blockNuclearWaves, blockNuclearCount, useBlockNuclearSlice, effSteps);
         for (int32_t i = 0; i < iCurrentV; i++)
         {
-            if (spectrumActive) {
-                vTmp[i]->vPos.x -= vWorldOffset.x;
-                vTmp[i]->vPos.z -= vWorldOffset.z;
-            } else {
-                vTmp[i]->tu = (vTmp[i]->vPos.x - vTmp[i]->vNormal.x * 5.3f) * fBumpScale;
-                vTmp[i]->tv = (vTmp[i]->vPos.z - vTmp[i]->vNormal.z * 5.3f) * fBumpScale;
-                DisplaceSurface(vTmp[i]->vPos, vTmp[i]->vNormal, vWorldOffset);
-            }
+            vTmp[i]->tu = (vTmp[i]->vPos.x - vTmp[i]->vNormal.x * 5.3f) * fBumpScale;
+            vTmp[i]->tv = (vTmp[i]->vPos.z - vTmp[i]->vNormal.z * 5.3f) * fBumpScale;
+
+            DisplaceSurface(vTmp[i]->vPos, vTmp[i]->vNormal, vWorldOffset);
         }
     }
 
@@ -1654,16 +1612,15 @@ void SEA::Realize(uint32_t dwDeltaTime)
 
     // Keep geometry and normal-volume animation on one continuous engine clock.
     const float waveDeltaTime = core.GetVisualDeltaTime() * 0.001f;
-    float wind = 0.f, seaWind = 0.f, storm = 0.f, liveWindAngle = waveWindAngle;
+    float wind = 0.f, storm = 0.f, liveWindAngle = waveWindAngle;
     bool hasWeather = false;
     if (const auto id=core.GetEntityId("weather")) {
         if (auto *weather=static_cast<WEATHER_BASE *>(core.GetEntityPointer(id))) {
             wind=weather->GetVisualFloat(whf_wind_speed);
-            seaWind=weather->GetSeaWind();
             liveWindAngle=weather->GetVisualFloat(whf_wind_angle);
             storm=weather->GetStormStrength();
             hasWeather=true;
-            UpdateWeatherWaveProfile(seaWind, storm, waveDeltaTime, weather->GetSeaSwell());
+            UpdateWeatherWaveProfile(weather->GetSeaWind(), storm, waveDeltaTime, weather->GetSeaSwell());
         }
     }
     {
@@ -1747,25 +1704,13 @@ void SEA::Realize(uint32_t dwDeltaTime)
     // renderer and audio all consume the same current camera-relative height.
     uint64_t dwX;
     RDTSC_B(dwX);
-    if (!spectrumActive) {
-        MetalCpuParallelFor(2, [this](size_t index) noexcept {
-            const float frame = index == 0 ? fFrame1 : fFrame2;
-            CalculateHeightMap(frame, 1.0f / 255.0f,
-                               index == 0 ? pSeaFrame1 : pSeaFrame2, aBumps);
-            CalculateNormalMap(frame, 1.0f / 255.0f,
-                               index == 0 ? pSeaNormalsFrame1 : pSeaNormalsFrame2, aNormals);
-        });
-    } else {
-        const float fallbackWind = std::clamp((fAmp1 + fAmp2) * 0.45f, 2.f, 24.f);
-        spectrum.configureState(hasWeather ? wind : fallbackWind,
-                                hasWeather ? seaWind : fallbackWind,
-                                hasWeather ? storm : 0.f,
-                                seaSwellEnergy, fMaxSeaHeight);
-        MetalCpuParallelFor(SeaSpectrum::BAND_COUNT, [this, waveDeltaTime](size_t b) noexcept {
-            spectrum.updateBand(uint32_t(b), seaPhaseSeconds, waveDeltaTime);
-        });
-        spectrum.packGpuArray(spectrumUpload);
-    }
+    MetalCpuParallelFor(2, [this](size_t index) noexcept {
+        const float frame = index == 0 ? fFrame1 : fFrame2;
+        CalculateHeightMap(frame, 1.0f / 255.0f,
+                           index == 0 ? pSeaFrame1 : pSeaFrame2, aBumps);
+        CalculateNormalMap(frame, 1.0f / 255.0f,
+                           index == 0 ? pSeaNormalsFrame1 : pSeaNormalsFrame2, aNormals);
+    });
     RDTSC_E(dwX);
     const float cameraDepth = WaveXZ(vCamPos.x, vCamPos.z) - vCamPos.y;
     bUnderSea = cameraDepth > 0.f;
@@ -2133,16 +2078,6 @@ void SEA::Realize(uint32_t dwDeltaTime)
         rs->SetVertexShaderConstantF(223, (const float *)&rippleOffset, 1);
         const CVECTOR4 windVec(waveWindDirX, waveWindDirZ, waveWindAngle, 1.f);
         rs->SetVertexShaderConstantF(236, (const float *)&windVec, 1);
-        float spectrumParams[3][4]{};
-        if (spectrumActive) {
-            spectrum.fillShaderBandParams(spectrumParams);
-            spectrumParams[2][3] = (!bSimpleSea && iFoamTexture >= 0) ? 1.f : 0.f;
-#ifdef STORM_METAL_RENDERER_CONSUMERS
-            StormMetalPublishSeaSpectrum(rs->GetNativeDevice(), spectrumUpload.data(),
-                                         SeaSpectrum::N, SeaSpectrum::N, SeaSpectrum::BAND_COUNT);
-#endif
-        }
-        rs->SetVertexShaderConstantF(220, &spectrumParams[0][0], 3);
         PublishWeatherWaveLattices();
         const bool tsunamiFoam = (event.active && event.envelope > 0.f) || vortexOrigin.w > 0.f || nuclearWavesActive;
         const auto publishSeaDrawMatrices = [&] {
@@ -2205,7 +2140,6 @@ void SEA::Realize(uint32_t dwDeltaTime)
 
             rs->SetTexture(0, (pVolumeTexture) ? static_cast<storm_render::BaseTexture *>(pVolumeTexture)
                                                : static_cast<storm_render::BaseTexture *>(pRenderTargetBumpMap));
-            if (iFoamTexture >= 0) rs->TextureSet(1, iFoamTexture);
             rs->SetTexture(3, pEnvMap);
             publishSeaDrawMatrices();
             rs->DrawIndexedPrimitiveNoVShader(storm_render::PrimitiveTriangleList, iVSeaBuffer, sizeof(SeaVertex), iISeaBuffer, 0,
@@ -3046,7 +2980,6 @@ void SEA::RestoreRender()
 {
     skyPrimed = false;
     reflectionLowerColor = 0u;
-    spectrum.resetFoam();
     shipWake.clear();
     impactWaves.Clear();
     ResetTsunami();
