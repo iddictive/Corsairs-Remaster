@@ -17,7 +17,7 @@ struct Conditions {
 struct Front {
     uint32_t id=0;
     float x=0.f, z=0.f, radius=0.f, coverage=0.f, rain=0.f, storm=0.f, windAngle=0.f, age=0.f;
-    float mist=0.f;
+    float mist=0.f, windBoost=0.f;
 };
 struct Engine {
     // Calendar and position are projections of the existing Environment/worldMap
@@ -34,6 +34,7 @@ struct Engine {
     Conditions from, to, current;
     float elapsed=0.f, duration=300.f, requestRemaining=0.f, lightningRemaining=15.f;
     float requestedRain=0.f, requestedStorm=0.f, requestedWind=0.f;
+    float seaWind=10.f, swellEnergy=0.f;
     bool locked=false, requestedTornado=false, tornadoEmitted=false;
     unsigned month=1;
     static double calendar(int year, unsigned month, unsigned day, float hour) {
@@ -69,24 +70,30 @@ struct Engine {
         double yearHour=std::fmod(double(birth)*cohortHours,365.0*24.0);
         if (yearHour<0.0) yearHour+=365.0*24.0;
         const bool wetSeason=yearHour>=120.0*24.0 && yearHour<304.0*24.0;
-        const float moisture=value(7)<(wetSeason?.48f:.24f)?(.30f+.70f*value(8)):0.f;
+        const float moisture=value(7)<(wetSeason?.52f:.28f)?(.28f+.72f*value(8)):0.f;
         // A slow synoptic cloud system contains short convective showers, not
         // days of uninterrupted rain. Parcel phases use the same saved seed/time.
         const float showerPhase=std::fmod(out.age+24.f*value(9),24.f);
         const float shower=smooth(showerPhase/2.f)*smooth((8.f-showerPhase)/2.f);
         out.rain=moisture*life*shower;
-        // Deep moist convection creates a thunderstorm core; an independent
-        // second lottery used to hide most otherwise suitable rain systems.
-        out.storm=smooth((moisture-.40f)/.30f)*life*shower;
+        // Separate tropical rain showers from thunderstorms: only unstable moist
+        // cells build into full storms, leaving non-storm downpours distinct.
+        const float instability=value(11);
+        out.storm=(instability>.58f)
+            ?smooth((moisture-.42f)/.30f)*smooth((instability-.58f)/.28f)*life*shower
+            :0.f;
         // Derived from the saved climate seed and cohort, not the frame RNG.
-        // Dry fronts may carry mist too, independent of the convective shower.
+        // Dry fronts may carry mist or brisk trade-wind ridges independently.
         out.mist=smooth((value(10)-.55f)/.45f)*life;
+        const float tradeRidge=moisture<=0.f&&value(12)>.55f?(4.f+6.5f*value(13))*life:0.f;
+        const float frontGradient=(3.5f+6.5f*out.coverage)*life*(moisture>0.f?1.f:.45f);
+        out.windBoost=std::max(tradeRidge,frontGradient);
         return true;
     }
     Conditions sample(float x, float z) const {
         Conditions c=current;
         if (!std::isfinite(x) || !std::isfinite(z)) return c;
-        float cloud=.08f+.12f*current.coverage, rain=0.f, storm=0.f, mist=0.f;
+        float cloud=.08f+.12f*current.coverage, rain=0.f, storm=0.f, mist=0.f, windBoost=0.f;
         float windX=.15f*std::sin(current.angle), windZ=.15f*std::cos(current.angle);
         for (unsigned i=0;i<frontCount;++i) {
             Front f; if (!front(i,f)) continue;
@@ -97,6 +104,7 @@ struct Engine {
             rain=1.f-(1.f-rain)*(1.f-f.rain*kernel*kernel);
             storm=std::max(storm,f.storm*kernel*kernel);
             mist=1.f-(1.f-mist)*(1.f-f.mist*kernel);
+            windBoost=std::max(windBoost,f.windBoost*kernel);
             windX+=cover*std::sin(f.windAngle); windZ+=cover*std::cos(f.windAngle);
         }
         // Current rain/storm retain only the existing smoothed explicit-event overlay.
@@ -105,9 +113,17 @@ struct Engine {
         c.rain=1.f-(1.f-std::clamp(current.rain,0.f,1.f))*(1.f-rain*(1.f-requestBlend));
         c.storm=std::max(current.storm,storm*(1.f-requestBlend));
         c.mist=mist*(1.f-requestBlend);
-        c.speed=current.speed+18.f*storm*(1.f-requestBlend);
+        const float baseSpeed=current.speed+(windBoost*.65f+16.f*storm)*(1.f-requestBlend);
+        // Deterministic multi-period gusting keeps sails, rain slant and ripples
+        // alive instead of locking onto a flat constant wind speed.
+        const double gustClock=calendarHours*350.0;
+        const float phaseA=static_cast<float>(std::fmod(gustClock*.085+double(x)*.004+double(climateSeed&255u)*.13,6.28318530718));
+        const float phaseB=static_cast<float>(std::fmod(gustClock*.213-double(z)*.005+double((climateSeed>>8)&255u)*.17,6.28318530718));
+        const float gustWave=.62f*std::sin(phaseA)+.38f*std::sin(phaseB);
+        const float gustScale=(.08f+.10f*c.storm+.05f*c.coverage)*(locked&&requestedWind<=.01f?0.f:1.f);
+        c.speed=std::clamp(baseSpeed*(1.f+gustWave*gustScale),0.5f,40.f);
         const float direction=std::atan2(windX,windZ);
-        c.angle=direction+std::remainder(current.angle-direction,6.2831853f)*requestBlend;
+        c.angle=direction+std::remainder(current.angle-direction,6.2831853f)*requestBlend+gustWave*(.055f+.05f*c.storm);
         return c;
     }
     Conditions local() const { return sample(mapX,mapZ); }
@@ -125,8 +141,12 @@ struct Engine {
     }
     void initialize(uint32_t value, unsigned season) {
         seed=value?value:1; climateSeed=seed; month=season; current.angle=random()*6.2831853f;
-        current.speed=7.f+random()*8.f; from=to=current; nextFront();
+        current.speed=7.f+random()*8.f; seaWind=current.speed;
+        swellEnergy=std::clamp((seaWind-8.f)/20.f,0.f,1.f);
+        from=to=current; nextFront();
     }
+    float seaWindState() const { return seaWind; }
+    float seaSwellState() const { return swellEnergy; }
     // A finite event fades back into the continuing weather; locks last until released.
     void request(float rain, float storm, float wind, float seconds, bool tornado, bool lock) {
         const bool snap = seconds < 0.f;
@@ -138,6 +158,8 @@ struct Engine {
             current.coverage=(requestedStorm>0.f||requestedRain>0.f)
                 ?std::clamp(.55f+std::max(requestedRain,requestedStorm)*.42f,0.f,1.f)
                 :.30f;
+            seaWind=requestedWind;
+            swellEnergy=std::max(requestedStorm,std::clamp((requestedWind-8.f)/20.f,0.f,1.f));
             from=to=current;
         }
     }
@@ -182,6 +204,14 @@ struct Engine {
         current.speed+=(target.speed-current.speed)*a;
         current.angle+=std::remainder(target.angle-current.angle,6.2831853f)*a;
         current.storm+=(target.storm-current.storm)*a;
+        // Ocean sea-state inertia: waves build faster than they subside, leaving
+        // heavy long-period dead swell rolling after a squall or storm passes.
+        const auto c=local();
+        const float windTau=c.speed>seaWind?35.f:140.f;
+        seaWind+=(c.speed-seaWind)*(1.f-std::exp(-dt/windTau));
+        const float swellTarget=std::clamp(std::max(c.storm,(c.speed-8.f)/20.f),0.f,1.f);
+        const float swellTau=swellTarget>swellEnergy?45.f:240.f;
+        swellEnergy+=(swellTarget-swellEnergy)*(1.f-std::exp(-dt/swellTau));
     }
   public:
     bool lightning() {
@@ -203,6 +233,7 @@ struct Engine {
         a->SetAttributeUseFloat("lightning",lightningRemaining);
         a->SetAttributeUseFloat("rain",requestedRain); a->SetAttributeUseFloat("storm",requestedStorm);
         a->SetAttributeUseFloat("wind",requestedWind);
+        a->SetAttributeUseFloat("seaWind",seaWind); a->SetAttributeUseFloat("swellEnergy",swellEnergy);
         a->SetAttributeUseDword("locked",locked); a->SetAttributeUseDword("tornado",requestedTornado);
         a->SetAttributeUseDword("emitted",tornadoEmitted);
         saveConditions(a->VerifyAttributeClass("from"),from);
@@ -221,7 +252,10 @@ struct Engine {
         requestedWind=a->GetAttributeAsFloat("wind"); locked=a->GetAttributeAsDword("locked")!=0;
         requestedTornado=a->GetAttributeAsDword("tornado")!=0; tornadoEmitted=a->GetAttributeAsDword("emitted")!=0;
         from=loadConditions(a->GetAttributeClass("from")); to=loadConditions(a->GetAttributeClass("to"));
-        current=loadConditions(a->GetAttributeClass("current")); return true;
+        current=loadConditions(a->GetAttributeClass("current"));
+        seaWind=a->GetAttributeAsFloat("seaWind",current.speed);
+        swellEnergy=std::clamp(a->GetAttributeAsFloat("swellEnergy",std::max(current.storm,std::clamp((seaWind-8.f)/20.f,0.f,1.f))),0.f,1.f);
+        return true;
     }
   private:
     template<class Attributes> static void saveConditions(Attributes *a, const Conditions &c) {

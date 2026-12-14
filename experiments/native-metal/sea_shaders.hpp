@@ -533,6 +533,18 @@ SeaFootprint modernSeaFootprint(float2 worldXZ) {
     float mn=min(fx,fz),mx=max(fx,fz);
     return {sqrt(mn*clamp(mx,mn,mn*4.5f)),mx};
 }
+// Clamp derivative spikes at steep wave-crest silhouettes against screen-space
+// pixel size in metres so a silhouette quad never erases surface ripples.
+SeaFootprint modernSeaFootprint(SeaO o,constant SeaU& u) {
+    float fx=length(dfdx(o.worldXZ)),fz=length(dfdy(o.worldXZ));
+    if(u.viewport.y>1.f) {
+        float px=max(length(o.viewToEye)/u.viewport.y,.001f);
+        fx=clamp(fx,.85f*px,6.f*px);
+        fz=clamp(fz,.85f*px,6.f*px);
+    }
+    float mn=min(fx,fz),mx=max(fx,fz);
+    return {sqrt(mn*clamp(mx,mn,mn*4.5f)),mx};
+}
 float2 seaNoiseHash22(int2 p) {
     uint2 q=uint2(p)*uint2(1597334677u,3812015801u);
     q=(q^q.yx)*uint2(1597334677u,3812015801u);
@@ -581,7 +593,7 @@ float modernSeaRippleEnvelope(SeaO o,constant SeaU& u,SeaFootprint fp) {
     return base*resolved;
 }
 float modernSeaRippleEnvelope(SeaO o,constant SeaU& u) {
-    return modernSeaRippleEnvelope(o,u,modernSeaFootprint(o.worldXZ));
+    return modernSeaRippleEnvelope(o,u,modernSeaFootprint(o,u));
 }
 float3 modernSeaNormal(SeaO o,float3 coarse,float3 detail,float envelope) {
     float3 n=seaNormalize(o.surfaceNormal);
@@ -1129,7 +1141,7 @@ float2 modernSeaCapillarySlope(SeaO o,constant SeaU& u,float envelope,SeaFootpri
     float2 windDir=modernSeaWindDir(u);
     float2 crossDir=float2(-windDir.y,windDir.x);
     const float c35=.8192f,s35=.5736f;
-    float2 pw=seaWindPosition(o.worldXZ,windDir,u);
+    float2 pw=seaWindPosition(o.worldXZ+float2(.413f,-.682f)*o.worldPos.y,windDir,u);
     float2 pc=float2(c35*pw.x-s35*pw.y,s35*pw.x+c35*pw.y);
     float t=u.seaOpticsParams.x;
 
@@ -1150,7 +1162,7 @@ float2 modernSeaWindSlope(SeaO o,constant SeaU& u,float envelope,SeaFootprint fp
     float strength=envelope*o.t4.w*resolved*smoothstep(.5f,4.f,o.t4.x);
     if(strength<=.001f||seaUnderSurface(o,u))return float2(0.f);
     float2 wind=modernSeaWindDir(u),across=float2(-wind.y,wind.x);
-    float2 p=seaWindPosition(o.worldXZ,wind,u)*float2(.38f,.16f)-float2(u.seaOpticsParams.x*.49f,0.f);
+    float2 p=seaWindPosition(o.worldXZ+float2(.413f,-.682f)*o.worldPos.y,wind,u)*float2(.38f,.16f)-float2(u.seaOpticsParams.x*.49f,0.f);
     float3 wave=seaGradNoiseD(p);
     float steepness=mix(.032f,.088f,saturate(u.seaOpticsParams.y))*(1.f+.38f*wave.x);
     return (wind*wave.y+across*(.16f/.38f)*wave.z)*(strength*steepness);
@@ -1173,7 +1185,7 @@ float3 seaCubeFacetNormal(SeaO o,float3 broad,float3 fine,float envelope,SeaFoot
 }
 float3 modernSeaCubeNormal(SeaO o,constant SeaU& u,texture2d<float> flat,texture3d<float> bump,sampler sampleState,thread float &cell,thread float &returnLight,thread float &toksvigVariance) {
     SeaBumpSamples samples=modernSeaBumps(o,u,flat,bump,sampleState);
-    SeaFootprint fp=modernSeaFootprint(o.worldXZ);
+    SeaFootprint fp=modernSeaFootprint(o,u);
     float detailFade=1.f-smoothstep(.55f,2.40f,fp.aniso);
     cell=mix(.5f,.58f*samples.coarse.a+.42f*samples.fine.a,detailFade); // avoid 4-mip subpixel shimmer from altitude
     // BuildVolumeTexture writes ARGB(blue, green, red): restore world XYZ order.

@@ -100,6 +100,8 @@ class WEATHER_BASE : public Entity
     virtual float GetVisualFloat(uint32_t code) { return GetFloat(code); }
     virtual float GetVisualRainIntensity() { return 0.f; }
     virtual float GetStormStrength() { return 0.f; }
+    virtual float GetSeaWind() { return GetVisualFloat(whf_wind_speed); }
+    virtual float GetSeaSwell() { return 0.f; }
     virtual float GetCloudCoverage() { return .32f; }
     virtual float GetCloudDensity() { return .48f; }
     virtual void AdvanceWeatherHours(float) {}

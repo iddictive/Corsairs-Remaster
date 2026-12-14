@@ -41,9 +41,11 @@ struct SeaSwell
     }
 
     template<class Normal>
-    void blend(float x, float z, float step, float range, float &height, Normal *normal) const
+    void blend(float x, float z, float step, float range, float &height, Normal *normal, float swellEnergy = 0.f) const
     {
-        if (range <= 1.e-5f) return;
+        const float energy = std::clamp(swellEnergy, 0.f, 1.f);
+        const float effectiveRange = std::max(range, energy * 7.5f);
+        if (effectiveRange <= 1.e-5f) return;
         const auto a = simd_clamp((step / length - .35f) / .55f, 0.f, 1.f);
         const auto fade = 1.f - a*a*(3.f-2.f*a);
         const auto angle = kx*x + kz*z - phase;
@@ -53,12 +55,12 @@ struct SeaSwell
         const auto u = simd_max(.5f + .5f*c, 0.f);
         const auto r = simd::sqrt(u);
         const float value = mean + simd_dot(weight, fade * (u*r - mean));
-        const float share = .16f * std::clamp(range * .5f, .25f, 1.f);
-        height += share * (range * value - height);
+        const float share = (.16f + .16f * energy) * std::clamp(effectiveRange * .5f, .25f, 1.f);
+        height += share * (effectiveRange * value - height);
         if (normal)
         {
             const auto slope = -.75f * r * s * weight * fade;
-            const float scale = share * range * std::max(normal->y, 1.e-4f);
+            const float scale = share * effectiveRange * std::max(normal->y, 1.e-4f);
             normal->x = normal->x * (1.f - share) - simd_dot(slope, kx) * scale;
             normal->z = normal->z * (1.f - share) - simd_dot(slope, kz) * scale;
         }

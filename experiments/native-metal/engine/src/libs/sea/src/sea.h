@@ -104,10 +104,11 @@ class SEA : public SEA_BASE
     size_t weatherWaveSampleCount = 0;
     bool weatherWaveProfilesInitialized = false;
     float weatherWaveHeightGain = 1.f;
+    float seaSwellEnergy = 0.f;
     static WeatherWaveProfile ReadWeatherWaveProfile(ATTRIBUTES *attributes);
     void LoadWeatherWaveProfiles();
     void ResetWeatherWaveProfiles();
-    void UpdateWeatherWaveProfile(float wind, float storm, float seconds);
+    void UpdateWeatherWaveProfile(float wind, float storm, float seconds, float swellEnergy = 0.f);
     void LimitWaveAmplitudes();
     void SampleOrdinaryWaves(float x, float z, float &height, CVECTOR *normal, float effectiveStep = 0.f) const;
     SeaShipWake shipWake;

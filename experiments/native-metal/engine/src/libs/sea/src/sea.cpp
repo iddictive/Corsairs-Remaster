@@ -881,7 +881,7 @@ void SEA::SampleOrdinaryWaves(float x, float z, float &height, CVECTOR *normal, 
     } else {
         for (size_t i = 0; i < weatherWaveSampleCount; ++i) sample(weatherWaveSamples[i]);
     }
-    swell.blend(x, z, effectiveStep, totalRange, height, normal);
+    swell.blend(x, z, effectiveStep, totalRange, height, normal, seaSwellEnergy);
 }
 
 // Ordinary waves have a positive mean displacement. Dropping it at
@@ -1433,7 +1433,7 @@ void SEA::LoadWeatherWaveProfiles()
     // authoring refreshes retain weights and the existing move/frame phases.
     if (const auto id = core.GetEntityId("weather"))
         if (auto *weather = static_cast<WEATHER_BASE *>(core.GetEntityPointer(id)))
-            UpdateWeatherWaveProfile(weather->GetVisualFloat(whf_wind_speed), weather->GetStormStrength(), 0.f);
+            UpdateWeatherWaveProfile(weather->GetSeaWind(), weather->GetStormStrength(), 0.f, weather->GetSeaSwell());
 }
 
 void SEA::ResetWeatherWaveProfiles()
@@ -1444,18 +1444,27 @@ void SEA::ResetWeatherWaveProfiles()
     weatherWaveHeightGain = 1.f;
 }
 
-void SEA::UpdateWeatherWaveProfile(float wind, float storm, float seconds)
+void SEA::UpdateWeatherWaveProfile(float wind, float storm, float seconds, float swellEnergy)
 {
     // Missing profiles (older content or location/cabin overrides) preserve the
     // authored Sea2 state. WEATHER never invents a second wave preset here.
     if (weatherWaveProfiles.empty()) return;
-    auto *normal = &weatherWaveProfiles.front();
-    for (auto &profile : weatherWaveProfiles)
-        if (wind > profile.minWind) normal = &profile;
-    // A retiring wind regime keeps its last authored amplitude while fading;
-    // feeding storm wind into a calm formula would itself create a height jump.
-    normal->wind = wind;
+    seaSwellEnergy = std::clamp(swellEnergy, 0.f, 1.f);
     storm = std::clamp(storm, 0.f, 1.f);
+    // Continuously interpolate between adjacent wind-state regimes instead of
+    // snapping at discrete minWind thresholds.
+    size_t lo = 0, hi = 0;
+    for (size_t i = 0; i < weatherWaveProfiles.size(); ++i)
+        if (wind >= weatherWaveProfiles[i].minWind) lo = i;
+    hi = std::min(lo + 1, weatherWaveProfiles.size() - 1);
+    float frac = 0.f;
+    if (hi > lo) {
+        const float span = std::max(0.5f, weatherWaveProfiles[hi].minWind - weatherWaveProfiles[lo].minWind);
+        const float t = std::clamp((wind - weatherWaveProfiles[lo].minWind) / span, 0.f, 1.f);
+        frac = t * t * (3.f - 2.f * t);
+    }
+    weatherWaveProfiles[lo].wind = wind;
+    if (hi != lo) weatherWaveProfiles[hi].wind = wind;
     const float blend = weatherWaveProfilesInitialized ? 1.f - expf(-std::max(0.f, seconds) / 8.f) : 1.f;
     const auto updateWeight = [blend](WeatherWaveProfile &profile, float target) {
         profile.weight += (target - profile.weight) * blend;
@@ -1463,7 +1472,13 @@ void SEA::UpdateWeatherWaveProfile(float wind, float storm, float seconds)
         return profile.weight;
     };
     float total = updateWeight(stormWaveProfile, storm);
-    for (auto &profile : weatherWaveProfiles) total += updateWeight(profile, &profile == normal ? 1.f - storm : 0.f);
+    for (size_t i = 0; i < weatherWaveProfiles.size(); ++i) {
+        float target = 0.f;
+        if (i == lo && i == hi) target = 1.f - storm;
+        else if (i == lo) target = (1.f - frac) * (1.f - storm);
+        else if (i == hi) target = frac * (1.f - storm);
+        total += updateWeight(weatherWaveProfiles[i], target);
+    }
     stormWaveProfile.weight /= total;
     for (auto &profile : weatherWaveProfiles) profile.weight /= total;
     const bool initialize = !weatherWaveProfilesInitialized;
@@ -1605,7 +1620,7 @@ void SEA::Realize(uint32_t dwDeltaTime)
             liveWindAngle=weather->GetVisualFloat(whf_wind_angle);
             storm=weather->GetStormStrength();
             hasWeather=true;
-            UpdateWeatherWaveProfile(wind, storm, waveDeltaTime);
+            UpdateWeatherWaveProfile(weather->GetSeaWind(), storm, waveDeltaTime, weather->GetSeaSwell());
         }
     }
     {

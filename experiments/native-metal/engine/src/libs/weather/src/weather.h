@@ -78,6 +78,8 @@ class WEATHER : public WEATHER_BASE
     float GetVisualSunVisibility() override;
     float GetVisualRainIntensity() override { return visualState.rainIntensity / 5000.f; }
     float GetStormStrength() override { return weatherEngine.local().storm; }
+    float GetSeaWind() override { return weatherEngine.seaWindState(); }
+    float GetSeaSwell() override { return weatherEngine.seaSwellState(); }
     float GetVisualRainDrops() override { return weatherOutside ? visualState.rainIntensity : 0.f; }
     void SetVisualRainDrops(float) override {} // Rain is a consumer.
     float GetCloudCoverage() override { return weatherEngine.local().coverage; }
