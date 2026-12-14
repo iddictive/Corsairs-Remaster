@@ -11,6 +11,7 @@
 #include "shared/sea_tsunami.hpp"
 #include "shared/sea_nuclear_wave.hpp"
 #include "sea_ship_wake.hpp"
+#include "sea_spectrum.hpp"
 #include "sea_swell.hpp"
 #include "sea_impact_wave.hpp"
 #include <array>
@@ -117,6 +118,9 @@ class SEA : public SEA_BASE
     double seaPhaseSeconds = 0.0;
     double rippleAlong = 0.0, rippleAcross = 0.0;
     SeaSwell swell;
+    SeaSpectrum spectrum;
+    std::vector<uint16_t> spectrumUpload;
+    bool spectrumActive = true;
     float waveWindAngle = 0.f;
     float waveWindDirX = 0.f, waveWindDirZ = 1.f;
     bool waveWindInitialized = false;

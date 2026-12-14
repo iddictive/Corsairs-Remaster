@@ -494,6 +494,15 @@ fragment float4 probe_ripple_fs(SeaO o [[stage_in]], constant SeaU& u [[buffer(1
         [enc setFragmentTexture:cTex atIndex:17];
         [enc setFragmentTexture:depthClearTex atIndex:18];
         [enc setFragmentTexture:depthClearTex atIndex:19];
+        static id<MTLTexture> specDummy = nil;
+        if (!specDummy) {
+            auto sd = [MTLTextureDescriptor new];
+            sd.textureType = MTLTextureType2DArray; sd.pixelFormat = MTLPixelFormatRGBA16Float;
+            sd.width = 1; sd.height = 1; sd.arrayLength = 3; sd.mipmapLevelCount = 1;
+            sd.storageMode = MTLStorageModeShared; sd.usage = MTLTextureUsageShaderRead;
+            specDummy = [dev newTextureWithDescriptor:sd];
+        }
+        [enc setFragmentTexture:specDummy atIndex:20];
         for (unsigned i = 0; i < u.lampCount; ++i) [enc setFragmentTexture:lampMap atIndex:28+i];
         [enc setFragmentTexture:skyFogEnv atIndex:26];
         [enc setFragmentTexture:localVol atIndex:27];

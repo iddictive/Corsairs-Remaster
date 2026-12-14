@@ -653,6 +653,16 @@ struct Device : storm_render::Device {
  simd_float3 clusterViewEye{};
  id<MTLTexture> missileVfxAtlas=nil; bool missileVfxAtlasTried=false,missileVfxTicked=false,missileVfxCameraValid=false,missileVfxDrawn=false;
  uint64_t missileVfxSea=0; simd_float4x4 missileVfxView{},missileVfxProjection{}; simd_float3 missileVfxOrigin{}; MTLViewport missileVfxViewport{};
+ id<MTLTexture> seaSpectrumRing[3]={nil,nil,nil}; unsigned seaSpectrumSlot=0;
+ id<MTLTexture> seaSpectrumTex=nil,seaSpectrumDummy=nil; bool seaSpectrumMipDirty=false;
+ id<MTLTexture> ensureSeaSpectrumDummy(){
+  if(!seaSpectrumDummy){
+   auto d=[MTLTextureDescriptor new];d.textureType=MTLTextureType2DArray;d.pixelFormat=MTLPixelFormatRGBA16Float;d.width=1;d.height=1;d.arrayLength=3;d.mipmapLevelCount=1;d.storageMode=MTLStorageModeShared;d.usage=MTLTextureUsageShaderRead;
+   seaSpectrumDummy=[metal newTextureWithDescriptor:d];
+   uint16_t zeros[4]={};for(NSUInteger s=0;s<3;++s)[seaSpectrumDummy replaceRegion:MTLRegionMake2D(0,0,1,1) mipmapLevel:0 slice:s withBytes:zeros bytesPerRow:8 bytesPerImage:0];
+  }
+  return seaSpectrumDummy;
+ }
  std::array<uint32_t,storm_metal::AuthoredSeaFill::bins> deckSkyBins{};float deckSkyYaw=0.f;bool deckSkyReady=false;
  storm_metal::ShipDeckDrawScope shipDeck;
  simd_float4 rainBody{};
@@ -2487,6 +2497,10 @@ storm_render::Result applyStateLegacy(uint64_t shaderKey,id<MTLLibrary> shaderLi
   }
  }
  if(modernWater&&(kind==SeaShaderKind::Sea2||kind==SeaShaderKind::Sea3||kind==SeaShaderKind::Sun)){
+  if(seaSpectrumTex&&seaSpectrumMipDirty){
+   flushPendingClear();finish();if(!command)command=[queue commandBuffer];
+   if(command){auto blit=[command blitCommandEncoder];[blit generateMipmapsForTexture:seaSpectrumTex];[blit endEncoding];seaSpectrumMipDirty=false;}
+  }
   if(prepareSeaScene(uniforms)&&kind!=SeaShaderKind::Sun)
    seaLensInput=storm_metal::SeaLensInput::make(uniforms.sunScreen,uniforms.solarSpectrum.xyz,
      uniforms.pc[31].w,stormBlend,uniforms.projection.columns[1].y,cinematic,lightShaftsEnabled);
@@ -2508,7 +2522,10 @@ storm_render::Result applyStateLegacy(uint64_t shaderKey,id<MTLLibrary> shaderLi
  if(modernPass&&kind==SeaShaderKind::Sea2){
   bindShadowTexture(seaShadows?landShadow.map:nil,18);
   bindShadowTexture(seaShadows?landShadow.farMap:nil,19);
+  [encoder setFragmentTexture:(seaSpectrumTex?:ensureSeaSpectrumDummy()) atIndex:20];
   if(uniforms.lampCount)[encoder setFragmentTextures:lampMaps withRange:NSMakeRange(28,8)];
+ }else if(modernPass&&kind==SeaShaderKind::Sun){
+  [encoder setFragmentTexture:(seaSpectrumTex?:ensureSeaSpectrumDummy()) atIndex:20];
  }
 	 decltype(vertices) indices{};if(indexData){indices=submissionBuffer(indexData,size_t(primitives)*3*(indexFormat==storm_render::IndexFormat::UInt32?4:2));if(!indices.buffer)return storm_render::result::outOfMemory;}
  auto draw=[&](id<MTLRenderCommandEncoder>e){if(indexData)[e drawIndexedPrimitives:MTLPrimitiveTypeTriangle indexCount:primitives*3 indexType:indexFormat==storm_render::IndexFormat::UInt32?MTLIndexTypeUInt32:MTLIndexTypeUInt16 indexBuffer:indices.buffer indexBufferOffset:indices.offset instanceCount:1 baseVertex:base baseInstance:0];else [e drawPrimitives:MTLPrimitiveTypeTriangle vertexStart:0 vertexCount:primitives*3];};draw(encoder);
@@ -3504,6 +3521,34 @@ extern "C" bool StormMetalSetSeaDrawMatrices(void*pointer,const float physicalWv
  if(!pointer||!physicalWvp||!logicalWvp)return false;auto*d=static_cast<Device*>(static_cast<storm_render::Device*>(pointer));auto&b=d->seaMatrixBridge;b.valid=false;
  if(!d->seaBridgeCurrent())return false;for(unsigned i=0;i<16;++i)if(!std::isfinite(physicalWvp[i])||!std::isfinite(logicalWvp[i]))return false;
  std::memcpy(b.physical,physicalWvp,sizeof(b.physical));std::memcpy(b.logical,logicalWvp,sizeof(b.logical));b.valid=true;return true;
+}
+extern "C" bool StormMetalPublishSeaSpectrum(void*pointer,const uint16_t*rgba16fSlices,uint32_t width,uint32_t height,uint32_t sliceCount){
+ if(!pointer||!rgba16fSlices||!width||!height||sliceCount!=3u)return false;
+ auto*d=static_cast<Device*>(static_cast<storm_render::Device*>(pointer));
+ if(!d->metal)return false;
+ const unsigned slot=(d->seaSpectrumSlot++)%3u;
+ id<MTLTexture> tex=d->seaSpectrumRing[slot];
+ if(!tex||tex.width!=width||tex.height!=height||tex.arrayLength!=sliceCount){
+  auto desc=[MTLTextureDescriptor new];
+  desc.textureType=MTLTextureType2DArray;
+  desc.pixelFormat=MTLPixelFormatRGBA16Float;
+  desc.width=width;desc.height=height;desc.arrayLength=sliceCount;
+  desc.mipmapLevelCount=static_cast<NSUInteger>(std::floor(std::log2(std::max(width,height))))+1u;
+  desc.storageMode=MTLStorageModeShared;
+  desc.usage=MTLTextureUsageShaderRead;
+  tex=[d->metal newTextureWithDescriptor:desc];
+  d->seaSpectrumRing[slot]=tex;
+ }
+ if(!tex)return false;
+ const size_t sliceBytes=size_t(width)*size_t(height)*4u*sizeof(uint16_t);
+ for(uint32_t s=0;s<sliceCount;++s){
+  [tex replaceRegion:MTLRegionMake2D(0,0,width,height) mipmapLevel:0 slice:s
+           withBytes:reinterpret_cast<const uint8_t*>(rgba16fSlices)+size_t(s)*sliceBytes
+         bytesPerRow:width*8u bytesPerImage:0];
+ }
+ d->seaSpectrumTex=tex;
+ d->seaSpectrumMipDirty=true;
+ return true;
 }
 extern "C" uint32_t StormMetalBeginSeaReflectionCube(void*pointer,void*texture,uint32_t faces,uint32_t dirtyFaces,const float*origin){
  if(!pointer||!texture)return 0u;
