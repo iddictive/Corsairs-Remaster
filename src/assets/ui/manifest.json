@@ -186,15 +186,17 @@
     },
     "RESOURCE/Textures/INTERFACES/Maps/map_seamless.tga.tx": {
       "source": "map-seamless.png",
-      "source_sha256": "92a73a5337f08800e0e859b85f22c4941d5a61f469bb6f2806f7d0e272e42c25",
+      "source_sha256": "8334595bf1ba8bf5afaf8b9483b85d4def5f914640514b2919e39ab3750171f8",
+      "art_source": "map-seamless-art.png",
+      "art_source_sha256": "ab15343e84904da9fddeb7ad66ff9fd3bda082c7682bfdb95f7c27d8c99d3b61",
       "prepared": "map-seamless.tga.tx",
-      "sha256": "70d4e90f44092fa504e2ea251a8b35a3847f5739aa705dd96f41966bd7a1ee3c",
+      "sha256": "b5079e65dd5d6650ac04743cbc31f90c172ebeeccfb75487e843f84b6f2da653",
       "dimensions": [2048, 2048],
       "source_dimensions": [2048, 2048],
       "format": "A8R8G8B8",
       "consumer": "MapBest.c MAIN_BACK paper chart synchronized 1:1 with SeamlessSea [-1150..1150] world coordinates",
-      "generation": "deterministic cartographic projection from SeamlessSeaChart geometry + stock map_good parchment/ornaments",
-      "preparation": "python3 src/assets/ui/prepare_seamless_map.py; project all 19 SeamlessSeaChart bodies onto screen-aligned [19..789]/799 x [20..550]/560 frame; encode BGRA A8R8G8B8 2048x2048 with 12 LANCZOS mips."
+      "generation": "built-in imagegen 17th-century copperplate & watercolor nautical chart registered 1:1 to SeamlessSeaChart coastline guide + shield-aware Cyrillic calligraphy",
+      "preparation": "python3 src/assets/ui/prepare_seamless_map.py; composite shield-cleared Cyrillic titles onto map-seamless-art.png [19..789]/799 x [20..550]/560 frame; encode BGRA A8R8G8B8 2048x2048 with 12 LANCZOS mips."
     }
   }
 }

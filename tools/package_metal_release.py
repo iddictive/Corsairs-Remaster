@@ -66,7 +66,7 @@ def package(
     changelog: Path,
     installation_text: Path,
     *,
-    dmg_format: str = "ULMO",
+    dmg_format: str = "ULFO",
     optimize: bool = True,
     verbose: bool = False,
 ) -> None:
@@ -230,8 +230,8 @@ def main() -> None:
         "--format",
         dest="dmg_format",
         choices=VALID_DMG_FORMATS,
-        default="ULMO",
-        help="hdiutil DMG compression format: ULMO (LZMA, smallest, default), ULFO (LZFSE, fastest), UDZO (zlib)",
+        default="ULFO",
+        help="hdiutil DMG compression format: ULFO (LZFSE, multi-core fast default), ULMO (LZMA, smallest/slow), UDZO (zlib)",
     )
     parser.add_argument(
         "--no-optimize",
