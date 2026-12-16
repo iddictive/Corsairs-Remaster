@@ -818,7 +818,7 @@ GEOM::GEOM(const char *fname, const char *lightname, GEOM_SERVICE &_srv, int32_t
             const bool contact=covers[o]!=island_geometry::Cover::none && objectFaces.front().v[0].uv[4]!=0.f;
             if(!contact && objectFaces.front().appearanceOnly)continue;
             if(!contact && std::none_of(objectFaces.begin(),objectFaces.end(),[&](const auto&f){
-                return surface.splitEdge(f.v[0],f.v[1])||surface.splitEdge(f.v[1],f.v[2])||surface.splitEdge(f.v[2],f.v[0]);
+                return surface.splitEdge(f.v[0],f.v[1])||surface.splitEdge(f.v[1],f.v[2])||surface.splitEdge(f.v[2],f.v[0])||surface.smoothsNormal(f);
             }))continue;
             const auto& original=vbuff[object[o].vertex_buff];
             bool valid=true;

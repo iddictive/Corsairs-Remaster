@@ -200,10 +200,10 @@ fragment float4 missile_vfx_fs(O i [[stage_in]], constant V& view [[buffer(0)]],
   float3 relEye=view.eye.xyz-a.positionSize.xyz;
   float3 ro=float3(dot(relEye,right)/W, dot(relEye,up)/W, dot(relEye,axis)/H);
   float3 rd=float3(dot(rdW,right)/W, dot(rdW,up)/W, dot(rdW,axis)/H);
-  // Use front faces when camera is outside the plume box so horizon water behind the box
-  // never depth-clips the flame; switch to back faces only if the camera enters the box.
+  // Use front faces when camera is outside the volume box so horizon water behind the box
+  // never depth-clips the raymarch; switch to back faces whenever the camera enters any volume box.
   bool eyeInside=max(abs(ro.x), max(abs(ro.y), abs(ro.z))) < 1.02;
-  bool useBackFace=isPlume && eyeInside;
+  bool useBackFace=eyeInside;
   if(useBackFace ? (faceDot<=0.) : (faceDot>=0.)) discard_fragment();
   float3 safeRd=select(rd, float3(1e-6), abs(rd)<1e-6);
   float3 invRd=1./safeRd;
@@ -229,16 +229,17 @@ fragment float4 missile_vfx_fs(O i [[stage_in]], constant V& view [[buffer(0)]],
     float n1=missile_noise(float2(q.x*3.0+q.y*1.4, d*8.5-i.params.w*2.8));
     float n2=missile_noise(float2(q.y*5.5-q.x*2.2, d*16.0-i.params.w*4.2));
     float turb=n1*.60+n2*.40;
-    // Parabolic bow shock cap wrapping the nosecone (d ~ 0.12..0.30) into a tapered plasma wake.
-    float bowR=mix(.06, .76, pow(clamp((d-.08)/.85, 0., 1.), .52));
-    float bowThick=mix(.14, .26, d);
+    // Parabolic bow shock cap wrapping the nosecone (d ~ 0.12..0.30) into a tapered plasma wake,
+    // strictly bounded inside the inscribed cylinder r < 0.80 so slab walls never clip into a flat rectangle.
+    float bowR=mix(.05, .48, pow(clamp((d-.08)/.85, 0., 1.), .55));
+    float bowThick=mix(.09, .18, d);
     float shell=exp(-pow((r-bowR)/bowThick, 2.));
-    float frontFade=smoothstep(.07, .22, d);
-    float rearFade=1.-smoothstep(.80, .98, d);
-    float noseCap=exp(-dot(float3(q.xy/.32, (d-.23)/.085), float3(q.xy/.32, (d-.23)/.085)))*frontFade;
-    float axialEnv=smoothstep(.07, .22, d)*pow(1.-smoothstep(.28, .92, d), 1.45);
-    float boxFade=1.-smoothstep(.66, .95, r);
-    float dens=max(shell*axialEnv*(.55+.75*turb), noseCap*1.35)*boxFade*frontFade*rearFade;
+    float frontFade=smoothstep(.08, .24, d);
+    float rearFade=1.-smoothstep(.74, .95, d);
+    float noseCap=exp(-dot(float3(q.xy/.28, (d-.23)/.080), float3(q.xy/.28, (d-.23)/.080)))*frontFade;
+    float axialEnv=smoothstep(.08, .24, d)*pow(1.-smoothstep(.26, .88, d), 1.55);
+    float boxFade=1.-smoothstep(.48, .80, r);
+    float dens=max(shell*axialEnv*(.55+.75*turb), noseCap*1.25)*boxFade*frontFade*rearFade;
     float dA=clamp(dens*i.color.a*stepNorm*3.2, 0., 1.);
     if(dA<.001) continue;
     float3 tint=mix(i.color.rgb, float3(1.,.62,.24), hot*.18*(1.-noseCap*.7));
@@ -829,22 +830,6 @@ public:
     void reentry(simd_float3 head, simd_float3 direction, float speed, float heat, unsigned style, uint32_t seed, float bodyLength, float bodyRadius) {
         if(style>1) return;
         motor(head,direction,MissileVfxType::OreshnikReentry,speed,heat,style,seed,{0,0,0},-1.f,bodyLength,bodyRadius,head.y);
-        if(!canAddSecondary() || !finite(head) || !std::isfinite(heat)) return;
-        const float hot=std::clamp((heat-.12f)/.45f,0.f,1.f);
-        const float glow=hot*hot*(3.f-2.f*hot);
-        if(glow<=0.f) return;
-        // A tapered, gently evolving hot envelope is attached to the nose
-        // and aligned with flight at every distance, in the existing pass.
-        const float directionLength=simd_length(direction);
-        if(!std::isfinite(directionLength) || directionLength<1e-4f) return;
-        const auto axis=direction/directionLength;
-        const float length=(style==1 ? 20.f : 13.f)*(.65f+.35f*glow);
-        const float width=(style==1 ? 4.8f : 3.1f)*(.65f+.35f*glow);
-        const float phase=float(seed&65535u)*(6.2831853f/65536.f);
-        const float motion=phase+1.1f*std::sin(float(reentryClock)*(6.2831853f/1024.f)*1200.f+phase);
-        heads.push_back({simd_make_float4(head-axis*(length*.36f),width),simd_make_float4(axis,length*.5f),
-            {.4f,hot,6,motion},{1.f,.38f+.46f*glow,.14f+.36f*glow,.44f*glow}});
-        ++secondaryCount;
     }
     // One instantaneous lateral attitude-motor jet. Caller supplies the
     // actual outward exhaust direction and controls the short firing window.
@@ -954,7 +939,16 @@ public:
         // Render copies only, after rebasing. The shader premultiplies once.
         for(auto& sprite:sortedSprites) {
             const auto center=sprite.positionSize.xyz;
-            if(sprite.params.z<.5f || (sprite.params.z>3.5f && sprite.params.z<4.5f)) {
+            if(sprite.params.z<.5f) {
+                const auto baseLight=lighting.transport(eye,center);
+                const auto flashLight=lighting.scatter(eye,center,worldOrigin);
+                const float progress=std::clamp(sprite.params.x/std::max(.1f,sprite.params.y),0.f,1.f);
+                const float u=std::clamp((progress-.18f)/.54f,0.f,1.f);
+                const float coldFade=1.f-u*u*(3.f-2.f*u);
+                const auto effectiveRgb=baseLight.xyz+(flashLight.xyz-baseLight.xyz)*coldFade;
+                sprite.color.xyz*=effectiveRgb;
+                sprite.color.w*=baseLight.w;
+            } else if(sprite.params.z>3.5f && sprite.params.z<4.5f) {
                 const auto light=lighting.scatter(eye,center,worldOrigin);
                 sprite.color.xyz*=light.xyz;
                 sprite.color.w*=light.w;

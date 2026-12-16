@@ -2266,6 +2266,11 @@ int32_t DX9RENDER::GetVertexBufferFVF(int32_t id)
 //################################################################################
 int32_t DX9RENDER::CreateIndexBuffer(size_t size, uint32_t dwUsage)
 {
+    return CreateIndexBuffer(size, dwUsage, storm_render::IndexFormat::UInt16);
+}
+
+int32_t DX9RENDER::CreateIndexBuffer(size_t size, uint32_t dwUsage, storm_render::IndexFormat format)
+{
     int32_t b;
     for (b = 0; b < MAX_BUFFERS; b++)
         if (IndexBuffers[b].buff == nullptr)
@@ -2277,13 +2282,13 @@ int32_t DX9RENDER::CreateIndexBuffer(size_t size, uint32_t dwUsage)
         return -1;
     }
 
-    // renderDevice->CreateIndexBuffer(size, D3DUSAGE_WRITEONLY, D3DFMT_INDEX16,
     if (CHECKD3DERR(
-            renderDevice->CreateIndexBuffer(size, dwUsage, storm_render::IndexFormat::UInt16, &IndexBuffers[b].buff)))
+            renderDevice->CreateIndexBuffer(size, dwUsage, format, &IndexBuffers[b].buff)))
         return -1;
 
     IndexBuffers[b].size = size;
     IndexBuffers[b].dwUsage = dwUsage;
+    IndexBuffers[b].format = format;
 
     return b;
 }
@@ -2736,7 +2741,7 @@ void DX9RENDER::RestoreRender()
         }
         if (IndexBuffers[b].buff)
         {
-            CHECKD3DERR(renderDevice->CreateIndexBuffer(IndexBuffers[b].size, IndexBuffers[b].dwUsage, storm_render::IndexFormat::UInt16, &IndexBuffers[b].buff));
+            CHECKD3DERR(renderDevice->CreateIndexBuffer(IndexBuffers[b].size, IndexBuffers[b].dwUsage, IndexBuffers[b].format, &IndexBuffers[b].buff));
         }
     }
     int32_t num_stages;

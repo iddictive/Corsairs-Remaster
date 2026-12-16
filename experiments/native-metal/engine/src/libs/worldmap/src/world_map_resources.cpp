@@ -40,6 +40,20 @@ std::string ResourceKey(const char *path)
     return key;
 }
 
+std::string LowerIdentifier(const char *name, bool stripUnderscores = false)
+{
+    std::string out;
+    if (!name) return out;
+    for (const char *p = name; *p; ++p)
+    {
+        char c = *p;
+        if (stripUnderscores && c == '_') continue;
+        if (c >= 'A' && c <= 'Z') c += 'a' - 'A';
+        out.push_back(c);
+    }
+    return out;
+}
+
 struct TexturePathScope
 {
     VGEOMETRY *geometry;
@@ -194,9 +208,116 @@ class StaticAssets
     bool PublishAtlas(ATTRIBUTES &target) const { return atlas.Publish(target); }
     const storm_sea_atlas::Layout *Atlas() const { return atlas.Active() ? &atlas : nullptr; }
 
+    bool SyncIslandCoordinates(VGEOMETRY *geometry, ATTRIBUTES &world)
+    {
+        if (!atlas.Active() || !geometry) return false;
+        auto *base = Geometry(geometry, atlas.ChartBase().c_str());
+        if (!base) return false;
+        GEOS::INFO info{};
+        base->GetInfo(info);
+        std::unordered_map<std::string, CVECTOR> locators;
+        std::unordered_map<std::string, CVECTOR> strippedLocators;
+        locators.reserve(size_t(std::max(0, info.nlabels)) * 2u);
+        strippedLocators.reserve(size_t(std::max(0, info.nlabels)) * 2u);
+        for (int32_t i = 0; i < info.nlabels; ++i)
+        {
+            GEOS::LABEL label{};
+            base->GetLabel(i, label);
+            if (!label.name || !label.name[0] || !label.group_name) continue;
+            const bool isLabel = storm::iEquals(label.group_name, "labels");
+            const bool isQuest = storm::iEquals(label.group_name, "quests");
+            const bool isMerchant = storm::iEquals(label.group_name, "merchant");
+            const bool isIsland = storm::iEquals(label.group_name, "islands");
+            if (!isLabel && !isQuest && !isMerchant && !isIsland) continue;
+            const CVECTOR pos = reinterpret_cast<const CMatrix *>(label.m)->Pos();
+            const auto exactKey = LowerIdentifier(label.name, false);
+            const auto compactKey = LowerIdentifier(label.name, true);
+            // Prefer explicit 'labels' group coordinates when multiple groups share a name.
+            if (isLabel || locators.find(exactKey) == locators.end())
+                locators[exactKey] = pos;
+            if (isLabel || strippedLocators.find(compactKey) == strippedLocators.end())
+                strippedLocators[compactKey] = pos;
+        }
+        if (const auto it = locators.find("bridge_town"); it != locators.end())
+        {
+            locators["bridgetown_town"] = it->second;
+            strippedLocators["bridgetowntown"] = it->second;
+        }
+
+        auto *islands = world.VerifyAttributeClass("islands");
+        for (const auto &region : atlas.Regions())
+        {
+            auto *islandAttr = islands->VerifyAttributeClass(region.id.c_str());
+            auto *pos = islandAttr->VerifyAttributeClass("position");
+            pos->SetAttributeUseFloat("x", static_cast<float>(region.mapOrigin[0]));
+            pos->SetAttributeUseFloat("z", static_cast<float>(region.mapOrigin[1]));
+        }
+
+        for (uint32_t i = 0; i < islands->GetAttributesNum(); ++i)
+        {
+            auto *islandAttr = islands->GetAttributeClass(i);
+            if (!islandAttr) continue;
+            const char *islandName = islandAttr->GetThisName();
+            if (islandName && !atlas.FindRegion(islandName))
+            {
+                const auto key = LowerIdentifier(islandName, false);
+                if (const auto it = locators.find(key); it != locators.end())
+                {
+                    auto *pos = islandAttr->VerifyAttributeClass("position");
+                    pos->SetAttributeUseFloat("x", it->second.x);
+                    pos->SetAttributeUseFloat("z", it->second.z);
+                }
+            }
+            for (uint32_t j = 0; j < islandAttr->GetAttributesNum(); ++j)
+            {
+                auto *sub = islandAttr->GetAttributeClass(j);
+                if (!sub) continue;
+                const char *subName = sub->GetThisName();
+                if (!subName || storm::iEquals(subName, "position")) continue;
+                auto *subPos = sub->GetAttributeClass("position");
+                if (!subPos) continue;
+                const auto exactKey = LowerIdentifier(subName, false);
+                auto it = locators.find(exactKey);
+                if (it == locators.end())
+                {
+                    const auto compactKey = LowerIdentifier(subName, true);
+                    const auto cit = strippedLocators.find(compactKey);
+                    if (cit != strippedLocators.end())
+                    {
+                        subPos->SetAttributeUseFloat("x", cit->second.x);
+                        subPos->SetAttributeUseFloat("z", cit->second.z);
+                    }
+                }
+                else
+                {
+                    subPos->SetAttributeUseFloat("x", it->second.x);
+                    subPos->SetAttributeUseFloat("z", it->second.z);
+                }
+            }
+        }
+
+        if (const auto shore35 = locators.find("shore35"); shore35 != locators.end())
+        {
+            if (auto *labelsAttr = world.GetAttributeClass("labels"))
+            {
+                if (auto *fortOrange = labelsAttr->GetAttributeClass("FortOrange_town"))
+                {
+                    if (auto *anchor = fortOrange->GetAttributeClass("anchor"))
+                    {
+                        anchor->SetAttributeUseFloat("x", shore35->second.x + 28.0f);
+                        anchor->SetAttributeUseFloat("z", shore35->second.z + 16.0f);
+                    }
+                }
+            }
+        }
+        world.SetAttributeUseDword("seamlessCoordsSynced", 1);
+        return true;
+    }
+
     void UpgradeChart(VGEOMETRY *geometry, ATTRIBUTES &world)
     {
         if (!atlas.Active()) return;
+        SyncIslandCoordinates(geometry, world);
         if (const char *identity = world.GetAttribute("seaAtlasRecipe"))
         {
             if (atlas.Identity() != identity)
@@ -329,9 +450,14 @@ class WdmStaticResources final : public Entity
     uint64_t ProcessMessage(MESSAGE &message) override
     {
         const auto command = message.String();
-        if (command != "IslandOrigins" && command != "SeaAtlas" && command != "SeaAtlasFrame" && command != "SeaRoute" && command != "SeaLocator" && command != "AutopilotSpeedProfile" && command != "LegacySeaGeometry" && command != "ClearLegacySeaGeometry") return 0;
+        if (command != "IslandOrigins" && command != "SeaAtlas" && command != "SeaAtlasFrame" && command != "SeaRoute" &&
+            command != "SeaLocator" && command != "AutopilotSpeedProfile" && command != "LegacySeaGeometry" &&
+            command != "ClearLegacySeaGeometry" && command != "SyncIslandCoordinates")
+            return 0;
         auto *target = message.AttributePointer();
         if (!target) return 0;
+        if (command == "SyncIslandCoordinates")
+            return assets->SyncIslandCoordinates(geometry, *target) ? 1 : 0;
         if (command == "ClearLegacySeaGeometry")
         {
             geometry->ConfigureLegacySeaGeometry(nullptr);

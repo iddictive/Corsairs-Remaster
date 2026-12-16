@@ -1,9 +1,9 @@
 ---
 id: HARPOON-01
 title: Fix harpoon infinite rope stretch and enable genuine mid-flight towing
-status: backlog
+status: implemented
 owner: ship-ordnance
-updated_at: 2026-12-03
+updated_at: 2026-12-14
 source: owner-live-test-20261203
 evidence: experiments/native-metal/engine/src/libs/ship/src/phonk_ordnance.cpp
 ---

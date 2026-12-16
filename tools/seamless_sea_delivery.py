@@ -16,12 +16,13 @@ from prepare_seamless_sea_assets import OUTPUT, OWNER
 
 SCRIPTS = tuple("PROGRAM/" + name for name in (
     "battle_interface/BattleInterface.c", "scripts/companions.c",
-    "scripts/islandships.c", "sea_ai/AIFantom.c", "sea_ai/AIFort.c",
+    "scripts/islandships.c", "scripts/sea_autopilot.c",
+    "sea_ai/AIFantom.c", "sea_ai/AIFort.c",
     "sea_ai/AISea.c", "sea_ai/AIShip.c", "sea_ai/direct_sailing.c",
-    "sea_ai/sea.c", "sea_ai/sea_traffic.c", "worldmap/worldmap.c",
-    "worldmap/worldmap_coords.c", "worldmap/worldmap_encgen.c",
-    "worldmap/worldmap_events.c", "worldmap/worldmap_globals.c",
-    "worldmap/worldmap_reload.c",
+    "sea_ai/sea.c", "sea_ai/sea_traffic.c", "seadogs.c",
+    "worldmap/worldmap.c", "worldmap/worldmap_coords.c",
+    "worldmap/worldmap_encgen.c", "worldmap/worldmap_events.c",
+    "worldmap/worldmap_globals.c", "worldmap/worldmap_reload.c",
 ))
 
 
@@ -113,3 +114,24 @@ def prepare(state, engine: Path):
     changes.update(inputs)
     changes.update(gameplay_sources.prepare_delivery(state.resources, source_set, state=state))
     return changes
+
+
+def apply_runtime(runtime: Path, engine: Path) -> int:
+    from delivery_state import DeliveryState, transact
+    state = DeliveryState(runtime)
+    changes = prepare(state, engine)
+    changes[state.receipt] = state.change()
+    return transact(changes)
+
+
+if __name__ == "__main__":
+    import argparse
+    parser = argparse.ArgumentParser(description="Deliver activated seamless-sea assets into a runtime directory.")
+    parser.add_argument("--apply-runtime", type=Path, required=True, metavar="RUNTIME")
+    parser.add_argument("--engine", type=Path,
+                        default=metal_engine_source.METAL / ".cache/build/bin/engine-1",
+                        metavar="ENGINE")
+    args = parser.parse_args()
+    written = apply_runtime(args.apply_runtime.resolve(), args.engine.resolve())
+    print(f"Seamless sea runtime: {written} files updated" if written else "Seamless sea runtime: up to date")
+

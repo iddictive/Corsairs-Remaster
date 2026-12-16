@@ -24,7 +24,7 @@ struct EffectLighting : SmokeLighting, VisualLightFrame {
             if(d2>=range*range) continue;
             const float edge=1.f-d2/(range*range);
             const float falloff=edge*edge/(light.attenuation.x+light.attenuation.z*d2);
-            result.xyz+=light.diffuse.xyz*std::sqrt(falloff);
+            result.xyz+=light.diffuse.xyz*(falloff*result.w);
         }
         return result;
     }

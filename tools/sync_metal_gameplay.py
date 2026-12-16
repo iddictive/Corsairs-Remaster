@@ -36,6 +36,13 @@ def digest(data):
     return hashlib.sha256(data).hexdigest()
 
 
+def installed_app_accessible():
+    try:
+        return INSTALLED_APP.is_dir() and (INSTALLED_APP / "Contents/Resources").is_dir()
+    except PermissionError:
+        return False
+
+
 def compiler_ready():
     built = METAL / ".cache/build/bin/engine-1"
     return metal_engine_source.ready(built, ENGINE)
@@ -276,7 +283,7 @@ def delivery_content(target_root, sources=None):
 
 def apply(changes, paths=None, source_set=None, assets=None, *, wait_seconds=0):
     guard = nullcontext()
-    if INSTALLED_APP.is_dir():
+    if installed_app_accessible():
         guard = player_guard(INSTALLED_APP, wait_seconds=wait_seconds)
     elif wait_seconds:
         require_idle(wait_seconds)
@@ -290,14 +297,14 @@ def apply_locked(changes, paths=None, source_set=None, assets=None):
     app_resources = INSTALLED_APP / "Contents/Resources"
     source_set = gameplay_sources.read(source_paths(paths, assets)) if source_set is None else source_set
     runtime_state = DeliveryState(TARGET)
-    app_state = DeliveryState(app_resources, INSTALLED_APP) if INSTALLED_APP.is_dir() else None
+    app_state = DeliveryState(app_resources, INSTALLED_APP) if installed_app_accessible() else None
     runtime_managed, app_managed, variant_inputs = {}, {}, {}
     if plan(paths=paths, source_set=source_set, state=runtime_state, managed=runtime_managed, inputs=variant_inputs, assets=assets) != changes:
         raise RuntimeError("Concurrent gameplay plan change; no files changed")
     if app_state is not None:
         plan(app_resources, paths, source_set, app_state, app_managed, variant_inputs, assets=assets)
     engines = [ENGINE]
-    if INSTALLED_APP.is_dir():
+    if installed_app_accessible():
         engines.append(INSTALLED_APP / "Contents/MacOS/metal-engine")
     holders = subprocess.run(["/usr/sbin/lsof", "-t", "--", *map(str, engines)],
                              capture_output=True, text=True, check=False)
@@ -343,7 +350,7 @@ def main():
         print(f"Metal gameplay: {len(changes)} files pending; compiler {'ready' if ready else 'build/stage pending'}")
         for path in sorted(changes):
             print(path)
-        if INSTALLED_APP.is_dir():
+        if installed_app_accessible():
             installed_changes = plan(INSTALLED_APP / "Contents/Resources", args.path, source_set, assets=args.asset)
             print(f"Installed Metal gameplay: {len(installed_changes)} files pending")
             for path in sorted(installed_changes):

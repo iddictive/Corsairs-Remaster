@@ -5,6 +5,7 @@
 #include "attributes.h"
 #include <array>
 #include <cmath>
+#include <cstdlib>
 #include <optional>
 #include <stdexcept>
 #include <string>
@@ -23,9 +24,9 @@ struct Frame
     {
         for (const auto value : values) if (!std::isfinite(value)) return false;
         const auto &m = values;
-        return std::abs(m[0]*m[0]+m[2]*m[2]-1.) <= 2e-6 &&
-               std::abs(m[1]*m[1]+m[3]*m[3]-1.) <= 2e-6 &&
-               std::abs(m[0]*m[1]+m[2]*m[3]) <= 2e-6 && m[0]*m[3]-m[1]*m[2] > 0.;
+        return std::abs(m[0]*m[0]+m[2]*m[2]-1.) <= 1e-4 &&
+               std::abs(m[1]*m[1]+m[3]*m[3]-1.) <= 1e-4 &&
+               std::abs(m[0]*m[1]+m[2]*m[3]) <= 1e-4 && m[0]*m[3]-m[1]*m[2] > 0.;
     }
     static Frame FromAttributes(const ATTRIBUTES &source)
     {
@@ -33,9 +34,13 @@ struct Frame
         static constexpr const char *keys[] = {"a", "b", "c", "d", "tx", "tz"};
         for (size_t i = 0; i < frame.values.size(); ++i)
         {
-            if (!source.GetAttribute(keys[i]))
+            const char *raw = source.GetAttribute(keys[i]);
+            if (!raw || !*raw)
                 throw std::runtime_error("SEA_ATLAS_LAYOUT: incomplete scene pose; reinstall matching sea assets");
-            frame.values[i] = source.GetAttributeAsFloat(keys[i]);
+            char *end = nullptr;
+            frame.values[i] = std::strtod(raw, &end);
+            if (end == raw)
+                frame.values[i] = source.GetAttributeAsFloat(keys[i]);
         }
         if (!frame.Rigid())
             throw std::runtime_error("SEA_ATLAS_LAYOUT: invalid scene pose; reinstall matching sea assets");

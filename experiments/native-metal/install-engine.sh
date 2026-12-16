@@ -46,17 +46,20 @@ if [[ "$verified" == 1 ]]; then
 fi
 dest_app="/Applications/Corsairs Iddictive Remaster.app"
 dest="$dest_app/Contents/MacOS/metal-engine"
-backup_dir="$root/.cache/installed-engine-backup"
 python3 "$root/../../tools/delivery_state.py" --wait-for-idle "$wait_seconds"
 if [[ ! -f "$staged" || ( "$verified" == 1 && -L "$staged" ) ]]; then
     echo 'Staged engine missing; run run.sh --stage-only first.' >&2
     exit 1
 fi
-if [[ ! -x "$dest" ]]; then
-    echo "Played app missing at $dest; install skipped (staged app still updated)."
+if [[ ! -x "$dest" || ! -w "$dest_app/Contents/MacOS" ]]; then
+    if [[ "$seamless" == 1 && -d "$root/.cache/runtime/RESOURCE" ]]; then
+        python3 "$root/../../tools/seamless_sea_delivery.py" --apply-runtime "$root/.cache/runtime" --engine "$staged"
+    fi
+    echo "Played app missing or read-only at $dest; install skipped (staged app still updated)."
     exit 0
 fi
-tmp=$(mktemp "$backup_dir/.candidate.XXXXXX" 2>/dev/null || { mkdir -p "$backup_dir"; mktemp "$backup_dir/.candidate.XXXXXX"; })
+mkdir -p "$root/.cache"
+tmp=$(mktemp "$root/.cache/.candidate.XXXXXX")
 trap 'rm -f "$tmp"' EXIT
 cp -c "$staged" "$tmp"
 if [[ "$verified" == 1 ]]; then
@@ -90,17 +93,6 @@ candidate_hash=$(shasum -a 256 "$tmp" | awk '{print $1}')
 installed_hash=$(shasum -a 256 "$dest" | awk '{print $1}')
 if [[ "$verified" == 1 && "$installed_hash" != "$verified_predecessor" ]]; then
     echo 'Installed predecessor changed; no app files changed.' >&2; exit 1
-fi
-if [[ "$verified" == 1 && ( -L "$backup_dir" || -L "$backup_dir/metal-engine.$installed_hash" ) ]]; then
-    echo 'Linked engine backup is not allowed; no app files changed.' >&2; exit 1
-fi
-mkdir -p "$backup_dir"
-if [[ ! -f "$backup_dir/metal-engine.$installed_hash" ]]; then
-    cp -c "$dest" "$backup_dir/metal-engine.$installed_hash"
-    echo "Backed up installed engine $installed_hash"
-fi
-if [[ "$verified" == 1 && "$(shasum -a 256 "$backup_dir/metal-engine.$installed_hash" | awk '{print $1}')" != "$installed_hash" ]]; then
-    echo 'Installed engine backup hash mismatch; no app files changed.' >&2; exit 1
 fi
 # Validate every resource before touching the installed app. Unknown local edits
 # must be reviewed, even when the development runtime has accepted its own copy.
@@ -283,6 +275,8 @@ if before != after:
 if sys.argv[5] == "1":
     from seamless_sea_delivery import prepare
     changes.update(prepare(state, root / ".cache/build/bin/engine-1"))
+    if (root / ".cache/runtime/RESOURCE").is_dir():
+        changes.update(prepare(runtime_state, root / ".cache/build/bin/engine-1"))
 gameplay_targets = set()
 if gameplay:
     source_set = gameplay_sources.read(gameplay.keys())

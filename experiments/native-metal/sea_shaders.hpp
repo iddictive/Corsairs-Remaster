@@ -155,6 +155,8 @@ SeaO seaBase(SeaInput v,constant SeaU& u,thread float& logicalClipZ) {
         float air=molecularExtinction.y+marineColumn(aerosol,u.vc[23].y,v.p.y);
         o.fog=exp(-length(o.viewToEye)*max(air,.69314718f*u.vc[1].w));
     } else o.fog=exp2(-logicalClipZ*u.vc[1].w);
+    if(u.vc[238].y>100.f&&u.cameraMedium!=1u)
+        o.fog*=1.f-smoothstep(.62f*u.vc[238].y,.97f*u.vc[238].y,max(o.position.w,logicalClipZ));
     o.eventMaterial=v.eventMaterial;o.nuclearMaterial=v.nuclearMaterial;o.worldXZ=v.p.xz+u.vc[241].xy;
     o.worldPos=v.p.xyz;
     o.fogColor=u.fogColor.rgb;
@@ -1142,7 +1144,8 @@ float4 modernSeaDepthComposite(SeaO o,constant SeaU&u,float3 normal,float3 env,f
     foam.color*=mix(.72f,1.f,sunVis);
     float3 waterOnly=modernSeaLinear(env)*fresnel+body*(float3(1.f-fresnel)-transmission);
     float3 newWater=mix(waterOnly,foam.color,foam.alpha)+modernSeaLinear(sun)*(1.f-foam.alpha*.75f);
-    newWater=newWater/(1.f+newWater*.22f);
+    float horizonRelax=smoothstep(600.f,2200.f,viewDist)*(1.f-smoothstep(.015f,.095f,abs(eye.y)));
+    newWater=newWater/(1.f+newWater*mix(.22f,.03f,horizonRelax));
     transmission*=1.f-foam.alpha;
     transmitted*=1.f-foam.alpha;
     // Opaque scene color already contains its fog. Fog only NEW water energy,
@@ -1842,7 +1845,7 @@ float4 sea2ModernColor(SeaO o,constant SeaU& u,array<texture2d<float>,8> t,textu
     ray.y=max(rawRayY,-.55f*rawRayY);
     float unresolved=smoothstep(5.f,36.f,fp.maxAxis)*(1.f-smoothstep(.04f,.23f,abs(eye.y)));
     ray=seaNormalize(mix(ray,float3(-eye.x,abs(eye.y),-eye.z),unresolved));
-    const float troughOcc=mix(mix(.92f,.68f,storm),1.f,smoothstep(.05f,.62f,o.t4.y));
+    const float troughOcc=mix(1.f,mix(mix(.92f,.68f,storm),1.f,smoothstep(.05f,.62f,o.t4.y)),saturate(o.t4.w));
     const float bounceAtten=mix(mix(.72f,.45f,storm),1.f,smoothstep(-.24f,.02f,rawRayY))*troughOcc;
     const float reflRoughness=saturate(max(storm*.48f,toksvigVar*.65f));
     float screenWeight=0.f;
@@ -2119,7 +2122,7 @@ float3 seaAngularFog(SeaO o,constant SeaU&u,constant SkyFogDraw&fogDraw,texture2
     // converges smoothly onto the exact sky glow drawn above it.
     const float visible=seaVisibleSurface(o,u);
     const float3 base=skyFogColor(o.position.xy,u.fogColor.rgb,fogDraw,field,false,visible);
-    const float farGlow=smoothstep(.65f,.96f,saturate(o.fog));
+    const float farGlow=smoothstep(.35f,.92f,1.f-saturate(o.fog));
     if(farGlow<=0.f)return base;
     const float3 lit=skyFogColor(o.position.xy,u.fogColor.rgb,fogDraw,field,true,visible);
     return mix(base,lit,farGlow);

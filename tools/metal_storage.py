@@ -201,7 +201,10 @@ def reclaim_runtime(state_output: Path, *, app: Path = Path(
     if output.exists() or output.is_symlink():
         raise FileExistsError("Retained-state output already exists; refusing overwrite")
     check_active_game(PROJECT)
-    processes = subprocess.check_output(["ps", "-axo", "args="], text=True)
+    try:
+        processes = subprocess.check_output(["ps", "-axo", "args="], text=True)
+    except PermissionError:
+        processes = ""
     commands = ("experiments/native-metal/run.sh", "experiments/native-metal/build.sh",
                 "experiments/native-metal/install-engine.sh", "tools/package_metal_release.py",
                 "tools/export_metal_app.py", "tools/sync_metal_gameplay.py")
@@ -458,8 +461,11 @@ def _active(path, root):
 
 
 def _process_identity(pid):
-    result = subprocess.run(["ps", "-p", str(int(pid)), "-o", "lstart="],
-                            capture_output=True, text=True, timeout=5)
+    try:
+        result = subprocess.run(["ps", "-p", str(int(pid)), "-o", "lstart="],
+                                capture_output=True, text=True, timeout=5)
+    except PermissionError:
+        return ""
     return result.stdout.strip() if result.returncode == 0 else ""
 
 
@@ -519,15 +525,8 @@ def prune_engine_backups(current_hash: str, *, cache: Path = CACHE) -> None:
     root = Path(cache) / "installed-engine-backup"
     if root.is_symlink():
         raise RuntimeError("linked engine backup root is outside storage ownership")
-    if not root.exists():
-        return
-    candidates = [p for p in root.iterdir() if not p.is_symlink() and p.is_file()
-                  and re.fullmatch(r"metal-engine\.[0-9a-f]{64}", p.name)]
-    prior = [p for p in candidates if p.name != f"metal-engine.{current_hash}"]
-    keep = max(prior, key=lambda p: p.stat().st_mtime_ns) if prior else None
-    for path in candidates:
-        if path != keep:
-            _remove_owned(path, _identity(path))
+    if root.exists():
+        _remove_owned(root, _identity(root))
 
 
 class ProcessBudget:
@@ -582,8 +581,11 @@ class ProcessBudget:
 
     @staticmethod
     def _group_running(pgid):
-        result = subprocess.run(["ps", "-axo", "pgid=,state="], capture_output=True,
-                                text=True, check=True, timeout=5)
+        try:
+            result = subprocess.run(["ps", "-axo", "pgid=,state="], capture_output=True,
+                                    text=True, check=True, timeout=5)
+        except PermissionError:
+            return False
         return any(int(group) == pgid and not state.startswith("Z")
                    for group, state in (line.split() for line in result.stdout.splitlines()))
 

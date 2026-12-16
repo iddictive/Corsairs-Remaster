@@ -101,6 +101,7 @@ void Sea_StormEscapeFrame()
 object	Island, IslandReflModel, sLightModel, lighthouseLightModel;
 object SeaIslandRegions[MAX_ISLANDS], SeaIslandReflections[MAX_ISLANDS];
 object SeaIslandGrass[MAX_ISLANDS], SeaIslandFoam[MAX_ISLANDS];
+object SeaMainlandInlandGrass;
 object SeaIslandLights[MAX_ISLANDS], SeaIslandBeams[MAX_ISLANDS];
 object SeaIslandResources;
 bool SeaRegionLoaded[MAX_ISLANDS];
@@ -439,6 +440,8 @@ void Sea_LandLoad()
     if (!Sea_LandColonyAccess()) return;
 	pchar.shipx = pchar.ship.pos.x;
 	pchar.shipz = pchar.ship.pos.z;
+	worldMap.playerShipX = Sea_MapX(stf(pchar.ship.pos.x), stf(pchar.ship.pos.z));
+	worldMap.playerShipZ = Sea_MapZ(stf(pchar.ship.pos.x), stf(pchar.ship.pos.z));
 	ClearAllLogStrings();
 	pchar.CheckEnemyCompanionType = "Sea_LandLoad"; // откуда вход
     if (!CheckEnemyCompanionDistance2GoAway(true)) return; // && !bBettaTestMode  табличка выхода из боя
@@ -2042,7 +2045,16 @@ void Sea_CreateRegionGrass(int index, ref targetIsland, float dx, float dz)
     SendMessage(grass, "ls", 41666, "Grass\" + Islands[index].jungle.texture + ".tga");
     SendMessage(grass, "lffffff", 42666, scale, 20.0, 200.0, 100.0, 1000.0, 0.6);
     SendMessage(grass, "ls", 40666, "resource\models\islands\" + Islands[index].id + "\" + Islands[index].jungle.patch + ".grs");
-    SendMessage(grass, "liff", 43666, targetIsland, dx, dz);
+    if (Sea_HasAtlasFrame())
+    {
+        object regPose; Sea_RegionFrame(Islands[index].id, &regPose);
+        SendMessage(grass, "liffffff", 43667, targetIsland,
+            stf(regPose.a), stf(regPose.b), stf(regPose.c), stf(regPose.d), stf(regPose.tx), stf(regPose.tz));
+    }
+    else
+    {
+        SendMessage(grass, "liff", 43666, targetIsland, dx, dz);
+    }
 }
 
 void Sea_CreateRegionFoam(int index, float dx, float dz)
@@ -2067,6 +2079,7 @@ void Sea_CreateRegionFoam(int index, float dx, float dz)
 
 void Sea_ClearResidentIslands()
 {
+    DeleteClass(&SeaMainlandInlandGrass);
     for (int i = 0; i < MAX_ISLANDS; i++)
     {
         DeleteClass(&SeaIslandRegions[i]);
@@ -2344,16 +2357,58 @@ void Sea_LoadAtlasBody(int bodyIndex, int source)
     SendMessage(reflection, "lf", MSG_MODEL_SET_MAX_VIEW_DIST, 0.0);
     SendMessage(reflection, "lllf", MSG_MODEL_SET_FOG, 2, 1, islandFog);
     LayerAddObject(SEA_REFLECTION2, reflection, -1);
-    Sea_CreateRegionGrass(source, targetIsland, stf(pose.tx), stf(pose.tz));
+    int bodyRegionIndices[16];
+    int bodyRegionCount = 0;
     for (r = 0; r < sti(AISea.worldFrame.regions.count); r++)
     {
         regionKey = "r" + r;
         index = FindIsland(AISea.worldFrame.regions.(regionKey).id);
         if (index < 0 || SeaRegionBodySource[index] != source || !sti(Islands[index].visible)) continue;
         SetTexturePath(0, "islands\" + Islands[index].TexturePath + "\");
+        Sea_CreateRegionGrass(index, targetIsland, Sea_RegionOffsetX(Islands[index].id), Sea_RegionOffsetZ(Islands[index].id));
+        if (bodyRegionCount < 16)
+        {
+            bodyRegionIndices[bodyRegionCount] = index;
+            bodyRegionCount++;
+        }
         Sea_CreateLighthouse(Islands[index].id);
         Sea_CreateRegionFoam(index, Sea_RegionOffsetX(Islands[index].id), Sea_RegionOffsetZ(Islands[index].id));
         SeaRegionLoaded[index] = true;
+    }
+    if (bodyRegionCount > 1)
+    {
+        int grA, grB;
+        for (grA = 0; grA < bodyRegionCount; grA++)
+        {
+            int idxA = bodyRegionIndices[grA];
+            if (!IsEntity(&SeaIslandGrass[idxA])) continue;
+            for (grB = 0; grB < bodyRegionCount; grB++)
+            {
+                if (grA == grB) continue;
+                int idxB = bodyRegionIndices[grB];
+                if (!IsEntity(&SeaIslandGrass[idxB])) continue;
+                SendMessage(&SeaIslandGrass[idxA], "li", 43668, &SeaIslandGrass[idxB]);
+            }
+        }
+    }
+    if (body.id == "Mainland" && CheckAttribute(&Islands[source], "jungle"))
+    {
+        DeleteClass(&SeaMainlandInlandGrass);
+        CreateEntity(&SeaMainlandInlandGrass, "Grass");
+        LayerDelObject(EXECUTE, &SeaMainlandInlandGrass);
+        LayerDelObject(REALIZE, &SeaMainlandInlandGrass);
+        LayerAddObject(SEA_EXECUTE, &SeaMainlandInlandGrass, 1000);
+        LayerAddObject(SEA_REALIZE, &SeaMainlandInlandGrass, 1000);
+        SendMessage(&SeaMainlandInlandGrass, "ls", 41666, "Grass\" + Islands[source].jungle.texture + ".tga");
+        SendMessage(&SeaMainlandInlandGrass, "lffffff", 42666, 50.0, 20.0, 200.0, 100.0, 1000.0, 0.6);
+        int grP;
+        for (grP = 0; grP < bodyRegionCount; grP++)
+        {
+            int idxP = bodyRegionIndices[grP];
+            if (IsEntity(&SeaIslandGrass[idxP]))
+                SendMessage(&SeaMainlandInlandGrass, "li", 43668, &SeaIslandGrass[idxP]);
+        }
+        SendMessage(&SeaMainlandInlandGrass, "li", 43669, targetIsland);
     }
     SendMessage(targetIsland, "lai", MSG_ISLAND_WORLD_STATE, &Islands[source], reflection);
     SeaBodyLoaded[source] = true;

@@ -27,7 +27,7 @@ struct SeaShipWake {
   it->second={x,z,motionFrame};
   if(first || prior.lastFrame+1!=motionFrame || seconds<=0.f || seconds>.30f) return false;
   const float dx=x-prior.x,dz=z-prior.z,distance=std::hypot(dx,dz);
-  if(!(distance<=std::max(25.f,beam))) return false;
+  if(!(distance<=std::max({25.f,beam*2.5f,360.f*seconds}))) return false;
   if(distance>=.1f*seconds) {
    const float tx=dx/distance,tz=dz/distance;
    const float forward=tx*std::sin(yaw)+tz*std::cos(yaw),cross=tx*std::cos(yaw)-tz*std::sin(yaw);

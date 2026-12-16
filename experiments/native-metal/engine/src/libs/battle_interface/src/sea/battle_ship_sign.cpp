@@ -734,7 +734,7 @@ ATTRIBUTES *BIShipIcon::GetSailorQuantityAttribute(SHIP_DESCRIBE_LIST::SHIP_DESC
 
 float BIShipIcon::GetProgressShipHP(int32_t nShipNum) const
 {
-    if (m_Ship[nShipNum].nMaxHP <= 0.f && !m_Ship[nShipNum].pAShip)
+    if (m_Ship[nShipNum].nMaxHP <= 0.f || !m_Ship[nShipNum].pAShip)
         return 0.f;
     float f = m_Ship[nShipNum].pAShip->GetAttributeAsFloat("HP", 0.f) / m_Ship[nShipNum].nMaxHP;
     if (f < 0.f)
@@ -746,7 +746,7 @@ float BIShipIcon::GetProgressShipHP(int32_t nShipNum) const
 
 float BIShipIcon::GetProgressShipSP(int32_t nShipNum)
 {
-    if (m_Ship[nShipNum].nMaxSP <= 0.f && !m_Ship[nShipNum].pAShip)
+    if (m_Ship[nShipNum].nMaxSP <= 0.f || !m_Ship[nShipNum].pAShip)
         return 0.f;
     float f = m_Ship[nShipNum].pAShip->GetAttributeAsFloat("SP", 0.f) / m_Ship[nShipNum].nMaxSP;
     if (f < 0.f)

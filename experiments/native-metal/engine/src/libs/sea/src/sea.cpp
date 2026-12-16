@@ -33,8 +33,9 @@ CREATE_CLASS(SEA)
 
 //#define OLD_WORLD_POS
 
-#define NUM_VERTEXS 65500
-#define NUM_INDICES 165000
+#define NUM_VERTEXS 262144
+#define NUM_INDICES 524288
+#define NUM_INDEX_SLOTS (NUM_VERTEXS * 4)
 
 #define FRAMES 64
 #define XWIDTH 128
@@ -205,9 +206,9 @@ SEA::~SEA()
 void SEA::SFLB_CreateBuffers()
 {
     iVSeaBuffer = rs->CreateVertexBuffer(0, NUM_VERTEXS * sizeof(SeaVertex), storm_render::usage::writeOnly | storm_render::usage::dynamic);
-    iISeaBuffer = rs->CreateIndexBuffer(NUM_INDICES * 3 * sizeof(uint16_t), storm_render::usage::writeOnly | storm_render::usage::dynamic);
+    iISeaBuffer = rs->CreateIndexBuffer(NUM_INDICES * 3 * sizeof(uint32_t), storm_render::usage::writeOnly | storm_render::usage::dynamic, storm_render::IndexFormat::UInt32);
 
-    pIndices = new uint32_t[NUM_VERTEXS * 3];
+    pIndices = new uint32_t[NUM_INDEX_SLOTS];
     pVSea = new SeaVertex[NUM_VERTEXS];
 }
 
@@ -682,13 +683,22 @@ void SEA::BuildTree(int32_t iTX, int32_t iTY, int32_t iLev, uint32_t viewDimensi
     const int32_t iSize = static_cast<int32_t>(viewDimension >> iLev);
     const float fGSize = fGridStep * iSize;
     const float nuclearHeightBound = NuclearWaveHeightBound() + impactWaves.HeightBound();
+    const float physicalWaveCap = std::clamp(std::max(fAmp1 + fAmp2, seaSwellEnergy * 6.5f) * 1.5f + 4.0f, 4.0f, 32.0f);
+    const float ordinaryBound = fMaxSeaHeight > 0.f ? std::clamp(std::min(fMaxSeaHeight, physicalWaveCap), 2.0f, 32.0f) : 4.0f;
+    const float wakeBound = shipWake.snapshot ? shipWake.snapshot->heightBound : 0.f;
+    const float downBound = ordinaryBound + whirlpool.HeightBound() + nuclearHeightBound + wakeBound;
+    const float upBound = ordinaryBound + tsunami.HeightBound() + whirlpool.HeightBound() + nuclearHeightBound + wakeBound;
 
-    const CVECTOR v1 = vSeaCenterPos + CVECTOR(iTX * fGSize,
-        -fMaxSeaHeight / 2.0f - whirlpool.HeightBound() - nuclearHeightBound - (shipWake.snapshot ? shipWake.snapshot->heightBound : 0.f), iTY * fGSize);
-    const CVECTOR v2 = v1 + CVECTOR(fGSize,
-        fMaxSeaHeight + tsunami.HeightBound() + 2.f * whirlpool.HeightBound() + 2.f * nuclearHeightBound + (shipWake.snapshot ? 2.f * shipWake.snapshot->heightBound : 0.f), fGSize);
+    const CVECTOR v1(vSeaCenterPos.x + iTX * fGSize, -downBound, vSeaCenterPos.z + iTY * fGSize);
+    const CVECTOR v2(v1.x + fGSize, upBound, v1.z + fGSize);
+    const float horizPad = std::abs(fPosShift) * 3.5f + 12.0f;
+    const bool nearCameraColumn =
+        vCamPos.x >= v1.x - 32.0f && vCamPos.x <= v2.x + 32.0f &&
+        vCamPos.z >= v1.z - 32.0f && vCamPos.z <= v2.z + 32.0f;
+    const CVECTOR cullV1(v1.x - horizPad, v1.y - 2.0f, v1.z - horizPad);
+    const CVECTOR cullV2(v2.x + horizPad, v2.y + 2.0f, v2.z + horizPad);
 
-    if (!isVisibleBBox(vSeaCenterPos, v1, v2))
+    if (!nearCameraColumn && !isVisibleBBox(vSeaCenterPos, cullV1, cullV2))
         return;
 
     CalculateLOD(v1, v2, iMaxLOD, iMinLOD);
@@ -954,7 +964,7 @@ SEA_BASE::FoamPoint SEA::SampleFoamPoint(float x, float z)
 {
     CVECTOR normal;
     float turbulence;
-    const float step = SeaSurfaceStep(CalcLod(x, fMaxSeaHeight * .5f, z), fGridStep, fLodScale);
+    const float step = SeaSurfaceStep(CalcLod(x, 0.f, z), fGridStep, fLodScale);
     CVECTOR position(x, SampleWave(x, z, &normal, &turbulence, step), z);
     DisplaceSurface(position, normal, CVECTOR(0.f));
     return {position, turbulence};
@@ -996,21 +1006,24 @@ void SEA::PrepareIndicesForBlock(uint32_t dwBlockIndex)
 {
     SeaBlock *pB = &aBlocks[dwBlockIndex];
 
-    const float fStep = fGridStep * static_cast<float>(1 << pB->iLOD);
-    float fSize = fGridStep * pB->iSize;
     int32_t x, y, size0 = pB->iSize >> pB->iLOD;
+    const int32_t blockGridPoints = (size0 + 1) * (size0 + 1);
+    const int32_t blockTriangles = size0 * size0 * 2;
+    if (size0 <= 0 || iIStart + blockGridPoints > NUM_INDEX_SLOTS ||
+        iVStart + blockGridPoints > NUM_VERTEXS || iTStart + blockTriangles > NUM_INDICES)
+    {
+        pB->iIStart = iIStart;
+        pB->iIFirst = 1;
+        pB->iILast = 0;
+        pB->iSize0 = 0;
+        return;
+    }
 
     pB->iIStart = iIStart;
-
-    const float x1 = static_cast<float>(pB->iTX * pB->iSize) * fGridStep;
-    const float y1 = static_cast<float>(pB->iTY * pB->iSize) * fGridStep;
-    const float x2 = x1 + static_cast<float>(size0) * fStep;
-    const float y2 = y1 + static_cast<float>(size0) * fStep;
-
-    pB->iX1 = fftoi(x1 / fGridStep);
-    pB->iX2 = fftoi(x2 / fGridStep);
-    pB->iY1 = fftoi(y1 / fGridStep);
-    pB->iY2 = fftoi(y2 / fGridStep);
+    pB->iX1 = pB->iTX * pB->iSize;
+    pB->iX2 = pB->iX1 + pB->iSize;
+    pB->iY1 = pB->iTY * pB->iSize;
+    pB->iY2 = pB->iY1 + pB->iSize;
 
     // analysis
     int32_t i, j;
@@ -1111,13 +1124,13 @@ void SEA::PrepareIndicesForBlock(uint32_t dwBlockIndex)
         for (x = 0; x < size0; x++)
         {
             // first triangle
-            *pTriangles++ = static_cast<uint16_t>(pIndices[pB->iIStart + static_cast<uint32_t>(x + yy + dyy + 1)]);
-            *pTriangles++ = static_cast<uint16_t>(pIndices[pB->iIStart + static_cast<uint32_t>(x + yy + 1)]);
-            *pTriangles++ = static_cast<uint16_t>(pIndices[pB->iIStart + static_cast<uint32_t>(x + yy)]);
+            *pTriangles++ = pIndices[pB->iIStart + static_cast<uint32_t>(x + yy + dyy + 1)];
+            *pTriangles++ = pIndices[pB->iIStart + static_cast<uint32_t>(x + yy + 1)];
+            *pTriangles++ = pIndices[pB->iIStart + static_cast<uint32_t>(x + yy)];
             // second triangle
-            *pTriangles++ = static_cast<uint16_t>(pIndices[pB->iIStart + static_cast<uint32_t>(x + yy + dyy)]);
-            *pTriangles++ = static_cast<uint16_t>(pIndices[pB->iIStart + static_cast<uint32_t>(x + yy + dyy + 1)]);
-            *pTriangles++ = static_cast<uint16_t>(pIndices[pB->iIStart + static_cast<uint32_t>(x + yy)]);
+            *pTriangles++ = pIndices[pB->iIStart + static_cast<uint32_t>(x + yy + dyy)];
+            *pTriangles++ = pIndices[pB->iIStart + static_cast<uint32_t>(x + yy + dyy + 1)];
+            *pTriangles++ = pIndices[pB->iIStart + static_cast<uint32_t>(x + yy)];
 
             iTStart += 2;
         }
@@ -1125,30 +1138,32 @@ void SEA::PrepareIndicesForBlock(uint32_t dwBlockIndex)
 
 void SEA::SSE_WaveXZBlock(SeaBlock &pB)
 {
+    if (pB.iSize0 <= 0 || pB.iIFirst > pB.iILast)
+    {
+        pB.bDone = true;
+        return;
+    }
     SeaVertex *vTmp[4];
     SeaVertex vFake;
 
     vFake.vPos.x = vCamPos.x + 1e+5f;
     vFake.vPos.z = vCamPos.z + 1e+5f;
 
-    float cx, cz, fStep = fGridStep * static_cast<float>(1 << pB.iLOD);
-    float fSize = fGridStep * pB.iSize;
-    int32_t x, y, size0 = pB.iSize >> pB.iLOD;
+    const float fStep = fGridStep * static_cast<float>(1 << pB.iLOD);
+    int32_t x, y, size0 = pB.iSize0;
 
-    float x1 = static_cast<float>(pB.iTX * pB.iSize) * fGridStep;
-    float y1 = static_cast<float>(pB.iTY * pB.iSize) * fGridStep;
-    float x2 = x1 + static_cast<float>(size0) * fStep;
-    float y2 = y1 + static_cast<float>(size0) * fStep;
+    pB.iX1 = pB.iTX * pB.iSize;
+    pB.iX2 = pB.iX1 + pB.iSize;
+    pB.iY1 = pB.iTY * pB.iSize;
+    pB.iY2 = pB.iY1 + pB.iSize;
 
-    pB.iX1 = fftoi(x1 / fGridStep);
-    pB.iX2 = fftoi(x2 / fGridStep);
-    pB.iY1 = fftoi(y1 / fGridStep);
-    pB.iY2 = fftoi(y2 / fGridStep);
-
-    x1 += vSeaCenterPos.x;
-    x2 += vSeaCenterPos.x;
-    y1 += vSeaCenterPos.z;
-    y2 += vSeaCenterPos.z;
+    const double stepD = double(fGridStep) * double(1 << pB.iLOD);
+    const double x1D = double(vSeaCenterPos.x) + double(pB.iX1) * double(fGridStep);
+    const double y1D = double(vSeaCenterPos.z) + double(pB.iY1) * double(fGridStep);
+    const float x1 = static_cast<float>(x1D);
+    const float y1 = static_cast<float>(y1D);
+    const float x2 = static_cast<float>(x1D + double(size0) * stepD);
+    const float y2 = static_cast<float>(y1D + double(size0) * stepD);
 
     const SeaNuclearWave *blockNuclearWaves[SeaNuclearWave::maxActiveWaves * 2];
     size_t blockNuclearCount = 0;
@@ -1178,9 +1193,10 @@ void SEA::SSE_WaveXZBlock(SeaBlock &pB)
     const int32_t iILast = pB.iILast;
 
     // calculate
-    for (cz = y1, y = 0; y <= size0; y++, cz += fStep)
+    for (y = 0; y <= size0; y++)
     {
-        for (cx = x1, x = 0; x <= size0; x++, cx += fStep)
+        const float cz = static_cast<float>(y1D + double(y) * stepD);
+        for (x = 0; x <= size0; x++)
         {
             const uint32_t dwVIndex = pIndices[iIStart1];
 
@@ -1190,6 +1206,7 @@ void SEA::SSE_WaveXZBlock(SeaBlock &pB)
                 continue;
             }
 
+            const float cx = static_cast<float>(x1D + double(x) * stepD);
             vTmp[iCurrentV] = &pVSea[dwVIndex];
             float renderX = cx, renderZ = cz;
             SeaMorphGrid(renderX, renderZ, vCamPos.x, vCamPos.y - vSeaCenterPos.y, vCamPos.z,
@@ -1244,20 +1261,13 @@ void SEA::WaveXZBlock(SeaBlock &pB)
     float fSize = fGridStep * pB.iSize;
     int32_t x, y, size0 = pB.iSize >> pB.iLOD;
 
-    float x1 = static_cast<float>(pB.iTX * pB.iSize) * fGridStep;
-    float y1 = static_cast<float>(pB.iTY * pB.iSize) * fGridStep;
-    float x2 = x1 + static_cast<float>(size0) * fStep;
-    float y2 = y1 + static_cast<float>(size0) * fStep;
+    pB.iX1 = pB.iTX * pB.iSize;
+    pB.iX2 = pB.iX1 + pB.iSize;
+    pB.iY1 = pB.iTY * pB.iSize;
+    pB.iY2 = pB.iY1 + pB.iSize;
 
-    pB.iX1 = fftoi(x1 / fGridStep);
-    pB.iX2 = fftoi(x2 / fGridStep);
-    pB.iY1 = fftoi(y1 / fGridStep);
-    pB.iY2 = fftoi(y2 / fGridStep);
-
-    x1 += vSeaCenterPos.x;
-    x2 += vSeaCenterPos.x;
-    y1 += vSeaCenterPos.z;
-    y2 += vSeaCenterPos.z;
+    const float x1 = static_cast<float>(double(vSeaCenterPos.x) + double(pB.iX1) * double(fGridStep));
+    const float y1 = static_cast<float>(double(vSeaCenterPos.z) + double(pB.iY1) * double(fGridStep));
 
     CVECTOR vNormal, vTmp;
 
@@ -1766,7 +1776,8 @@ void SEA::Realize(uint32_t dwDeltaTime)
             rs->GetNearFarPlane(reflNear, reflFar);
             // Use the live sailing projection for capture and reflection lookup.
             const float cubeFar = std::isfinite(reflFar) ? std::max(reflFar, 4000.f) : 4000.f;
-            const CVECTOR4 cubeRange(cubeFar, 0.f, 0.f, 0.f);
+            const float viewFar = (std::isfinite(reflFar) && reflFar > 100.f) ? reflFar : cubeFar;
+            const CVECTOR4 cubeRange(cubeFar, viewFar, 0.f, 0.f);
             rs->SetVertexShaderConstantF(238, (const float *)&cubeRange, 1);
             rs->SetProjection(CMatrix().BuildProjectionMatrix(PI / 2.0f, float(kReflectionSize), float(kReflectionSize), 1.0f, cubeFar));
             EnvMap_Render();
@@ -1796,7 +1807,7 @@ void SEA::Realize(uint32_t dwDeltaTime)
     // previous 256-cell recenter shifted coarse grids by fractional cells.
     const float fBlockSize = static_cast<float>(viewDimension / 4) * fGridStep;
     const int32_t iNumBlocks = 2;
-    vSeaCenterPos = CVECTOR(fBlockSize * (static_cast<int32_t>(floorf(vCamPos.x / fBlockSize)) - iNumBlocks), fMaxSeaHeight * 0.5f,
+    vSeaCenterPos = CVECTOR(fBlockSize * (static_cast<int32_t>(floorf(vCamPos.x / fBlockSize)) - iNumBlocks), 0.0f,
                             fBlockSize * (static_cast<int32_t>(floorf(vCamPos.z / fBlockSize)) - iNumBlocks));
 
     iVStart = 0;
@@ -1845,23 +1856,36 @@ void SEA::Realize(uint32_t dwDeltaTime)
         rs->BeginScene();
     }
 
-    memset(pIndices, 0xFF, NUM_VERTEXS * sizeof(pIndices[0]) * 3);
+    memset(pIndices, 0xFF, NUM_INDEX_SLOTS * sizeof(pIndices[0]));
 
     aBlocks.clear();
     BuildTree(0, 0, 0, viewDimension);
-    // aBlocks.QSort(SeaBlock::QSort);
+    // Coarse-to-fine order is required for PrepareIndicesForBlock seam stitching,
+    // so budget from the finest foreground blocks backward: never drop foreground water!
     std::sort(aBlocks.begin(), aBlocks.end(), SeaBlock::QSort);
 
     uint32_t i;
-    int32_t iNumVPoints = 0;
-    for (i = 0; i < aBlocks.size(); i++)
+    int64_t reservedGridPoints = 0;
+    int64_t reservedTriangles = 0;
+    size_t firstKeptBlock = aBlocks.size();
+    while (firstKeptBlock > 0)
     {
-        iNumVPoints += aBlocks[i].iSize0 * aBlocks[i].iSize0;
-        if (iNumVPoints >= NUM_VERTEXS)
+        const auto &blk = aBlocks[firstKeptBlock - 1];
+        const int64_t pts = int64_t(blk.iSize0 + 1) * int64_t(blk.iSize0 + 1);
+        const int64_t tris = int64_t(blk.iSize0) * int64_t(blk.iSize0) * 2;
+        if (reservedGridPoints + pts > NUM_VERTEXS ||
+            reservedGridPoints + pts > NUM_INDEX_SLOTS ||
+            reservedTriangles + tris > NUM_INDICES)
         {
-            aBlocks.erase(aBlocks.begin() + i, aBlocks.end());
             break;
         }
+        reservedGridPoints += pts;
+        reservedTriangles += tris;
+        --firstKeptBlock;
+    }
+    if (firstKeptBlock > 0)
+    {
+        aBlocks.erase(aBlocks.begin(), aBlocks.begin() + static_cast<std::ptrdiff_t>(firstKeptBlock));
     }
 
     // Disabled for ordinary play: the coarse exclusion exposes polygon facets.
@@ -1894,7 +1918,7 @@ void SEA::Realize(uint32_t dwDeltaTime)
         }
 
     auto pVSea2 = static_cast<SeaVertex *>(rs->LockVertexBuffer(iVSeaBuffer, storm_render::lock::discard | storm_render::lock::noSystemLock));
-    pTriangles = static_cast<uint16_t *>(rs->LockIndexBuffer(iISeaBuffer, storm_render::lock::discard | storm_render::lock::noSystemLock));
+    pTriangles = static_cast<uint32_t *>(rs->LockIndexBuffer(iISeaBuffer, storm_render::lock::discard | storm_render::lock::noSystemLock));
     auto *const submittedIndices = pTriangles;
 
     for (i = 0; i < aBlocks.size(); i++) {
@@ -1925,7 +1949,7 @@ void SEA::Realize(uint32_t dwDeltaTime)
                     cutout.maxZ >= originZ - margin && cutout.minZ <= originZ + side + margin)
                     nearby.push_back(&cutout);
             if (nearby.empty()) {
-                if (write != read) std::memmove(indices + write * 3, indices + read * 3, triangleCount * 3 * sizeof(uint16_t));
+                if (write != read) std::memmove(indices + write * 3, indices + read * 3, triangleCount * 3 * sizeof(*indices));
                 write += triangleCount;
             } else {
                 for (uint32_t n = 0; n < triangleCount; ++n) {
@@ -1938,7 +1962,7 @@ void SEA::Realize(uint32_t dwDeltaTime)
                     bool covered = false;
                     for (const auto *cutout : nearby) if (cutout->contains(x, z)) { covered = true; break; }
                     if (!covered) {
-                        std::memmove(indices + write * 3, triangle, 3 * sizeof(uint16_t));
+                        std::memmove(indices + write * 3, triangle, 3 * sizeof(*indices));
                         ++write;
                     }
                 }

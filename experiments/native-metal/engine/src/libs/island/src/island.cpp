@@ -682,15 +682,19 @@ void ISLAND::Realize(uint32_t Delta_Time)
     auto fRadius = sqrtf(Sqr(vBoxSize.x / 2.0f) + Sqr(vBoxSize.z / 2.0f));
     const auto fMaxDistance = sqrtf(~(vCamPos - vBoxCenter)) + fRadius;
 #endif
-    const auto fCamDistance = sqrtf(~(vCamPos - vBoxCenter));
+    const bool seaAtlas = AttributesPointer && AttributesPointer->GetAttributeClass("SeaAtlas") != nullptr;
+    const auto fCamDistance = std::sqrt(DistanceToRegionSquared(vCamPos));
 
     fCurrentImmersion = 0.0f;
-    if (fCamDistance > fImmersionDistance)
+    if (!seaAtlas && fCamDistance > fImmersionDistance)
         fCurrentImmersion = (fCamDistance / fImmersionDistance - 1.0f) * fImmersionDepth;
 
     CMatrix mTemp;
     mTemp.BuildPosition(0.0f, -fCurrentImmersion, 0.0f);
     pModel->mtx = mIslandOld * mTemp;
+    if (regionReflectionModel)
+        if (auto *pRefl = dynamic_cast<MODEL *>(core.GetEntityPointer(regionReflectionModel)))
+            pRefl->mtx.Pos().y = mIslandOld.Pos().y - fCurrentImmersion;
 
 #ifdef STORM_METAL_RENDERER_CONSUMERS
     if (islandTrace.record()) {
@@ -1135,8 +1139,10 @@ bool ISLAND::LocalDepth(float x, float z, float *fRes)
 
     const float fX = (x * fStep1divDX) + static_cast<float>(iDMapSize >> 1);
     const float fZ = (z * fStep1divDZ) + static_cast<float>(iDMapSize >> 1);
+    const int32_t maxIdx = static_cast<int32_t>(iDMapSize) - 1;
 
-    *fRes = GetDepthNoCheck(ftoi(fX), ftoi(fZ));
+    *fRes = GetDepthNoCheck(static_cast<uint32_t>(std::clamp(ftoi(fX), 0, maxIdx)),
+                            static_cast<uint32_t>(std::clamp(ftoi(fZ), 0, maxIdx)));
     return true;
 }
 
@@ -1295,8 +1301,21 @@ void ISLAND::CalcBoxParameters(CVECTOR &_vBoxCenter, CVECTOR &_vBoxSize)
     GEOS::INFO ginfo;
     float x1 = 1e+8f, x2 = -1e+8f, z1 = 1e+8f, z2 = -1e+8f;
 
-    const auto &entities = traceModels;
-    for (auto ent_id : entities)
+    std::vector<entid_t> domainModels;
+    if (!bForeignModels && model_id)
+    {
+        domainModels.push_back(model_id);
+        if (seabed_id)
+            domainModels.push_back(seabed_id);
+    }
+    else
+    {
+        domainModels = traceModels;
+        if (seabed_id && std::find(domainModels.begin(), domainModels.end(), seabed_id) == domainModels.end())
+            domainModels.push_back(seabed_id);
+    }
+
+    for (auto ent_id : domainModels)
     {
         MODEL *pM = static_cast<MODEL *>(core.GetEntityPointer(ent_id));
         if (pM == nullptr)
@@ -1322,6 +1341,12 @@ void ISLAND::CalcBoxParameters(CVECTOR &_vBoxCenter, CVECTOR &_vBoxSize)
             if (vBC.z + vBS.z > z2)
                 z2 = vBC.z + vBS.z;
         }
+    }
+    if (x1 > x2 || z1 > z2)
+    {
+        _vBoxCenter = CVECTOR(0.0f, 0.0f, 0.0f);
+        _vBoxSize = CVECTOR(0.0f, 0.0f, 0.0f);
+        return;
     }
     _vBoxCenter = CVECTOR((x1 + x2) / 2.0f, 0.0f, (z1 + z2) / 2.0f);
     _vBoxSize = CVECTOR(x2 - x1, 0.0f, z2 - z1);
@@ -1452,7 +1477,9 @@ bool ISLAND::CreateHeightMap(const std::string_view &pDir, const std::string_vie
 
     // calc center and size
     CalcBoxParameters(vBoxCenter, vRealBoxSize);
-    vBoxSize = vRealBoxSize + CVECTOR(50.0f, 0.0f, 50.0f);
+    const float padX = std::max(50.0f, std::ceil(vRealBoxSize.x / 1024.0f));
+    const float padZ = std::max(50.0f, std::ceil(vRealBoxSize.z / 1024.0f));
+    vBoxSize = vRealBoxSize + CVECTOR(padX, 0.0f, padZ);
 
     rIsland.x1 = vBoxCenter.x - vBoxSize.x / 2.0f;
     rIsland.y1 = vBoxCenter.z - vBoxSize.z / 2.0f;

@@ -212,7 +212,11 @@ bool WdmIslands::LoadNext()
                     const std::string name = std::string("islands\\") + label.name;
                     auto *background = static_cast<WdmRenderModel *>(wdmObjects->wm->CreateModel(
                         new WdmRenderModel(), name.c_str(), false, false, true, 2, wdm::render_levels::Island));
-                    if (background) background->mtx = *reinterpret_cast<const CMatrix *>(label.m);
+                    if (background)
+                    {
+                        background->SetTech("WdmChartDrawStd", "WdmChartDrawStdA");
+                        background->mtx = *reinterpret_cast<const CMatrix *>(label.m);
+                    }
                     // Visual-only stock context must not add obsolete coast
                     // collisions over the atlas's physical regional bodies.
                     return false;

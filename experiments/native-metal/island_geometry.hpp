@@ -36,6 +36,14 @@ inline bool refinableTerrainTexture(std::string_view value){
 }
 inline bool islandModelPath(std::string_view value){
     std::string path(value);for(char&c:path){if(c=='\\')c='/';else c=char(std::tolower(static_cast<unsigned char>(c)));}
+    const auto seamlessAt=path.find("seamlesssea/");
+    if(seamlessAt!=std::string::npos && (seamlessAt==0 || path[seamlessAt-1]=='/')){
+        const auto fileBegin=seamlessAt+12;
+        if(path.find('/',fileBegin)!=std::string::npos)return false;
+        std::string file=path.substr(fileBegin);if(file.ends_with(".gm"))file.resize(file.size()-3);
+        if(file.empty() || file.ends_with("_refl") || file.ends_with("_seabed") || file.ends_with("_locators") || file.find("_fort")!=std::string::npos)return false;
+        return true;
+    }
     const auto at=path.find("islands/");
     if(at==std::string::npos || (at!=0 && path[at-1]!='/'))return false;
     const auto islandBegin=at+8,islandEnd=path.find('/',islandBegin);
@@ -113,7 +121,7 @@ struct Surface {
         for(auto&entry:groups)entry.second.normal=unit(entry.second.sum);
         for(const auto&f:faces)for(const auto&v:f.v){
             auto&g=groups.at(v.p);
-            if(dot(unit(v.n),g.normal)<.75f)g.hard=true;
+            if(dot(unit(v.n),g.normal)<.52f)g.hard=true;
         }
         for(const auto&[ends,e]:edges)if(e.incident!=2){
             groups.at(ends.first).boundary=groups.at(ends.second).boundary=true;
@@ -183,6 +191,15 @@ struct Surface {
         default:emit(0,3,5);emit(3,1,4);emit(5,4,2);emit(3,4,5);
         }
     }
+    bool smoothsNormal(const Vertex&v)const{
+        const auto it=groups.find(v.p);
+        if(it==groups.end())return false;
+        const auto&g=it->second;
+        return !g.hard&&!g.boundary&&g.material>=0&&v.p[1]>.5f&&dot(unit(v.n),g.normal)>.55f&&length(sub(v.n,g.normal))>.0001f;
+    }
+    bool smoothsNormal(const Face&f)const{
+        return !f.appearanceOnly&&(smoothsNormal(f.v[0])||smoothsNormal(f.v[1])||smoothsNormal(f.v[2]));
+    }
     std::vector<Vertex> refine(const Face&f)const{
         if(f.appearanceOnly)return {f.v[0],f.v[1],f.v[2]};
         std::array<Vertex,6> points{f.v[0],f.v[1],f.v[2]};
@@ -191,7 +208,7 @@ struct Surface {
         for(unsigned i=0;i<3;i++){
             auto&v=points[i];
             const auto&g=groups.at(v.p);
-            if(!g.hard&&!g.boundary&&g.material>=0&&v.p[1]>32.f&&dot(v.n,g.normal)>.93f&&length(sub(v.n,g.normal))>.0001f)
+            if(smoothsNormal(v))
                 v.n=g.normal;
             const auto&next=points[(i+1)%3];
             const auto&e=edges.at(std::minmax(v.p,next.p));

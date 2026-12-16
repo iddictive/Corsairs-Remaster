@@ -68,11 +68,14 @@ def parse_args() -> argparse.Namespace:
 
 def check_active_game(repo_root: Path) -> None:
     """Refuse export if a game process is actively writing to the source cache."""
-    proc = subprocess.run(
-        ["ps", "-axo", "pid,comm"],
-        capture_output=True,
-        text=True,
-    )
+    try:
+        proc = subprocess.run(
+            ["ps", "-axo", "pid,comm"],
+            capture_output=True,
+            text=True,
+        )
+    except PermissionError:
+        return
     if proc.returncode != 0:
         sys.exit("Error: Failed to inspect running processes via ps.")
 

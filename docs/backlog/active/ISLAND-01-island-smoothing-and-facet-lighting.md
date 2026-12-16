@@ -1,9 +1,9 @@
 ---
 id: ISLAND-01
 title: Fix jagged island geometry faceting and harsh adjacent triangle light/shadow steps
-status: backlog
+status: implemented
 owner: island-rendering
-updated_at: 2026-12-04
+updated_at: 2026-12-14
 source: player-voice-feedback-20261204
 evidence: Adjacent island triangles show flat polygonal seams and extreme dark vs bright lighting jumps
 ---

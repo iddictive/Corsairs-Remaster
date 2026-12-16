@@ -174,6 +174,11 @@ class BATTLE_NAVIGATOR
     bool islandMapsPrepared = false;
     void PrepareIslandMap(entid_t model);
     void ClearIslandMaps();
+    void SelectIslandForPosition(float x, float z);
+
+    bool m_bMissileView = false;
+    float m_fMissileSpeed = 0.f;
+    float m_fMissileGLoad = 1.f;
 
     uint32_t m_dwSeaColor{};                 // color of the sea on the minimap
     uint32_t m_dwFireZoneColor = 0x20FF0050; // color of the fire zone on the minimap

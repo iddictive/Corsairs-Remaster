@@ -107,6 +107,7 @@ struct NuclearMissile
     std::array<EvasionSample, 16> evasionHistory{};
     unsigned evasionHistoryNext = 0, evasionHistoryCount = 0;
     bool manualFlight = false;
+    bool playerManualFlight = false;
     bool manualCluster = false;
     bool virtualSkyTarget = false;
     bool airInterceptLock = false;
@@ -119,6 +120,9 @@ struct NuclearMissile
     uint32_t missedAirShotId = 0;
     int32_t missedAirOwner = -1;
     CVECTOR manualVelocity = CVECTOR(0.f);
+    float manualYawVel = 0.f;
+    float manualPitchVel = 0.f;
+    float currentGLoad = 1.f;
     uint8_t submunitionVariant = 0;
     float visualHeat = 0.f;
     bool suppressReentryHeat = false;
@@ -138,7 +142,8 @@ struct NuclearMissile
         float guidanceCurveAge = 0.f, guidanceCurveDuration = 0.f, guidanceCurveRate = 1.f;
         float evasionStart = -1.f, evasionStateAge = 0.f, smoothDeflectStart = -1.f;
         CVECTOR launch{}, target{}, guidanceVelocity{}, manualVelocity{}, evasionPosition{}, evasionVelocity{};
-        bool hasGuidanceClock = false, manualFlight = false, coasting = false, continueVelocity = false;
+        bool hasGuidanceClock = false, manualFlight = false, playerManualFlight = false, coasting = false, continueVelocity = false;
+        bool virtualSkyTarget = false, airInterceptLock = false;
         bool waterPlunging = false, kinzhalReplanned = false;
         float posAge = -1.f, velAge = -1.f;
         CVECTOR pos{}, vel{};
@@ -180,6 +185,7 @@ struct NuclearBlast
     float seed = 0.f;
     int32_t owner = -1;
     uint32_t surrenderEpoch = 0;
+    bool listenerWavePlayed = false;
     std::vector<NuclearPressureContact> contacts;
     NuclearYield yield;
 };
@@ -233,6 +239,12 @@ struct OrdnanceState
     float cameraImpactRadius = 0.f;
     bool cameraFlightClosed = false;
     CVECTOR cameraPosition = CVECTOR(0.f), cameraTarget = CVECTOR(0.f);
+    CVECTOR cameraVelocity = CVECTOR(0.f);
+    float cameraSpeed = 0.f;
+    float cameraGLoad = 1.f;
+    float cameraHeading = 0.f;
+    uint32_t cameraMissileType = 0;
+    bool cameraManual = false;
     CVECTOR target = CVECTOR(0.f);
     // A six-kilometre flight takes over six seconds at the one-second cadence.
     std::vector<NuclearMissile> missiles;
@@ -502,6 +514,8 @@ inline bool evalCacheSync(const NuclearMissile &m)
         c.guidanceCurveRate == m.guidanceCurveRate && c.evasionStart == m.evasionStart &&
         c.evasionStateAge == m.evasionStateAge && c.smoothDeflectStart == m.smoothDeflectStart &&
         c.hasGuidanceClock == m.hasGuidanceClock && c.manualFlight == m.manualFlight &&
+        c.playerManualFlight == m.playerManualFlight &&
+        c.virtualSkyTarget == m.virtualSkyTarget && c.airInterceptLock == m.airInterceptLock &&
         c.coasting == m.coasting && c.continueVelocity == m.continueVelocity &&
         c.waterPlunging == m.waterPlunging && c.kinzhalReplanned == m.kinzhalReplanned &&
         vecEq(c.launch, m.launch) && vecEq(c.target, m.target) &&
@@ -513,6 +527,8 @@ inline bool evalCacheSync(const NuclearMissile &m)
     c.guidanceCurveRate = m.guidanceCurveRate; c.evasionStart = m.evasionStart;
     c.evasionStateAge = m.evasionStateAge; c.smoothDeflectStart = m.smoothDeflectStart;
     c.hasGuidanceClock = m.hasGuidanceClock; c.manualFlight = m.manualFlight;
+    c.playerManualFlight = m.playerManualFlight;
+    c.virtualSkyTarget = m.virtualSkyTarget; c.airInterceptLock = m.airInterceptLock;
     c.coasting = m.coasting; c.continueVelocity = m.continueVelocity;
     c.waterPlunging = m.waterPlunging; c.kinzhalReplanned = m.kinzhalReplanned;
     c.launch = m.launch; c.target = m.target;
@@ -521,6 +537,43 @@ inline bool evalCacheSync(const NuclearMissile &m)
     c.posValid = false;
     c.velValid = false;
     return false;
+}
+
+struct ManualInertiaProfile
+{
+    float maxYawRate = 1.20f;
+    float maxPitchRate = 0.85f;
+    float accelTau = 0.24f;
+    float releaseTau = 0.32f;
+    float maxG = 35.f;
+    float gravityDroop = 4.6f;
+};
+
+inline constexpr ManualInertiaProfile manualInertiaProfile(missile::Type type)
+{
+    switch (type) {
+    case missile::Type::Oreshnik:
+        return {0.95f, 0.72f, 0.34f, 0.42f, 28.f, 5.6f};
+    case missile::Type::Shtorm:
+        return {1.08f, 0.80f, 0.28f, 0.36f, 38.f, 5.2f};
+    case missile::Type::Kalibr:
+        return {1.15f, 0.82f, 0.25f, 0.33f, 24.f, 3.2f};
+    case missile::Type::Zircon:
+        return {1.18f, 0.85f, 0.24f, 0.32f, 45.f, 4.4f};
+    case missile::Type::Kinzhal:
+        return {1.28f, 0.90f, 0.21f, 0.28f, 80.f, 4.6f};
+    case missile::Type::Pantsir:
+        return {1.35f, 0.96f, 0.16f, 0.22f, 75.f, 4.2f};
+    case missile::Type::Patriot:
+        return {1.42f, 1.00f, 0.15f, 0.20f, 95.f, 3.8f};
+    default:
+        return {};
+    }
+}
+
+inline constexpr float manualGravityDroop(missile::Type type)
+{
+    return manualInertiaProfile(type).gravityDroop;
 }
 
 inline float coastAirDrag(missile::Type type)
@@ -557,7 +610,12 @@ inline CVECTOR nuclearPositionCore(const NuclearMissile &missile, float age,
     const float curveAge = mapped ? kinzhalReferenceAge(*missile.kinzhalTiming, baseAge) : baseAge;
     const float t = std::clamp(curveAge / curveDuration, 0.f, 1.f);
     const CVECTOR delta = target - launch;
-    if (!missile.coasting && missile.manualFlight) return launch + missile.manualVelocity * (t * missile.duration);
+    if (!missile.coasting && missile.manualFlight) {
+        const float elapsed = t * missile.duration;
+        const float droop = missile.playerManualFlight ? manualGravityDroop(missile.type) : 0.f;
+        return launch + missile.manualVelocity * elapsed +
+            CVECTOR(0.f, -0.5f * droop * elapsed * elapsed, 0.f);
+    }
     if (missile.coasting || isBallisticSubmunition(missile)) {
         const float elapsed = t * missile.duration;
         const float grav = coastGravity(missile);
@@ -580,6 +638,17 @@ inline CVECTOR nuclearPositionCore(const NuclearMissile &missile, float age,
         {launch.x, launch.y, launch.z},
         {target.x, target.y, target.z}, t, curveDuration, missile.flightVariation);
     CVECTOR result(p.x, p.y, p.z);
+    if (missile.virtualSkyTarget && !missile.airInterceptLock) {
+        const float horizontal = std::hypot(delta.x, delta.z);
+        const float skyElapsed = std::clamp(age, 0.f, missile.duration);
+        const float droop = manualGravityDroop(missile.type);
+        if (missile.type == missile::Type::Zircon || missile::isAirDefense(missile.type)) {
+            result.y += std::min(220.f, horizontal * .024f) * (4.f * t * (1.f - t));
+            result.y -= 0.5f * (droop * .48f) * skyElapsed * skyElapsed * t;
+        } else {
+            result.y -= 0.5f * (droop * .38f) * skyElapsed * skyElapsed * (t * t);
+        }
+    }
     if (missile.terrainLift > 0.f) {
         const float progress = missile::trajectoryProgress(missile.type, t, curveDuration, missile.flightVariation);
         const float envelope = 4.f * progress * (1.f - progress);
@@ -656,7 +725,9 @@ inline CVECTOR nuclearVelocity(const NuclearMissile &missile, float age)
         vel = missile.initialVelocity * decay +
             CVECTOR(0.f, -9.81f * (1.f - decay) / kWaterDrag, 0.f);
     } else if (!missile.coasting && missile.manualFlight) {
-        vel = missile.manualVelocity;
+        const float elapsed = std::clamp(age, 0.f, missile.duration);
+        const float droop = missile.playerManualFlight ? manualGravityDroop(missile.type) : 0.f;
+        vel = missile.manualVelocity + CVECTOR(0.f, -droop * elapsed, 0.f);
     } else if (missile.kinzhalReplanned && !missile.coasting && !missile.continueVelocity && age >= missile.evasionStateAge) {
         vel = missile.evasionVelocity;
     } else if (missile.interceptionFragment || isBallisticSubmunition(missile)) {
@@ -718,18 +789,17 @@ inline constexpr float manualPitchLimit = 1.4f;
 
 inline float manualTurnMaxG(missile::Type type)
 {
-    if (type == missile::Type::Patriot) return 95.f;
-    if (type == missile::Type::Pantsir) return 75.f;
-    if (type == missile::Type::Kinzhal) return 80.f;
-    return 0.f;
+    return manualInertiaProfile(type).maxG;
 }
 
-// Single manual-steering law shared by powered manual flight and post-burnout
-// free flight (coasting), keeping lateral G-limits, command caps and pitch
-// bounds continuous across the transition.
-inline CVECTOR steerManualMissileVelocity(missile::Type type, const CVECTOR &initialVelocity,
+// 2nd-order angular-velocity manual steering law shared by powered manual flight
+// and post-burnout coasting: smooth rotational acceleration under WASD / LMB,
+// exponential momentum carry on release, zero polygonal kinks, and physical maxG caps.
+inline CVECTOR steerManualMissileInertial(missile::Type type, const CVECTOR &initialVelocity,
                                           float targetSpeed, bool aimHeld, const CVECTOR &aim,
-                                          float yawInput, float pitchInput, float dt)
+                                          float yawInput, float pitchInput,
+                                          float &yawVel, float &pitchVel,
+                                          float dt, float authorityScale = 1.f)
 {
     const float initialSpeed = std::sqrt(~initialVelocity);
     if (!std::isfinite(initialSpeed) || initialSpeed <= .001f ||
@@ -737,39 +807,95 @@ inline CVECTOR steerManualMissileVelocity(missile::Type type, const CVECTOR &ini
         !std::isfinite(dt) || dt <= 0.f)
         return initialVelocity;
 
+    if (!std::isfinite(yawVel)) yawVel = 0.f;
+    if (!std::isfinite(pitchVel)) pitchVel = 0.f;
+
+    const auto prof = manualInertiaProfile(type);
+    authorityScale = std::clamp(authorityScale, 0.05f, 1.5f);
     yawInput = std::clamp(yawInput, -1.f, 1.f);
     pitchInput = std::clamp(pitchInput, -1.f, 1.f);
-    const float commandCap = std::max(
-        aimHeld ? manualAimRate : 0.f,
-        std::hypot(yawInput * manualYawRate, pitchInput * manualPitchRate));
-    if (commandCap <= 0.f)
+
+    const float curYaw = std::atan2(initialVelocity.x, initialVelocity.z);
+    const float curPitch = std::asin(std::clamp(initialVelocity.y / initialSpeed, -1.f, 1.f));
+    const float minPitch = std::min(-manualPitchLimit, curPitch);
+    const float maxPitch = std::max(manualPitchLimit, curPitch);
+
+    float desiredYawRate = yawInput * prof.maxYawRate * authorityScale;
+    float desiredPitchRate = pitchInput * prof.maxPitchRate * authorityScale;
+    bool hasYawCmd = std::abs(yawInput) > .01f;
+    bool hasPitchCmd = std::abs(pitchInput) > .01f;
+
+    if (aimHeld && (~aim) > 1.e-4f) {
+        const CVECTOR aimDir = !aim;
+        const float droopAngle = std::clamp(prof.gravityDroop / std::max(140.f, targetSpeed) * 1.15f, .004f, .034f);
+        const float aimYaw = std::atan2(aimDir.x, aimDir.z);
+        const float aimPitch = std::clamp(std::asin(std::clamp(aimDir.y, -1.f, 1.f)) - droopAngle, minPitch, maxPitch);
+        const float yawErr = std::remainder(aimYaw - curYaw, 6.283185307f);
+        const float pitchErr = aimPitch - curPitch;
+        const float aimYawRate = std::clamp(yawErr * 3.2f, -prof.maxYawRate * 1.15f, prof.maxYawRate * 1.15f) * authorityScale;
+        const float aimPitchRate = std::clamp(pitchErr * 3.2f, -prof.maxPitchRate * 1.15f, prof.maxPitchRate * 1.15f) * authorityScale;
+        desiredYawRate = std::clamp(desiredYawRate + aimYawRate, -prof.maxYawRate * 1.25f, prof.maxYawRate * 1.25f);
+        desiredPitchRate = std::clamp(desiredPitchRate + aimPitchRate, -prof.maxPitchRate * 1.25f, prof.maxPitchRate * 1.25f);
+        hasYawCmd = true;
+        hasPitchCmd = true;
+    }
+
+    const float accelAlpha = 1.f - std::exp(-dt / std::max(.02f, prof.accelTau));
+    const float releaseDecay = std::exp(-dt / std::max(.02f, prof.releaseTau));
+
+    if (hasYawCmd) {
+        yawVel += (desiredYawRate - yawVel) * accelAlpha;
+    } else {
+        yawVel *= releaseDecay;
+        if (std::abs(yawVel) < 1.e-4f) yawVel = 0.f;
+    }
+
+    if (hasPitchCmd) {
+        pitchVel += (desiredPitchRate - pitchVel) * accelAlpha;
+    } else {
+        pitchVel *= releaseDecay;
+        if (std::abs(pitchVel) < 1.e-4f) pitchVel = 0.f;
+    }
+
+    if (prof.maxG > 0.f) {
+        const float maxOmega = (prof.maxG * 9.81f * authorityScale) / std::max(40.f, initialSpeed);
+        const float cosP = std::max(.15f, std::cos(curPitch));
+        const float omega = std::hypot(yawVel * cosP, pitchVel);
+        if (omega > maxOmega && omega > 1.e-6f) {
+            const float scale = maxOmega / omega;
+            yawVel *= scale;
+            pitchVel *= scale;
+        }
+    }
+
+    if (std::abs(yawVel) <= 1.e-6f && std::abs(pitchVel) <= 1.e-6f)
         return initialVelocity * (targetSpeed / initialSpeed);
 
-    const float basePitch = std::asin(std::clamp(initialVelocity.y / initialSpeed, -1.f, 1.f));
-    const float minPitch = std::min(-manualPitchLimit, basePitch);
-    const float maxPitch = std::max(manualPitchLimit, basePitch);
+    const float newYaw = curYaw + yawVel * dt;
+    float newPitch = curPitch + pitchVel * dt;
+    if (newPitch < minPitch) {
+        newPitch = minPitch;
+        if (pitchVel < 0.f) pitchVel = 0.f;
+    }
+    if (newPitch > maxPitch) {
+        newPitch = maxPitch;
+        if (pitchVel > 0.f) pitchVel = 0.f;
+    }
 
-    CVECTOR velocity = initialVelocity;
-    if (aimHeld)
-        velocity = turnMissileToward(velocity, aim, manualAimRate * dt);
-    const float speed = std::sqrt(~velocity);
-    if (!std::isfinite(speed) || speed <= .001f)
-        return initialVelocity * (targetSpeed / initialSpeed);
+    return CVECTOR(std::sin(newYaw) * std::cos(newPitch) * targetSpeed,
+                   std::sin(newPitch) * targetSpeed,
+                   std::cos(newYaw) * std::cos(newPitch) * targetSpeed);
+}
 
-    const float yaw = std::atan2(velocity.x, velocity.z) + yawInput * manualYawRate * dt;
-    const float pitch = std::clamp(
-        std::asin(std::clamp(velocity.y / speed, -1.f, 1.f)) + pitchInput * manualPitchRate * dt,
-        minPitch, maxPitch);
-    const CVECTOR desired(std::sin(yaw) * std::cos(pitch) * targetSpeed,
-                          std::sin(pitch) * targetSpeed,
-                          std::cos(yaw) * std::cos(pitch) * targetSpeed);
-
-    const float maxG = manualTurnMaxG(type);
-    float maxAngularRate = commandCap;
-    if (maxG > 0.f)
-        maxAngularRate = std::min(maxAngularRate, maxG * 9.81f / initialSpeed);
-    const CVECTOR limited = turnMissileToward(initialVelocity, desired, maxAngularRate * dt);
-    return (~limited) > .001f ? (!limited) * targetSpeed : desired;
+inline CVECTOR steerManualMissileVelocity(missile::Type type, const CVECTOR &initialVelocity,
+                                          float targetSpeed, bool aimHeld, const CVECTOR &aim,
+                                          float yawInput, float pitchInput, float dt)
+{
+    const auto prof = manualInertiaProfile(type);
+    float yawVel = std::clamp(yawInput, -1.f, 1.f) * prof.maxYawRate;
+    float pitchVel = std::clamp(pitchInput, -1.f, 1.f) * prof.maxPitchRate;
+    return steerManualMissileInertial(type, initialVelocity, targetSpeed, aimHeld, aim,
+                                      yawInput, pitchInput, yawVel, pitchVel, dt);
 }
 
 struct BlastSplashParams

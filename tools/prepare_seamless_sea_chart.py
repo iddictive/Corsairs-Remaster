@@ -386,11 +386,12 @@ def main():
     inventory = json.loads((OWNER/"manifest.json").read_bytes())
     albedo, texture = sea_chart_albedo.material(source_root)
     files, tree_inputs, bodies, bounds = project_trees(prepared, albedo)
-    from sea_chart_land import prepare_mainland
+    from sea_chart_land import prepare_mainland, reinforce_chart_collisions
     mainland = prepare_mainland(source_root, files, prepared)
     world = list(prepared['atlas_frames']['bodies']['Mainland']['body_to_atlas'])
     world[4:] = [v/prepared['atlas_frames']['metres_per_map_unit'] for v in world[4:]]
     files[mainland['asset']] = sea_chart_albedo.project(files[mainland['asset']], world, albedo)
+    record['chart_collision_reinforcement'] = reinforce_chart_collisions(files, prepared)
     files[sea_chart_albedo.TEXTURE+'.tx'] = texture
     record['land_albedo'] = albedo
     record['continental_fill'] = mainland

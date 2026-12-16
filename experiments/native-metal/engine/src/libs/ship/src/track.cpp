@@ -340,13 +340,20 @@ void ShipTracks::ShipTrack::ExecutePrepared(float fDeltaTime, const CVECTOR &cam
         remainder = 0.;
     }
     hadWaterContact = waterContact;
-    if (!std::isfinite(fCurrentDistance) || fCurrentDistance > 100.f)
+    const float maxStepDistance = std::max(150.f, 450.f * std::min(fDeltaTime, 0.5f));
+    if (!std::isfinite(fCurrentDistance) || fCurrentDistance > 1000.f)
     {
         fCurrentDistance = 0.f;
         remainder = trailDistance = 0.;
 
         aTrack1.clear();
         aTrack2.clear();
+    }
+    else if (fCurrentDistance > maxStepDistance)
+    {
+        ++segment;
+        fCurrentDistance = 0.f;
+        remainder = 0.;
     }
     const uint64_t shipId = pShip->GetId();
     const auto seed = static_cast<uint32_t>(shipId ^ (shipId >> 32));

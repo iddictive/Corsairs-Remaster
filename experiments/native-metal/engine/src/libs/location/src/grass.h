@@ -20,6 +20,9 @@
 #define MSG_GRASS_SET_TEXTURE 41666
 #define MSG_GRASS_SET_PARAM 42666
 #define MSG_GRASS_SET_REGION 43666
+#define MSG_GRASS_SET_POSE 43667
+#define MSG_GRASS_ADD_PEER 43668
+#define MSG_GRASS_BUILD_INLAND 43669
 
 class GEOS;
 class ISLAND_BASE;
@@ -165,6 +168,9 @@ class Grass : public Entity
     bool LoadData(const char *patchName);
     // Set texture
     void SetTexture(const char *texName);
+    bool GetWorldBounds(float &minX, float &minZ, float &maxX, float &maxZ) const;
+    void GetPoseOrigin(float &ox, float &oz) const { ox = poseTx; oz = poseTz; }
+    bool ContainsWorldPoint(float wx, float wz) const;
 
     std::vector<CharacterPos> characters;
 
@@ -172,8 +178,18 @@ class Grass : public Entity
     // Encapsulation
     // --------------------------------------------------------------------------------------------
   private:
+    struct PeerRegion
+    {
+        float minX, minZ, maxX, maxZ;
+        float originX, originZ;
+        entid_t entity = 0;
+    };
     entid_t regionIsland = 0;
     CVECTOR regionOffset = CVECTOR(0.f);
+    bool hasRegionPose = false;
+    float poseA = 1.f, poseB = 0.f, poseC = 0.f, poseD = 1.f, poseTx = 0.f, poseTz = 0.f;
+    std::vector<PeerRegion> peerRegions;
+    bool BuildProceduralInland(entid_t islandId);
     // Render block
     void RenderBlock(const CVECTOR &camPos, const PLANE *plane, int32_t numPlanes, int32_t mx, int32_t mz,
                      ISLAND_BASE *island);

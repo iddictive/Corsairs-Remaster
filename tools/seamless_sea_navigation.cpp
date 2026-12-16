@@ -190,7 +190,9 @@ void navigation(const std::string& input,const std::string& output,bool inspect=
         }
         auto body=unite(projected);sourceWalls+=unsigned(lines.size());
         {
-            std::string depthPath;config>>depthPath;std::ifstream depthFile(depthPath,std::ios::binary);std::array<uint8_t,18> header{};read(depthFile,header);
+            std::string depthPath;config>>depthPath;
+            if(depthPath!="-"){
+            std::ifstream depthFile(depthPath,std::ios::binary);std::array<uint8_t,18> header{};read(depthFile,header);
             unsigned size=header[12]+(unsigned(header[13])<<8),height=header[14]+(unsigned(header[15])<<8);
             if(header[2]!=3||header[16]!=8||size!=2048||height!=2048)throw std::runtime_error("Inspection requires prepared native2048 depth TGA");
             std::vector<uint8_t> pixels(size*size);depthFile.read(reinterpret_cast<char*>(pixels.data()),pixels.size());if(!depthFile)throw std::runtime_error("Truncated prepared depth TGA");
@@ -205,6 +207,7 @@ void navigation(const std::string& input,const std::string& output,bool inspect=
             // camomile land not covered by an upward/downward triangle. That
             // source exclusion is part of the obstruction before hull support.
             body.insert(body.end(),unsafe.begin(),unsafe.end());body=unite(body);
+            }
         }
         // Exact redundancy removal. If L is covered by the land projection P,
         // then L+support is already contained in P+support. Clip open wall
@@ -238,6 +241,7 @@ void navigation(const std::string& input,const std::string& output,bool inspect=
         auto simplified=unite(SimplifyPaths(inner,maxExtra*units*.5,true));simplified.insert(simplified.end(),required.begin(),required.end());
         blocked=booleanPaths(ClipType::Intersection,unite(simplified),inner);
         blocked=expand(blocked,Path64{{-pad,-pad},{pad,-pad},{pad,pad},{-pad,pad}});
+        blocked=unite(SimplifyPaths(blocked,14.0,true));
         auto requiredMissing=booleanPaths(ClipType::Difference,required,blocked),upperMissing=booleanPaths(ClipType::Difference,required,upper),outside=booleanPaths(ClipType::Difference,blocked,upper);
         auto area=[&](const Paths64& paths){double sum=0;for(const auto& p:paths)sum+=Area(p);return sum/units/units;};
         if(inspect){

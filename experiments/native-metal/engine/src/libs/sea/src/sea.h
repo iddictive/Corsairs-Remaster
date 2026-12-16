@@ -181,7 +181,7 @@ class SEA : public SEA_BASE
 
     SeaVertex *pVSea = nullptr;
     SeaFoamMesh foamMesh;
-    uint16_t *pTriangles;
+    uint32_t *pTriangles;
     uint32_t *pIndices = nullptr;
     int32_t iVStart, iTStart, iIStart;
 

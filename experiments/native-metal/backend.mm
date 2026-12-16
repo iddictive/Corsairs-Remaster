@@ -1121,7 +1121,16 @@ fragment DepthOut depth_copy_fs(float4 p [[position]],depth2d<float> source [[te
   }
   finish();if(!command)command=[queue commandBuffer];auto weather=storm_metal::makeDynamicSkyUniform(dynamicSkyInput,dynamicSkyFog);
   if(!volumetricSky.encodeAir(metal,dynamicSkyLibrary,command,dynamicSkyFrame,weather,authoredAir,airOrientation)){fprintf(stderr,"[StormMetal] atmosphere allocation/input failure; retaining authored sky\n");dynamicSkyEnabled=false;return false;}
-  std::array<simd_float4,5> incident{};incident[0].x=1.f;incident[1]=color(rs[storm_render::RenderAmbient]);
+  std::array<simd_float4,5> incident{};incident[0].x=1.f;
+  if(deckSkyReady&&seaFill[0].w>0.f&&(rs[storm_render::RenderAmbient]&0x00ffffffu)==seaFillWeatherAmbient){
+   incident[1]=simd_make_float4(seaFill[0].xyz,1.f);
+   for(unsigned i=1;i<4;++i)incident[1+i]=seaFill[i];
+  }else{
+   const auto amb=color(rs[storm_render::RenderAmbient]);
+   const auto phase=storm_metal::panoramaPhase(dynamicSkyInput.hour,true);
+   const float skyScale=.05f+.45f*std::max(phase.x,phase.y*.65f);
+   incident[1]=simd_make_float4(amb.xyz*skyScale,1.f);
+  }
   for(unsigned i=0;i<8;++i)if(enabled[i]&&lights[i].Type==storm_render::LightKind::Directional){incident[0].yzw+=simd_make_float3(lights[i].Diffuse.r,lights[i].Diffuse.g,lights[i].Diffuse.b);}
   weatherLight=frameArena.allocate(metal,sizeof(incident));if(!weatherLight.buffer)return false;std::memcpy(weatherLight.data,incident.data(),sizeof(incident));
   simd_float4x4 view,projection;memcpy(&view,&matrices[storm_render::TransformView],64);memcpy(&projection,&matrices[storm_render::TransformProjection],64);
@@ -1135,7 +1144,7 @@ fragment DepthOut depth_copy_fs(float4 p [[position]],depth2d<float> source [[te
   authoredAir=air?*air:storm_metal::AuthoredAir{};
   airOrientation={std::clamp(amount,0.f,1.f),rotation};
  }
- bool wantsSeaFill()const{return authoredSeaFillEnabled&&modernLighting&&!dynamicSkyEnabled;}
+ bool wantsSeaFill()const{return authoredSeaFillEnabled&&modernLighting&&!cloudFieldCurrent();}
  void setSeaFill(const storm_metal::AuthoredSeaFill* fill,uint32_t weatherAmbient){
   seaFill={};deckSkyReady=fill && fill->valid;
   if(!deckSkyReady)return;

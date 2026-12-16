@@ -1,9 +1,9 @@
 ---
 id: VISUAL-COMPARE-01
 title: Compare the original Corsairs renderer with the Metal remaster
-status: backlog
+status: blocked
 owner: graphics verification
-updated_at: 2026-12-12
+updated_at: 2026-12-14
 source: Sentinel_1b5cd330a1948191923cfabe1acfb5d8
 evidence: "Sentinel_beba2a5651b481918466219e8da4585e: use the real original graphics, not a remaster preset."
 ---

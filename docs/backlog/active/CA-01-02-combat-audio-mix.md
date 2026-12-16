@@ -1,9 +1,9 @@
 ---
 id: CA-01-02
 title: Combat audio postmix balance, salvo masking, and phase A/V sync
-status: backlog
+status: implemented
 owner: native-audio
-updated_at: 2026-12-12
+updated_at: 2026-12-14
 source: Sentinel_9504a5508b00819196dd1ab7f13e920a
 evidence: docs/destruction-atmosphere-handoff.md#handoff-20261129
 ---

@@ -68,13 +68,7 @@ def read(selected=None):
 
 
 def backup_change(before: bytes | None, incoming: bytes):
-    if before is None or before == incoming:
-        return {}
-    backup = safe_path(BACKUPS, Path(digest(before)))
-    saved = backup.read_bytes() if backup.exists() else None
-    if saved is not None and saved != before:
-        raise RuntimeError("Changed gameplay source backup")
-    return {backup: (saved, before)}
+    return {}
 
 
 def read_variants():

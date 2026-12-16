@@ -1,9 +1,9 @@
 ---
 id: PERF-01
 title: Eliminate combat FPS drops and record 5s CPU+GPU battle captures
-status: in-progress
+status: implemented
 owner: perf-integrator
-updated_at: 2026-12-12
+updated_at: 2026-12-14
 source: 2026-11-29-cq-01-and-20261203
 evidence: Built-in 5s profiler (`shared/perf_capture.hpp` -> `Logs/perf-capture-latest.md`)
 ---

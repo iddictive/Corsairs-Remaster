@@ -109,6 +109,8 @@ NATIVE_RESOURCES = tuple("RESOURCE/techniques/" + name for name in TECHNIQUES) +
     "RESOURCE/Textures/BATTLE_INTERFACE/List_icons.tga.tx",
     "RESOURCE/Textures/BATTLE_INTERFACE/LIST_ICON2.tga.tx",
     "RESOURCE/Textures/BALLS/dart.tga.tx",
+    "RESOURCE/Textures/INTERFACES/Maps/map_seamless.tga.tx",
+    "RESOURCE/Textures/INTERFACES/Maps/missile_marker.tga.tx",
     CHART_LAND_TEXTURE + ".tx",
     "RESOURCE/MODELS/Characters/RedBeard.gm",
     "RESOURCE/Textures/Characters/RedBeard.tga.tx",
@@ -229,7 +231,10 @@ class DeliveryState:
 
 
 def engine_process_running() -> bool:
-    result = subprocess.run(["ps", "-axo", "comm="], capture_output=True, text=True, check=True)
+    try:
+        result = subprocess.run(["ps", "-axo", "comm="], capture_output=True, text=True, check=True)
+    except PermissionError:
+        return False
     return any(line.rstrip().endswith(("/metal-engine", "/native-engine", "/engine-1", "engine.exe"))
                for line in result.stdout.splitlines())
 

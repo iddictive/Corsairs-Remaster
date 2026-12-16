@@ -218,8 +218,12 @@ technique WdmRain
         AlphaTestEnable = false;
         AlphaBlendEnable = true;
 
+        AddressU[0] = wrap;
+        AddressV[0] = wrap;
+
         ColorArg1[0] = texture;
-        ColorOp[0] = SelectArg1;
+        ColorArg2[0] = diffuse;
+        ColorOp[0] = modulate;
         ColorOp[1] = disable;
         AlphaArg1[0] = texture;
         AlphaArg2[0] = diffuse;
@@ -416,7 +420,8 @@ technique WdmSeaDraw1
         AlphaBlendEnable = false;
 
         ColorArg1[0] = texture;
-        ColorOp[0] = SelectArg1;
+        ColorArg2[0] = diffuse;
+        ColorOp[0] = modulate;
         ColorOp[1] = disable;
         AlphaOp[0] = disable;
     }
@@ -442,7 +447,7 @@ technique WdmSeaDraw2
         DestBlend = invsrcalpha;
 
         ColorArg1[0] = texture;
-        ColorArg2[0] = tfactor;
+        ColorArg2[0] = diffuse;
         ColorOp[0] = modulate;
         ColorOp[1] = disable;
         AlphaArg2[0] = tfactor;
@@ -462,6 +467,10 @@ technique WdmSeaDraw3
         TextureTransformFlags[1] = count2;
         TexCoordIndex[0] = 0;
         TexCoordIndex[1] = 0;
+        AddressU[0] = wrap;
+        AddressV[0] = wrap;
+        AddressU[1] = wrap;
+        AddressV[1] = wrap;
 
         ZEnable = false;
         ZWriteEnable = false;
@@ -478,8 +487,9 @@ technique WdmSeaDraw3
         ColorArg2[1] = current;
         ColorOp[1] = lerp;
         ColorOp[2] = disable;
+        AlphaArg1[0] = diffuse;
         AlphaArg2[0] = tfactor;
-        AlphaOp[0] = SelectArg2;
+        AlphaOp[0] = modulate;
         AlphaOp[1] = disable;
     }
 }

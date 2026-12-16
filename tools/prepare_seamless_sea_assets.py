@@ -832,6 +832,7 @@ def translated_reflection(data, transform):
 def model_trees(root, manifest, recipe, outputs, variants, compositions):
     """One native MODEL tree per body; one unlinkable seabed subtree per tree."""
     textures, texture_paths = {}, {r["id"]:r["properties"].get("TexturePath",r["id"]) for r in regions()}
+    frames = atlas_layout(recipe, manifest)
     result, surface_variants = {}, {}
 
     def leaf(data, region):
@@ -926,9 +927,7 @@ def model_trees(root, manifest, recipe, outputs, variants, compositions):
             terrain_children.append((label,row["matrix"]))
             terrain_records.append(emit(prefix+"_"+label+".gm",leaf(source(root,entry["path"]).read_bytes(),base_region),region=base_region,role="child:"+row["name"],label=label))
         terrain_entry = manifest["regions"][base_region]["files"]["terrain"]
-        data = (OUTPUT/terrain_entry["path"]).read_bytes()
-        tree["terrain"] = emit(prefix+".gm",metadata(leaf(data,base_region),children=terrain_children),body=body,role="terrain")
-        tree["terrain"]["children"] = bed_records+terrain_records
+        base_terrain_data = (OUTPUT/terrain_entry["path"]).read_bytes()
         reflection_regions = surface.get("reflection_sources",[base_region])
         first = reflection_regions[0]
         reflection_children,reflection_records = [],[]
@@ -945,14 +944,43 @@ def model_trees(root, manifest, recipe, outputs, variants, compositions):
             entry_child = manifest["regions"][first]["files"]["reflection_child:"+row["name"]]
             reflection_children.append((label,row["matrix"]))
             reflection_records.append(emit(prefix+"_refl_"+label+".gm",leaf(source(root,entry_child["path"]).read_bytes(),first),region=first,role="reflection_child:"+row["name"],label=label))
-        data = translated_reflection(selected_data(body,first,"reflection"),spec["local_to_body"][first])
-        tree["reflection"] = emit(prefix+"_refl.gm",metadata(leaf(data,first),children=reflection_children),body=body,role="reflection")
+        refl_root_data = translated_reflection(selected_data(body,first,"reflection"),spec["local_to_body"][first])
+        native_refl_triangles = sum(o[8] for o in parse_gm(refl_root_data)["objects"])+sum(c["triangles"] for c in reflection_records)
+        if surface and (native_refl_triangles != surface["native_reflection_triangles"] or
+                        sum(c["triangles"] for c in bed_records) != surface["native_seabed_triangles"]):
+            raise ValueError(f"Native surface composition counts changed: {body}")
+        if body == "Mainland":
+            from sea_chart_land import prepare_sea_mainland_closure
+            sea_models = [(base_terrain_data, [1.,0.,0.,1.,0.,0.])]
+            for rec in bed_records+terrain_records:
+                sea_models.append(((OUTPUT/rec["path"]).read_bytes(), spec["local_to_body"][rec["region"]]))
+            terrain_only_models = [(base_terrain_data, [1.,0.,0.,1.,0.,0.])]
+            for rec in terrain_records:
+                terrain_only_models.append(((OUTPUT/rec["path"]).read_bytes(), spec["local_to_body"][rec["region"]]))
+            fort_models = []
+            for reg in spec["logical_regions"]:
+                fentry = manifest["regions"].get(reg, {}).get("files", {}).get("reload.l2.fort.model")
+                if fentry:
+                    fort_models.append((source(root, fentry["path"]).read_bytes(), spec["local_to_body"][reg]))
+            refl_template = source(root, manifest["regions"][base_region]["files"]["reflection"]["path"]).read_bytes()
+            inland_terrain, inland_refl = prepare_sea_mainland_closure(
+                root, frames["bodies"]["Mainland"]["body_to_atlas"], sea_models, base_terrain_data, refl_template,
+                terrain_models=terrain_only_models, fort_models=fort_models)
+            identity_6 = [1.,0.,0.,1.,0.,0.]
+            terrain_children.append(("terrain_inland", affine_matrix(identity_6)))
+            terrain_records.append(emit(prefix+"_terrain_inland.gm", leaf(inland_terrain, base_region),
+                                        region=base_region, role="generated:inland", label="terrain_inland",
+                                        local_to_parent=identity_6))
+            reflection_children.append(("surface_inland", affine_matrix(identity_6)))
+            reflection_records.append(emit(prefix+"_refl_surface_inland.gm", leaf(inland_refl, base_region),
+                                           region=base_region, role="generated:reflection_inland", label="surface_inland",
+                                           local_to_parent=identity_6))
+        tree["terrain"] = emit(prefix+".gm",metadata(leaf(base_terrain_data,base_region),children=terrain_children),body=body,role="terrain")
+        tree["terrain"]["children"] = bed_records+terrain_records
+        tree["reflection"] = emit(prefix+"_refl.gm",metadata(leaf(refl_root_data,first),children=reflection_children),body=body,role="reflection")
         tree["reflection"]["children"] = reflection_records
         tree["terrain"]["total_triangles"] = tree["terrain"]["triangles"]+sum(c["triangles"] for c in bed_records+terrain_records)
         tree["reflection"]["total_triangles"] = tree["reflection"]["triangles"]+sum(c["triangles"] for c in reflection_records)
-        if surface and (tree["reflection"]["total_triangles"] != surface["native_reflection_triangles"] or
-                        sum(c["triangles"] for c in bed_records) != surface["native_seabed_triangles"]):
-            raise ValueError(f"Native surface composition counts changed: {body}")
         result[body] = tree
     return result,surface_variants,textures
 

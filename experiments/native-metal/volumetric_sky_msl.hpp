@@ -622,7 +622,8 @@ fragment float4 authored_stars_fs(SkyStarOut in [[stage_in]]) {
 fragment float4 dynamic_stars_fs(SkyStarOut in [[stage_in]],constant SkyStarDraw&draw [[buffer(1)]],texture2d<float>cloudFrom [[texture(2)]],texture2d<float>cloudTo [[texture(3)]],constant SkyFogDraw&fogDraw [[buffer(9)]],texture3d<float>localVolume [[texture(27)]]) {
     float4 color=catalogueStar(in);
     float opacity=skyCloudMoments(normalize(in.direction),cloudFrom,cloudTo,draw.scale_blend.z).a;
-    color.a*=(1.f-opacity)*skyLocalMedium(float3(in.position.xy,1.f),fogDraw,localVolume).a;return color;
+    const float farDepth=fogDraw.depthConvention.x>.5f?0.f:1.f;
+    color.a*=(1.f-opacity)*skyLocalMedium(float3(in.position.xy,farDepth),fogDraw,localVolume).a;return color;
 }
 struct SkyAirField {float3 direction,sun,color;float solarElevation,daylight,glow;};
 SkyAirField skyAirField(float3 direction,constant SkyWeather&weather,texture2d<float>atmosphere) {
@@ -801,7 +802,8 @@ fragment float4 authored_sky_fs(SkyOut in [[stage_in]],constant SkyDraw&draw [[b
 // Retained procedural baseline for the existing optical regression fixture.
 fragment float4 dynamic_sky_fs(SkyOut in [[stage_in]],constant SkyDraw&draw [[buffer(1)]],constant SkyWeather&weather [[buffer(2)]],texture2d<float>current [[texture(0)]],texture2d<float>next [[texture(1)]],texture2d<float>cloudFrom [[texture(2)]],texture2d<float>cloudTo [[texture(3)]],texture2d<float>atmosphere [[texture(4)]],texture2d<float>transmittance [[texture(5)]],sampler skySampler [[sampler(0)]],constant SkyFogDraw&fogDraw [[buffer(9)]],texture3d<float>localVolume [[texture(27)]]) {
     float4 rad=skyRadiance(normalize(in.direction),weather,cloudFrom,cloudTo,atmosphere,transmittance);
-    return skyLocalComposite(float4(rad.rgb+float3(1.f,.25f,.055f)*rad.a,1.f),float3(in.position.xy,1.f),fogDraw,localVolume);
+    const float farDepth=fogDraw.depthConvention.x>.5f?0.f:1.f;
+    return skyLocalComposite(float4(rad.rgb+float3(1.f,.25f,.055f)*rad.a,1.f),float3(in.position.xy,farDepth),fogDraw,localVolume);
 }
 // Inverse of skyFogDirectionColor, evaluated on the small light field.
 float2 skyAirBearing(float u) {
@@ -813,7 +815,15 @@ kernel void sky_authored_air(texture2d<float,access::write> output [[texture(0)]
     constant SkyWeather& weather [[buffer(0)]], constant float2& orientation [[buffer(1)]],
     constant AuthoredAir& sky [[buffer(2)]],uint2 pixel [[thread_position_in_grid]]) {
     if(any(pixel>=uint2(output.get_width(),output.get_height())))return;
-    if(sky.tint.w<.5f){output.write(float4(weather.horizonFog.rgb,0),pixel);return;}
+    if(sky.tint.w<.5f){
+        float3 baseFog=weather.horizonFog.rgb;
+        float baseY=dot(baseFog,float3(.2126f,.7152f,.0722f));
+        if(weather.panoramaLight.z>.01f&&baseY>.0001f){
+            float capY=mix(baseY,min(baseY,.055f),weather.panoramaLight.z);
+            baseFog*=capY/baseY;
+        }
+        output.write(float4(baseFog,0),pixel);return;
+    }
     float2 uv=(float2(pixel)+.5f)/float2(output.get_width(),output.get_height());
     float2 bearing=skyAirBearing(uv.x);
     float l=uv.y*2.f-1.f,height=l*abs(l),rise=max(0.f,height);
@@ -829,7 +839,17 @@ kernel void sky_authored_air(texture2d<float,access::write> output [[texture(0)]
     float depression=max(-height,0.f);
     float weatherWeight=mix(.18f,.46f,orientation.x);
     float airWeight=(1.f-weatherWeight)*(1.f-depression*depression)/(1.f+24.f*depression*depression);
-    float3 air=mix(weather.horizonFog.rgb,scattered,airWeight);
+    float3 horizonFog=weather.horizonFog.rgb;
+    if(weather.panoramaLight.z>.01f){
+        float fogY=dot(horizonFog,float3(.2126f,.7152f,.0722f));
+        float scatY=dot(scattered,float3(.2126f,.7152f,.0722f));
+        float maxNightFogY=max(scatY*1.08f,.004f);
+        if(fogY>maxNightFogY){
+            float targetY=mix(fogY,maxNightFogY,weather.panoramaLight.z);
+            horizonFog*=targetY/max(fogY,1.e-5f);
+        }
+    }
+    float3 air=mix(horizonFog,scattered,airWeight);
     // Broad aerosol phase across the horizon, not a second sun disc. The
     // horizontal dipole vanishes at zenith and redistributes existing light
     // from the cool anti-solar side to the sunward air in linear energy.

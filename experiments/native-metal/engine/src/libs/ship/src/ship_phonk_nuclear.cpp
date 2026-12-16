@@ -335,6 +335,16 @@ void SHIP::ApplyPhonkNuclearImpact(const CVECTOR &center, float radius, int32_t 
         auto *ship = static_cast<SHIP *>(core.GetEntityPointer(id));
         auto *character = ship ? ship->GetACharacter() : nullptr;
         if (!ship || !ship->bMounted || !ATTRIBUTES::IsLive(character)) continue;
+        auto *model = ship->GetModel();
+        auto *root = model ? model->GetNode(0) : nullptr;
+        if (!root || !root->geo) continue;
+        CVECTOR boxCenter(0.f), boxSize(0.f);
+        if (!ship->RetainedHullRootBox(boxCenter, boxSize)) continue;
+        const auto position = ship->GetPos();
+        const float horizDist = std::max(.001f, std::hypot(position.x - center.x, position.z - center.z));
+        const float hullReach = .75f * std::max({boxSize.x, boxSize.y, boxSize.z});
+        // Skip script admission events completely for ships outside both the fireball and pressure envelope.
+        if (horizDist > std::max(radius, blast.yield.effectRadius) + hullReach) continue;
         const auto characterIndex = character->GetAttributeAsDword("index", uint32_t(-1));
         // Reuse the same policy before geometry/crew damage, including native
         // cuts which cannot rely on the later HP handler to protect immortals.
@@ -346,15 +356,13 @@ void SHIP::ApplyPhonkNuclearImpact(const CVECTOR &center, float radius, int32_t 
         character = ship ? ship->GetACharacter() : nullptr;
         if (!ship || !ship->bMounted || !ATTRIBUTES::IsLive(character) ||
             character->GetAttributeAsDword("index", uint32_t(-1)) != characterIndex) continue;
-        auto *model = ship->GetModel();
-        auto *root = model ? model->GetNode(0) : nullptr;
+        model = ship->GetModel();
+        root = model ? model->GetNode(0) : nullptr;
         if (!root || !root->geo) continue;
-        CVECTOR boxCenter(0.f), boxSize(0.f);
         if (!ship->RetainedHullRootBox(boxCenter, boxSize)) continue;
-        const auto position = ship->GetPos();
         storm::ship::phonk::NuclearPressureContact contact;
         contact.ship = id;
-        contact.Query(std::max(.001f, std::hypot(position.x - center.x, position.z - center.z)), 0.f);
+        contact.Query(horizDist, 0.f);
         blast.contacts.push_back(contact);
         // Wrecks can still be cut, but must not settle hull death a second time.
         const bool wasDead = ship->isDead();

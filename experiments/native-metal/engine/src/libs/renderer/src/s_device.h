@@ -58,6 +58,7 @@ struct INDEX_BUFFER
     uint32_t dwNumLocks;
     uint32_t dwUsage;
     int32_t size;
+    storm_render::IndexFormat format;
     storm_render::IndexBuffer *buff;
 };
 
@@ -219,6 +220,7 @@ class DX9RENDER : public VDX9RENDER
     // DX9Render: Vertex/Index Buffers Section
     int32_t CreateVertexBuffer(int32_t type, size_t nverts, uint32_t usage, storm_render::MemoryClass dwPool) override;
     int32_t CreateIndexBuffer(size_t ntrgs, uint32_t dwUsage) override;
+    int32_t CreateIndexBuffer(size_t ntrgs, uint32_t dwUsage, storm_render::IndexFormat format) override;
 
     storm_render::VertexBuffer *GetVertexBuffer(int32_t id) override;
     int32_t GetVertexBufferFVF(int32_t id) override;

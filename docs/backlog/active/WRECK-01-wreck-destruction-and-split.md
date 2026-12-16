@@ -1,9 +1,9 @@
 ---
 id: WRECK-01
 title: Allow damaging, demasting, and re-splitting sinking ship wrecks
-status: backlog
+status: implemented
 owner: ship-ordnance
-updated_at: 2026-12-04
+updated_at: 2026-12-14
 source: player-voice-feedback-20261204
 evidence: Nuclear burn/sinking landed in 2d55da0c; interaction with already-sinking hulls remains open
 ---

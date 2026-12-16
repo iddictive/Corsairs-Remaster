@@ -269,8 +269,57 @@ void WdmPrepareMapForAbordage(aref arPos)
 	}
 }
 
+object wdmTargetAtlasFrame;
+
+bool WdmResolveTargetAtlasFrame()
+{
+    if (CheckAttribute(&wdmTargetAtlasFrame, "ready"))
+    {
+        return sti(wdmTargetAtlasFrame.ready) != 0;
+    }
+    DeleteAttribute(&wdmTargetAtlasFrame, "");
+    wdmTargetAtlasFrame.ready = 0;
+    if (CheckAttribute(&wdmLoginToSea, "residentResume") && Sea_HasAtlasFrame())
+    {
+        aref liveToSea, dstToSea;
+        makearef(liveToSea, AISea.worldFrame.atlas_to_sea);
+        makearef(dstToSea, wdmTargetAtlasFrame.atlas_to_sea);
+        CopyAttributes(dstToSea, liveToSea);
+        wdmTargetAtlasFrame.scale = stf(AISea.worldFrame.scale);
+        wdmTargetAtlasFrame.ready = 1;
+        return true;
+    }
+    aref resources;
+    if (!GetEntity(&resources, "WdmStaticResources"))
+    {
+        CreateEntity(&SeaIslandResources, "WdmStaticResources");
+        if (!GetEntity(&resources, "WdmStaticResources")) return false;
+    }
+    object preview;
+    preview.zeroX = stf(worldMap.zeroX);
+    preview.zeroZ = stf(worldMap.zeroZ);
+    preview.scale = GetSeaToMapScale();
+    preview.version = 1;
+    string anchor = "";
+    if (CheckAttribute(&wdmLoginToSea, "island"))
+    {
+        int anchorIndex = FindIsland(wdmLoginToSea.island);
+        if (anchorIndex != -1) anchor = Islands[anchorIndex].id;
+    }
+    if (!SendMessage(resources, "sas", "SeaAtlasFrame", &preview, anchor)) return false;
+    if (!CheckAttribute(&preview, "version") || sti(preview.version) != 2 || !CheckAttribute(&preview, "atlas_to_sea.a")) return false;
+    aref previewToSea, savedToSea;
+    makearef(previewToSea, preview.atlas_to_sea);
+    makearef(savedToSea, wdmTargetAtlasFrame.atlas_to_sea);
+    CopyAttributes(savedToSea, previewToSea);
+    wdmTargetAtlasFrame.scale = stf(preview.scale);
+    wdmTargetAtlasFrame.ready = 1;
+    return true;
+}
+
 void WdmAddPlayerGroup()
 {
+	DeleteAttribute(&wdmTargetAtlasFrame, "");
 	//Координаты игрока на карте
 	float psX = MakeFloat(worldMap.playerShipX);
 	float psZ = MakeFloat(worldMap.playerShipZ);
@@ -297,11 +346,13 @@ void WdmAddPlayerGroup()
 		worldMap.zeroX = worldMap.playerShipX;
 		worldMap.zeroZ = worldMap.playerShipZ;
 	}
-    if (CheckAttribute(&wdmLoginToSea, "residentResume"))
+    if (WdmResolveTargetAtlasFrame())
     {
-        wdmLoginToSea.playerGroup.x = Sea_LocalX(psX, psZ);
-        wdmLoginToSea.playerGroup.z = Sea_LocalZ(psX, psZ);
-        wdmLoginToSea.playerGroup.ay = Sea_LocalHeading(stf(worldMap.playerShipAY));
+        aref atlasToSea; makearef(atlasToSea, wdmTargetAtlasFrame.atlas_to_sea);
+        float atlasScale = stf(wdmTargetAtlasFrame.scale);
+        wdmLoginToSea.playerGroup.x = Sea_FramePointX(atlasToSea, psX * atlasScale, psZ * atlasScale);
+        wdmLoginToSea.playerGroup.z = Sea_FramePointZ(atlasToSea, psX * atlasScale, psZ * atlasScale);
+        wdmLoginToSea.playerGroup.ay = stf(worldMap.playerShipAY) + atan2(stf(atlasToSea.b), stf(atlasToSea.d));
     }
 }
 
@@ -456,19 +507,45 @@ bool WdmAddEncountersData()
 					{
 						mapEncSlotRef.Task = AITASK_MOVE;
 						DeleteAttribute(mapEncSlotRef, "Task.Target");
-						mapEncSlotRef.Task.Pos.x = wpsX + (stf(worldMap.(trafficPath).gotoX) - mpsX) * GetSeaFrameScale();
-						mapEncSlotRef.Task.Pos.z = wpsZ + (stf(worldMap.(trafficPath).gotoZ) - mpsZ) * GetSeaFrameScale();
+						float gotoDX = (stf(worldMap.(trafficPath).gotoX) - mpsX) * GetSeaFrameScale();
+						float gotoDZ = (stf(worldMap.(trafficPath).gotoZ) - mpsZ) * GetSeaFrameScale();
+						if (WdmResolveTargetAtlasFrame())
+						{
+							aref gotoFrame; makearef(gotoFrame, wdmTargetAtlasFrame.atlas_to_sea);
+							float rotGotoX = stf(gotoFrame.a)*gotoDX + stf(gotoFrame.b)*gotoDZ;
+							float rotGotoZ = stf(gotoFrame.c)*gotoDX + stf(gotoFrame.d)*gotoDZ;
+							gotoDX = rotGotoX;
+							gotoDZ = rotGotoZ;
+						}
+						mapEncSlotRef.Task.Pos.x = wpsX + gotoDX;
+						mapEncSlotRef.Task.Pos.z = wpsZ + gotoDZ;
 					}
 				}
 			}
 			if (fleetSeaImported)
 			{
-				mapEncSlotRef.trafficRouteX = wpsX + 10000.0 * sin(stf(worldMap.encounter.ay));
-				mapEncSlotRef.trafficRouteZ = wpsZ + 10000.0 * cos(stf(worldMap.encounter.ay));
+				float routeHeading = stf(worldMap.encounter.ay);
+				if (WdmResolveTargetAtlasFrame())
+				{
+					aref headingFrame; makearef(headingFrame, wdmTargetAtlasFrame.atlas_to_sea);
+					routeHeading = routeHeading + atan2(stf(headingFrame.b), stf(headingFrame.d));
+				}
+				mapEncSlotRef.trafficRouteX = wpsX + 10000.0 * sin(routeHeading);
+				mapEncSlotRef.trafficRouteZ = wpsZ + 10000.0 * cos(routeHeading);
 				if (CheckAttribute(trafficDescriptor, "gotoX") && CheckAttribute(trafficDescriptor, "gotoZ"))
 				{
-					mapEncSlotRef.trafficRouteX = wpsX + (stf(trafficDescriptor.gotoX) - mpsX) * GetSeaFrameScale();
-					mapEncSlotRef.trafficRouteZ = wpsZ + (stf(trafficDescriptor.gotoZ) - mpsZ) * GetSeaFrameScale();
+					float routeDX = (stf(trafficDescriptor.gotoX) - mpsX) * GetSeaFrameScale();
+					float routeDZ = (stf(trafficDescriptor.gotoZ) - mpsZ) * GetSeaFrameScale();
+					if (WdmResolveTargetAtlasFrame())
+					{
+						aref routeFrame; makearef(routeFrame, wdmTargetAtlasFrame.atlas_to_sea);
+						float rotRouteX = stf(routeFrame.a)*routeDX + stf(routeFrame.b)*routeDZ;
+						float rotRouteZ = stf(routeFrame.c)*routeDX + stf(routeFrame.d)*routeDZ;
+						routeDX = rotRouteX;
+						routeDZ = rotRouteZ;
+					}
+					mapEncSlotRef.trafficRouteX = wpsX + routeDX;
+					mapEncSlotRef.trafficRouteZ = wpsZ + routeDZ;
 				}
 				WdmFleetSeaImportTask(mapEncSlotRef, pairedSeaGroup);
 			}
@@ -483,16 +560,16 @@ bool WdmAddEncountersData()
 			wdmLoginToSea.encounters.(grp).x = wpsX + (encX - mpsX) * encounterScale;
 			wdmLoginToSea.encounters.(grp).z = wpsZ + (encZ - mpsZ) * encounterScale;
 			wdmLoginToSea.encounters.(grp).ay = worldMap.encounter.ay;
-            if (CheckAttribute(&wdmLoginToSea, "residentResume"))
+            if (WdmResolveTargetAtlasFrame())
             {
                 // Preserve authored encounter spacing, rotating its offset
-                // through the existing atlas frame rather than changing origins.
-                aref frame; makearef(frame, AISea.worldFrame.atlas_to_sea);
+                // through the target atlas frame rather than changing origins.
+                aref frame; makearef(frame, wdmTargetAtlasFrame.atlas_to_sea);
                 float dx = (encX - mpsX) * encounterScale;
                 float dz = (encZ - mpsZ) * encounterScale;
                 wdmLoginToSea.encounters.(grp).x = wpsX + stf(frame.a)*dx + stf(frame.b)*dz;
                 wdmLoginToSea.encounters.(grp).z = wpsZ + stf(frame.c)*dx + stf(frame.d)*dz;
-                wdmLoginToSea.encounters.(grp).ay = Sea_LocalHeading(stf(worldMap.encounter.ay));
+                wdmLoginToSea.encounters.(grp).ay = stf(worldMap.encounter.ay) + atan2(stf(frame.b), stf(frame.d));
             }
 			wdmLoginToSea.encounters.(grp).type = mapEncSlot;
 			wdmLoginToSea.encounters.(grp).id = worldMap.encounter.id;
@@ -524,9 +601,9 @@ void WdmStormEncounter()
             {
                 wdmLoginToSea.TsunamiDirectionX = stf(worldMap.(tsunamiPath).tsunamiImpactDirectionX);
                 wdmLoginToSea.TsunamiDirectionZ = stf(worldMap.(tsunamiPath).tsunamiImpactDirectionZ);
-                if (CheckAttribute(&wdmLoginToSea, "residentResume"))
+                if (WdmResolveTargetAtlasFrame())
                 {
-                    aref frame; makearef(frame, AISea.worldFrame.atlas_to_sea);
+                    aref frame; makearef(frame, wdmTargetAtlasFrame.atlas_to_sea);
                     float dx = stf(wdmLoginToSea.TsunamiDirectionX);
                     float dz = stf(wdmLoginToSea.TsunamiDirectionZ);
                     wdmLoginToSea.TsunamiDirectionX = stf(frame.a)*dx + stf(frame.b)*dz;

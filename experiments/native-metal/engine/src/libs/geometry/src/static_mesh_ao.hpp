@@ -276,6 +276,49 @@ inline std::vector<float> computeVertexSkyVisibility(std::vector<Triangle> &&tri
         }
         for (auto &w : workers) w.join();
     }
+
+    // Weld sky visibility across coincident split-normal terrain facets and UV seams
+    // while preserving crisp architectural ~90-degree creases on forts and walls.
+    struct QuantPos {
+        int32_t x, y, z;
+        bool operator==(const QuantPos &o) const { return x == o.x && y == o.y && z == o.z; }
+    };
+    struct QuantHash {
+        size_t operator()(const QuantPos &p) const {
+            size_t h = uint32_t(p.x) * 0x9e3779b1u;
+            h ^= uint32_t(p.y) + 0x85ebca6bu + (h << 6) + (h >> 2);
+            h ^= uint32_t(p.z) + 0xc2b2ae35u + (h << 6) + (h >> 2);
+            return h;
+        }
+    };
+    struct PosAccum {
+        Vec3 normalSum{0.f, 0.f, 0.f};
+        float visSum = 0.f;
+        uint32_t count = 0;
+    };
+    auto quantize = [](Vec3 p) -> QuantPos {
+        return {static_cast<int32_t>(std::lround(double(p.x) * 1000.0)),
+                static_cast<int32_t>(std::lround(double(p.y) * 1000.0)),
+                static_cast<int32_t>(std::lround(double(p.z) * 1000.0))};
+    };
+    std::unordered_map<QuantPos, PosAccum, QuantHash> groups;
+    groups.reserve(verts.size());
+    for (size_t i = 0; i < verts.size(); ++i) {
+        auto &g = groups[quantize(verts[i].pos)];
+        const Vec3 n = detail::normalize(verts[i].norm);
+        g.normalSum = {g.normalSum.x + n.x, g.normalSum.y + n.y, g.normalSum.z + n.z};
+        g.visSum += vis[i];
+        ++g.count;
+    }
+    for (size_t i = 0; i < verts.size(); ++i) {
+        const auto it = groups.find(quantize(verts[i].pos));
+        if (it == groups.end() || it->second.count <= 1) continue;
+        const Vec3 meanN = detail::normalize(it->second.normalSum);
+        const Vec3 n = detail::normalize(verts[i].norm);
+        if (detail::dot(n, meanN) > 0.48f) {
+            vis[i] = it->second.visSum / float(it->second.count);
+        }
+    }
     return vis;
 }
 

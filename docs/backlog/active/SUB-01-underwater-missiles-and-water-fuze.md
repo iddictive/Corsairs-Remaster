@@ -1,9 +1,9 @@
 ---
 id: SUB-01
 title: Underwater SLBM launch bubbles, hydrodynamic drag & water-impact fuze mechanics
-status: backlog
+status: implemented
 owner: ballistic-missiles / phonk-ordnance
-updated_at: 2026-12-04
+updated_at: 2026-12-14
 source: player-request-20261204
 evidence: Basic upward underwater pass-through shipped with submarine mode; full hydro-ballistic launch/impact mechanics deferred to backlog
 ---

@@ -831,12 +831,21 @@ void Grass::Realize(uint32_t delta_time)
     rs->SetVertexShaderConstantF(0, (const float *)consts, sizeof(consts) / sizeof(VSConstant));
 #endif
 
-    // Camera position on the map
-    int32_t camx = static_cast<int32_t>((pos.x / m_fDataScale - startX) / GRASS_BLK_DST);
-    int32_t camz = static_cast<int32_t>((pos.z / m_fDataScale - startZ) / GRASS_BLK_DST);
+    // Camera position on the map (transform world camera into local .grs space when posed)
+    float localCamX = pos.x, localCamZ = pos.z;
+    if (hasRegionPose)
+    {
+        const float dx = pos.x - poseTx, dz = pos.z - poseTz;
+        const float det = poseA * poseD - poseB * poseC;
+        const float invDet = (fabsf(det) > 1e-6f) ? (1.0f / det) : 1.0f;
+        localCamX = (poseD * dx - poseB * dz) * invDet;
+        localCamZ = (-poseC * dx + poseA * dz) * invDet;
+    }
+    int32_t camx = static_cast<int32_t>((localCamX / m_fDataScale - startX) / GRASS_BLK_DST);
+    int32_t camz = static_cast<int32_t>((localCamZ / m_fDataScale - startZ) / GRASS_BLK_DST);
     // The square that covers the area of view on the map
     const float blockWorldSize = GRASS_BLK_DST * m_fDataScale;
-    const int32_t frameView = std::max(1, static_cast<int32_t>(std::ceil(m_fFrameVisibleDist / blockWorldSize)) + 1);
+    const int32_t frameView = std::max(1, static_cast<int32_t>(std::ceil(m_fFrameVisibleDist / blockWorldSize)) + 2);
     int32_t left = camx - frameView, right = camx + frameView;
     int32_t top = camz - frameView, bottom = camz + frameView;
     // Clip by the size of the map
@@ -902,6 +911,281 @@ void Grass::Realize(uint32_t delta_time)
     }
 }
 
+bool Grass::GetWorldBounds(float &minX, float &minZ, float &maxX, float &maxZ) const
+{
+    if (!miniMap || miniX <= 0 || miniZ <= 0 || m_fDataScale <= 0.f)
+        return false;
+    const float lx0 = startX * m_fDataScale;
+    const float lz0 = startZ * m_fDataScale;
+    const float lx1 = (startX + miniX * GRASS_BLK_DST) * m_fDataScale;
+    const float lz1 = (startZ + miniZ * GRASS_BLK_DST) * m_fDataScale;
+    if (!hasRegionPose)
+    {
+        minX = lx0; minZ = lz0; maxX = lx1; maxZ = lz1;
+        return true;
+    }
+    const float corners[4][2] = {{lx0, lz0}, {lx1, lz0}, {lx0, lz1}, {lx1, lz1}};
+    minX = minZ = 1e30f;
+    maxX = maxZ = -1e30f;
+    for (const auto &c : corners)
+    {
+        const float wx = poseA * c[0] + poseB * c[1] + poseTx;
+        const float wz = poseC * c[0] + poseD * c[1] + poseTz;
+        minX = std::min(minX, wx); maxX = std::max(maxX, wx);
+        minZ = std::min(minZ, wz); maxZ = std::max(maxZ, wz);
+    }
+    return true;
+}
+
+bool Grass::ContainsWorldPoint(float wx, float wz) const
+{
+    if (!miniMap || miniX <= 0 || miniZ <= 0 || m_fDataScale <= 0.f)
+        return false;
+    float lx = wx, lz = wz;
+    if (hasRegionPose)
+    {
+        const float dx = wx - poseTx, dz = wz - poseTz;
+        const float det = poseA * poseD - poseB * poseC;
+        const float invDet = (fabsf(det) > 1e-6f) ? (1.0f / det) : 1.0f;
+        lx = (poseD * dx - poseB * dz) * invDet;
+        lz = (-poseC * dx + poseA * dz) * invDet;
+    }
+    const int32_t bx = static_cast<int32_t>(std::floor((lx / m_fDataScale - startX) / GRASS_BLK_DST));
+    const int32_t bz = static_cast<int32_t>(std::floor((lz / m_fDataScale - startZ) / GRASS_BLK_DST));
+    if (bx < 0 || bx >= miniX || bz < 0 || bz >= miniZ)
+        return false;
+    // Check a small 3x3 neighborhood so gaps between sparse tree clumps inside an authored .grs
+    // region are still recognized as owned by that authored .grs patch.
+    for (int32_t dz = -2; dz <= 2; ++dz)
+    {
+        const int32_t zz = bz + dz;
+        if (zz < 0 || zz >= miniZ) continue;
+        for (int32_t dx = -2; dx <= 2; ++dx)
+        {
+            const int32_t xx = bx + dx;
+            if (xx < 0 || xx >= miniX) continue;
+            if (miniMap[zz * miniX + xx].num[0] > 0)
+                return true;
+        }
+    }
+    return false;
+}
+
+bool Grass::BuildProceduralInland(entid_t islandId)
+{
+    regionIsland = islandId;
+    hasRegionPose = false;
+    if (texture < 0)
+        texture = rs->TextureCreate(textureName);
+    delete[] miniMap; miniMap = nullptr;
+    delete[] block; block = nullptr;
+    numElements = 0;
+    cachedMiniMap.clear();
+
+#ifdef STORM_METAL_GRASS_BRIDGE
+    auto *island = dynamic_cast<ISLAND_BASE *>(core.GetEntityPointer(islandId));
+    if (!island) return false;
+    const auto surfaces = island->GetWorldSurfaces();
+    const entid_t primaryModelId = island->GetModelEID();
+    auto *primaryModel = dynamic_cast<MODEL *>(core.GetEntityPointer(primaryModelId));
+    if (!primaryModel) return false;
+
+    struct TempTree
+    {
+        int32_t bx, bz;
+        GRSMapElementEx el;
+    };
+    std::vector<TempTree> spawned;
+    spawned.reserve(180000);
+
+    const float scale = (m_fDataScale > 1.f) ? m_fDataScale : 50.f;
+    m_fDataScale = scale;
+    const float cellMeters = GRASS_BLK_DST * scale;
+    float minWX = 1e30f, minWZ = 1e30f, maxWX = -1e30f, maxWZ = -1e30f;
+
+    auto hash32 = [](uint32_t x) -> uint32_t {
+        x ^= x >> 16; x *= 0x7feb352du; x ^= x >> 15; x *= 0x846ca68bu; return x ^ (x >> 16);
+    };
+    auto unit01 = [&](uint32_t x) -> float { return float(hash32(x) >> 8) / 16777216.f; };
+
+    uint32_t globalTriIdx = 1u;
+    for (unsigned n = 0;; ++n)
+    {
+        NODE *part = primaryModel->GetNode(int(n));
+        if (!part) break;
+        if (!part->geo) continue;
+        GEOS::INFO info{};
+        part->geo->GetInfo(info);
+        CMatrix nodeWorld = part->loc_mtx;
+        for (auto *p = part->parent; p; p = p->parent)
+            nodeWorld = nodeWorld * p->loc_mtx;
+        nodeWorld = nodeWorld * primaryModel->mtx;
+
+        const int ibId = part->geo->GetIndexBuffer();
+        const auto *indices = static_cast<const uint16_t *>(rs->LockIndexBuffer(ibId));
+        if (!indices) continue;
+
+        for (int oi = 0; oi < info.nobjects; ++oi)
+        {
+            GEOS::OBJECT ob{};
+            part->geo->GetObj(oi, ob);
+            if (!(ob.flags & GEOS::VISIBLE) || ob.ntriangles <= 0) continue;
+            GEOS::MATERIAL mat{};
+            part->geo->GetMaterial(ob.material, mat);
+            std::string tex;
+            for (int ti = 0; ti < info.ntextures; ++ti)
+                if (part->geo->GetTexture(ti) == mat.texture[0]) { tex = part->geo->GetTextureName(ti); break; }
+            if (storm_island_forest::groundSuitability(tex) <= 0.f) continue;
+
+            const unsigned fmt = rs->GetVertexBufferFVF(ob.vertex_buff);
+            const unsigned uvCnt = (fmt & storm_render::vertexFormat::texCountMask) >> storm_render::vertexFormat::texCountShift;
+            const unsigned stride = 12u + ((fmt & storm_render::vertexFormat::normal) ? 12u : 0u) +
+                ((fmt & storm_render::vertexFormat::diffuse) ? 4u : 0u) +
+                ((fmt & storm_render::vertexFormat::specular) ? 4u : 0u) + uvCnt * 8u;
+            if ((fmt & storm_render::vertexFormat::positionMask) != storm_render::vertexFormat::xyz || stride < 24u) continue;
+
+            const auto *verts = static_cast<const uint8_t *>(rs->LockVertexBuffer(ob.vertex_buff));
+            if (!verts) continue;
+            const size_t vbBytes = static_cast<size_t>(rs->GetVertexBufferSize(ob.vertex_buff));
+
+            for (int t = 0; t < ob.ntriangles; ++t, ++globalTriIdx)
+            {
+                CVECTOR wp[3];
+                bool ok = true;
+                for (int k = 0; k < 3; ++k)
+                {
+                    const size_t vIdx = static_cast<size_t>(indices[(static_cast<size_t>(ob.striangle) + t) * 3 + k]) + ob.start_vertex;
+                    if (vIdx * stride + 12 > vbBytes) { ok = false; break; }
+                    CVECTOR lp;
+                    std::memcpy(&lp, verts + vIdx * stride, 12);
+                    wp[k] = nodeWorld * lp;
+                }
+                if (!ok) continue;
+                const float cy = (wp[0].y + wp[1].y + wp[2].y) * (1.f / 3.f);
+                if (cy < 6.5f || cy > 290.f) continue;
+                const CVECTOR e1 = wp[1] - wp[0], e2 = wp[2] - wp[0];
+                const CVECTOR fn = e1 ^ e2;
+                const float dblArea = sqrtf(~fn);
+                if (dblArea < 40.f) continue;
+                const float ny = fabsf(fn.y) / dblArea;
+                if (ny < 0.72f) continue;
+
+                const float cx = (wp[0].x + wp[1].x + wp[2].x) * (1.f / 3.f);
+                const float cz = (wp[0].z + wp[1].z + wp[2].z) * (1.f / 3.f);
+                bool coveredByAuthored = false;
+                for (const auto &pr : peerRegions)
+                {
+                    if (cx >= pr.minX && cx <= pr.maxX && cz >= pr.minZ && cz <= pr.maxZ)
+                    {
+                        auto *peerGrass = dynamic_cast<Grass *>(core.GetEntityPointer(pr.entity));
+                        if (peerGrass && peerGrass->ContainsWorldPoint(cx, cz))
+                        {
+                            coveredByAuthored = true;
+                            break;
+                        }
+                    }
+                }
+                if (coveredByAuthored) continue;
+
+                // ~1 tree per 750 m^2 on coastal jungle slopes, capped at 18 per triangle
+                const float expected = (0.5f * dblArea) * (1.f / 750.f) * std::min(1.f, (ny - 0.70f) * 4.5f);
+                uint32_t seed = hash32(globalTriIdx * 2654435761u);
+                int count = static_cast<int>(expected) + (unit01(seed) < (expected - std::floor(expected)) ? 1 : 0);
+                if (count > 18) count = 18;
+                for (int s = 0; s < count && spawned.size() < 260000; ++s)
+                {
+                    seed = hash32(seed + static_cast<uint32_t>(s) * 977u + 17u);
+                    float r1 = sqrtf(unit01(seed));
+                    float r2 = unit01(seed ^ 0x5bd1e995u);
+                    const float w0 = 1.f - r1, w1 = r1 * (1.f - r2), w2 = r1 * r2;
+                    const float px = w0 * wp[0].x + w1 * wp[1].x + w2 * wp[2].x;
+                    const float py = w0 * wp[0].y + w1 * wp[1].y + w2 * wp[2].y;
+                    const float pz = w0 * wp[0].z + w1 * wp[1].z + w2 * wp[2].z;
+                    if (py < 6.0f || py > 285.f) continue;
+                    minWX = std::min(minWX, px); maxWX = std::max(maxWX, px);
+                    minWZ = std::min(minWZ, pz); maxWZ = std::max(maxWZ, pz);
+                    GRSMapElementEx el{};
+                    el.x = px / scale;
+                    el.y = py / scale;
+                    el.z = pz / scale;
+                    el.frame = static_cast<uint8_t>(((seed >> 4) & 15u) * 255u / 15u);
+                    el.h = static_cast<uint8_t>((7u + ((seed >> 8) & 8u)) * 255u / 15u);
+                    el.w = static_cast<uint8_t>((7u + ((seed >> 12) & 8u)) * 255u / 15u);
+                    el.ang = static_cast<uint8_t>(((seed >> 16) & 15u) * 255u / 15u);
+                    spawned.push_back({0, 0, el});
+                }
+            }
+            rs->UnLockVertexBuffer(ob.vertex_buff);
+        }
+        rs->UnLockIndexBuffer(ibId);
+    }
+
+    if (spawned.empty() || minWX > maxWX)
+        return false;
+
+    startX = std::floor(minWX / cellMeters) * GRASS_BLK_DST;
+    startZ = std::floor(minWZ / cellMeters) * GRASS_BLK_DST;
+    miniX = std::max(1, static_cast<int32_t>(std::ceil((maxWX / scale - startX) / GRASS_BLK_DST)) + 1);
+    miniZ = std::max(1, static_cast<int32_t>(std::ceil((maxWZ / scale - startZ) / GRASS_BLK_DST)) + 1);
+    if (static_cast<uint64_t>(miniX) * static_cast<uint64_t>(miniZ) > 8000000ull)
+        return false;
+
+    const int32_t minisize = miniX * miniZ;
+    std::vector<uint8_t> counts(minisize, 0);
+    for (auto &item : spawned)
+    {
+        item.bx = std::clamp(static_cast<int32_t>((item.el.x - startX) / GRASS_BLK_DST), 0, miniX - 1);
+        item.bz = std::clamp(static_cast<int32_t>((item.el.z - startZ) / GRASS_BLK_DST), 0, miniZ - 1);
+        const int32_t cell = item.bz * miniX + item.bx;
+        if (counts[cell] < 18)
+            counts[cell]++;
+        else
+            item.bx = -1;
+    }
+
+    miniMap = new GRSMiniMapElement[minisize];
+    int32_t running = 0;
+    for (int32_t cell = 0; cell < minisize; ++cell)
+    {
+        const int32_t c = counts[cell];
+        miniMap[cell].start = running;
+        miniMap[cell].num[0] = c;
+        miniMap[cell].num[1] = (c * 3 + 3) / 4;
+        miniMap[cell].num[2] = (c + 1) / 2;
+        miniMap[cell].num[3] = (c + 3) / 4;
+        miniMap[cell].minHeight = 1e30f;
+        miniMap[cell].maxHeight = -1e30f;
+        if (c == 0)
+        {
+            miniMap[cell].minHeight = 0.f;
+            miniMap[cell].maxHeight = 0.f;
+        }
+        else
+        {
+            cachedMiniMap.emplace_back(cell % miniX, cell / miniX);
+        }
+        running += c;
+    }
+    numElements = running;
+    block = new GRSMapElementEx[std::max(1, numElements)];
+    std::vector<int32_t> writeCursor(minisize, 0);
+    for (const auto &item : spawned)
+    {
+        if (item.bx < 0) continue;
+        const int32_t cell = item.bz * miniX + item.bx;
+        const int32_t dst = miniMap[cell].start + writeCursor[cell]++;
+        block[dst] = item.el;
+        miniMap[cell].minHeight = std::min(miniMap[cell].minHeight, item.el.y);
+        miniMap[cell].maxHeight = std::max(miniMap[cell].maxHeight, item.el.y);
+    }
+    // Discard peer references once baked so procedural inland renders independently.
+    peerRegions.clear();
+    return numElements > 0;
+#else
+    return false;
+#endif
+}
+
 uint64_t Grass::ProcessMessage(MESSAGE &message)
 {
     switch (message.Long())
@@ -917,6 +1201,39 @@ uint64_t Grass::ProcessMessage(MESSAGE &message)
         }
         regionOffset = offset;
         return 1;
+    }
+    case MSG_GRASS_SET_POSE: {
+        regionIsland = message.EntityID();
+        poseA = message.Float();
+        poseB = message.Float();
+        poseC = message.Float();
+        poseD = message.Float();
+        poseTx = message.Float();
+        poseTz = message.Float();
+        hasRegionPose = true;
+        return 1;
+    }
+    case MSG_GRASS_ADD_PEER: {
+        const entid_t peerId = message.EntityID();
+        if (peerId && peerId != GetId())
+        {
+            if (const auto *peer = dynamic_cast<const Grass *>(core.GetEntityPointer(peerId)))
+            {
+                PeerRegion pr{};
+                if (peer->GetWorldBounds(pr.minX, pr.minZ, pr.maxX, pr.maxZ))
+                {
+                    peer->GetPoseOrigin(pr.originX, pr.originZ);
+                    pr.entity = peerId;
+                    peerRegions.push_back(pr);
+                    return 1;
+                }
+            }
+        }
+        return 0;
+    }
+    case MSG_GRASS_BUILD_INLAND: {
+        const entid_t targetId = message.EntityID();
+        return BuildProceduralInland(targetId) ? 1 : 0;
     }
     case MSG_GRASS_LOAD_DATA: {
         const std::string &ctmp = message.String();
@@ -967,8 +1284,27 @@ void Grass::RenderBlock(const CVECTOR &camPos, const PLANE *plane, int32_t numPl
     // The block we draw
     GRSMiniMapElement &mm = miniMap[mz * miniX + mx];
     // Distance from the center of the cluster (box) to the camera in 2D
-    const float cx = m_fDataScale * (startX + (mx + 0.5f) * GRASS_BLK_DST);
-    const float cz = m_fDataScale * (startZ + (mz + 0.5f) * GRASS_BLK_DST);
+    const float lx = m_fDataScale * (startX + (mx + 0.5f) * GRASS_BLK_DST);
+    const float lz = m_fDataScale * (startZ + (mz + 0.5f) * GRASS_BLK_DST);
+    const float cx = hasRegionPose ? (poseA * lx + poseB * lz + poseTx) : lx;
+    const float cz = hasRegionPose ? (poseC * lx + poseD * lz + poseTz) : lz;
+    if (!peerRegions.empty())
+    {
+        const float ownD2 = (cx - poseTx) * (cx - poseTx) + (cz - poseTz) * (cz - poseTz);
+        for (const auto &pr : peerRegions)
+        {
+            if (cx < pr.minX || cx > pr.maxX || cz < pr.minZ || cz > pr.maxZ) continue;
+            const float pD2 = (cx - pr.originX) * (cx - pr.originX) + (cz - pr.originZ) * (cz - pr.originZ);
+            if (pD2 + 1.f < ownD2)
+            {
+                if (const auto *peer = dynamic_cast<const Grass *>(core.GetEntityPointer(pr.entity)))
+                {
+                    if (peer->ContainsWorldPoint(cx, cz))
+                        return;
+                }
+            }
+        }
+    }
     const float dist = (cx - camPos.x) * (cx - camPos.x) + (cz - camPos.z) * (cz - camPos.z);
     const float linearDistance = sqrtf(dist);
     // Preserve the far-field 1/4 budget. Thin the other blocks BEFORE
@@ -1107,10 +1443,20 @@ inline void Grass::RenderBlock(GRSMiniMapElement &mme, float kLod, float visibil
     const bool checkWorldCuts = island && island->HasWorldCuts();
     for (int32_t i = 0; i < num; i++)
     {
+        GRSMapElementEx &el = b[i];
+        float drawX = el.x;
+        float drawZ = el.z;
+        if (hasRegionPose && m_fDataScale > 0.f)
+        {
+            const float lx = el.x * m_fDataScale;
+            const float lz = el.z * m_fDataScale;
+            drawX = (poseA * lx + poseB * lz + poseTx) / m_fDataScale;
+            drawZ = (poseC * lx + poseD * lz + poseTz) / m_fDataScale;
+        }
         // The authored root shares the committed island cutter; canopy overlap
         // alone must not remove a tree whose ground remains intact.
         if (checkWorldCuts && !island->IsWorldPositionRetained(island->GetModelEID(),
-            CVECTOR(b[i].x * m_fDataScale, b[i].y * m_fDataScale, b[i].z * m_fDataScale)))
+            CVECTOR(drawX * m_fDataScale, el.y * m_fDataScale, drawZ * m_fDataScale)))
             continue;
         // Alpha
         if (i < lodNum)
@@ -1123,14 +1469,14 @@ inline void Grass::RenderBlock(GRSMiniMapElement &mme, float kLod, float visibil
         }
         alpha *= visibilityAlpha;
         // Swaying grass
-        float winx = sinf(b[i].x * cosPh1 + b[i].z * 0.06f + phase[0]);
-        float winz = cosf(b[i].x * 0.11f + b[i].z * sinPh2 + phase[0]);
+        float winx = sinf(drawX * cosPh1 + drawZ * 0.06f + phase[0]);
+        float winz = cosf(drawX * 0.11f + drawZ * sinPh2 + phase[0]);
         if (quality <= rq_middle)
         {
             // Position
-            const float x = b[i].x;
-            const float y = b[i].y;
-            const float z = b[i].z;
+            const float x = drawX;
+            const float y = el.y;
+            const float z = drawZ;
             // Wind waves
             const float dx = winDir.x * x * 0.5f + phase[3];
             const float dz = winDir.z * z * 0.5f + phase[4];
@@ -1187,40 +1533,38 @@ inline void Grass::RenderBlock(GRSMiniMapElement &mme, float kLod, float visibil
             winx *= wAddX;
             winz *= wAddX;
         }
-        // Initial data
-        GRSMapElementEx &el = b[i];
 #ifndef STORM_METAL_GRASS_BRIDGE
         // Coordinates
-        v[0].x = el.x;
+        v[0].x = drawX;
         v[0].y = el.y;
-        v[0].z = el.z;
+        v[0].z = drawZ;
         v[0].data = el.data;
         v[0].offset = 0x00000000;
         v[0].wx = winx;
         v[0].wz = winz;
         v[0].alpha = alpha;
 
-        v[1].x = el.x;
+        v[1].x = drawX;
         v[1].y = el.y;
-        v[1].z = el.z;
+        v[1].z = drawZ;
         v[1].data = el.data;
         v[1].offset = 0x00ff0000;
         v[1].wx = winx;
         v[1].wz = winz;
         v[1].alpha = alpha;
 
-        v[2].x = el.x;
+        v[2].x = drawX;
         v[2].y = el.y;
-        v[2].z = el.z;
+        v[2].z = drawZ;
         v[2].data = el.data;
         v[2].offset = 0x0000ff00;
         v[2].wx = winx;
         v[2].wz = winz;
         v[2].alpha = alpha;
 
-        v[3].x = el.x;
+        v[3].x = drawX;
         v[3].y = el.y;
-        v[3].z = el.z;
+        v[3].z = drawZ;
         v[3].data = el.data;
         v[3].offset = 0x00ffff00;
         v[3].wx = winx;
@@ -1229,7 +1573,7 @@ inline void Grass::RenderBlock(GRSMiniMapElement &mme, float kLod, float visibil
 
         v += 4;
 #else
-        metalInstances.push_back({el.x, el.y, el.z, el.data, winx, winz, alpha});
+        metalInstances.push_back({drawX, el.y, drawZ, el.data, winx, winz, alpha});
 #endif
         numPoints++;
     }

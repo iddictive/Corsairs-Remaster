@@ -40,7 +40,8 @@ struct SeaFoamMesh
 
     // The index buffer is locked only during submission. Keep its final
     // order (spatially coherent quadtree blocks) and index it once per frame.
-    void index(const uint16_t *first, unsigned triangles)
+    template<class Index>
+    void index(const Index *first, unsigned triangles)
     {
         indices.assign(first, first + triangles*3);
         nodes.clear();
@@ -63,7 +64,7 @@ struct SeaFoamMesh
   private:
     struct Node { Bounds box; unsigned first, last, end; };
     std::vector<Node> nodes;
-    std::vector<uint16_t> indices;
+    std::vector<uint32_t> indices;
 
     Bounds build(unsigned first, unsigned last)
     {

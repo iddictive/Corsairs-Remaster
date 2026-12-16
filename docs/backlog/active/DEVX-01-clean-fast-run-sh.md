@@ -1,9 +1,9 @@
 ---
 id: DEVX-01
 title: Rework run.sh into a fast, human-clean CLI without diagnostic slop
-status: backlog
+status: done
 owner: devx-tooling
-updated_at: 2026-12-04
+updated_at: 2026-12-14
 source: owner-request-20261204
 evidence: experiments/native-metal/run.sh runs 15+ uncached Python scripts per stage and dumps raw JSON/probe logs
 ---

@@ -1,9 +1,9 @@
 ---
 id: EX-01
 title: Extract explosions, shockwaves, fire, and smoke math into a dedicated submodule
-status: backlog
+status: done
 owner: ordnance-architecture
-updated_at: 2026-12-03
+updated_at: 2026-12-14
 source: owner-request-20261203
 evidence: Analogous to third_party/ballistic-missiles (`iddictive/ballistic-missiles`)
 ---

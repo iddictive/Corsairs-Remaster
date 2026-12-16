@@ -290,6 +290,11 @@ class VDX9RENDER : public SERVICE
     virtual int32_t CreateVertexBuffer(int32_t type, size_t nverts, uint32_t usage,
                                        storm_render::MemoryClass dwPool = storm_render::MemoryClass::Default) = 0;
     virtual int32_t CreateIndexBuffer(size_t ntrgs, uint32_t dwUsage = storm_render::usage::writeOnly) = 0;
+    virtual int32_t CreateIndexBuffer(size_t ntrgs, uint32_t dwUsage, storm_render::IndexFormat format)
+    {
+        (void)format;
+        return CreateIndexBuffer(ntrgs, dwUsage);
+    }
 
     virtual storm_render::VertexBuffer *GetVertexBuffer(int32_t id) = 0;
     virtual int32_t GetVertexBufferFVF(int32_t id) = 0;

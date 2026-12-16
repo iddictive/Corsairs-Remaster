@@ -1,10 +1,15 @@
 #include "sailors.h"
 
 #include <algorithm>
+#include <chrono>
+#include <cmath>
+#include <dlfcn.h>
 
 #include "animation.h"
 #include "core.h"
+#include "dx9render.h"
 #include "shared/messages.h"
+#include "shared/sound.h"
 #include "shared/sea_ai/script_defines.h"
 #include "ship_fire_model.hpp"
 #include "ship_auxiliary_detail.h"
@@ -21,6 +26,51 @@ constexpr float MOVE_SPEED = 0.15f;
 constexpr float CLIMB_SPEED = 0.065f;
 
 constexpr float JUMP_SPEED_X_MASTFALL = 3.0f;
+
+void EmitSailorWaterSplash(const CVECTOR &pos, float waveY, float scale)
+{
+    using SplashFn = void (*)(void *, const float *, const float *, float);
+    static const SplashFn splashFn = []() -> SplashFn {
+        return reinterpret_cast<SplashFn>(dlsym(RTLD_DEFAULT, "StormMetalMissileWaterSplash"));
+    }();
+    if (splashFn)
+    {
+        if (auto *rs = static_cast<VDX9RENDER *>(core.GetService("dx9render")))
+        {
+            if (void *nativeDevice = rs->GetNativeDevice())
+            {
+                const float origin[3] = {pos.x, waveY, pos.z};
+                const float up[3] = {0.f, 1.f, 0.f};
+                splashFn(nativeDevice, origin, up, scale);
+            }
+        }
+    }
+    static auto lastSplashAudio = std::chrono::steady_clock::time_point{};
+    const auto now = std::chrono::steady_clock::now();
+    if (now - lastSplashAudio >= std::chrono::milliseconds(90))
+    {
+        lastSplashAudio = now;
+        if (const auto sound = core.GetEntityId("sound"))
+        {
+            core.Send_Message(sound, "lsllllllfff", MSG_SOUND_PLAY, "debris_splash",
+                              SOUND_WAV_3D, VOLUME_FX, false, false, false, 0,
+                              pos.x, waveY, pos.z);
+        }
+    }
+}
+
+void StartSailorSwimAnimation(MODEL &model)
+{
+    auto *anim = model.GetAnimation();
+    if (!anim) return;
+    auto &player = anim->Player(0);
+    if (!player.SetAction("flying"))
+        player.SetAction("crawl");
+    player.SetPosition(rand() / static_cast<float>(RAND_MAX));
+    player.SetSpeed(0.55f);
+    player.Play();
+}
+
 bool CrewDetailVisible(MODEL &model, const CMatrix &viewProjection,
                        const storm_render::Viewport &viewport, bool wasVisible)
 {
@@ -227,20 +277,21 @@ void ShipMan::SetPos(MODEL *ship, SHIP_BASE *ship_base, uint32_t &dltTime, ShipS
     {
         if (heelFall.phase == deck_fall::Phase::falling)
         {
-            model->mtx = CMatrix(CVECTOR(0.f, heelFall.yaw, 0.f), heelFall.position);
+            const CVECTOR tumbleAng(std::sin(heelFall.yaw * .73f) * .55f,
+                                    heelFall.yaw,
+                                    std::cos(heelFall.yaw * .91f) * .48f);
+            model->mtx = CMatrix(tumbleAng, heelFall.position);
             return;
         }
         if (ship_base && shipState.sea && (shipState.dead || mode == MAN_JUMP || jumpSpeedY))
         {
-            // If got in the water - detach from the ship and swim
-            if (!inWater && model->mtx.Pos().y < shipState.sea->WaveXZ(model->mtx.Pos().x, model->mtx.Pos().z) - 1.4f)
+            // If got in the water - detach from the ship, emit water splash, and swim
+            const float waveY = shipState.sea->WaveXZ(model->mtx.Pos().x, model->mtx.Pos().z);
+            if (!inWater && model->mtx.Pos().y < waveY - 0.35f)
             {
                 inWater = true;
-
-                model->GetAnimation()->Player(0).SetAction("crawl");
-                model->GetAnimation()->Player(0).SetPosition(rand() / static_cast<float>(RAND_MAX));
-                model->GetAnimation()->Player(0).SetSpeed(model->GetAnimation()->Player(0).GetSpeed() / 2);
-                model->GetAnimation()->Player(0).Play();
+                EmitSailorWaterSplash(model->mtx.Pos(), waveY, 0.65f);
+                StartSailorSwimAnimation(*model);
 
                 pos = model->mtx.Pos();
 
@@ -580,7 +631,7 @@ bool ShipMan::Swim(uint32_t &dltTime, SailorsPoints &sailorsPoints, ShipState &s
 {
     if (dieTime < 9)
     {
-        pos.y += ((shipState.sea->WaveXZ(pos.x, pos.z) - 1.4f) - pos.y) * dltTime / 200.0f;
+        pos.y += ((shipState.sea->WaveXZ(pos.x, pos.z) - 0.85f) - pos.y) * dltTime / 200.0f;
         pos.x += sin(ang.y) * manSpeed * dltTime / 500.0f;
         pos.z += cos(ang.y) * manSpeed * dltTime / 500.0f;
 
@@ -1655,7 +1706,16 @@ void ShipWalk::AdvanceHeelFall(ShipMan &man, uint32_t dltTime)
         CVECTOR velocity(0.f);
         if (man.previousWorldValid) velocity = (world - man.previousWorld) * (1000.f / float(dltTime));
         man.previousWorld = world; man.previousWorldValid = true;
-        if (matrix.Vy().y >= .55f) return;
+        const float deckWaveY = shipState.sea->WaveXZ(world.x, world.z);
+        const bool waveWash = (shipState.mode == SHIP_STORM || slope > .22f) && deckWaveY > world.y + .30f;
+        if (matrix.Vy().y >= .55f && !waveWash) return;
+        if (waveWash)
+        {
+            CVECTOR outward = world - matrix.Pos();
+            outward.y = 0.f;
+            if (~outward > .01f) velocity += (!outward) * 3.2f + CVECTOR(0.f, 1.1f, 0.f);
+            else velocity += CVECTOR(0.f, 1.4f, 0.f);
+        }
         ReleaseWork(man);
         detach(man.heelFall, world, velocity, man.ang.y + ship->GetAng().y);
         man.heelOffset = CVECTOR(0.f);
@@ -1665,11 +1725,9 @@ void ShipWalk::AdvanceHeelFall(ShipMan &man, uint32_t dltTime)
         if (auto *model = static_cast<MODEL *>(core.GetEntityPointer(man.modelID)))
             if (auto *animation = model->GetAnimation())
             {
-                // Random falling tumble/flail ragdoll-like action
-                const char *tumble = (rand() % 2 == 0) ? "crawl_down" : "crawl";
-                if (animation->Player(0).SetAction(tumble))
+                if (animation->Player(0).SetAction("flying") || animation->Player(0).SetAction("crawl_down"))
                 {
-                    animation->Player(0).SetSpeed(1.6f);
+                    animation->Player(0).SetSpeed(1.35f);
                     animation->Player(0).Play();
                 }
             }
@@ -1694,6 +1752,10 @@ void ShipWalk::AdvanceHeelFall(ShipMan &man, uint32_t dltTime)
     }
     if (man.heelFall.phase == Phase::water)
     {
+        const float waterWaveY = shipState.sea->WaveXZ(man.heelFall.position.x, man.heelFall.position.z);
+        EmitSailorWaterSplash(man.heelFall.position, waterWaveY, 0.65f);
+        if (auto *model = static_cast<MODEL *>(core.GetEntityPointer(man.modelID)))
+            StartSailorSwimAnimation(*model);
         man.inWater = true;
         man.pos = man.heelFall.position;
         man.ang = CVECTOR(0.f, man.heelFall.yaw, 0.f);

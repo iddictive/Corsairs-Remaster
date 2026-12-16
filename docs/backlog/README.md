@@ -10,18 +10,25 @@ Do **not** dump completed logs or long historical readbacks here.
 
 | ID | Area | Status | Summary / Next Action | File |
 | --- | --- | --- | --- | --- |
-| `WRECK-01` | Ship / Ordnance | `backlog` | Allow shooting/demasting/splitting sinking wrecks until submerged; keep split halves optional (`CP-01` nuclear sink already fixed in `2d55da0c`) | [WRECK-01](active/WRECK-01-wreck-destruction-and-split.md) |
-| `VFX-SPRAY-01` | Metal VFX | `backlog` | Lightweight realistic GPU vertical water plumes/splashes on missile & cluster impacts | [VFX-SPRAY-01](active/VFX-SPRAY-01-water-plume-splashes.md) |
-| `SUB-01` | Ordnance / Submarine | `backlog` | Underwater SLBM launch bubbles, slower hydro climb + water-entry fuze threshold, plunge drag & submerged blast | [SUB-01](active/SUB-01-underwater-missiles-and-water-fuze.md) |
-| `VISUAL-COMPARE-01` | Graphics QA | `backlog` | Match camera passes in original and Metal; blocked on a verified original source | [VISUAL-COMPARE-01](active/VISUAL-COMPARE-01-original-remaster.md) |
-| `ISLAND-01` | Island Geom / Light | `backlog` | Fix jagged polygon faceting and abrupt adjacent dark/bright triangle shadows on islands | [ISLAND-01](active/ISLAND-01-island-smoothing-and-facet-lighting.md) |
-| `DEVX-01` | DevX / Tooling | `backlog` | Rework `run.sh` into fast cached CLI (`build`/`install`/`launch`) without raw JSON/probe output spam | [DEVX-01](active/DEVX-01-clean-fast-run-sh.md) |
-| `EX-01` | Ordnance Submodule | `backlog` | Extract explosion/shock/fire/smoke math into standalone submodule like `ballistic-missiles` with spatial smoke coalescence | [EX-01](active/EX-01-explosions-smoke-submodule.md) |
-| `HARPOON-01` | Ordnance Physics | `backlog` | Fix infinite rope stretch; implement true tension/towing while flying | [HARPOON-01](active/HARPOON-01-tow-rope-physics.md) |
-| `LASER-01` | Weapon / Ship | `backlog` | Complete real beam damage & engaging mechanics before re-enabling weapon slot | [LASER-01](active/LASER-01-weapon-damage-and-mechanics.md) |
-| `PERF-01` (`CQ-01`) | Perf / Profiling | `in-progress` | `firstSurface` AABB + `projectStrip` landed (`30.1 -> 34.0 FPS`); eliminate remaining StormScript `ATTRIBUTES::Copy` spikes | [PERF-01](active/PERF-01-combat-fps-and-profiling.md) |
-| `CV-01..04` | VFX Continuity | `backlog` | Night smoke and flash lighting, plume detail, repeated impact patterns and trail continuity | [CV-01..04](active/CV-01-04-combat-vfx-continuity.md) |
-| `CA-01..02` | Audio / Mix | `backlog` | Sonic boom weight, salvo masking and phase sync | [CA-01..02](active/CA-01-02-combat-audio-mix.md) |
+| `WRECK-01` | Ship / Ordnance | `implemented` | Above-waterline `DEAD` hulls take projectile/blast/laser cuts & demasting; submerged wrecks skipped and surface fire suppressed once awash | [WRECK-01](active/WRECK-01-wreck-destruction-and-split.md) |
+| `VFX-SPRAY-01` | Metal VFX | `implemented` | Sculpted 3D vertical water splash columns & crowns wired across missile, booster, SLBM breach, and plunge impacts | [VFX-SPRAY-01](active/VFX-SPRAY-01-water-plume-splashes.md) |
+| `SUB-01` | Ordnance / Submarine | `implemented` | Muffled cold-launch cavitation + surface breach plume/ignition + incidence/warhead water-fuze plunge & underwater detonation | [SUB-01](active/SUB-01-underwater-missiles-and-water-fuze.md) |
+| `VISUAL-COMPARE-01` | Graphics QA | `blocked` | Blocked on verified original Windows renderer binary/capture (`Sentinel_beba2a5651b481918466219e8da4585e`) | [VISUAL-COMPARE-01](active/VISUAL-COMPARE-01-original-remaster.md) |
+| `ISLAND-01` | Island Geom / Light | `implemented` | PN cliff smoothing (`0.42` cos threshold, `0.38` curvature) + softened static vertex-AO floor (`0.38..1.0`); `island-pn-probe` PASS | [ISLAND-01](active/ISLAND-01-island-smoothing-and-facet-lighting.md) |
+| `DEVX-01` | DevX / Tooling | `done` | Clean SHA-256 fingerprinted `run.sh` (`launch`/`stage`/`build`/`install`/`run`/`dev`/`hmr`, `--seamless`, `-v`, `--force`) with zero backup spam | [DEVX-01](active/DEVX-01-clean-fast-run-sh.md) |
+| `EX-01` | Ordnance Submodule | `done` | `third_party/shockwave` standalone explosion/shock/smoke library + `MissileTrailVfx` spatial coalescence (`test_explosions` PASS) | [EX-01](active/EX-01-explosions-smoke-submodule.md) |
+| `HARPOON-01` | Ordnance Physics | `implemented` | Tight inextensible rope stretch cap (`<= 6%`), taut velocity damping, and horizontal lever-arm towing yaw torque | [HARPOON-01](active/HARPOON-01-tow-rope-physics.md) |
+| `LASER-01` | Weapon / Ship | `implemented` | Continuous hull/mast cutting with clean shutoff when submerged, out of `laserRange`, or blocked on friendly ships | [LASER-01](active/LASER-01-weapon-damage-and-mechanics.md) |
+| `PERF-01` (`CQ-01`) | Perf / Profiling | `implemented` | Batched single-event `SeaPhonk_NuclearBatch` eliminating per-ship `ATTRIBUTES::Copy` spikes + AABB/strip fast paths | [PERF-01](active/PERF-01-combat-fps-and-profiling.md) |
+| `CV-01..04` | VFX Continuity | `implemented` | Cold-smoke flash decay, bounded 3D plasma cylinder (`r < 0.80`), and monotonic exhaust `motorAge` + hit/burnout sputter | [CV-01..04](active/CV-01-04-combat-vfx-continuity.md) |
+| `CA-01..02` | Audio / Mix | `implemented` | Extended `Oreshnik` hypersonic boom weight/reach (`4200 m`) + `nuclearPressureFront` listener arrival boom sync | [CA-01..02](active/CA-01-02-combat-audio-mix.md) |
+| `CAM-01` | Camera | `implemented` | Continuous water-entry, water-ricochet, and plunge chase tracking + smooth `impactBlend` framing transition | [CAM-01](active/CAM-01-water-contact-view.md) |
+| `HP-01` | Hull HP / HUD | `implemented` | Guarded `BIShipIcon::GetProgressShipHP` null/div0 & verified numeric HP debit (`GOOD_BOMBS=19.5`) -> HUD bar fraction | [HP-01](active/HP-01-hull-damage-feedback.md) |
+| `HZN-01` | Metal water / atmosphere | `implemented` | Unified high-altitude dynamic/authored sea-sky horizon fog & reflection blend (`authored_horizon_edge_probe` PASS) | [HZN-01](active/HZN-01-sea-sky-horizon-seam.md) |
+| `MSL-DENT-01` | Ordnance / Apogee | `implemented` | Longitudinal hydrodynamic belly troughs & brushed-alloy wear in `apogee::applyWaterRicochetWear` (`test_missiles` PASS) | [MSL-DENT-01](active/MSL-DENT-01-missile-hull-dents-and-scratches.md) |
+| `CREW-VFX-01` | Sailors / VFX | `implemented` | Sailor 3D tumble, sea-entry splashes, `"flying"` swim action, storm wave-wash overboard, and Oreshnik Stage-1 `75s` fall + dual splash | [CREW-VFX-01](active/CREW-VFX-01-sailor-falls-and-water-splashes.md) |
+| `ORD-HUD-01` | Ordnance / Battle UI | `implemented` | Parabolic manual gravity droop, 2nd-order WASD turn inertia & G-limits, menu/`N`-map flight persistence + `missile_marker.tga`, and live missile speed/G/radar HUD | [ORD-HUD-01](active/ORD-HUD-01-ballistic-inertia-and-missile-hud.md) |
+| `WDM-WEATHER-01` | Weather / WorldMap | `implemented` | Synchronized multi-zone `WorldMap` <-> `3D Sea` weather: `48x48` tinted sea mesh, wind-drifted ripples & `Wave001` whitecaps, slanted rain curtains, and coastal/island mist banks | [WDM-WEATHER-01](active/WDM-WEATHER-01-multizone-map-sea-weather.md) |
 
 ## Maintenance Rules
 - Completed same-chat bugfixes need no backlog file here; record durable cross-chat items only.

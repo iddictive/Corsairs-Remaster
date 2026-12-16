@@ -39,15 +39,18 @@ class WdmSea : public WdmRenderObject
         float speed;
         float curTime;
         float kTime;
+        float peakAlpha;
+        float stormTint;
         int32_t textureIndex;
     };
 
     struct Flare
     {
-        int32_t index;  // index of a used rectangle
-        float time;  // Lifetime 0 to 1
-        float k;     // The speed of time
-        float phase; // Phase defining the direction of rotation
+        int32_t index;   // index of a used rectangle
+        float time;      // Lifetime 0 to 1
+        float k;         // The speed of time
+        float phase;     // Phase defining the direction of rotation
+        float sunScale;  // Local clear-sky visibility multiplier
     };
 
 #pragma pack(pop)
@@ -73,6 +76,8 @@ class WdmSea : public WdmRenderObject
   private:
     // Draw
     void Render(VDX9RENDER *rs, const char *tech = nullptr) const;
+    void RenderWhitecaps(VDX9RENDER *rs) const;
+    void UpdateWeatherSurface();
     // Adjust texture coordinate transformations
     void PresetMain(VDX9RENDER *rs) const;
     void PresetAnimated(VDX9RENDER *rs) const;
@@ -80,8 +85,8 @@ class WdmSea : public WdmRenderObject
   private:
     // Geometry buffers
     int32_t vb, ib;
-    // Waves
-    WhiteHorses wh[16];
+    // Directional wind-driven mini-waves / whitecaps
+    WhiteHorses wh[64];
     // Textures
     int32_t baseTexture;
     int32_t loadTexture = 0;
@@ -91,6 +96,10 @@ class WdmSea : public WdmRenderObject
     float seaSizeX;
     float seaSizeZ;
     float aniTiling;
+    float waveDriftU = 0.0f;
+    float waveDriftV = 0.0f;
+    float weatherRefreshAccum = 1.0f;
+    bool weatherSurfacePrimed = false;
     // Flares
     Flare flare[1024];
     RS_RECT flareRect[1024];

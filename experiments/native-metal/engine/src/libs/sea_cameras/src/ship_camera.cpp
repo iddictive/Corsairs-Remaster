@@ -197,7 +197,25 @@ void SHIP_CAMERA::Move(float fDeltaTime)
     if (!subCamera && vAng.x > 0.0f)
         vCenter.y += realBoxSize.y * vAng.x * 6.0f;
     // Limit the height from the bottom on ordinary ships; submarine mode freely dives underwater.
-    const auto fWaveY = pSea->WaveXZ(vPos.x, vPos.z);
+    const auto sampleAboveWaveEnvelope = [&](const CVECTOR &camPos) {
+        float waveMax = pSea->WaveXZ(camPos.x, camPos.z);
+        const float dx = vCenter.x - camPos.x;
+        const float dz = vCenter.z - camPos.z;
+        const float horizLen = std::hypot(dx, dz);
+        if (horizLen > 1.e-4f)
+        {
+            const float fx = dx / horizLen;
+            const float fz = dz / horizLen;
+            const float rx = -fz;
+            const float rz = fx;
+            waveMax = std::max(waveMax, pSea->WaveXZ(camPos.x + fx * 0.7f, camPos.z + fz * 0.7f));
+            waveMax = std::max(waveMax, pSea->WaveXZ(camPos.x + fx * 1.8f, camPos.z + fz * 1.8f));
+            waveMax = std::max(waveMax, pSea->WaveXZ(camPos.x + fx * 0.8f + rx * 0.9f, camPos.z + fz * 0.8f + rz * 0.9f));
+            waveMax = std::max(waveMax, pSea->WaveXZ(camPos.x + fx * 0.8f - rx * 0.9f, camPos.z + fz * 0.8f - rz * 0.9f));
+        }
+        return waveMax;
+    };
+    const auto fWaveY = subCamera ? pSea->WaveXZ(vPos.x, vPos.z) : sampleAboveWaveEnvelope(vPos);
     const float floorClampY = storm_metal::oceanFloorHeight(vPos.x, vPos.z) + 2.8f;
     if (!subCamera)
     {
@@ -226,6 +244,7 @@ void SHIP_CAMERA::Move(float fDeltaTime)
     // Smooth camera height relative to the ship hull so wave chop never shakes the camera,
     // while takeoff, diving, and flight track vertical ship motion with zero step jump or lag.
     (void)oldPosY;
+    const float postCollisionWaveY = subCamera ? fWaveY : sampleAboveWaveEnvelope(vPos);
     const float relPosY = vPos.y - hullY;
     if (!hasSmoothedPosY || fDeltaTime <= 0.f) {
         smoothedPosY = relPosY;
@@ -234,7 +253,7 @@ void SHIP_CAMERA::Move(float fDeltaTime)
         const float rate = relPosY > smoothedPosY ? 14.f : 8.f;
         smoothedPosY += (relPosY - smoothedPosY) * (1.f - std::exp(-rate * std::min(fDeltaTime, .1f)));
         vPos.y = subCamera ? std::max(hullY + smoothedPosY, storm_metal::oceanFloorHeight(vPos.x, vPos.z) + 2.8f) :
-            std::max(hullY + smoothedPosY, fWaveY + fMinHeightOnSea * 0.5f);
+            std::max(hullY + smoothedPosY, postCollisionWaveY + fMinHeightOnSea);
     }
     // Set new camera
     pRS->SetCamera(vPos, vCenter, CVECTOR(0.0f, 1.0f, 0.0f));

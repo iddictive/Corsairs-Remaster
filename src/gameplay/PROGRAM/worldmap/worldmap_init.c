@@ -1209,15 +1209,24 @@ worldMap.labeltype.Town.alwaysVisible = 1;
 	worldMap.islands.LostShipsCity.position.x = -938.667;
 	worldMap.islands.LostShipsCity.position.z = 938.654;
 	
-// Не знаю- нужно или пока нет.
-	//worldMap.islands.Tenotchitlan.position.x = -966.062;
-	//worldMap.islands.Tenotchitlan.position.z = -294.232;
-	//worldMap.islands.Tenotchitlan.Tenotchitlan_town.position.x = -969.194;
-	//worldMap.islands.Tenotchitlan.Tenotchitlan_town.position.z = -305.237;
-	//worldMap.islands.Tenotchitlan.Shore61.position.x = -955.553;
-	//worldMap.islands.Tenotchitlan.Shore61.position.z = -281.197;
-	//worldMap.islands.Tenotchitlan.Shore62.position.x = -935.811;
-	//worldMap.islands.Tenotchitlan.Shore62.position.z = -316.162;
+	worldMap.islands.Tenotchitlan.position.x = -966.062;
+	worldMap.islands.Tenotchitlan.position.z = -294.232;
+	worldMap.islands.Tenotchitlan.Tenotchitlan_town.position.x = -969.194;
+	worldMap.islands.Tenotchitlan.Tenotchitlan_town.position.z = -305.237;
+	worldMap.islands.Tenotchitlan.Shore61.position.x = -955.553;
+	worldMap.islands.Tenotchitlan.Shore61.position.z = -281.197;
+	worldMap.islands.Tenotchitlan.Shore62.position.x = -935.811;
+	worldMap.islands.Tenotchitlan.Shore62.position.z = -316.162;
+
+	aref syncResources;
+	if (!GetEntity(&syncResources, "WdmStaticResources"))
+	{
+		CreateEntity(&SeaIslandResources, "WdmStaticResources");
+	}
+	if (GetEntity(&syncResources, "WdmStaticResources"))
+	{
+		SendMessage(syncResources, "sa", "SyncIslandCoordinates", &worldMap);
+	}
 
 	////////////////////////////////////////////////////////////////////////////
 	wdmReset();

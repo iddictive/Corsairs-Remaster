@@ -86,8 +86,8 @@ void BATTLE_NAVIGATOR::Draw() const
         rs->DrawPrimitive(storm_render::PrimitiveTriangleList, m_idShipsVBuf, sizeof(BI_COLORONLY_VERTEX), 0, m_nvShips / 3,
                           "battle_only_color");
 
-    // cannons fire range
-    if (m_idFireZoneVBuf != -1L)
+    // cannons fire range (suppressed while piloting/observing an active missile)
+    if (!m_bMissileView && m_idFireZoneVBuf != -1L)
     {
         rs->SetRenderState(storm_render::RenderTextureFactor, m_dwFireZoneColor);
         rs->DrawPrimitive(storm_render::PrimitiveTriangleFan, m_idFireZoneVBuf, sizeof(BI_NOTEXTURE_VERTEX), 0, FIRERANGE_QUANTITY - 2,
@@ -141,19 +141,32 @@ void BATTLE_NAVIGATOR::Draw() const
         rs->DrawPrimitive(storm_render::PrimitiveTriangleStrip, m_idEmptyVBuf, sizeof(BI_ONETEXTURE_VERTEX), 8, 2, "battle_rectangle");
     }
 
-    // show heading angles
-    if (m_idCourseVBuf != -1L && m_idBestCourseTex != -1L)
+    // show sail tacking heading angles only on ship view
+    if (!m_bMissileView && m_idCourseVBuf != -1L && m_idBestCourseTex != -1L)
     {
         rs->TextureSet(0, m_idBestCourseTex);
         rs->DrawPrimitive(storm_render::PrimitiveTriangleStrip, m_idCourseVBuf, sizeof(BI_ONETEXTURE_VERTEX), 0, 2, "battle_rectangle");
         rs->DrawPrimitive(storm_render::PrimitiveTriangleStrip, m_idCourseVBuf, sizeof(BI_ONETEXTURE_VERTEX), 4, 2, "battle_rectangle");
     }
 
-    // print wind and ship speed
+    // print wind speed (left) and ship or live missile speed + G-load (right / below label)
     rs->ExtPrint(m_speedFont, 0xFFFFFFFF, 0, PR_ALIGN_CENTER, true, m_fFontScale, 0, 0, m_xWindSpeed, m_ySpeedShow,
                  "%.1f", m_fWindStrength);
-    rs->ExtPrint(m_speedFont, 0xFFFFFFFF, 0, PR_ALIGN_CENTER, true, m_fFontScale, 0, 0, m_xShipSpeed, m_ySpeedShow,
-                 "%.1f", m_fShipSpeed);
+    if (m_bMissileView)
+    {
+        rs->ExtPrint(m_speedFont, 0xFFEAF6FF, 0, PR_ALIGN_CENTER, true, m_fFontScale * .86f, 0, 0, m_xShipSpeed, m_ySpeedShow,
+                     "%.0f м/с", m_fMissileSpeed);
+        const uint32_t gColor = m_fMissileGLoad >= 22.f ? 0xFFFF7A5A :
+                                (m_fMissileGLoad >= 8.f ? 0xFFFFD878 : 0xFFDCEEFF);
+        rs->ExtPrint(m_speedFont, gColor, 0, PR_ALIGN_CENTER, true, m_fFontScale * .82f, 0, 0,
+                     m_XNavigator, m_ySpeedShow + static_cast<int32_t>(28.f * m_fFontScale),
+                     "Перегрузка: %.1fG", m_fMissileGLoad);
+    }
+    else
+    {
+        rs->ExtPrint(m_speedFont, 0xFFFFFFFF, 0, PR_ALIGN_CENTER, true, m_fFontScale, 0, 0, m_xShipSpeed, m_ySpeedShow,
+                     "%.1f", m_fShipSpeed);
+    }
 
     // show current charge
     const bool phonkWeapon = m_curCharge == -6 || m_curCharge == -7 || m_curCharge == -8;
@@ -947,16 +960,40 @@ void BATTLE_NAVIGATOR::SetMainCharacterData()
     m_fShipSpeed = ship->State.vSpeed.z;
     auto *seaEntity = core.GetEntityPointer(core.GetEntityId("sea"));
     auto *seaAttributes = seaEntity ? seaEntity->AttributesPointer : nullptr;
-    const auto *phonk = seaAttributes ? seaAttributes->FindAClass(seaAttributes, "Phonk.Active") : nullptr;
+    auto *phonkRoot = seaAttributes ? seaAttributes->GetAttributeClass("Phonk") : nullptr;
+    const auto *phonk = phonkRoot ? phonkRoot->GetAttributeClass("Active") : nullptr;
     const auto *character = ship->GetACharacter();
     const bool phonkSpeed = !ship->isDead() && character &&
         character->GetAttributeAsDword("MainCharacter", 0) != 0 &&
         phonk && phonk->GetAttributeAsDword() != 0;
     m_fShipSpeed *= phonkSpeed ? 1.f : m_fShipSpeedScale;
-    if (m_fShipSpeed > m_fMaxShipSpeed)
+
+    auto *missileView = (phonkSpeed && phonkRoot && phonkRoot->GetAttributeAsDword("MissileViewEnabled", 0) != 0)
+        ? phonkRoot->GetAttributeClass("MissileView")
+        : nullptr;
+    const bool wasMissileView = m_bMissileView;
+    m_bMissileView = missileView &&
+        missileView->GetAttributeAsDword("active", 0) != 0 &&
+        missileView->GetAttributeAsDword("flight", 0) != 0;
+    if (m_bMissileView)
+    {
+        m_fXPos = missileView->GetAttributeAsFloat("x", m_fXPos);
+        m_fYPos = missileView->GetAttributeAsFloat("z", m_fYPos);
+        m_fAngle = missileView->GetAttributeAsFloat("ay", m_fAngle);
+        m_fMissileSpeed = missileView->GetAttributeAsFloat("speed", 0.f);
+        m_fMissileGLoad = std::max(0.f, missileView->GetAttributeAsFloat("gLoad", 1.f));
+        SelectIslandForPosition(m_fXPos, m_fYPos);
+    }
+    else if (wasMissileView)
+    {
+        SetIsland();
+    }
+
+    const float gaugeSpeed = m_bMissileView ? (m_fMissileSpeed * .02f) : m_fShipSpeed;
+    if (gaugeSpeed > m_fMaxShipSpeed)
         m_fCurAnglShipSpeed = m_fEndAnglShipSpeed;
     else
-        m_fCurAnglShipSpeed = GetBetwinFloat(m_fBegAnglShipSpeed, m_fEndAnglShipSpeed, m_fShipSpeed / m_fMaxShipSpeed);
+        m_fCurAnglShipSpeed = GetBetwinFloat(m_fBegAnglShipSpeed, m_fEndAnglShipSpeed, gaugeSpeed / m_fMaxShipSpeed);
     m_fShipWindAgainst = ((SHIP_BASE *)psd->pShip)->GetWindAgainst() / 180.f * PI;
     // m_fShipSpeed *= m_fShipSpeedScale;
 
@@ -1040,8 +1077,8 @@ void BATTLE_NAVIGATOR::SetAnotherShip()
     // Fill ships buffer
     for (auto *psd = g_ShipList.GetShipRoot(); psd != nullptr; psd = psd->next)
     {
-        // do not draw the main character's ship
-        if (psd == pMainCharacter || !psd->pShip)
+        // draw main character ship only when minimap is centered on an active missile
+        if ((!m_bMissileView && psd == pMainCharacter) || !psd->pShip)
             continue;
         // determine the coordinates of the ship and if they are outside the map, then do not draw the ship
         auto fX = (psd->pShip->GetPos().x - m_fXPos) * m_fMapRadius / (m_fWorldRad * m_fCurScale);
@@ -1054,7 +1091,11 @@ void BATTLE_NAVIGATOR::SetAnotherShip()
         fX = tmp + m_XNavigator;
         // determine the color of the displayed ship
         auto dwColor = 0xFFFFFFFF;
-        if (psd->dwShipColor == 0)
+        if (psd == pMainCharacter)
+        {
+            dwColor = m_dwFrendShipColor;
+        }
+        else if (psd->dwShipColor == 0)
         {
             switch (psd->GetDisplayRelation())
             {
@@ -1097,6 +1138,7 @@ void BATTLE_NAVIGATOR::ReleaseAll()
     m_wb = nullptr;
     m_pAWeather = nullptr;
     m_bYesIsland = false;
+    m_bMissileView = false;
 
     // textures
     TEXTURE_RELEASE(rs, m_idCompasTex);
@@ -1322,6 +1364,51 @@ int32_t BATTLE_NAVIGATOR::SetRectangleSegVertexTex(BI_ONETEXTURE_VERTEX *v, floa
     }
 
     return idx;
+}
+
+void BATTLE_NAVIGATOR::SelectIslandForPosition(float x, float z)
+{
+    if (!islandMapsPrepared)
+    {
+        auto *island = dynamic_cast<ISLAND_BASE *>(core.GetEntityPointer(core.GetEntityId("ISLAND")));
+        islandMapsPrepared = true;
+        if (island)
+            for (const auto model : island->GetIslandModels())
+                if (model) PrepareIslandMap(model);
+    }
+    const IslandMap *best = nullptr;
+    float bestScore = 1.e30f;
+    const float viewSpan = m_fWorldRad * m_fCurScale;
+    for (const auto &map : islandMaps)
+    {
+        if (!map.texture || map.width <= 1.f || map.height <= 1.f) continue;
+        const float dx = std::abs(x - map.x);
+        const float dz = std::abs(z - map.z);
+        if (dx > map.width * .5f + viewSpan || dz > map.height * .5f + viewSpan) continue;
+        // Prefer tight local island footprints over the 109 km Mainland envelope when inside an island's bounds.
+        const float normDist = std::hypot(dx / (map.width * .5f), dz / (map.height * .5f));
+        const float score = normDist * 1000.f + map.width * .01f;
+        if (score < bestScore)
+        {
+            bestScore = score;
+            best = &map;
+        }
+    }
+    if (best)
+    {
+        m_pIslandTexture = best->texture;
+        m_fXIsland = best->x;
+        m_fYIsland = best->z;
+        m_fIslandWidth = best->width;
+        m_fIslandHeight = best->height;
+        m_fIslandRadius = best->radius;
+        m_bYesIsland = true;
+    }
+    else
+    {
+        m_pIslandTexture = nullptr;
+        m_bYesIsland = false;
+    }
 }
 
 void BATTLE_NAVIGATOR::SetIsland()

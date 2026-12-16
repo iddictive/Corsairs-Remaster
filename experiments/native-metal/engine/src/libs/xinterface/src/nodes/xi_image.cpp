@@ -1,5 +1,6 @@
 #include "xi_image.h"
 #include "../xinterface.h"
+#include <cmath>
 
 #define DEFAULT_IMAGE_OBJECT_WIDTH 32
 #define DEFAULT_IMAGE_OBJECT_HEIGHT 32
@@ -32,6 +33,7 @@ CXI_IMAGE::CXI_IMAGE()
     m_pntSize.y = DEFAULT_IMAGE_OBJECT_HEIGHT;
 
     m_pntLeftTop.x = m_pntLeftTop.y = 0;
+    m_fAngle = 0.f;
 
     m_bThisIsColorRectangle = false;
 }
@@ -303,6 +305,15 @@ void CXI_IMAGE::SetColor(uint32_t dwColor)
         m_vrtx[n].color = m_dwImageColor;
 }
 
+void CXI_IMAGE::SetAngle(float fAngle)
+{
+    if (m_fAngle != fAngle)
+    {
+        m_fAngle = fAngle;
+        UpdatePosition();
+    }
+}
+
 void CXI_IMAGE::Unload()
 {
     if (m_nTextureID != -1)
@@ -355,19 +366,46 @@ void CXI_IMAGE::UpdateTexture()
 
 void CXI_IMAGE::UpdatePosition()
 {
-    m_vrtx[0].pos.x = static_cast<float>(m_pntLeftTop.x);
-    m_vrtx[0].pos.y = static_cast<float>(m_pntLeftTop.y);
+    if (m_fAngle == 0.f)
+    {
+        m_vrtx[0].pos.x = static_cast<float>(m_pntLeftTop.x);
+        m_vrtx[0].pos.y = static_cast<float>(m_pntLeftTop.y);
+        m_vrtx[0].pos.z = 1.f;
+
+        m_vrtx[1].pos.x = static_cast<float>(m_pntLeftTop.x);
+        m_vrtx[1].pos.y = static_cast<float>(m_pntLeftTop.y + m_pntSize.y);
+        m_vrtx[1].pos.z = 1.f;
+
+        m_vrtx[2].pos.x = static_cast<float>(m_pntLeftTop.x + m_pntSize.x);
+        m_vrtx[2].pos.y = static_cast<float>(m_pntLeftTop.y);
+        m_vrtx[2].pos.z = 1.f;
+
+        m_vrtx[3].pos.x = static_cast<float>(m_pntLeftTop.x + m_pntSize.x);
+        m_vrtx[3].pos.y = static_cast<float>(m_pntLeftTop.y + m_pntSize.y);
+        m_vrtx[3].pos.z = 1.f;
+        return;
+    }
+
+    const float hw = static_cast<float>(m_pntSize.x) * 0.5f;
+    const float hh = static_cast<float>(m_pntSize.y) * 0.5f;
+    const float cx = static_cast<float>(m_pntLeftTop.x) + hw;
+    const float cy = static_cast<float>(m_pntLeftTop.y) + hh;
+    const float ca = std::cos(m_fAngle);
+    const float sa = std::sin(m_fAngle);
+
+    m_vrtx[0].pos.x = cx - hw * ca + hh * sa;
+    m_vrtx[0].pos.y = cy - hw * sa - hh * ca;
     m_vrtx[0].pos.z = 1.f;
 
-    m_vrtx[1].pos.x = static_cast<float>(m_pntLeftTop.x);
-    m_vrtx[1].pos.y = static_cast<float>(m_pntLeftTop.y + m_pntSize.y);
+    m_vrtx[1].pos.x = cx - hw * ca - hh * sa;
+    m_vrtx[1].pos.y = cy - hw * sa + hh * ca;
     m_vrtx[1].pos.z = 1.f;
 
-    m_vrtx[2].pos.x = static_cast<float>(m_pntLeftTop.x + m_pntSize.x);
-    m_vrtx[2].pos.y = static_cast<float>(m_pntLeftTop.y);
+    m_vrtx[2].pos.x = cx + hw * ca + hh * sa;
+    m_vrtx[2].pos.y = cy + hw * sa - hh * ca;
     m_vrtx[2].pos.z = 1.f;
 
-    m_vrtx[3].pos.x = static_cast<float>(m_pntLeftTop.x + m_pntSize.x);
-    m_vrtx[3].pos.y = static_cast<float>(m_pntLeftTop.y + m_pntSize.y);
+    m_vrtx[3].pos.x = cx + hw * ca - hh * sa;
+    m_vrtx[3].pos.y = cy + hw * sa + hh * ca;
     m_vrtx[3].pos.z = 1.f;
 }

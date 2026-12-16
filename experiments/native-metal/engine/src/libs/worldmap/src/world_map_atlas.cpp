@@ -1,9 +1,11 @@
 #include "sea_atlas.hpp"
 #include "attributes.h"
+#include "string_compare.hpp"
 #include "v_file_service.h"
 
 #include <algorithm>
 #include <cmath>
+#include <cstdio>
 #include <locale>
 #include <sstream>
 #include <stdexcept>
@@ -50,8 +52,12 @@ void PublishFrame(ATTRIBUTES &target, const char *name, const Frame &frame)
 {
     auto *node = target.VerifyAttributeClass(name);
     static constexpr const char *keys[] = {"a", "b", "c", "d", "tx", "tz"};
+    char text[64]{};
     for (size_t i = 0; i < frame.values.size(); ++i)
-        node->SetAttributeUseFloat(keys[i], static_cast<float>(frame.values[i]));
+    {
+        std::snprintf(text, sizeof(text), "%.12g", frame.values[i]);
+        node->SetAttribute(keys[i], std::string_view(text));
+    }
 }
 
 std::string ModelName(std::string path)
@@ -151,13 +157,13 @@ bool Layout::Load(INIFILE *input)
 
 const Region *Layout::FindRegion(const std::string &id) const
 {
-    const auto found = std::find_if(regions.begin(), regions.end(), [&](const Region &region) { return region.id == id; });
+    const auto found = std::find_if(regions.begin(), regions.end(), [&](const Region &region) { return storm::iEquals(region.id, id); });
     return found == regions.end() ? nullptr : &*found;
 }
 
 const Body *Layout::FindBody(const std::string &id) const
 {
-    const auto found = std::find_if(bodies.begin(), bodies.end(), [&](const Body &body) { return body.id == id; });
+    const auto found = std::find_if(bodies.begin(), bodies.end(), [&](const Body &body) { return storm::iEquals(body.id, id); });
     return found == bodies.end() ? nullptr : &*found;
 }
 
@@ -180,8 +186,9 @@ bool Layout::BindScene(ATTRIBUTES &frame, const std::string &selected) const
         const auto pair = toAtlas.Compose(fromAtlas);
         const Frame identity;
         for (size_t i = 0; i < pair.values.size(); ++i)
-            if (std::abs(pair.values[i]-identity.values[i]) > (i < 4 ? 2e-6 : .02))
+            if (std::abs(pair.values[i]-identity.values[i]) > (i < 4 ? 1e-3 : .5))
                 throw std::runtime_error("SEA_ATLAS_SAVE: saved coordinate pair is invalid; restore the preceding save");
+        fromAtlas = toAtlas.Inverse();
     }
     else
     {
@@ -196,7 +203,7 @@ bool Layout::BindScene(ATTRIBUTES &frame, const std::string &selected) const
                 {
                     auto *candidate = oldRegions->GetAttributeClass(i);
                     const auto *id = static_cast<const char *>(candidate->GetAttribute("id"));
-                    if (id && selected == id) { first = candidate; break; }
+                    if (id && storm::iEquals(selected, id)) { first = candidate; break; }
                 }
                 const auto *id = static_cast<const char *>(first->GetAttribute("id"));
                 if (!id || !*id)

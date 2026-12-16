@@ -2243,12 +2243,26 @@ void SHIP::ExecutePhonkLaser(uint32_t deltaTime)
     auto *missileControl = pSea->AttributesPointer->FindAClass(pSea->AttributesPointer, "Phonk.MissileView.Control");
     const bool missileManual = missileControl && missileControl->GetAttributeAsDword("active", 0) &&
         missileControl->GetAttributeAsDword("manual", 0);
-    const bool held = !missileManual && phonkOrdnance.weapon == 6 &&
+    const bool shipSubmerged = phonkJet.submarine || PhonkSubmarineActive() ||
+        (pSea && GetPos().y + std::max(1.5f, State.vBoxSize.y * .28f) < pSea->WaveXZ(GetPos().x, GetPos().z));
+    const bool held = !shipSubmerged && !missileManual && phonkOrdnance.weapon == 6 &&
         (fire.state == CST_ACTIVE || fire.state == CST_ACTIVATED);
     // The player requested an unlimited beam for destruction acceptance.
     phonkLaser.charge = 1.f;
     auto *mode = pSea->AttributesPointer->VerifyAttributeClass("Phonk");
     mode->SetAttributeUseFloat("LaserCharge", phonkLaser.charge);
+    if (shipSubmerged)
+    {
+        phonkLaser.stroke.reset();
+        phonkLaser.sampledRay.reset();
+        phonkLaser.rays.clear();
+        commitBeam();
+        phonkLaser.beamAge = 1.f;
+        phonkLaser.contact = 0; phonkLaser.burn = 0.f;
+        phonkLaser.fragment = {};
+        phonkLaser.triggerAge = phonkLaser.sampleClock = 0.f;
+        return;
+    }
     if (!held) phonkLaser.triggerAge = 0.f;
     if (!held&&!phonkLaser.stroke)
     {
@@ -2292,6 +2306,10 @@ void SHIP::ExecutePhonkLaser(uint32_t deltaTime)
     {
         auto *ship = static_cast<SHIP *>(core.GetEntityPointer(id));
         if (!ship || ship == this || !ship->bMounted || !ship->GetModel()) continue;
+        if (ship->isDead() && pSea &&
+            ship->GetPos().y + std::max(3.5f, ship->State.vBoxSize.y * .45f) <
+                pSea->WaveXZ(ship->GetPos().x, ship->GetPos().z) - .5f)
+            continue;
         Receiver receiver{id, {}, false};
         receiver.bounded = completeModelBounds(ship->GetModel(), receiver.bounds);
         receivers.push_back(receiver);
@@ -2324,7 +2342,9 @@ void SHIP::ExecutePhonkLaser(uint32_t deltaTime)
                      std::abs(int(n) - int(muzzles.size() / 2)) < std::abs(int(nearestGun) - int(muzzles.size() / 2))))
                     nearestGun = n;
             if (nearestGun < muzzles.size()) muzzle = muzzles[nearestGun];
+            else if (muzzle.y < pSea->WaveXZ(muzzle.x, muzzle.z) + .05f) return false;
         }
+        if (pSea && muzzle.y < pSea->WaveXZ(muzzle.x, muzzle.z) + .05f) return false;
         if (origin) *origin = muzzle;
         if (!finite(picked) || (~(picked - muzzle)) < .001f ||
             (automatic && (~(picked - muzzle)) > laserRange * laserRange)) return false;
@@ -2354,6 +2374,16 @@ void SHIP::ExecutePhonkLaser(uint32_t deltaTime)
             if (ship && ship->bMounted && ship->GetModel())
             { fraction = cloth.fraction; receiver = ship; worldReceiver = 0; ray.fragment = {}; ray.cloth = cloth; }
         }
+        if (receiver && !receiver->isDead() && GetACharacter() && receiver->GetACharacter() &&
+            !Helper.isEnemy(GetACharacter(), receiver->GetACharacter()))
+        {
+            receiver = nullptr;
+            ray = LaserRay{};
+            return false;
+        }
+        if (!receiver && !worldReceiver && !ray.fragment && !ray.cloth &&
+            (~(picked - muzzle)) > laserRange * laserRange)
+            return false;
         GetModel()->mtx.MulToInv(muzzle, ray.muzzle);
         ray.endpoint = muzzle + (rayEnd - muzzle) * fraction;
         if (receiver)

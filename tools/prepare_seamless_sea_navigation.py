@@ -340,6 +340,40 @@ def port_coverage(ptc, targets):
                         if row["supported_ocean"]:
                             break
                     row["alternative_ocean_approaches_examined"] = tested
+        if not row["supported_ocean"] and (direct is not None or target.get("coordinate_owner") == "independent authored chart endpoint"):
+            # Destination lies on an enclosed inland lake (e.g. Lake Texcoco /
+            # Tenochtitlan). Populate its offline ocean approach witness for
+            # WdmIslands::FindRoutePoint's RouteGoals() fallback without opening
+            # land passages across the continent.
+            candidates = []
+            for edge_node,a,b in boundary:
+                if components[edge_node] not in ocean:
+                    continue
+                dx,dz = b[0]-a[0],b[2]-a[2]
+                length2 = dx*dx+dz*dz
+                if length2 == 0:
+                    continue
+                t = max(0.,min(1.,((x-a[0])*dx+(z-a[2])*dz)/length2))
+                px,pz = a[0]+t*dx,a[2]+t*dz
+                d2 = (x-px)**2+(z-pz)**2
+                # Prefer Caribbean / Gulf of Mexico approaches over Pacific outer frame.
+                caribbean_bias = 0 if (px > -920. and pz > -360.) else 1
+                candidates.append((caribbean_bias, d2, edge_node, px, pz))
+            for _,d2,edge_node,bx,bz in sorted(candidates):
+                tri = triangles[edge_node]
+                pts = [vertices[j] for j in tri[:3]]
+                cx = f32((pts[0][0]+pts[1][0]+pts[2][0])/3.)
+                cz = f32((pts[0][2]+pts[1][2]+pts[2][2])/3.)
+                node = find(cx,cz)
+                if node is not None and components[node] in ocean:
+                    row["nearest_water_distance_map"] = math.sqrt(d2)
+                    row["nearest_water_boundary_map_xz"] = [bx,bz]
+                    row["native_back_search_witness"] = {"radius_map":round(math.sqrt(d2)),
+                        "map_xz":[cx,cz],"ptc_node":node,"ptc_component":components[node],
+                        "approach_position_map_xz":[cx,cz],"approach_ptc_node":node,
+                        "direction_source_boundary_node":edge_node,"direction_source_boundary_map_xz":[bx,bz]}
+                    row["supported_ocean"] = True
+                    break
         output.append(row)
     return output, {"component_triangle_counts":component_sizes,
                     "ocean_components":sorted(ocean),
@@ -426,8 +460,10 @@ def main():
         hi_x, hi_z = max(b[2] for b in boxes), max(b[3] for b in boxes)
         real_size = [f32(hi_x-lo_x), f32(hi_z-lo_z)]
         half_extent = [v/2 for v in real_size]
+        pad_x = max(50., math.ceil(real_size[0]/1024.))
+        pad_z = max(50., math.ceil(real_size[1]/1024.))
         box = [f32(f32(lo_x+hi_x)/2), f32(f32(lo_z+hi_z)/2),
-               f32(real_size[0]+50), f32(real_size[1]+50)]
+               f32(real_size[0]+pad_x), f32(real_size[1]+pad_z)]
         payload = bytearray(struct.pack("<Q6fI", 0x32303056414e5353, *box, *half_extent, len(triangles)))
         for t in triangles:
             payload += struct.pack("<9f", *(v for p in t for v in p))
@@ -488,12 +524,37 @@ def main():
             "comparison_scope":"Source format/storage baseline; no runtime or performance equivalence claim"}
         minx, _, minz, maxx, _, maxz = stock[13:]
         extra = min(row["half_width_map"] for row in support_record["configured_models"])*50 if args.far_envelope else 0
-        config = [" ".join(map(str,[minx*50,minz*50,maxx*50,maxz*50,stock[9],stock[10],support_record["radius_metres"],len(recipe["bodies"]),extra]))]
+        extra_entries = []
+        far_inland = OUTPUT/"RESOURCE/MODELS/SeamlessSeaChart/Mainland_inland.gm"
+        if far_inland.is_file():
+            far_ev, far_boxes = [], []
+            scale_m = float(manifest["atlas_frames"]["metres_per_map_unit"])
+            scale_mtx = [scale_m,0.,0.,0., 0.,scale_m,0.,0., 0.,0.,scale_m,0., 0.,0.,0.,1.]
+            far_tris = list(collision_tree(far_inland, scale_mtx, set(), far_ev, far_boxes))
+            if far_tris:
+                flo_x, flo_z = min(b[0] for b in far_boxes), min(b[1] for b in far_boxes)
+                fhi_x, fhi_z = max(b[2] for b in far_boxes), max(b[3] for b in far_boxes)
+                fsize = [f32(fhi_x-flo_x), f32(fhi_z-flo_z)]
+                fhalf = [v/2 for v in fsize]
+                fpad_x = max(50., math.ceil(fsize[0]/1024.))
+                fpad_z = max(50., math.ceil(fsize[1]/1024.))
+                fbox = [f32(f32(flo_x+fhi_x)/2), f32(f32(flo_z+fhi_z)/2), f32(fsize[0]+fpad_x), f32(fsize[1]+fpad_z)]
+                fpayload = bytearray(struct.pack("<Q6fI", 0x32303056414e5353, *fbox, *fhalf, len(far_tris)))
+                for t in far_tris:
+                    fpayload += struct.pack("<9f", *(v for p in t for v in p))
+                fpayload += struct.pack("<II", 0, 0)
+                fpath = OUTPUT/"navigation"/("Mainland-far-"+sha(fpayload)[:16]+".collision")
+                if not fpath.is_file():
+                    atomic_write(fpath, fpayload)
+                m_frame = manifest["atlas_frames"]["bodies"]["Mainland"]["body_to_atlas"]
+                extra_entries.append(str(fpath)+" "+str(m_frame[4])+" "+str(m_frame[5])+" -")
+        config = [" ".join(map(str,[minx*50,minz*50,maxx*50,maxz*50,stock[9],stock[10],support_record["radius_metres"],len(recipe["bodies"])+len(extra_entries),extra]))]
         for body in recipe["bodies"]:
             frame = manifest["atlas_frames"]["bodies"][body]["body_to_atlas"]
             if frame[:4] != [1.,0.,0.,1.]:
                 raise ValueError("Global collision projection requires the declared rigid body atlas translation")
             config.append(str(OUTPUT/result["bodies"][body]["collision_input"]["path"])+" "+str(frame[4])+" "+str(frame[5])+" "+str(OUTPUT/result["bodies"][body]["depth"]))
+        config.extend(extra_entries)
         config_bytes = ("\n".join(config)+"\n").encode()
         config_path = OUTPUT/"navigation"/("global-input-"+sha(config_bytes)[:16]+".txt")
         atomic_write(config_path,config_bytes)
@@ -563,7 +624,7 @@ def main():
                  "native_float_grid_metres":50./2**(23-exponent)}
         targets = json.loads(args.port_targets.read_bytes()) if final_targets else [{"id":row["name"],"map_xz":[row["matrix"][12],row["matrix"][14]],"coordinate_owner":"legacy source merchant; atlas adapter unresolved"} for row in labels(source(source_root,"RESOURCE/MODELS/WorldMap/islands/islands.gm").read_bytes()) if row["group"].casefold()=="merchant"]
         coverage, connectivity = port_coverage(patch,targets)
-        supported_components = sorted({r["ptc_component"] if r["ptc_node"] is not None else r["native_back_search_witness"]["ptc_component"]
+        supported_components = sorted({r["native_back_search_witness"]["ptc_component"] if "native_back_search_witness" in r else r["ptc_component"]
             for r in coverage if r["supported_ocean"]})
         connectivity["supported_destination_ocean_components"] = supported_components
         connectivity["enclosed_components"] = [{"component":i,"triangles":n}

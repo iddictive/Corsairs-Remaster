@@ -16,7 +16,7 @@ try:
 except ImportError:
     Image = ImageChops = ImageDraw = ImageFilter = None
 
-from patch_metal_portobello_ground import parse_gm
+from patch_metal_portobello_ground import OBJECT, parse_gm
 from prepare_puerto_rico_city import vertices, metadata
 from prepare_seamless_sea_assets import OUTPUT, OWNER, source, sha
 
@@ -25,6 +25,7 @@ TEXTURE='RESOURCE/Textures/WorldMap/geometry/SeamlessSea_land.tga'
 LAND_TEXTURES={'jungle1.tga','jungle_gray.tga','rockk1.tga','rockk1a.tga',
                'rockk2.tga','rockk4.tga','rockk4s.tga','rockk5.tga',
                'rocksh1.tga','continent1.tga','continent2.tga','continent3.tga'}
+HIDDEN_CHART_SCENERY={'bridgetown_sea.tga'}
 
 
 def texture_codec():
@@ -45,9 +46,65 @@ def frame():
     return [math.floor((x0+x1-side)/2),math.floor((z0+z1-side)/2),side]
 
 
+def _native_helper():
+    import subprocess
+    mm=ROOT/'tools/sea_chart_albedo_native.mm'
+    compiler=subprocess.check_output(['/usr/bin/clang++','--version']).splitlines()[0]
+    key=sha(mm.read_bytes()+compiler+b'-std=c++17 -O3')
+    directory=OUTPUT/'chart';directory.mkdir(parents=True,exist_ok=True)
+    exe=directory/('albedo-native-'+key[:16])
+    if not exe.is_file():
+        subprocess.run(['/usr/bin/clang++','-std=c++17','-O3','-fobjc-arc',
+                        '-framework','Accelerate','-framework','CoreGraphics',
+                        '-framework','Foundation','-framework','ImageIO',
+                        str(mm),'-o',str(exe)],check=True,timeout=120)
+    return exe
+
+
+def _write_bake_bin(source_root, target):
+    g=parse_gm(source(source_root,'RESOURCE/MODELS/WorldMap/islands/mein.gm').read_bytes())
+    tex_map={};tex_paths=[];tris=[]
+    for obj in g['objects']:
+        name=g['textures'][g['materials'][obj[12]][10]]
+        if name.lower() not in ('continent1.tga','continent2.tga','continent3.tga',
+                                'islands.tga','islands2.tga','stkitts.tga'):continue
+        if name not in tex_map:
+            tex_map[name]=len(tex_paths)
+            tex_paths.append(str(source(source_root,'RESOURCE/Textures/WorldMap/geometry/'+name+'.tx')))
+        t_idx=tex_map[name]
+        for tri in vertices(g,obj):
+            if max(v[1] for v in tri)<0:continue
+            tris.append(struct.pack('<i15f',t_idx,
+                tri[0][0],tri[1][0],tri[2][0],
+                tri[0][1],tri[1][1],tri[2][1],
+                tri[0][2],tri[1][2],tri[2][2],
+                tri[0][7],tri[1][7],tri[2][7],
+                tri[0][8],tri[1][8],tri[2][8]))
+    buf=bytearray(struct.pack('<I',len(tex_paths)))
+    for p in tex_paths:
+        raw=p.encode('utf-8')
+        buf.extend(struct.pack('<I',len(raw))+raw)
+    buf.extend(struct.pack('<I',len(tris)))
+    for t in tris:buf.extend(t)
+    target.write_bytes(buf)
+
+
 def bake(source_root, bounds=None):
     """Rasterize original authored UVs, with no lighting, symbols or labels."""
-    codec=texture_codec();bounds=bounds or frame();x0,z0,side=bounds;size=4096
+    bounds=bounds or frame();x0,z0,side=bounds;size=4096
+    if Image is None:
+        import subprocess
+        exe=_native_helper()
+        directory=OUTPUT/'chart';directory.mkdir(parents=True,exist_ok=True)
+        bake_bin=directory/'albedo-bake.bin';_write_bake_bin(source_root,bake_bin)
+        target=directory/'albedo-source.png';faces_out=directory/'albedo-faces.txt'
+        subprocess.run([str(exe),'bake',str(bake_bin),str(x0),str(z0),str(side),
+                        str(target),str(faces_out)],check=True,timeout=120)
+        faces=int(faces_out.read_text().strip())
+        (directory/'albedo-frame.json').write_text(json.dumps({'frame':bounds,'size':size,'faces':faces},indent=2)+'\n')
+        print(json.dumps({'image':str(target),'frame':bounds,'size':size,'faces':faces}))
+        return None
+    codec=texture_codec()
     g=parse_gm(source(source_root,'RESOURCE/MODELS/WorldMap/islands/mein.gm').read_bytes())
     result=Image.new('RGBA',(size,size));images={};faces=0
     for obj in g['objects']:
@@ -92,6 +149,27 @@ def material(source_root):
     image_path=OWNER/'chart-albedo.png'
     spec=json.loads((OWNER/'chart-albedo.json').read_bytes())
     if sha(image_path.read_bytes())!=spec['sha256']:raise ValueError('Chart albedo source changed')
+    if Image is None:
+        import subprocess
+        regions=spec['detail_regions']
+        part_paths=[]
+        for key in ('north-west','north-east','south-west','south-east'):
+            region=regions[key];path=OWNER/region['file']
+            if sha(path.read_bytes())!=region['sha256']:raise ValueError('Chart detail region changed')
+            part_paths.append(str(path))
+        exe=_native_helper()
+        directory=OUTPUT/'chart';directory.mkdir(parents=True,exist_ok=True)
+        bake_bin=directory/'albedo-bake.bin';_write_bake_bin(source_root,bake_bin)
+        target=directory/'albedo-source.png';faces_out=directory/'albedo-faces.txt'
+        tx_out=directory/'SeamlessSea_land.tga.tx'
+        x0,z0,side=spec['frame']
+        subprocess.run([str(exe),'material',str(image_path),*part_paths,str(bake_bin),
+                        str(x0),str(z0),str(side),str(target),str(faces_out),str(tx_out)],
+                       check=True,timeout=120)
+        faces=int(faces_out.read_text().strip())
+        (directory/'albedo-frame.json').write_text(json.dumps({'frame':spec['frame'],'size':4096,'faces':faces},indent=2)+'\n')
+        print(json.dumps({'image':str(target),'frame':spec['frame'],'size':4096,'faces':faces}))
+        return spec,tx_out.read_bytes()
     image=Image.open(image_path).convert('RGBA')
     if image.getextrema()[3]!=(255,255):raise ValueError('Chart land albedo must be opaque')
     # Four unique overlapping authored regions supply detail, not a repeated
@@ -126,7 +204,7 @@ def material(source_root):
         lambda a:max(0,min(255,round((a-192)*255/63))))
     coverage=ImageChops.multiply(coverage,original.getchannel('A'))
     image=image.resize(original.size,Image.Resampling.LANCZOS)
-    image.paste(original,(0,0),coverage)
+    _clean_shifted_coast_and_cyan(image,original,coverage,spec['frame'])
     codec=texture_codec();levels=[];mip=image
     while True:
         levels.append(codec.encode_level(mip,'DXT1'))
@@ -136,15 +214,62 @@ def material(source_root):
     return spec,data
 
 
+def _smooth_box_weight(mx, mz, x_lo, x_hi, z_lo, z_hi, feather):
+    dx=max(x_lo-mx, mx-x_hi, 0.)
+    dz=max(z_lo-mz, mz-z_hi, 0.)
+    d=math.hypot(dx, dz)
+    if d>=feather:return 0.
+    t=1.-d/feather
+    return t*t*(3.-2.*t)
+
+
+def _clean_shifted_coast_and_cyan(image, original, coverage, frame_bounds):
+    x0,z0,side=frame_bounds;w,h=image.size
+    cov_px=coverage.load();img_px=image.load()
+    for y in range(h):
+        mz=z0+side-(y+.5)/h*side
+        if -1320.<=mz<=-750.:
+            for x in range(w):
+                mx=x0+(x+.5)/w*side
+                sup=_smooth_box_weight(mx,mz,-520.,860.,-1260.,-800.,45.)
+                if sup>0. and cov_px[x,y]:
+                    cov_px[x,y]=round(cov_px[x,y]*(1.-sup))
+    image.paste(original,(0,0),coverage)
+    for y in range(h):
+        mz=z0+side-(y+.5)/h*side
+        if not (-1420.<=mz<=-820.):continue
+        for x in range(w):
+            mx=x0+(x+.5)/w*side
+            zone=_smooth_box_weight(mx,mz,-60.,380.,-1380.,-850.,35.)
+            if zone<=0.:continue
+            r,g,b,a=img_px[x,y]
+            excess=min(g-r,b-r+6)
+            if excess<=6:continue
+            weight=zone*min(1.,(excess-6)/22.)
+            lum=.299*r+.587*g+.114*b
+            tr=max(28.,min(125.,lum*.62))
+            tg=max(38.,min(148.,lum*.78))
+            tb=max(18.,min(74.,lum*.38))
+            img_px[x,y]=(round(r*(1.-weight)+tr*weight),
+                         round(g*(1.-weight)+tg*weight),
+                         round(b*(1.-weight)+tb*weight),a)
+
+
 def project(data,world,spec):
     """One colour field across coastal children, islands and continental fill."""
     g=parse_gm(data);result=bytearray(data);x0,z0,side=spec['frame']
     a,b,c,d,tx,tz=world
     selected={i for i,name in enumerate(g['textures'])
               if name.replace('\\','/').split('/')[-1].lower() in LAND_TEXTURES}
+    hidden={i for i,name in enumerate(g['textures'])
+            if name.replace('\\','/').split('/')[-1].lower() in HIDDEN_CHART_SCENERY}
     used,retained=set(),set()
-    for obj in g['objects']:
-        target=used if g['materials'][obj[12]][10] in selected else retained
+    for oi,obj in enumerate(g['objects']):
+        tex_idx=g['materials'][obj[12]][10]
+        if tex_idx in hidden and (obj[2]&1):
+            row=list(obj);row[2]&=~1
+            OBJECT.pack_into(result,g['objects_offset']+oi*OBJECT.size,*row)
+        target=used if tex_idx in selected else retained
         target.update((obj[7],v+obj[11]) for tri in g['triangles'][obj[9]:obj[9]+obj[8]] for v in tri)
     if used & retained:raise ValueError('Chart land shares UV vertices with retained scenery')
     for buffer,index in used:

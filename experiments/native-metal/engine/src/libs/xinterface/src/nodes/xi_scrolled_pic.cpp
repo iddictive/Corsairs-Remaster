@@ -85,13 +85,23 @@ void CXI_SCROLLEDPICTURE::LoadIni(INIFILE *ini1, const char *name1, INIFILE *ini
                     if (pcGroupName)
                     {
                         m_aImg[i].pImg->LoadFromBase(pcGroupName, pA->GetAttribute("pic"), true);
-                        if (m_aImg[i].fpSize.x > 0.f && m_aImg[i].fpSize.y > 0.f)
-                            m_aImg[i].pImg->SetSize(static_cast<int32_t>(m_aImg[i].fpSize.x),
-                                                    static_cast<int32_t>(m_aImg[i].fpSize.y));
                     }
                     else
                     {
                         m_aImg[i].pImg->LoadFromFile(pA->GetAttribute("file"));
+                    }
+                    if (m_aImg[i].fpSize.x > 0.f && m_aImg[i].fpSize.y > 0.f)
+                    {
+                        m_aImg[i].pImg->SetSize(static_cast<int32_t>(m_aImg[i].fpSize.x),
+                                                static_cast<int32_t>(m_aImg[i].fpSize.y));
+                    }
+                    if (pA->GetAttribute("angle"))
+                    {
+                        m_aImg[i].pImg->SetAngle(pA->GetAttributeAsFloat("angle", 0.f));
+                    }
+                    if (pA->GetAttribute("color"))
+                    {
+                        m_aImg[i].pImg->SetColor(pA->GetAttributeAsDword("color", 0xFF808080));
                     }
                     m_aImg[i].fpSize.x = static_cast<float>(m_aImg[i].pImg->GetWidth());
                     m_aImg[i].fpSize.y = static_cast<float>(m_aImg[i].pImg->GetHeight());

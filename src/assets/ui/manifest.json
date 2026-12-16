@@ -171,6 +171,30 @@
       "generation": "built-in imagegen; native goods/command atlases used only as style references",
       "prompt": "Single pirate-era cannon dart: heavy dark forged faceted iron bodkin head, compact honey-brown wooden shaft, three restrained wooden tail fins with iron fittings; diagonal up-right; subdued Corsairs painted inventory language, upper-left light, actual transparent background. No modern missile/cartridge/explosion, text, frame or atmospheric effects.",
       "preparation": "python3 src/assets/ui/prepare_darts.py; crop alpha>8 useful bounds, contain within240x240 centered on256px RGBA; BGRA A8R8G8B8 with9 LANCZOS mips."
+    },
+    "RESOURCE/Textures/INTERFACES/Maps/missile_marker.tga.tx": {
+      "source": "phonk-map-missile.png",
+      "source_sha256": "8e798f1a91bbd5e455ae37ad1c2b439877ce3f2dc0aaf7e5dfc85219c6e5f5ed",
+      "prepared": "phonk-map-missile.tga.tx",
+      "sha256": "6f47ac545fa638f2434ca53279c8d2a75050889ae450d73e3c8c04105661ea5f",
+      "dimensions": [128, 128],
+      "source_dimensions": [128, 128],
+      "format": "A8R8G8B8",
+      "consumer": "MapBest.c PMissile live ballistic missile chart marker on N paper map",
+      "generation": "built-in imagegen; Corsairs dark forged-iron and antique-brass vertical rocket marker",
+      "preparation": "python3 src/assets/ui/prepare_seamless_map.py; centered 104px rocket inside transparent 128x128 RGBA for clip-free 360 rotation; BGRA A8R8G8B8 with 8 LANCZOS mips."
+    },
+    "RESOURCE/Textures/INTERFACES/Maps/map_seamless.tga.tx": {
+      "source": "map-seamless.png",
+      "source_sha256": "92a73a5337f08800e0e859b85f22c4941d5a61f469bb6f2806f7d0e272e42c25",
+      "prepared": "map-seamless.tga.tx",
+      "sha256": "70d4e90f44092fa504e2ea251a8b35a3847f5739aa705dd96f41966bd7a1ee3c",
+      "dimensions": [2048, 2048],
+      "source_dimensions": [2048, 2048],
+      "format": "A8R8G8B8",
+      "consumer": "MapBest.c MAIN_BACK paper chart synchronized 1:1 with SeamlessSea [-1150..1150] world coordinates",
+      "generation": "deterministic cartographic projection from SeamlessSeaChart geometry + stock map_good parchment/ornaments",
+      "preparation": "python3 src/assets/ui/prepare_seamless_map.py; project all 19 SeamlessSeaChart bodies onto screen-aligned [19..789]/799 x [20..550]/560 frame; encode BGRA A8R8G8B8 2048x2048 with 12 LANCZOS mips."
     }
   }
 }

@@ -2428,6 +2428,17 @@ void SHIP::Execute(uint32_t DeltaTime)
         vAng.x = State.vAng.x;
         vPos.y = State.vPos.y;
 
+        if (pSea)
+        {
+            const float wreckSeaY = pSea->WaveXZ(vPos.x + fXOffset, vPos.z + fZOffset);
+            if (vPos.y + std::max(3.5f, State.vBoxSize.y * .45f) < wreckSeaY)
+            {
+                for (uint32_t i = 0; i < aFirePlaces.size(); i++)
+                    if (aFirePlaces[i].isActive()) aFirePlaces[i].Stop();
+                core.RemoveFromLayer(SHIP_CANNON_TRACE, GetId());
+            }
+        }
+
         if (isVisible() && vPos.y < -50.0f)
         {
             bVisible = false;
@@ -4113,6 +4124,7 @@ bool SHIP::ApplyHullProjectileImpact(const CVECTOR &worldPoint, const CVECTOR &o
     const auto validVector=[](const CVECTOR &v){return std::isfinite(v.x)&&std::isfinite(v.y)&&std::isfinite(v.z);};
     if(!validVector(worldPoint)||!validVector(outwardNormal)||!validVector(worldDirection)||
        (~outwardNormal)<1.e-8f||(~worldDirection)<1.e-8f) return false;
+    if(isDead() && pSea && worldPoint.y < pSea->WaveXZ(worldPoint.x, worldPoint.z) - .35f) return false;
     CVECTOR point,normal,direction;
     GetModel()->mtx.MulToInv(worldPoint,point);
     GetModel()->mtx.MulToInvNorm(outwardNormal,normal);
