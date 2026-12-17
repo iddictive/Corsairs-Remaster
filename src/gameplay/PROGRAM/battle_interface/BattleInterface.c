@@ -1561,7 +1561,7 @@ ref GetCurrentCharge()
 		else if (CheckAttribute(&Sea, "Phonk.Weapon") && sti(Sea.Phonk.Weapon) == 6)
 		{
 			BI_intNRetValue[0] = -6;
-			BattleInterface.textinfo.Ammo.text = "9: Боевой лазер";
+			BattleInterface.textinfo.Ammo.text = "8: Боевой лазер";
 			int laserRange = 3000;
 			if (CheckAttribute(&Sea, "Phonk.MissileRange") && sti(Sea.Phonk.MissileRange) > 0)
 				laserRange = sti(Sea.Phonk.MissileRange);

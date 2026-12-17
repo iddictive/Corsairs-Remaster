@@ -12,9 +12,9 @@
 - Added seasonal **Cape Verde hurricane & tropical-wave corridors** (`June–November`, peaking `August–October`) tracking ESE -> WNW from the Lesser Antilles across the Greater Antilles toward Belize and the Yucatan Channel with cyclonic counter-clockwise tangential wind inflow and hurricane eye/eyewall structure.
 - Added **orographic windward uplift and leeward shelter** across high-relief Caribbean cordilleras (`Cuba`, `Hispaniola`, `Jamaica`, `Puerto Rico`, `Guadeloupe`, `Dominica`, `Martinique`, `Mainland`) and sheltered mist-retaining bays (`Beliz`, `Maracaibo`, `Guadeloupe` Basse-Terre, `Port-au-Prince`/Gonâve, `Santiago`, `PortoBello`).
 
-### Ordnance, Combat Laser (`KEY_9`) & HUD
+### Ordnance, Combat Laser (`KEY_8`) & HUD
 - Player-steered missiles feature parabolic gravity droop, 2nd-order `WASD` rotational inertia with physical `maxG` caps (`24G..95G`), retained control across overlays and the `N` map, live compass tracking with `"м/с"` speed and `"Перегрузка: X.XG"`, and a rotated missile marker on the `N` map.
-- Restored and tuned the **Combat Laser** on hotkey **`9`** (`Phonk_Laser`, `Sea.Phonk.Weapon = 6`) with HUD charge icon and live beam/contact telemetry, responsive class-scaled thermal hull/crew/sail cutting, unlimited beam-history compaction (`MaxCutRecords` stall fix), sustained discharge audio, and charred structural hull cleavage on crippled (`<= 25% HP`) and sinking `DEAD` wrecks.
+- Restored and tuned the **Combat Laser** on free hotkey **`8`** (`Phonk_Laser`, `Sea.Phonk.Weapon = 6`, keeping missile/dart follow camera on **`9`** and harpoon on **`0`**) with HUD charge icon and live beam/contact telemetry, responsive class-scaled thermal hull/crew/sail cutting, unlimited beam-history compaction (`MaxCutRecords` stall fix), sustained discharge audio, and charred structural hull cleavage on crippled (`<= 25% HP`) and sinking `DEAD` wrecks.
 
 ### Menus, Packaging & Auto-Updater
 - Added inline **Debug Menu** and **Return to Main Menu** (with confirmation dialog) directly inside the `Esc` pause menu main button column.

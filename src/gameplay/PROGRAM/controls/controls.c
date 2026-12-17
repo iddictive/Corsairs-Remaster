@@ -110,7 +110,8 @@ void Darts_InitControls()
 
 void DartView_InitControls()
 {
-    if (!CheckAttribute(&objControlsState, "keygroups.Sailing3Pers.DartImpactCamera"))
+    if (!CheckAttribute(&objControlsState, "keygroups.Sailing3Pers.DartImpactCamera") ||
+        objControlsState.keygroups.Sailing3Pers.DartImpactCamera == "KEY_9")
         CI_CreateAndSetControls("Sailing3Pers", "DartImpactCamera", CI_GetKeyCode("KEY_9"), 0, true);
     MapControlToGroup("DartImpactCamera", "Sailing1Pers");
     MapControlToGroup("DartImpactCamera", "BattleInterfaceControls");

@@ -209,9 +209,10 @@ void SeaPhonk_InitControls()
         MapControlToGroup("Phonk_Harpoon", "Sailing1Pers");
         MapControlToGroup("Phonk_Harpoon", "BattleInterfaceControls");
     }
-    if (!CheckAttribute(&objControlsState, "keygroups.Sailing3Pers.Phonk_Laser"))
+    if (!CheckAttribute(&objControlsState, "keygroups.Sailing3Pers.Phonk_Laser") ||
+        objControlsState.keygroups.Sailing3Pers.Phonk_Laser == "KEY_9")
     {
-        CI_CreateAndSetControls("Sailing3Pers", "Phonk_Laser", CI_GetKeyCode("KEY_9"), 0, true);
+        CI_CreateAndSetControls("Sailing3Pers", "Phonk_Laser", CI_GetKeyCode("KEY_8"), 0, true);
         MapControlToGroup("Phonk_Laser", "Sailing1Pers");
         MapControlToGroup("Phonk_Laser", "BattleInterfaceControls");
     }

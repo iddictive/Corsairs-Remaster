@@ -187,5 +187,10 @@ hk_LightRepair {Включить легкую починку}
 hk_InstantRepair {Включить починку}
 hk_Turn180 {Разворот на 180}
 hk_SandbankManeuver {Включить манёвры на мели}
-DartImpactCamera {Камера попаданий дротиков: включить / выключить}
+DartImpactCamera {Камера ракеты / попаданий дротиков: переключить}
+Phonk_Nuclear {Ракетное вооружение}
+Phonk_Laser {Боевой лазер}
+Phonk_Harpoon {Гарпун}
+Phonk_HarpoonWinch {Лебёдка гарпуна: тянуть}
+Phonk_HarpoonRelease {Сбросить тросы гарпуна}
 
