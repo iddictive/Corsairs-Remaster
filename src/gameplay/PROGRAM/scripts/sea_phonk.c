@@ -496,8 +496,93 @@ void SeaPhonk_PerfCaptureFrame()
     }
 }
 
+void SeaPhonk_SnapshotToCharacter()
+{
+    if (IsEntity(&SeaCameras) && CheckAttribute(&SeaCameras, "DartViewEnabled"))
+        pchar.SeaCameras.DartViewEnabled = sti(SeaCameras.DartViewEnabled);
+    if (!CheckAttribute(&Sea, "Phonk.Active") || sti(Sea.Phonk.Active) == 0) return;
+    pchar.SeaPhonk.Active = 1;
+    if (CheckAttribute(&Sea, "Phonk.Weapon")) pchar.SeaPhonk.Weapon = sti(Sea.Phonk.Weapon);
+    if (CheckAttribute(&Sea, "Phonk.Submarine")) pchar.SeaPhonk.Submarine = sti(Sea.Phonk.Submarine);
+    if (CheckAttribute(&Sea, "Phonk.Rangefinder")) pchar.SeaPhonk.Rangefinder = sti(Sea.Phonk.Rangefinder);
+    if (CheckAttribute(&Sea, "Phonk.NuclearPower")) pchar.SeaPhonk.NuclearPower = stf(Sea.Phonk.NuclearPower);
+    if (CheckAttribute(&Sea, "Phonk.NuclearInterval")) pchar.SeaPhonk.NuclearInterval = stf(Sea.Phonk.NuclearInterval);
+    if (CheckAttribute(&Sea, "Phonk.NuclearMode")) pchar.SeaPhonk.NuclearMode = sti(Sea.Phonk.NuclearMode);
+    if (CheckAttribute(&Sea, "Phonk.MissileType")) pchar.SeaPhonk.MissileType = sti(Sea.Phonk.MissileType);
+    if (CheckAttribute(&Sea, "Phonk.MissileHoming")) pchar.SeaPhonk.MissileHoming = sti(Sea.Phonk.MissileHoming);
+    if (CheckAttribute(&Sea, "Phonk.MissileWarhead")) pchar.SeaPhonk.MissileWarhead = sti(Sea.Phonk.MissileWarhead);
+    if (CheckAttribute(&Sea, "Phonk.WarheadBalance")) pchar.SeaPhonk.WarheadBalance = stf(Sea.Phonk.WarheadBalance);
+    if (CheckAttribute(&Sea, "Phonk.MissileRange")) pchar.SeaPhonk.MissileRange = sti(Sea.Phonk.MissileRange);
+    if (CheckAttribute(&Sea, "Phonk.MissileViewEnabled")) pchar.SeaPhonk.MissileViewEnabled = sti(Sea.Phonk.MissileViewEnabled);
+    if (CheckAttribute(&Sea, "Phonk.ClusterCount")) pchar.SeaPhonk.ClusterCount = sti(Sea.Phonk.ClusterCount);
+    if (CheckAttribute(&Sea, "Phonk.NuclearWarheads")) pchar.SeaPhonk.NuclearWarheads = sti(Sea.Phonk.NuclearWarheads);
+    if (CheckAttribute(&Sea, "Phonk.NuclearPowerLimit")) pchar.SeaPhonk.NuclearPowerLimit = sti(Sea.Phonk.NuclearPowerLimit);
+    if (CheckAttribute(&Sea, "Phonk.AirDefenseEnabled")) pchar.SeaPhonk.AirDefenseEnabled = sti(Sea.Phonk.AirDefenseEnabled);
+    if (CheckAttribute(&Sea, "Phonk.AirDefenseType")) pchar.SeaPhonk.AirDefenseType = SeaPhonk_PlayerDefenseType(sti(Sea.Phonk.AirDefenseType));
+    if (CheckAttribute(&Sea, "Phonk.AirDefenseEconomy")) pchar.SeaPhonk.AirDefenseEconomy = sti(Sea.Phonk.AirDefenseEconomy);
+    if (CheckAttribute(&Sea, "Phonk.AirDefenseRange")) pchar.SeaPhonk.AirDefenseRange = sti(Sea.Phonk.AirDefenseRange);
+    if (CheckAttribute(&Sea, "Phonk.AirDefenseInterval")) pchar.SeaPhonk.AirDefenseInterval = stf(Sea.Phonk.AirDefenseInterval);
+    if (CheckAttribute(&Sea, "Phonk.AirDefenseMax")) pchar.SeaPhonk.AirDefenseMax = sti(Sea.Phonk.AirDefenseMax);
+    if (CheckAttribute(&Sea, "Phonk.AirDefensePerTarget")) pchar.SeaPhonk.AirDefensePerTarget = SeaPhonk_DefensePerTarget(sti(Sea.Phonk.AirDefensePerTarget));
+    if (CheckAttribute(&Sea, "Phonk.EnemyCannonsEnabled")) pchar.SeaPhonk.Enemy.CannonsEnabled = sti(Sea.Phonk.EnemyCannonsEnabled) != 0;
+    if (CheckAttribute(&Sea, "Phonk.EnemyCannonRange")) pchar.SeaPhonk.Enemy.CannonRange = sti(Sea.Phonk.EnemyCannonRange);
+}
+
+void SeaPhonk_SuspendForMap()
+{
+    SeaPhonk_SnapshotToCharacter();
+    DelEventHandler("frame", "SeaPhonk_Frame");
+    DelEventHandler("SeaPhonk_LogSubmarine", "SeaPhonk_OnLogSubmarine");
+    SeaPhonk_StopMusic(200);
+}
+
+void SeaPhonk_RestoreFromCharacter()
+{
+    if (IsEntity(&SeaCameras) && CheckAttribute(pchar, "SeaCameras.DartViewEnabled"))
+        SeaCameras.DartViewEnabled = sti(pchar.SeaCameras.DartViewEnabled);
+    if (!CheckAttribute(pchar, "SeaPhonk.Active") || sti(pchar.SeaPhonk.Active) == 0)
+    {
+        SeaPhonk_Reset(false);
+        return;
+    }
+    SeaPhonk_InitControls();
+    SeaPhonk_SetActive(true);
+    Sea.Phonk.Weapon = 7;
+    if (CheckAttribute(pchar, "SeaPhonk.Weapon")) Sea.Phonk.Weapon = sti(pchar.SeaPhonk.Weapon);
+    if (CheckAttribute(pchar, "SeaPhonk.Submarine")) Sea.Phonk.Submarine = sti(pchar.SeaPhonk.Submarine);
+    if (CheckAttribute(pchar, "SeaPhonk.Rangefinder")) Sea.Phonk.Rangefinder = sti(pchar.SeaPhonk.Rangefinder);
+    if (CheckAttribute(pchar, "SeaPhonk.NuclearPower")) Sea.Phonk.NuclearPower = stf(pchar.SeaPhonk.NuclearPower);
+    if (CheckAttribute(pchar, "SeaPhonk.NuclearInterval")) Sea.Phonk.NuclearInterval = stf(pchar.SeaPhonk.NuclearInterval);
+    if (CheckAttribute(pchar, "SeaPhonk.NuclearMode")) Sea.Phonk.NuclearMode = sti(pchar.SeaPhonk.NuclearMode);
+    if (CheckAttribute(pchar, "SeaPhonk.MissileType")) Sea.Phonk.MissileType = sti(pchar.SeaPhonk.MissileType);
+    if (CheckAttribute(pchar, "SeaPhonk.MissileHoming")) Sea.Phonk.MissileHoming = sti(pchar.SeaPhonk.MissileHoming);
+    if (CheckAttribute(pchar, "SeaPhonk.MissileWarhead")) Sea.Phonk.MissileWarhead = sti(pchar.SeaPhonk.MissileWarhead);
+    if (CheckAttribute(pchar, "SeaPhonk.WarheadBalance")) Sea.Phonk.WarheadBalance = stf(pchar.SeaPhonk.WarheadBalance);
+    if (CheckAttribute(pchar, "SeaPhonk.MissileRange")) Sea.Phonk.MissileRange = sti(pchar.SeaPhonk.MissileRange);
+    if (CheckAttribute(pchar, "SeaPhonk.MissileViewEnabled")) Sea.Phonk.MissileViewEnabled = sti(pchar.SeaPhonk.MissileViewEnabled);
+    if (CheckAttribute(pchar, "SeaPhonk.ClusterCount")) Sea.Phonk.ClusterCount = sti(pchar.SeaPhonk.ClusterCount);
+    if (CheckAttribute(pchar, "SeaPhonk.NuclearWarheads")) Sea.Phonk.NuclearWarheads = sti(pchar.SeaPhonk.NuclearWarheads);
+    if (CheckAttribute(pchar, "SeaPhonk.NuclearPowerLimit")) Sea.Phonk.NuclearPowerLimit = sti(pchar.SeaPhonk.NuclearPowerLimit);
+    if (CheckAttribute(pchar, "SeaPhonk.AirDefenseEnabled")) Sea.Phonk.AirDefenseEnabled = sti(pchar.SeaPhonk.AirDefenseEnabled);
+    if (CheckAttribute(pchar, "SeaPhonk.AirDefenseType")) Sea.Phonk.AirDefenseType = SeaPhonk_PlayerDefenseType(sti(pchar.SeaPhonk.AirDefenseType));
+    if (CheckAttribute(pchar, "SeaPhonk.AirDefenseEconomy")) Sea.Phonk.AirDefenseEconomy = sti(pchar.SeaPhonk.AirDefenseEconomy);
+    if (CheckAttribute(pchar, "SeaPhonk.AirDefenseRange")) Sea.Phonk.AirDefenseRange = sti(pchar.SeaPhonk.AirDefenseRange);
+    if (CheckAttribute(pchar, "SeaPhonk.AirDefenseInterval")) Sea.Phonk.AirDefenseInterval = stf(pchar.SeaPhonk.AirDefenseInterval);
+    if (CheckAttribute(pchar, "SeaPhonk.AirDefenseMax")) Sea.Phonk.AirDefenseMax = sti(pchar.SeaPhonk.AirDefenseMax);
+    if (CheckAttribute(pchar, "SeaPhonk.AirDefensePerTarget")) Sea.Phonk.AirDefensePerTarget = SeaPhonk_DefensePerTarget(sti(pchar.SeaPhonk.AirDefensePerTarget));
+    if (CheckAttribute(pchar, "SeaPhonk.Enemy.CannonsEnabled")) Sea.Phonk.EnemyCannonsEnabled = sti(pchar.SeaPhonk.Enemy.CannonsEnabled) != 0;
+    if (CheckAttribute(pchar, "SeaPhonk.Enemy.CannonRange")) Sea.Phonk.EnemyCannonRange = sti(pchar.SeaPhonk.Enemy.CannonRange);
+    if (musicName != "" && musicName != SEA_PHONK_TRACK) Sea.Phonk.ReturnMusic = musicName;
+    DelEventHandler("frame", "SeaPhonk_Frame");
+    DelEventHandler("SeaPhonk_LogSubmarine", "SeaPhonk_OnLogSubmarine");
+    SetEventHandler("frame", "SeaPhonk_Frame", 0);
+    SetEventHandler("SeaPhonk_LogSubmarine", "SeaPhonk_OnLogSubmarine", 0);
+    SeaPhonk_Music(SEA_PHONK_TRACK);
+}
+
 void SeaPhonk_Frame()
 {
+    if (bSeaResidentSuspended) return;
     if (!SeaPhonk_IsActive() || LAi_IsDead(pchar))
     {
         SeaPhonk_Reset(false);

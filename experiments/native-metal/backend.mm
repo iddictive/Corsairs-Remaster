@@ -401,8 +401,10 @@ struct BridgeScreenRect {float x,y,w,h,angle,z,rhw;uint32_t color;float uv0[4],u
 struct BridgeQuad {float center[3],axisX[3],axisY[3],halfWidth,halfHeight;uint32_t color;float uv[4];};
 struct BridgeDisc {float center[3],radius;uint32_t centerColor,edgeColor,segments;};
 struct BridgeWake {float origin[3];const void*centerline;uint32_t points;float y,baseV,alpha,speedScale;};
+struct BridgeOceanVertex {float x,z,windX,windZ,shoal,rain,storm,overcast;};
+struct BridgeOceanParams {float time,cameraX,cameraY,cameraZ,sunX,sunY,sunZ,dayFactor,baseAlpha,seaSizeX,seaSizeZ,worldSpan;uint32_t cellsX,cellsZ,passMode,flags;};
 static_assert(sizeof(BridgeGlyph)==36&&sizeof(BridgeSprite)==40&&sizeof(BridgeBillboard)==28&&sizeof(BridgeAdvanced)==72&&sizeof(BridgeGrass)==28);
-static_assert(sizeof(BridgeScreenRect)==68&&sizeof(BridgeQuad)==64&&sizeof(BridgeDisc)==28&&sizeof(BridgeWake)==48);
+static_assert(sizeof(BridgeScreenRect)==68&&sizeof(BridgeQuad)==64&&sizeof(BridgeDisc)==28&&sizeof(BridgeWake)==48&&sizeof(BridgeOceanVertex)==32&&sizeof(BridgeOceanParams)==64);
 struct Stage {simd_uint4 color,alpha;uint32_t coord,textured,result,transformFlags,stochastic;simd_float4 constantColor;simd_float4x4 transform;};
 struct Uniform {simd_float4x4 m;simd_float4 viewport;uint32_t transformed,baseCoverage,alphaTest;float alphaRef;uint32_t specularEnable,hdr;simd_float4 factor,fogColor,fogParams;Stage stages[8];simd_float4 surfaceLight;simd_uint4 depthMode;simd_float4 menuWindowSky,menuWindowSun,menuWindowSunColor,airEye,terrainSun;};
 struct ShipFireMaterialUniform {Uniform base;storm_metal::ShipFireSurfaceUniform surface;};
@@ -3966,6 +3968,26 @@ extern "C" bool StormMetalDrawWdmScreenRects(void*pointer,const BridgeScreenRect
 extern "C" bool StormMetalDrawWdmQuad(void*pointer,const BridgeQuad&quad,const char*technique){if(!pointer||!technique)return false;const bool forecastRain=std::strcmp(technique,"WdmRain")==0;return static_cast<Device*>(static_cast<storm_render::Device*>(pointer))->drawBridge(&quad,sizeof(quad),6,@"bridge_quad_vs",forecastRain?19:9,0,{0,0,0,0},MTLPrimitiveTypeTriangle,forecastRain?@"worldmap_rain_veil_fs":@"fs");}
 extern "C" bool StormMetalDrawWdmDangerDisc(void*pointer,const BridgeDisc&disc,const char*technique){return pointer&&technique&&disc.radius>0&&disc.segments>=3&&disc.segments<=4096&&static_cast<Device*>(static_cast<storm_render::Device*>(pointer))->drawBridge(&disc,sizeof(disc),size_t(disc.segments)*3,@"bridge_disc_vs",10);}
 extern "C" bool StormMetalDrawWdmShipWake(void*pointer,const BridgeWake&wake,const char*technique){if(!pointer||!technique||!wake.centerline||wake.points<2||wake.points>4096)return false;return static_cast<Device*>(static_cast<storm_render::Device*>(pointer))->drawBridge(wake.centerline,size_t(wake.points)*16,size_t(wake.points)*2,@"bridge_wake_vs",11,wake.points,{wake.y,wake.baseV,wake.alpha,wake.speedScale},MTLPrimitiveTypeTriangleStrip);}
+extern "C" bool StormMetalDrawWdmOcean(void*pointer,const BridgeOceanVertex*vertices,uint32_t vertexCount,const BridgeOceanParams&params){
+ if(!pointer||!vertices||!params.cellsX||!params.cellsZ||params.cellsX>512||params.cellsZ>512)return false;
+ const uint32_t required=(params.cellsX+1u)*(params.cellsZ+1u);
+ if(vertexCount<required)return false;
+ auto*d=static_cast<Device*>(static_cast<storm_render::Device*>(pointer));
+ if(!d->library)return false;
+ auto slice=d->submissionBuffer(vertices,size_t(required)*sizeof(BridgeOceanVertex));
+ if(!slice.buffer)return false;
+ if(storm_render::failed(d->applyState(0x8000ull+24ull+(params.passMode&1u),d->library,@"worldmap_ocean_vs",@"worldmap_ocean_fs")))return false;
+ Uniform u=d->prepareFixedFunction();
+ for(int i=0;i<8;i++){auto*texture=d->boundTextures[i].flat;d->bindMaterialTexture(texture?texture->gpu():nil,i);d->bindMaterialSampler(d->samplerFor(i),i);}
+ d->bindVertexBuffer0(slice.buffer,slice.offset);
+ d->bindFixedFunction(u);
+ [d->encoder setVertexBytes:&params length:sizeof(params) atIndex:2];
+ [d->encoder setFragmentBytes:&params length:sizeof(params) atIndex:2];
+ const NSUInteger drawVerts=size_t(params.cellsX)*size_t(params.cellsZ)*6u;
+ [d->encoder drawPrimitives:MTLPrimitiveTypeTriangle vertexStart:0 vertexCount:drawVerts];
+ if(d->profile.enabled){++d->profile.draws;d->profile.vertices+=drawVerts;}
+ return true;
+}
 storm_render::Result storm_render::createMetalDevice(void*window,const Presentation*presentation,storm_render::Device**out){
  if(!out)return result::invalidCall;*out=nullptr;
  if(!window||!presentation||!presentation->width||!presentation->height)return result::invalidCall;

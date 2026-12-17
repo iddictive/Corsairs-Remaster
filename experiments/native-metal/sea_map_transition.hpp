@@ -165,10 +165,23 @@ class SeaMapTransition final : public Entity
             {
                 // The same physical view follows the ship into the new local
                 // origin. Retained orbit/deck cameras own subsequent motion.
-                const CVECTOR destination(AttributesPointer->GetAttributeAsFloat("x"),
-                                          AttributesPointer->GetAttributeAsFloat("y"),
-                                          AttributesPointer->GetAttributeAsFloat("z"));
-                rs->SetCamera(origin + destination - focus, angles, perspective);
+                CVECTOR destination(AttributesPointer->GetAttributeAsFloat("x"),
+                                    AttributesPointer->GetAttributeAsFloat("y"),
+                                    AttributesPointer->GetAttributeAsFloat("z"));
+                CVECTOR boundSize, boundPos;
+                float boundYaw = 0.0f;
+                if (storm_map_player::seaBounds(boundSize, boundYaw, boundPos))
+                    destination = boundPos;
+                CVECTOR viewOffset = origin - focus;
+                if (!std::isfinite(~viewOffset) || ~viewOffset > 1200.0f * 1200.0f)
+                {
+                    const float span = std::max(boundSize.x, boundSize.z);
+                    const float chaseDist = std::clamp(span * 1.45f, 42.0f, 160.0f);
+                    const float chaseHeight = std::clamp(boundSize.y * 0.72f, 16.0f, 64.0f);
+                    viewOffset = CVECTOR(-std::sin(boundYaw) * chaseDist, chaseHeight, -std::cos(boundYaw) * chaseDist);
+                    angles = CVECTOR(0.30f, boundYaw, 0.0f);
+                }
+                rs->SetCamera(destination + viewOffset, angles, perspective);
                 ready = true;
                 landingTime = 0;
             }
@@ -194,9 +207,26 @@ class SeaMapTransition final : public Entity
             focus = CVECTOR(AttributesPointer->GetAttributeAsFloat("x"),
                             AttributesPointer->GetAttributeAsFloat("y"),
                             AttributesPointer->GetAttributeAsFloat("z"));
-            offset = origin - focus;
+            CVECTOR liveSize, liveFocus;
+            float liveYaw = 0.0f;
+            if (storm_map_player::seaBounds(liveSize, liveYaw, liveFocus))
+            {
+                focus = liveFocus;
+                shipYaw = liveYaw;
+            }
             if (!measureShip()) core.Trace("SeaMapTransition: destination ship bounds unavailable");
             baseShipYaw = shipYaw;
+            offset = origin - focus;
+            if (!std::isfinite(~offset) || ~offset > 1200.0f * 1200.0f)
+            {
+                const float span = std::max(visualSize.x, visualSize.z);
+                const float chaseDist = std::clamp(span * 1.45f, 42.0f, 160.0f);
+                const float chaseHeight = std::clamp(visualSize.y * 0.72f, 16.0f, 64.0f);
+                offset = CVECTOR(-std::sin(shipYaw) * chaseDist, chaseHeight, -std::cos(shipYaw) * chaseDist);
+                origin = focus + offset;
+                angles = CVECTOR(0.30f, shipYaw, 0.0f);
+                rs->SetCamera(origin, angles, perspective);
+            }
             const float distance = std::max(20.0f, std::sqrt(~offset));
             look = origin + CVECTOR(std::sin(angles.y) * std::cos(angles.x), -std::sin(angles.x),
                                     std::cos(angles.y) * std::cos(angles.x)) * distance;

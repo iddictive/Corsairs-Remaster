@@ -169,6 +169,7 @@ void DeleteSeaEnvironment()
     bSeaRetainingForMap = false;
     Sea_ClearTownPopulation();
     GreatRecipe_ClearVortex(true);
+	SeaPhonk_SnapshotToCharacter();
 	SeaPhonk_Reset(false);
 	SeaTsunami_ClearPending();
 	WdmMilitaryParleyClear();
@@ -507,11 +508,72 @@ string Sea_ResidentMissingReason()
     return "none";
 }
 
+bool Sea_EnsureNavigableSpawn(ref outPos, float desiredX, float desiredZ, float anchorX, float anchorZ)
+{
+    outPos.x = desiredX;
+    outPos.z = desiredZ;
+    if (!IsEntity(&AISea)) return true;
+    if (SendMessage(&AISea, "lff", AI_MESSAGE_TEST_SPAWN_POSITION, desiredX, desiredZ)) return true;
+
+    float toAnchorX = anchorX - desiredX;
+    float toAnchorZ = anchorZ - desiredZ;
+    float baseAngle = 0.0;
+    if (abs(toAnchorX) > 0.1 || abs(toAnchorZ) > 0.1) baseAngle = atan2(toAnchorX, toAnchorZ);
+
+    for (int ring = 1; ring <= 6; ring++)
+    {
+        float radius = 160.0 * ring;
+        for (int step = 0; step < 16; step++)
+        {
+            int halfStep = (step + 1) / 2;
+            float offset = 6.2831853 * halfStep / 16.0;
+            if (step % 2 == 0) offset = -offset;
+            float ang = baseAngle + offset;
+            float cx = desiredX + radius * sin(ang);
+            float cz = desiredZ + radius * cos(ang);
+            if (SendMessage(&AISea, "lff", AI_MESSAGE_TEST_SPAWN_POSITION, cx, cz))
+            {
+                outPos.x = cx;
+                outPos.z = cz;
+                return true;
+            }
+        }
+    }
+
+    float fromAnchorX = desiredX - anchorX;
+    float fromAnchorZ = desiredZ - anchorZ;
+    float outAngle = 0.0;
+    if (abs(fromAnchorX) > 0.1 || abs(fromAnchorZ) > 0.1) outAngle = atan2(fromAnchorX, fromAnchorZ);
+    for (int ar = 0; ar < 5; ar++)
+    {
+        float aRadius = 900.0 + ar * 300.0;
+        for (int aStep = 0; aStep < 24; aStep++)
+        {
+            int aHalf = (aStep + 1) / 2;
+            float aOff = 6.2831853 * aHalf / 24.0;
+            if (aStep % 2 == 0) aOff = -aOff;
+            float aAng = outAngle + aOff;
+            float ax = anchorX + aRadius * sin(aAng);
+            float az = anchorZ + aRadius * cos(aAng);
+            if (SendMessage(&AISea, "lff", AI_MESSAGE_TEST_SPAWN_POSITION, ax, az))
+            {
+                outPos.x = ax;
+                outPos.z = az;
+                return true;
+            }
+        }
+    }
+    return false;
+}
+
 bool Sea_ResidentSuspend()
 {
     if (!Sea_HasAtlasFrame()) { Sea_TransitionTrace("sea-suspend:atlas-frame-missing"); return false; }
     if (!IsEntity(&SeaTraffic)) { Sea_TransitionTrace("sea-suspend:traffic-missing"); return false; }
     if (CheckAttribute(&worldMap, "directSail")) { Sea_TransitionTrace("sea-suspend:direct-sail"); return false; }
+    if (CheckAttribute(pchar, "Ship.Autopilot")) pchar.Ship.Autopilot.active = 0;
+    // Snapshot Phonk & camera state and pause frame handler before bSeaActive clears.
+    SeaPhonk_SuspendForMap();
     // Snapshot the live roster for SAVE without handing physical ownership to
     // a second simulation. Cannon refunds belong only to the copied SAVE roster.
     bSeaRetainingForMap = true;
@@ -555,6 +617,8 @@ bool Sea_ResidentResume(ref login)
     float z = stf(login.PlayerGroup.z);
     float ay = stf(login.PlayerGroup.ay);
     if (!SendMessage(&AISea, "lsfff", AI_MESSAGE_RELOCATE_GROUP, PLAYER_GROUP, x, z, ay)) return false;
+    x = stf(pchar.Ship.Pos.x);
+    z = stf(pchar.Ship.Pos.z);
     bSkipSeaLogin = false;
     bSeaActive = true;
     bSeaLoaded = true;
@@ -562,9 +626,51 @@ bool Sea_ResidentResume(ref login)
     bSeaReloadStarted = true;
     sCurrentSeaExecute = SEA_EXECUTE;
     sCurrentSeaRealize = SEA_REALIZE;
+    pchar.Ship.Stopped = false;
+    pchar.Ship.POS.Mode = SHIP_SAIL;
     pchar.location = login.Island;
     AISea.Island = login.Island;
     sIslandID = login.Island;
+    for (int compSlot = 1; compSlot < COMPANION_MAX; compSlot++)
+    {
+        int compIdx = GetCompanionIndex(pchar, compSlot);
+        if (compIdx < 0) continue;
+        ref compChr = &Characters[compIdx];
+        if (LAi_IsDead(compChr)) continue;
+        compChr.location = login.Island;
+        compChr.Ship.Stopped = false;
+        if (!IsEntity(compChr))
+        {
+            DeleteAttribute(compChr, "SeaAI");
+            compChr.SeaAI.Group.Name = PLAYER_GROUP;
+            Ship_Add2Sea(compIdx, false, "", true);
+            Group_AddCharacter(PLAYER_GROUP, compChr.id);
+            Ship_SetTaskDefend(PRIMARY_TASK, compIdx, nMainCharacterIndex);
+        }
+        else
+        {
+            if (!CheckAttribute(compChr, "ShipTaskLock"))
+                Ship_SetTaskDefend(PRIMARY_TASK, compIdx, nMainCharacterIndex);
+            Ship_SetLightsAndFlares(compChr);
+        }
+    }
+    Ship_SetLightsAndFlares(pchar);
+    SeaCameras_CancelDartView();
+    DeleteAttribute(&Sea, "Phonk.MissileView.Control");
+    Sea.Phonk.MissileViewEnabled = 0;
+    if (CheckAttribute(&SeaCameras, "Camera") && SeaCameras.Camera == "SeaFreeCamera")
+    {
+        SeaCameras.Camera = "SeaShipCamera";
+        Crosshair.OutsideCamera = true;
+        Sailors.IsOnDeck = 0;
+        SeaCameras_UpdateCamera();
+    }
+    if (SeaAutopilot_Mode() == 0)
+    {
+        Ship_SetTaskNone(PRIMARY_TASK, nMainCharacterIndex);
+        Ship_SetTaskNone(SECONDARY_TASK, nMainCharacterIndex);
+    }
+    SeaCameras_SetShipForSeaCamera(&pchar);
     bCanEnterToLand = false;
     sIslandLocator = "";
     bIsFortAtIsland = false;
@@ -611,6 +717,53 @@ bool Sea_ResidentResume(ref login)
     if (bStorm) iStormLockSeconds = 60;
     fSeaStormRealSeconds = 0.0;
     Sea_TransitionTrace("resident-resume:encounters");
+    if (CheckAttribute(login, "engagedResident"))
+    {
+        aref resList; makearef(resList, login.engagedResident);
+        for (int er = 0; er < GetAttributesNum(resList); er++)
+        {
+            aref resEntry = GetAttributeN(resList, er);
+            string resGroupID = resEntry.group;
+            string resFleetID = resEntry.fleetID;
+            object safeResPos;
+            Sea_EnsureNavigableSpawn(&safeResPos, stf(resEntry.x), stf(resEntry.z), x, z);
+            float rx = stf(safeResPos.x);
+            float rz = stf(safeResPos.z);
+            float ray = stf(resEntry.ay);
+            SendMessage(&AISea, "lsfff", AI_MESSAGE_RELOCATE_GROUP, resGroupID, rx, rz, ray);
+            string resDescPath = "encounters." + resFleetID;
+            if (CheckAttribute(&worldMap, resDescPath))
+            {
+                worldMap.(resDescPath).x = Sea_MapX(rx, rz);
+                worldMap.(resDescPath).z = Sea_MapZ(rx, rz);
+                worldMap.(resDescPath).ay = Sea_MapHeading(ray);
+                DeleteAttribute(&worldMap, resDescPath + ".trafficForceAdmit");
+            }
+            if (sti(resEntry.engaged) != 0 && Group_FindGroup(resGroupID) >= 0)
+            {
+                ref resGroup = Group_GetGroupByID(resGroupID);
+                int resCmdr = Group_GetGroupCommanderIndexR(resGroup);
+                if (resCmdr >= 0 && GetRelation(nMainCharacterIndex, resCmdr) == RELATION_ENEMY)
+                {
+                    if (CheckAttribute(resGroup, "trafficRole") && sti(resGroup.trafficRole) == 1)
+                    {
+                        resGroup.Task = AITASK_RUNAWAY;
+                        resGroup.Task.Target = PLAYER_GROUP;
+                        resGroup.trafficIntent = "escape";
+                    }
+                    else
+                    {
+                        resGroup.Task = AITASK_ATTACK;
+                        resGroup.Task.Target = PLAYER_GROUP;
+                        resGroup.trafficIntent = "chase";
+                        resGroup.trafficTargetPlayer = 1;
+                    }
+                    WdmFleetSeaApplyTask(resGroupID);
+                }
+            }
+        }
+        DeleteAttribute(login, "engagedResident");
+    }
     Sea_LoginEncounterGroups(login, sIslandID, true);
     GreatRecipe_SeaReady();
     if (CheckAttribute(login, "TsunamiSeverity"))
@@ -629,6 +782,7 @@ bool Sea_ResidentResume(ref login)
     }
     Sea_TransitionTrace("resident-resume:sound");
     SetSchemeForSea();
+    SeaPhonk_RestoreFromCharacter();
     PauseParticles(false);
     LayerFreeze(EXECUTE, true);
     LayerFreeze(REALIZE, true);
@@ -652,6 +806,8 @@ bool Sea_ResidentResume(ref login)
     if (!bSeaActive || bSeaResidentSuspended) return true;
     Sea_TransitionTrace("resident-resume:traffic");
     SeaTraffic_LoginRegionGroups(login.Island);
+    SeaAutopilot_Bind();
+    DeleteAttribute(pchar, "SkipEshipIndex");
     Sea_TransitionTrace("resident-resume:end");
     return true;
 }
@@ -1256,6 +1412,10 @@ void Sea_LoginEncounterGroups(ref Login, string island, bool retained)
 		x = stf(rRawGroup.x);
 		z = stf(rRawGroup.z);
 		ay = stf(rRawGroup.ay);
+		object safeEncSpawn;
+		Sea_EnsureNavigableSpawn(&safeEncSpawn, x, z, stf(Login.PlayerGroup.x), stf(Login.PlayerGroup.z));
+		x = stf(safeEncSpawn.x);
+		z = stf(safeEncSpawn.z);
 
 		Trace("Set raw group : x = " + x + ", z = " + z + ", ay = " + ay);
 		
@@ -1760,38 +1920,7 @@ void Sea_LoginGroupAdmission(string sGroupID, bool retained)
 void Sea_FirstInit()
 { 
 	SeaPortService_Reset();
-	if (CheckAttribute(pchar, "SeaPhonk.Active") && sti(pchar.SeaPhonk.Active) != 0)
-	{
-		SeaPhonk_InitControls();
-		SeaPhonk_SetActive(true);
-		Sea.Phonk.Weapon = 7;
-		if (CheckAttribute(pchar, "SeaPhonk.Weapon")) Sea.Phonk.Weapon = sti(pchar.SeaPhonk.Weapon);
-		if (CheckAttribute(pchar, "SeaPhonk.NuclearPower")) Sea.Phonk.NuclearPower = stf(pchar.SeaPhonk.NuclearPower);
-		if (CheckAttribute(pchar, "SeaPhonk.NuclearInterval")) Sea.Phonk.NuclearInterval = stf(pchar.SeaPhonk.NuclearInterval);
-		if (CheckAttribute(pchar, "SeaPhonk.NuclearMode")) Sea.Phonk.NuclearMode = sti(pchar.SeaPhonk.NuclearMode);
-		if (CheckAttribute(pchar, "SeaPhonk.MissileType")) Sea.Phonk.MissileType = sti(pchar.SeaPhonk.MissileType);
-		if (CheckAttribute(pchar, "SeaPhonk.MissileHoming")) Sea.Phonk.MissileHoming = sti(pchar.SeaPhonk.MissileHoming);
-		if (CheckAttribute(pchar, "SeaPhonk.MissileWarhead")) Sea.Phonk.MissileWarhead = sti(pchar.SeaPhonk.MissileWarhead);
-		if (CheckAttribute(pchar, "SeaPhonk.ClusterCount")) Sea.Phonk.ClusterCount = sti(pchar.SeaPhonk.ClusterCount);
-		if (CheckAttribute(pchar, "SeaPhonk.NuclearWarheads")) Sea.Phonk.NuclearWarheads = sti(pchar.SeaPhonk.NuclearWarheads);
-		if (CheckAttribute(pchar, "SeaPhonk.NuclearPowerLimit")) Sea.Phonk.NuclearPowerLimit = sti(pchar.SeaPhonk.NuclearPowerLimit);
-		if (CheckAttribute(pchar, "SeaPhonk.AirDefenseEnabled")) Sea.Phonk.AirDefenseEnabled = sti(pchar.SeaPhonk.AirDefenseEnabled);
-		if (CheckAttribute(pchar, "SeaPhonk.AirDefenseType")) Sea.Phonk.AirDefenseType = SeaPhonk_PlayerDefenseType(sti(pchar.SeaPhonk.AirDefenseType));
-		if (CheckAttribute(pchar, "SeaPhonk.AirDefenseEconomy")) Sea.Phonk.AirDefenseEconomy = sti(pchar.SeaPhonk.AirDefenseEconomy);
-		if (CheckAttribute(pchar, "SeaPhonk.AirDefenseRange")) Sea.Phonk.AirDefenseRange = sti(pchar.SeaPhonk.AirDefenseRange);
-		if (CheckAttribute(pchar, "SeaPhonk.AirDefenseInterval")) Sea.Phonk.AirDefenseInterval = stf(pchar.SeaPhonk.AirDefenseInterval);
-		if (CheckAttribute(pchar, "SeaPhonk.AirDefenseMax")) Sea.Phonk.AirDefenseMax = sti(pchar.SeaPhonk.AirDefenseMax);
-		if (CheckAttribute(pchar, "SeaPhonk.AirDefensePerTarget")) Sea.Phonk.AirDefensePerTarget = SeaPhonk_DefensePerTarget(sti(pchar.SeaPhonk.AirDefensePerTarget));
-		if (CheckAttribute(pchar, "SeaPhonk.Enemy.CannonsEnabled")) Sea.Phonk.EnemyCannonsEnabled = sti(pchar.SeaPhonk.Enemy.CannonsEnabled) != 0;
-		if (CheckAttribute(pchar, "SeaPhonk.Enemy.CannonRange")) Sea.Phonk.EnemyCannonRange = sti(pchar.SeaPhonk.Enemy.CannonRange);
-		Sea.Phonk.ReturnMusic = musicName;
-		SetEventHandler("frame", "SeaPhonk_Frame", 0);
-		SeaPhonk_Music(SEA_PHONK_TRACK);
-	}
-	else
-	{
-		SeaPhonk_Reset(false);
-	}
+	SeaPhonk_RestoreFromCharacter();
 	trace("Sea_FirstInit");
 	bSeaLoaded = true;
     GreatRecipe_SeaReady();
@@ -1870,30 +1999,7 @@ object	oSeaSave;
 void Sea_Save()
 {
 	DeleteAttribute(&oSeaSave, "");
-	if (SeaPhonk_IsActive())
-	{
-		pchar.SeaPhonk.Active = 1;
-		if (CheckAttribute(&Sea, "Phonk.Weapon")) pchar.SeaPhonk.Weapon = sti(Sea.Phonk.Weapon);
-		if (CheckAttribute(&Sea, "Phonk.NuclearPower")) pchar.SeaPhonk.NuclearPower = stf(Sea.Phonk.NuclearPower);
-		if (CheckAttribute(&Sea, "Phonk.NuclearInterval")) pchar.SeaPhonk.NuclearInterval = stf(Sea.Phonk.NuclearInterval);
-		if (CheckAttribute(&Sea, "Phonk.NuclearMode")) pchar.SeaPhonk.NuclearMode = sti(Sea.Phonk.NuclearMode);
-		if (CheckAttribute(&Sea, "Phonk.MissileType")) pchar.SeaPhonk.MissileType = sti(Sea.Phonk.MissileType);
-		if (CheckAttribute(&Sea, "Phonk.MissileHoming")) pchar.SeaPhonk.MissileHoming = sti(Sea.Phonk.MissileHoming);
-		if (CheckAttribute(&Sea, "Phonk.MissileWarhead")) pchar.SeaPhonk.MissileWarhead = sti(Sea.Phonk.MissileWarhead);
-		if (CheckAttribute(&Sea, "Phonk.ClusterCount")) pchar.SeaPhonk.ClusterCount = sti(Sea.Phonk.ClusterCount);
-		if (CheckAttribute(&Sea, "Phonk.NuclearWarheads")) pchar.SeaPhonk.NuclearWarheads = sti(Sea.Phonk.NuclearWarheads);
-		if (CheckAttribute(&Sea, "Phonk.NuclearPowerLimit")) pchar.SeaPhonk.NuclearPowerLimit = sti(Sea.Phonk.NuclearPowerLimit);
-		if (CheckAttribute(&Sea, "Phonk.AirDefenseEnabled")) pchar.SeaPhonk.AirDefenseEnabled = sti(Sea.Phonk.AirDefenseEnabled);
-		if (CheckAttribute(&Sea, "Phonk.AirDefenseType")) pchar.SeaPhonk.AirDefenseType = SeaPhonk_PlayerDefenseType(sti(Sea.Phonk.AirDefenseType));
-		if (CheckAttribute(&Sea, "Phonk.AirDefenseEconomy")) pchar.SeaPhonk.AirDefenseEconomy = sti(Sea.Phonk.AirDefenseEconomy);
-		if (CheckAttribute(&Sea, "Phonk.AirDefenseRange")) pchar.SeaPhonk.AirDefenseRange = sti(Sea.Phonk.AirDefenseRange);
-		if (CheckAttribute(&Sea, "Phonk.AirDefenseInterval")) pchar.SeaPhonk.AirDefenseInterval = stf(Sea.Phonk.AirDefenseInterval);
-		if (CheckAttribute(&Sea, "Phonk.AirDefenseMax")) pchar.SeaPhonk.AirDefenseMax = sti(Sea.Phonk.AirDefenseMax);
-		if (CheckAttribute(&Sea, "Phonk.AirDefensePerTarget")) pchar.SeaPhonk.AirDefensePerTarget = SeaPhonk_DefensePerTarget(sti(Sea.Phonk.AirDefensePerTarget));
-		if (CheckAttribute(&Sea, "Phonk.EnemyCannonsEnabled")) pchar.SeaPhonk.Enemy.CannonsEnabled = sti(Sea.Phonk.EnemyCannonsEnabled) != 0;
-		if (CheckAttribute(&Sea, "Phonk.EnemyCannonRange")) pchar.SeaPhonk.Enemy.CannonRange = sti(Sea.Phonk.EnemyCannonRange);
-	}
-
+	SeaPhonk_SnapshotToCharacter();
 	SendMessage(&AISea, "l", AI_MESSAGE_SEASAVE);
 }
 
@@ -3170,9 +3276,13 @@ ref WdmFleetSeaShipPosition()
 bool WdmFleetSeaAssemblyReady(ref fleet)
 {
 	string path = "encounters." + fleet.trafficFleetID;
-	if (!CheckAttribute(&worldMap, path + ".trafficVoyage") || sti(worldMap.(path).trafficVoyage) != 0 ||
-		worldMap.(path).trafficLifecycle != "service") return true;
-	if (!CheckAttribute(&worldMap, path + ".encdata.trafficRoster.count")) return false;
+	bool forced = CheckAttribute(&worldMap, path + ".trafficForceAdmit") && sti(worldMap.(path).trafficForceAdmit) != 0;
+	if (!forced)
+	{
+		if (!CheckAttribute(&worldMap, path + ".trafficVoyage") || sti(worldMap.(path).trafficVoyage) != 0 ||
+			worldMap.(path).trafficLifecycle != "service") return true;
+	}
+	if (!CheckAttribute(&worldMap, path + ".encdata.trafficRoster.count")) return forced;
 	aref roster, ship, hull;
 	makearef(roster, worldMap.(path).encdata.trafficRoster);
 	int survivors = 0;
@@ -3182,13 +3292,24 @@ bool WdmFleetSeaAssemblyReady(ref fleet)
 		if (!CheckAttribute(roster, key)) continue;
 		makearef(ship, roster.(key));
 		if (sti(ship.dead)) continue;
-		survivors++;
-		if (!CheckAttribute(ship, "trafficService.complete") || !sti(ship.trafficService.complete) ||
-			!CheckAttribute(ship, "baseType")) return false;
+		if (!CheckAttribute(ship, "baseType")) continue;
 		int type = sti(ship.baseType);
-		if (type < SHIP_BILANCETTA || type > SHIP_MANOWAR) return false;
+		if (type < SHIP_BILANCETTA || type > SHIP_MANOWAR) continue;
 		makearef(hull, ShipsTypes[type]);
 		if (CheckAttribute(ship, "RealShip")) makearef(hull, ship.RealShip);
+		if (forced)
+		{
+			if (WdmTrafficCrewQuantity(ship) < sti(hull.MinCrew))
+			{
+				ship.trafficCrewQuantity = sti(hull.MinCrew);
+				ship.crew = WdmTrafficCrewReadiness(stf(hull.MinCrew), stf(hull.MinCrew), stf(hull.MaxCrew));
+			}
+			ship.trafficService.complete = 1;
+			survivors++;
+			continue;
+		}
+		survivors++;
+		if (!CheckAttribute(ship, "trafficService.complete") || !sti(ship.trafficService.complete)) return false;
 		if (WdmTrafficCrewQuantity(ship) < sti(hull.MinCrew)) return false;
 	}
 	return survivors > 0;
@@ -3243,7 +3364,20 @@ void WdmFleetSeaResumeAdmission(ref login)
         string state = "encounters." + candidate.trafficFleetID;
         if (!CheckAttribute(&worldMap, state)) continue;
         aref pending; makearef(pending, worldMap.(state));
+        if (CheckAttribute(row, "x") && CheckAttribute(row, "z"))
+        {
+            pending.trafficLoginX = stf(row.x);
+            pending.trafficLoginZ = stf(row.z);
+            pending.trafficLoginAY = stf(row.ay);
+            if (CheckAttribute(row, "engaged") && sti(row.engaged) != 0) pending.trafficLoginEngaged = 1;
+            if (CheckAttribute(row, "forceAdmit") && sti(row.forceAdmit) != 0) pending.trafficForceAdmit = 1;
+        }
         if (!SeaTraffic_HasOriginalGroup(pending)) SeaTraffic_Admit(pending);
+        DeleteAttribute(pending, "trafficLoginX");
+        DeleteAttribute(pending, "trafficLoginZ");
+        DeleteAttribute(pending, "trafficLoginAY");
+        DeleteAttribute(pending, "trafficLoginEngaged");
+        DeleteAttribute(pending, "trafficForceAdmit");
     }
 }
 
@@ -3826,32 +3960,55 @@ bool WdmFleetSeaCheckSituation(ref captain)
 	bool committed = CheckAttribute(group, "trafficIntent") && (group.trafficIntent == "chase" || group.trafficIntent == "battle");
 	bool degraded = own < stf(group.trafficScene.ownPower) * 0.80 || enemy > stf(group.trafficScene.enemyPower) * 1.25;
 	bool critical = GetHullPercent(captain) < 20.0 || GetCrewQuantity(captain) < GetMinCrewQuantity(captain) || !WdmFleetSeaHasAmmo(captain);
-	bool runaway = critical || sti(group.trafficRole) == 1;
-	if (committed)
+	bool isMerchantConvoy = sti(group.trafficRole) == 1;
+	bool isEscortWarship = false;
+	if (CheckAttribute(captain, "Ship.Mode"))
 	{
-		if (!first && degraded && enemy > own * risk * 1.10) runaway = true;
+		if (captain.Ship.Mode == "war" || captain.Ship.Mode == "War") isEscortWarship = true;
 	}
-	else if (enemy > own * risk) runaway = true;
-	if (group.trafficIntent == "escape") runaway = true;
+	bool escortScreensConvoy = isMerchantConvoy && isEscortWarship && !critical && enemy <= own * risk * 1.45;
+	bool runaway = critical;
+	if (isMerchantConvoy && !escortScreensConvoy) runaway = true;
+	if (!isMerchantConvoy)
+	{
+		if (committed)
+		{
+			if (!first && degraded && enemy > own * risk * 1.10) runaway = true;
+		}
+		else
+		{
+			if (enemy > own * risk) runaway = true;
+		}
+		if (group.trafficIntent == "escape") runaway = true;
+	}
 	if (runaway)
 	{
-		// Critical local damage need not order every healthy ally out of the battle.
 		Ship_SetTaskRunaway(SECONDARY_TASK, sti(captain.index), enemyIndex);
-		if (!critical || sti(group.trafficRole) == 1)
+		if (isMerchantConvoy)
 		{
+			// Merchant hulls disengage individually so armed convoy escorts remain free to screen.
+			Ship_SetTaskRunaway(PRIMARY_TASK, sti(captain.index), enemyIndex);
 			group.trafficIntent = "escape";
 			group.trafficTargetPlayer = opponent == PLAYER_GROUP;
-			group.trafficTargetID = "";
-			int fleeingTargetIndex = Group_FindGroup(opponent);
-			if (opponent != PLAYER_GROUP && fleeingTargetIndex >= 0 && CheckAttribute(&AIGroups[fleeingTargetIndex], "trafficFleetID"))
-				group.trafficTargetID = AIGroups[fleeingTargetIndex].trafficFleetID;
-			Group_SetTaskRunaway(group.id, opponent);
+		}
+		else
+		{
+			if (!critical)
+			{
+				group.trafficIntent = "escape";
+				group.trafficTargetPlayer = opponent == PLAYER_GROUP;
+				group.trafficTargetID = "";
+				int fleeingTargetIndex = Group_FindGroup(opponent);
+				if (opponent != PLAYER_GROUP && fleeingTargetIndex >= 0 && CheckAttribute(&AIGroups[fleeingTargetIndex], "trafficFleetID"))
+					group.trafficTargetID = AIGroups[fleeingTargetIndex].trafficFleetID;
+				Group_SetTaskRunaway(group.id, opponent);
+			}
 		}
 		captain.trafficIntent = "escape";
 		return true;
 	}
 	// Keep attack intention without a blanket task lock; quest/surrender run first.
-	if (!committed)
+	if (!committed && !isMerchantConvoy)
 	{
 		group.trafficIntent = "chase";
 		group.trafficTargetPlayer = opponent == PLAYER_GROUP;
@@ -3868,6 +4025,41 @@ bool WdmFleetSeaCheckSituation(ref captain)
 	}
 	if (!CheckAttribute(captain, "SeaAI.Task") || sti(captain.SeaAI.Task) != AITASK_ATTACK)
 		Ship_SetTaskAttack(SECONDARY_TASK, sti(captain.index), enemyIndex);
+
+	// Tactical charge selection by range, target sails and boarding pressure
+	int minCharge = Ship_GetCompanionAmmoMinimum(captain);
+	if (minCharge > 0 && GetCargoGoods(captain, GOOD_POWDER) >= minCharge && IsEntity(&Characters[enemyIndex]))
+	{
+		ref foeChr = &Characters[enemyIndex];
+		float foeDist = Ship_GetDistance2D(captain, foeChr);
+		float foeSP = 100.0;
+		if (CheckAttribute(foeChr, "Ship.SP")) foeSP = stf(foeChr.Ship.SP);
+		bool foeFleeing = CheckAttribute(foeChr, "SeaAI.Task") && sti(foeChr.SeaAI.Task) == AITASK_RUNAWAY;
+		int desiredCharge = -1;
+		if ((escortScreensConvoy || foeFleeing) && foeDist >= 180.0 && foeDist <= 640.0 && foeSP > 32.0 &&
+			GetCargoGoods(captain, GOOD_KNIPPELS) >= minCharge)
+		{
+			desiredCharge = GOOD_KNIPPELS;
+		}
+		if (desiredCharge < 0 && foeDist < 165.0 && GetCrewQuantity(foeChr) > GetMinCrewQuantity(foeChr) * 1.35 &&
+			GetCargoGoods(captain, GOOD_GRAPES) >= minCharge)
+		{
+			desiredCharge = GOOD_GRAPES;
+		}
+		if (desiredCharge < 0 && foeDist < 360.0 && GetCargoGoods(captain, GOOD_BOMBS) >= minCharge)
+		{
+			desiredCharge = GOOD_BOMBS;
+		}
+		if (desiredCharge < 0 && GetCargoGoods(captain, GOOD_BALLS) >= minCharge)
+		{
+			desiredCharge = GOOD_BALLS;
+		}
+		if (desiredCharge >= 0 && (!CheckAttribute(captain, "Ship.Cannons.Charge.Type") ||
+			sti(captain.Ship.Cannons.Charge.Type) != desiredCharge))
+		{
+			Ship_ChangeCharge(captain, desiredCharge);
+		}
+	}
 	return true;
 }
 

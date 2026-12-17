@@ -1,5 +1,21 @@
 # Changelog
 
+## 2026-12-17 · Native Metal WorldMap Ocean, Squadron Continuity, Closed-Loop Economy & Naval AI
+
+### Native Metal Procedural WorldMap Ocean & Rain Veils
+- Replaced the legacy 8-FPS 32-frame animated texture flipbook (`WdmSeaDraw3`), 8-Hz vertex color stepping, and rectangular `Wave001.tga` billboards with a continuous 60–120+ FPS native Metal procedural ocean pipeline (`worldmap_ocean_vs`/`worldmap_ocean_fs` on a `96x96` grid): 4-octave wind-aligned trochoidal wave normals with organic FBM ripples, cached coastal turquoise shoal/lagoon bathymetry around all islands and Mainland coastlines (`EnsureShoalBathymetry`), diurnal solar/lunar specular glints, Fresnel sky reflections, and procedural wind/storm whitecaps.
+- Upgraded `WdmRain` (`worldmap_rain_veil_fs`, `world_map_weather.hpp`) with top-down camera pitch foreshortening and soft elliptical precipitation falloff, eliminating bright diagonal white streaks under high-altitude map views.
+
+### WorldMap <-> 3D Sea Encounters, Allied Squadron Formation & Phonk Persistence
+- Fixed WorldMap encounter locking and 3D Sea pursuit spawning (`wdm_player_ship.cpp`, `worldmap_reload.c`, `sea.c`, `sea_traffic.c`): escaping ships against a strong player squadron remain targetable (`actionRadius * sqrt(5.1..6.0)`), `WdmTryResidentSea` preserves live encounter descriptors until `WdmStartFade`, port-adjacent unmounted fleets (`trafficVoyage == 0`) force-complete minimum crew assembly on interception, and pursued/intercepting ships always spawn or relocate into depth-verified navigable water (`AI_MESSAGE_TEST_SPAWN_POSITION`) at tactical engagement range (`820..1580 m`, `1280..1980 m` for paired NPC battles) across both resident and cold sea entries.
+- Upgraded `AIGroup::Relocate` (`ai_group.cpp`) and `SeaTraffic_Residency` (`sea_traffic.c`) so all live player companions regroup into a collision-free, depth-tested escort echelon (`185..360 m` astern, `±140..220 m` abeam) with zeroed residual inertia and refreshed `AITASK_DEFEND` orders on every WorldMap -> Sea transition, plus automatic SeamlessSea straggler catch-up (`> 3200 m` out of combat).
+- Added full Phonk & sea-camera state persistence (`SeaPhonk_SnapshotToCharacter`, `SeaPhonk_SuspendForMap`, `SeaPhonk_RestoreFromCharacter` in `sea_phonk.c`) preserving active Phonk mode, selected weapon (`6` laser / `7` missiles / `8` harpoon / `0` cannons), submarine mode, rangefinder, missile/warhead/cluster/air-defense settings, `SeaCameras.DartViewEnabled` (`KEY_9`), `SeaPhonk_Frame` handlers, and Phonk music across both `Sea_ResidentSuspend`/`Sea_ResidentResume` and cold `DeleteSeaEnvironment`/`SeaLogin` transitions.
+
+### Living Caribbean Routes, Closed-Loop Financial Model & Naval/WorldMap AI
+- Connected physical cargo shipments to immediate supply-demand store price elasticity (`Store_RepriceGoodForStock` in `storeutilite.c`) and a persistent colony financial ledger (`Colonies[].trafficEconomy` in `worldmap_encgen.c`): export/import customs duties and prize sales credit `Colonies[].money`, update `prosperity`, `tradeTurnover`, `piracyPressure`, and `escortDemand`, scale daily store recovery (`WdmRecoveryRefillFactor`), and weight merchant/raider/patrol route selection by real net margin and hazard.
+- Upgraded WorldMap navigation and pursuit AI (`wdm_enemy_ship.cpp`, `wdm_merchant_ship.cpp`) with 2-tier multi-angle coastal whisker lookahead (`34` & `50` units), 28° dead-headwind tacking, lead-pursuit interception (`computeInterceptPoint`), and port-shelter merchant evasion (`computeEvasionPoint`).
+- Upgraded 3D Sea convoy tactical AI (`WdmFleetSeaCheckSituation` in `sea.c`) so armed warship escorts (`Ship.Mode == "war"`) screen fleeing merchant hulls instead of mass-routing, and dynamically switch cannon ammunition (`GOOD_KNIPPELS`, `GOOD_GRAPES`, `GOOD_BOMBS`, `GOOD_BALLS`) by range, target sail integrity, and crew ratio.
+
 ## 2026-12-16 · Seamless Sea, Stylized Chart, Multi-Zone Weather, Ordnance & Updater
 
 ### Seamless Sea & 1:1 Caribbean Chart

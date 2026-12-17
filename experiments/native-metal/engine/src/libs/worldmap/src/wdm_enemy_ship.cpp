@@ -215,24 +215,29 @@ void WdmEnemyShip::FindIslandForce()
         const float rightX = vz;
         const float rightZ = -vx;
 
-        const float probeDist = 32.0f;
-        const float fwdX = mtx.Pos().x + vx * probeDist;
-        const float fwdZ = mtx.Pos().z + vz * probeDist;
-        if (wdmObjects->islands->ObstacleTest(fwdX, fwdZ, 12.0f))
+        const float probeDist = 34.0f;
+        const float farDist = 50.0f;
+        const bool obsMid = wdmObjects->islands->ObstacleTest(mtx.Pos().x + vx * probeDist,
+                                                              mtx.Pos().z + vz * probeDist, 12.0f);
+        const bool obsFar = !obsMid && wdmObjects->islands->ObstacleTest(mtx.Pos().x + vx * farDist,
+                                                                         mtx.Pos().z + vz * farDist, 11.0f);
+        if (obsMid || obsFar)
         {
-            const bool obsRight = wdmObjects->islands->ObstacleTest(mtx.Pos().x + (vx + rightX * 0.7f) * probeDist,
-                                                                   mtx.Pos().z + (vz + rightZ * 0.7f) * probeDist, 10.0f);
-            const bool obsLeft  = wdmObjects->islands->ObstacleTest(mtx.Pos().x + (vx - rightX * 0.7f) * probeDist,
-                                                                   mtx.Pos().z + (vz - rightZ * 0.7f) * probeDist, 10.0f);
-            float steerX = rightX * 2.2f;
-            float steerZ = rightZ * 2.2f;
-            if (!obsLeft && obsRight)
-            {
-                steerX = -rightX * 2.2f;
-                steerZ = -rightZ * 2.2f;
-            }
-            ix += -vx * 1.5f + steerX;
-            iz += -vz * 1.5f + steerZ;
+            const float dist = obsMid ? probeDist : farDist;
+            const bool obsRight1 = wdmObjects->islands->ObstacleTest(mtx.Pos().x + (vx * 0.84f + rightX * 0.54f) * dist,
+                                                                     mtx.Pos().z + (vz * 0.84f + rightZ * 0.54f) * dist, 10.0f);
+            const bool obsLeft1  = wdmObjects->islands->ObstacleTest(mtx.Pos().x + (vx * 0.84f - rightX * 0.54f) * dist,
+                                                                     mtx.Pos().z + (vz * 0.84f - rightZ * 0.54f) * dist, 10.0f);
+            const bool obsRight2 = wdmObjects->islands->ObstacleTest(mtx.Pos().x + (vx * 0.48f + rightX * 0.88f) * dist,
+                                                                     mtx.Pos().z + (vz * 0.48f + rightZ * 0.88f) * dist, 10.0f);
+            const bool obsLeft2  = wdmObjects->islands->ObstacleTest(mtx.Pos().x + (vx * 0.48f - rightX * 0.88f) * dist,
+                                                                     mtx.Pos().z + (vz * 0.48f - rightZ * 0.88f) * dist, 10.0f);
+            const int rightScore = (obsRight1 ? 0 : 2) + (obsRight2 ? 0 : 1);
+            const int leftScore  = (obsLeft1 ? 0 : 2) + (obsLeft2 ? 0 : 1);
+            const float gain = obsMid ? 2.4f : 1.4f;
+            const float side = (leftScore > rightScore) ? -1.0f : 1.0f;
+            ix += -vx * (obsMid ? 1.5f : 0.6f) + rightX * side * gain;
+            iz += -vz * (obsMid ? 1.5f : 0.6f) + rightZ * side * gain;
         }
         if (wdmObjects->islands->ObstacleTest(mtx.Pos().x + vx * 15.0f, mtx.Pos().z + vz * 15.0f, 9.0f))
         {
@@ -327,9 +332,37 @@ void WdmEnemyShip::Move(float dltTime)
         FindIslandForce();
         FindShipsForce();
     }
+    // Tack 28 degrees off dead headwinds in open water so NPC fleets maintain speed
+    float steerMX = mx;
+    float steerMZ = mz;
+    if (dltTime > 0.0f && (ix * ix + iz * iz) < 0.20f)
+    {
+        const float mLen = sqrtf(steerMX * steerMX + steerMZ * steerMZ);
+        if (mLen > 1e-4f)
+        {
+            CVECTOR windDir = 0.0f;
+            wdmObjects->GetWind(mtx.Pos().x, mtx.Pos().z, windDir);
+            const float wLen = sqrtf(windDir.x * windDir.x + windDir.z * windDir.z);
+            if (wLen > 1e-4f)
+            {
+                const float wx = windDir.x / wLen;
+                const float wz = windDir.z / wLen;
+                const float windDot = (steerMX * wx + steerMZ * wz) / mLen;
+                if (windDot < -0.86f)
+                {
+                    constexpr float cosA = 0.8829476f; // cos(28 deg)
+                    constexpr float sinA = 0.4694716f; // sin(28 deg)
+                    const float cross = mtx.Vz().x * wz - mtx.Vz().z * wx;
+                    const float sign = (cross >= 0.0f) ? 1.0f : -1.0f;
+                    steerMX = mx * cosA - sign * mz * sinA;
+                    steerMZ = sign * mx * sinA + mz * cosA;
+                }
+            }
+        }
+    }
     // The resulting
-    dx = 1.0f * mx + 2.0f * ix + 1.2f * sx;
-    dz = 1.0f * mz + 2.0f * iz + 1.2f * sz;
+    dx = 1.0f * steerMX + 2.0f * ix + 1.2f * sx;
+    dz = 1.0f * steerMZ + 2.0f * iz + 1.2f * sz;
     SteerToDirection(CVECTOR(dx, 0.0f, dz), dltTime, slowingAlfa);
 }
 

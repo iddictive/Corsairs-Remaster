@@ -647,6 +647,7 @@ ref SeaTraffic_SceneState()
     return &AISea;
 }
 
+
 void SeaTraffic_Residency()
 {
     if (!bSeaActive || !bSeaLoaded || bSeaReloadStarted || bAbordageStarted || sti(InterfaceStates.Launched)) return;
@@ -1058,8 +1059,24 @@ void SeaTraffic_Admit(aref descriptor)
         if (!WdmFleetSeaImport(fleet, candidate, id)) { SeaTraffic_Rollback(&bundle); return; }
         fleet.trafficAdmissionLease = 1;
         worldMap.retireEncounter = id; SeaTraffic_Notify("retireEncounter");
-        if (!SeaTraffic_Mount(fleet, Sea_LocalX(stf(candidate.x), stf(candidate.z)), Sea_LocalZ(stf(candidate.x), stf(candidate.z)), Sea_LocalHeading(stf(candidate.ay))))
+        float mountX = Sea_LocalX(stf(candidate.x), stf(candidate.z));
+        float mountZ = Sea_LocalZ(stf(candidate.x), stf(candidate.z));
+        float mountAY = Sea_LocalHeading(stf(candidate.ay));
+        if (CheckAttribute(candidate, "trafficLoginX") && CheckAttribute(candidate, "trafficLoginZ"))
+        {
+            mountX = stf(candidate.trafficLoginX);
+            mountZ = stf(candidate.trafficLoginZ);
+            if (CheckAttribute(candidate, "trafficLoginAY")) mountAY = stf(candidate.trafficLoginAY);
+        }
+        object safeMount;
+        Sea_EnsureNavigableSpawn(&safeMount, mountX, mountZ, stf(pchar.Ship.Pos.x), stf(pchar.Ship.Pos.z));
+        mountX = stf(safeMount.x);
+        mountZ = stf(safeMount.z);
+        if (!SeaTraffic_Mount(fleet, mountX, mountZ, mountAY))
         { SeaTraffic_Rollback(&bundle); return; }
+        candidate.x = Sea_MapX(mountX, mountZ);
+        candidate.z = Sea_MapZ(mountX, mountZ);
+        candidate.ay = Sea_MapHeading(mountAY);
     }
     for (i = 0; i < GetAttributesNum(&bundle); i++)
     {
@@ -1075,11 +1092,19 @@ void SeaTraffic_Admit(aref descriptor)
         if (CheckAttribute(candidate, "trafficTargetID") && candidate.trafficTargetID != "") target = "egroup__wdm_" + candidate.trafficTargetID;
         if (CheckAttribute(candidate, "trafficBattle") && candidate.trafficBattle != "") target = "egroup__wdm_" + candidate.trafficBattle;
         if (CheckAttribute(candidate, "trafficTargetPlayer") && sti(candidate.trafficTargetPlayer)) target = PLAYER_GROUP;
+        if (target == "" && CheckAttribute(candidate, "trafficLoginEngaged") && sti(candidate.trafficLoginEngaged) != 0 &&
+            CheckAttribute(candidate, "trafficNation") && GetNationRelation2MainCharacter(sti(candidate.trafficNation)) == RELATION_ENEMY)
+        {
+            target = PLAYER_GROUP;
+            if (sti(candidate.trafficRole) == 1) group.trafficIntent = "escape";
+            else { group.trafficIntent = "chase"; group.trafficTargetPlayer = 1; }
+        }
         if (target != "" && Group_FindGroup(target) >= 0)
         {
             group.Task = AITASK_ATTACK; group.Task.Target = target;
             if (group.trafficIntent == "escape") group.Task = AITASK_RUNAWAY;
         }
+        DeleteAttribute(candidate, "trafficForceAdmit");
         WdmFleetSeaApplyTask(fleet.GroupName);
     }
 }

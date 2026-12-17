@@ -3517,9 +3517,22 @@ void SHIP::LoadPositionFromAttributes()
     Assert(pAPos && pAAng);
     State.vPos.x = pAPos->GetAttributeAsFloat("x");
     State.vPos.z = pAPos->GetAttributeAsFloat("z");
+    if (pSea)
+        State.vPos.y = pSea->WaveXZ(State.vPos.x, State.vPos.z);
     State.vAng.y = pAAng->GetAttributeAsFloat("y");
     fXOffset = fZOffset = 0.f;
     RecalculateWorldOffset();
+    vPos = State.vPos;
+    vAng = State.vAng;
+    vOldPos = vPos;
+    vOldAng = vAng;
+    if (bMounted && GetModel())
+    {
+        mRoot = CMatrix(vAng.x + vCurDeadDir.x, vAng.y, vAng.z + vCurDeadDir.z, vPos.x + fXOffset,
+                        vPos.y - State.fShipImmersion - SP.fWaterLine, vPos.z + fZOffset);
+        SetMatrix(mRoot);
+        mastContactPrevious = UpdateModelMatrix();
+    }
 }
 
 bool SHIP::Mount(ATTRIBUTES *_pAShip)
@@ -4254,6 +4267,75 @@ void SHIP::SetPos(const CVECTOR &vNewPos)
         State.vPos.y = pSea->WaveXZ(State.vPos.x, State.vPos.z);
     fXOffset = fZOffset = 0.f;
     RecalculateWorldOffset();
+}
+
+void SHIP::ResetForRelocate(const CVECTOR &vNewPos, float fNewAy)
+{
+    SetPos(vNewPos);
+    State.vAng = CVECTOR(0.0f, fNewAy, 0.0f);
+    State.vSpeed = CVECTOR(0.0f);
+    State.vInert = CVECTOR(0.0f);
+    State.vRotate = CVECTOR(0.0f);
+    State.vAngInert = CVECTOR(0.0f);
+    vSpeedAccel = CVECTOR(0.0f);
+
+    Strength = {};
+    Strength[STRENGTH_MAIN].bInertia = true;
+    Strength[STRENGTH_MAIN].vSpeed = CVECTOR(0.0f);
+    Strength[STRENGTH_MAIN].vRotate = CVECTOR(0.0f);
+    collisionStrength = {};
+    collisionYaw = 0.0f;
+    bPerkTurnActive = false;
+
+    tsunamiDrift.Reset();
+    whirlpoolMotion.Reset();
+    phonkDrift.reset();
+    phonkFlight.reset();
+    const bool preserveSubmarine = phonkJet.submarine;
+    const bool preserveSubLatch = phonkJet.submarineLatch;
+    const float preserveBuoyancy = phonkJet.buoyancy;
+    phonkJet = {};
+    phonkJet.submarine = preserveSubmarine;
+    phonkJet.submarineLatch = preserveSubLatch;
+    phonkJet.buoyancy = preserveBuoyancy;
+    phonkYawLanding = 0.0f;
+    groundWaterVelocityY = 0.0f;
+    bLandContact = false;
+    bGroundSupported = false;
+    bGroundFalling = false;
+    bGroundRestorePending = true;
+    bGroundMoveBlocked = false;
+    bShip2Strand = false;
+    emergenceQueryActive = false;
+    emergenceQueryPosition = CVECTOR(0.0f);
+    emergenceQueryAngles = CVECTOR(0.0f);
+
+    vPos = State.vPos;
+    vAng = State.vAng;
+    vOldPos = vPos;
+    vOldAng = vAng;
+
+    if (bMounted && GetModel())
+    {
+        ApplySeaEmergence(0.0f);
+        mRoot = CMatrix(vAng.x + vCurDeadDir.x, vAng.y, vAng.z + vCurDeadDir.z, vPos.x + fXOffset,
+                        vPos.y - State.fShipImmersion - SP.fWaterLine, vPos.z + fZOffset);
+        SetMatrix(mRoot);
+        mastContactPrevious = UpdateModelMatrix();
+    }
+    mastContactModel = 0;
+
+    if (pAShip)
+    {
+        if (auto *pASpeed = pAShip->FindAClass(pAShip, "speed"))
+        {
+            pASpeed->SetAttributeUseFloat("x", 0.0f);
+            pASpeed->SetAttributeUseFloat("y", 0.0f);
+            pASpeed->SetAttributeUseFloat("z", 0.0f);
+        }
+    }
+    if (GetACharacter())
+        PublishShipPose();
 }
 
 void SHIP::SetSailState(float fSpeed)

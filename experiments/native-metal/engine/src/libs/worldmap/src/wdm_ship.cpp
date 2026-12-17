@@ -84,6 +84,15 @@ void WdmShip::Teleport(float x, float z, float ay)
 {
     mtx.BuildMatrix(0.0f, ay, 0.0f, x, 0.0f, z);
     this->ay = ay;
+    ax = 0.0f;
+    az = 0.0f;
+    speed = 0.0f;
+    rspeed = 0.0f;
+    turnspd = 0.0f;
+    slope = 0.0f;
+    collisionCounter = 0;
+    collisionEscapeDirection = 0.0f;
+    CancelRouteRecovery();
     for (int32_t i = 0; i < WDM_SHIP_WMSZ; i++)
     {
         lines[i].x = x;

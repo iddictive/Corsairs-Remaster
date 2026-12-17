@@ -420,6 +420,7 @@ bool CheckEnemyCompanionDistance2GoAway(bool _loadForm)
 				iRelation = sti(aShip.relation);
 
 				if (LAi_IsDead(rShipCharacter)) { continue; }
+				if (CheckAttribute(rShipCharacter, "SeaSurrender") || CheckAttribute(rShipCharacter, "Surrendered")) { continue; }
 				if (iRelation != RELATION_ENEMY || bSeaTravelSuperiority) { continue; }
 		        fDistance = Ship_GetDistance2D(rCharacter, rShipCharacter);
 				if (fDistance < MIN_ENEMY_DISTANCE_TO_DISABLE_MAP_ENTER)

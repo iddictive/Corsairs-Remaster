@@ -75,6 +75,21 @@ WdmPlayerShip::~WdmPlayerShip()
     wdmObjects->playerShip = nullptr;
 }
 
+void WdmPlayerShip::ResetMotionState()
+{
+    goForward = false;
+    autopilotHadControl = false;
+    speed = 0.0f;
+    rspeed = 0.0f;
+    turnspd = 0.0f;
+    slope = 0.0f;
+    ax = 0.0f;
+    az = 0.0f;
+    collisionCounter = 0;
+    collisionEscapeDirection = 0.0f;
+    CancelRouteRecovery();
+}
+
 void WdmPlayerShip::PushOutFromIsland()
 {
     // If not in the island, then don't push out
@@ -197,83 +212,70 @@ void WdmPlayerShip::Update(float dltTime)
         }
     }
     wdmObjects->playarInStorm = (i == -2);
-    // The ships
+    // The ships: always track the nearest candidate so nearby/fleeing ships remain pursuable
     wdmObjects->enableSkipEnemy = false;
+    WdmEnemyShip *bestHostile = nullptr;
+    float bestHostileDist2 = actionRadius * actionRadius * 6.0f;
+    int32_t autoInterceptIndex = -1;
+    float bestInterceptDist2 = actionRadius * actionRadius;
+    WdmEnemyShip *bestNearby = nullptr;
+    float bestNearbyDist2 = actionRadius * actionRadius * 5.1f;
+
     for (i = 0; i < wdmObjects->ships.size(); i++)
     {
-        // skip unnecessary
         auto *const es = static_cast<WdmEnemyShip *>(wdmObjects->ships[i]);
-        if (static_cast<WdmShip *>(es) == this || !es->isLive || es->killMe)
-        {
-            if (wdmObjects->enemyShip == es)
-            {
-                es->isEntryPlayer = false;
-                wdmObjects->enemyShip = nullptr;
-            }
+        if (static_cast<WdmShip *>(es) == this)
             continue;
-        }
-        // Distance to the ship
-        const auto r = ~(es->mtx.Pos() - mtx.Pos());
-        // Determine the testing radius
+        es->isEntryPlayer = false;
+        if (!es->isLive || es->killMe || es->IsSinking())
+            continue;
+
+        const float r = ~(es->mtx.Pos() - mtx.Pos());
         if (es->isEnemy && !es->ShouldAvoidPlayer())
         {
-            if (r < actionRadius * actionRadius * 6.0f)
+            if (r < bestInterceptDist2)
             {
-                if (r < actionRadius * actionRadius)
-                {
-                    // Caught up
-                    // ((WdmEnemyShip *)wdmObjects->ships[i])->isLive = false;
-                    wdmObjects->ships[i]->isSelect = true;
-                    if (es->attack)
-                        es->attack->isSelect = true;
-                    core.Event("WorldMap_ShipEncounter", "fffl", mtx.Pos().x, mtx.Pos().z, ay, i);
-                }
-                else
-                {
-                    if (!es->isEntryPlayer || (wdmObjects->enemyShip && !wdmObjects->enemyShip->isEnemy))
-                    {
-                        wdmObjects->enemyShip = es;
-                        es->isEntryPlayer = true;
-                    }
-                    if (wdmObjects->enemyShip && r < actionRadius * actionRadius * 4.0f)
-                    {
-                        wdmObjects->enableSkipEnemy = static_cast<WdmEnemyShip *>(wdmObjects->ships[i])->canSkip;
-                    }
-                }
+                bestInterceptDist2 = r;
+                autoInterceptIndex = i;
             }
-            else
+            if (r < bestHostileDist2)
             {
-                if (wdmObjects->enemyShip == es)
-                {
-                    es->isEntryPlayer = false;
-                    wdmObjects->enemyShip = nullptr;
-                    wdmObjects->enableSkipEnemy = false;
-                }
+                bestHostileDist2 = r;
+                bestHostile = es;
             }
         }
-        else
+        else if (r < bestNearbyDist2)
         {
-            if (!wdmObjects->enemyShip || !wdmObjects->enemyShip->isEnemy)
-            {
-                if (r < actionRadius * actionRadius)
-                {
-                    // if(!es->isEntryPlayer)
-                    if (wdmObjects->enemyShip != es)
-                    {
-                        es->isEntryPlayer = true;
-                        wdmObjects->enemyShip = es;
-                    }
-                }
-                else
-                {
-                    if (wdmObjects->enemyShip == es)
-                    {
-                        es->isEntryPlayer = false;
-                        wdmObjects->enemyShip = nullptr;
-                    }
-                }
-            }
+            bestNearbyDist2 = r;
+            bestNearby = es;
         }
+    }
+
+    if (autoInterceptIndex >= 0)
+    {
+        auto *const intercepted = static_cast<WdmEnemyShip *>(wdmObjects->ships[autoInterceptIndex]);
+        intercepted->isSelect = true;
+        intercepted->isEntryPlayer = true;
+        if (intercepted->attack)
+            intercepted->attack->isSelect = true;
+        wdmObjects->enemyShip = intercepted;
+        core.Event("WorldMap_ShipEncounter", "fffl", mtx.Pos().x, mtx.Pos().z, ay, autoInterceptIndex);
+    }
+    else if (bestHostile)
+    {
+        wdmObjects->enemyShip = bestHostile;
+        bestHostile->isEntryPlayer = true;
+        if (bestHostileDist2 < actionRadius * actionRadius * 4.0f)
+            wdmObjects->enableSkipEnemy = bestHostile->canSkip;
+    }
+    else if (bestNearby)
+    {
+        wdmObjects->enemyShip = bestNearby;
+        bestNearby->isEntryPlayer = true;
+    }
+    else
+    {
+        wdmObjects->enemyShip = nullptr;
     }
     if (wdmObjects->wm && wdmObjects->wm->AttributesPointer)
     {
@@ -354,29 +356,40 @@ void WdmPlayerShip::LRender(VDX9RENDER *rs)
 
 bool WdmPlayerShip::ExitFromMap()
 {
-    // looking for selected
+    // Look for current target ship, or nearest live ship within pursuit range
     int32_t found = -1;
+    int32_t nearestIdx = -1;
+    float nearestDist2 = actionRadius * actionRadius * 5.1f;
     for (int32_t i = 0; i < wdmObjects->ships.size(); i++)
     {
         wdmObjects->ships[i]->isSelect = false;
         if (wdmObjects->ships[i] == this)
             continue;
-        if (!wdmObjects->ships[i]->isLive)
+        auto *const es = static_cast<WdmEnemyShip *>(wdmObjects->ships[i]);
+        if (!es->isLive || es->killMe || es->IsSinking())
             continue;
-        if (wdmObjects->ships[i]->killMe)
-            continue;
-        if (wdmObjects->ships[i] == wdmObjects->enemyShip)
+        if (es == wdmObjects->enemyShip)
         {
             found = i;
-            wdmObjects->ships[i]->isSelect = true;
-            // wdmObjects->enemyShip->isLive = false;
-            wdmObjects->enemyShip->isSelect = true;
+        }
+        const float d2 = ~(es->mtx.Pos() - mtx.Pos());
+        if (d2 < nearestDist2)
+        {
+            nearestDist2 = d2;
+            nearestIdx = i;
         }
     }
     if (found < 0)
+        found = nearestIdx;
+    if (found < 0)
         return false;
-    if (wdmObjects->enemyShip->attack)
-        wdmObjects->enemyShip->attack->isSelect = true;
+
+    auto *const target = static_cast<WdmEnemyShip *>(wdmObjects->ships[found]);
+    wdmObjects->enemyShip = target;
+    target->isSelect = true;
+    target->isEntryPlayer = true;
+    if (target->attack)
+        target->attack->isSelect = true;
     core.Event("WorldMap_ShipEncounter", "fffl", mtx.Pos().x, mtx.Pos().z, ay, found);
     return true;
 }

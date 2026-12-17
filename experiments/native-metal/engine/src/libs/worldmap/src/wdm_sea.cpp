@@ -12,6 +12,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <cstdlib>
 
 #include "core.h"
 #include "math_inlines.h"
@@ -26,8 +27,8 @@
 
 //============================================================================================
 
-#define WDM_SEA_SECTIONS_X 48
-#define WDM_SEA_SECTIONS_Z 48
+#define WDM_SEA_SECTIONS_X 96
+#define WDM_SEA_SECTIONS_Z 96
 
 #define WDM_SEA_NT (WDM_SEA_SECTIONS_X * WDM_SEA_SECTIONS_Z * 2)
 #define WDM_SEA_NV ((WDM_SEA_SECTIONS_X + 1) * (WDM_SEA_SECTIONS_Z + 1))
@@ -46,10 +47,43 @@
 
 namespace
 {
-WEATHER_BASE * FindWorldMapWeather()
+WEATHER_BASE *FindWorldMapWeather()
 {
     const auto id = core.GetEntityId("weather");
     return id ? static_cast<WEATHER_BASE *>(core.GetEntityPointer(id)) : nullptr;
+}
+
+void ComputeDiurnalSunState(const WdmObjects *objects, CVECTOR &sunDir, float &dayFactor)
+{
+    float hour = 13.5f;
+    if (objects && objects->attrHour[0] >= '0' && objects->attrHour[0] <= '9')
+    {
+        hour = static_cast<float>(std::clamp(std::atoi(objects->attrHour), 0, 23));
+        if (objects->attrMin[0] >= '0' && objects->attrMin[0] <= '9')
+            hour += static_cast<float>(std::clamp(std::atoi(objects->attrMin), 0, 59)) / 60.0f;
+    }
+    // Smooth Caribbean solar arc: sunrise ~06:00, zenith ~12:30, sunset ~19:00
+    const float solarPhase = (hour - 6.0f) / 13.0f;
+    const float elevAngle = solarPhase * 3.14159265f;
+    const float rawSin = std::sin(elevAngle);
+    const float rawDay = std::clamp((rawSin + 0.16f) / 0.56f, 0.0f, 1.0f);
+    dayFactor = rawDay * rawDay * (3.0f - 2.0f * rawDay);
+
+    if (rawSin >= -0.12f)
+    {
+        const float azim = (solarPhase - 0.5f) * 2.35f;
+        const float sy = std::max(0.16f, 0.22f + 0.76f * std::max(0.0f, rawSin));
+        const float horiz = std::sqrt(std::max(0.02f, 1.0f - sy * sy));
+        sunDir = CVECTOR(-std::sin(azim) * horiz, sy, -0.35f * horiz);
+    }
+    else
+    {
+        // High tropical moonlight angle at night
+        sunDir = CVECTOR(0.32f, 0.74f, -0.58f);
+    }
+    const float len = std::sqrt(sunDir.x * sunDir.x + sunDir.y * sunDir.y + sunDir.z * sunDir.z);
+    if (len > 1e-5f)
+        sunDir *= (1.0f / len);
 }
 } // namespace
 
@@ -107,6 +141,8 @@ WdmSea::WdmSea(bool incremental)
     }
     wdmObjects->rs->UnLockIndexBuffer(ib);
 
+    oceanGrid.resize(WDM_SEA_NV);
+
     // Vertices
     auto *vertex = static_cast<Vertex *>(wdmObjects->rs->LockVertexBuffer(vb));
     Assert(vertex);
@@ -114,13 +150,17 @@ WdmSea::WdmSea(bool incremental)
     {
         for (int32_t x = 0; x <= WDM_SEA_SECTIONS_X; x++, p++)
         {
+            const float wx = (x / static_cast<float>(WDM_SEA_SECTIONS_X) - 0.5f) * seaSizeX;
+            const float wz = (0.5f - z / static_cast<float>(WDM_SEA_SECTIONS_Z)) * seaSizeZ;
             auto &v = vertex[p];
-            v.x = (x / static_cast<float>(WDM_SEA_SECTIONS_X) - 0.5f) * seaSizeX;
+            v.x = wx;
             v.y = 0.0f;
-            v.z = (0.5f - z / static_cast<float>(WDM_SEA_SECTIONS_Z)) * seaSizeZ;
+            v.z = wz;
             v.color = 0x88ffffffu;
             v.tu = x / static_cast<float>(WDM_SEA_SECTIONS_X);
             v.tv = z / static_cast<float>(WDM_SEA_SECTIONS_Z);
+
+            oceanGrid[p] = {wx, wz, -7.5f, 4.6f, 0.0f, 0.0f, 0.0f, 0.0f};
         }
     }
     // Auxiliary unit quad
@@ -190,60 +230,156 @@ WdmSea::~WdmSea()
         whiteHorses[i] = -1;
 }
 
-void WdmSea::UpdateWeatherSurface()
+void WdmSea::EnsureShoalBathymetry()
 {
-    if (vb < 0 || !wdmObjects || !wdmObjects->rs)
+    if (!wdmObjects || !wdmObjects->islands || oceanGrid.size() != WDM_SEA_NV)
         return;
-    auto *weather = FindWorldMapWeather();
-    auto *vertex = static_cast<Vertex *>(wdmObjects->rs->LockVertexBuffer(vb));
-    if (!vertex)
+    const uint32_t gen = wdmObjects->islands->TsunamiLandGeneration();
+    if (shoalBathymetryPrimed && gen == cachedShoalLandGen)
         return;
+
+    const float boundX = wdmObjects->worldSizeX * 0.62f;
+    const float boundZ = wdmObjects->worldSizeZ * 0.62f;
+    std::vector<float> rawShoal(WDM_SEA_NV, 0.0f);
+    bool anyCoastHit = false;
 
     for (int32_t p = 0; p < WDM_SEA_NV; ++p)
     {
-        auto &v = vertex[p];
+        const float wx = oceanGrid[p].x;
+        const float wz = oceanGrid[p].z;
+        if (std::fabs(wx) > boundX || std::fabs(wz) > boundZ)
+            continue;
+        // Hierarchical outer-to-inner shelf probe: open-ocean vertices exit on the
+        // first BVH query (~0.3 ms total once on map load).
+        if (!wdmObjects->islands->ObstacleTest(wx, wz, 64.0f))
+            continue;
+        anyCoastHit = true;
+        float depth01 = 0.22f;
+        if (wdmObjects->islands->ObstacleTest(wx, wz, 42.0f))
+        {
+            depth01 = 0.45f;
+            if (wdmObjects->islands->ObstacleTest(wx, wz, 26.0f))
+            {
+                depth01 = 0.68f;
+                if (wdmObjects->islands->ObstacleTest(wx, wz, 14.0f))
+                {
+                    depth01 = 0.86f;
+                    if (wdmObjects->islands->ObstacleTest(wx, wz, 6.0f))
+                        depth01 = 1.0f;
+                }
+            }
+        }
+        rawShoal[p] = depth01;
+    }
+
+    if (!anyCoastHit)
+        return;
+
+    // 2-pass separable 3x3 Gaussian-like smoothing so turquoise shelves grade organically
+    constexpr int32_t stride = WDM_SEA_SECTIONS_X + 1;
+    std::vector<float> tempShoal(WDM_SEA_NV, 0.0f);
+    for (int pass = 0; pass < 2; ++pass)
+    {
+        for (int32_t z = 0; z <= WDM_SEA_SECTIONS_Z; ++z)
+        {
+            for (int32_t x = 0; x <= WDM_SEA_SECTIONS_X; ++x)
+            {
+                const int32_t xm = std::max(0, x - 1);
+                const int32_t xp = std::min(WDM_SEA_SECTIONS_X, x + 1);
+                tempShoal[z * stride + x] =
+                    0.25f * rawShoal[z * stride + xm] +
+                    0.50f * rawShoal[z * stride + x] +
+                    0.25f * rawShoal[z * stride + xp];
+            }
+        }
+        for (int32_t z = 0; z <= WDM_SEA_SECTIONS_Z; ++z)
+        {
+            const int32_t zm = std::max(0, z - 1);
+            const int32_t zp = std::min(WDM_SEA_SECTIONS_Z, z + 1);
+            for (int32_t x = 0; x <= WDM_SEA_SECTIONS_X; ++x)
+            {
+                rawShoal[z * stride + x] =
+                    0.25f * tempShoal[zm * stride + x] +
+                    0.50f * tempShoal[z * stride + x] +
+                    0.25f * tempShoal[zp * stride + x];
+            }
+        }
+    }
+
+    for (int32_t p = 0; p < WDM_SEA_NV; ++p)
+        oceanGrid[p].shoal = std::clamp(rawShoal[p], 0.0f, 1.0f);
+
+    cachedShoalLandGen = gen;
+    shoalBathymetryPrimed = true;
+}
+
+void WdmSea::UpdateWeatherSurface(float blendAlpha)
+{
+    if (!wdmObjects || !wdmObjects->rs || oceanGrid.size() != WDM_SEA_NV)
+        return;
+    EnsureShoalBathymetry();
+
+    auto *weather = FindWorldMapWeather();
+    const float k = weatherSurfacePrimed ? std::clamp(blendAlpha, 0.02f, 1.0f) : 1.0f;
+    const bool syncLegacyVB = (vb >= 0) && (!weatherSurfacePrimed || weatherRefreshAccum >= 0.25f);
+    Vertex *vertex = syncLegacyVB ? static_cast<Vertex *>(wdmObjects->rs->LockVertexBuffer(vb)) : nullptr;
+
+    for (int32_t p = 0; p < WDM_SEA_NV; ++p)
+    {
+        auto &ov = oceanGrid[p];
         float rain = 0.0f, storm = 0.0f, coverage = 0.25f;
         float windSpeed = 9.0f;
         CVECTOR windDir(0.0f, 0.0f, 1.0f);
 #ifdef STORM_METAL_WEATHER_VISUAL_STATE
         if (weather)
         {
-            weather->GetWeatherAt(v.x, v.z, rain, storm, coverage);
-            windSpeed = weather->GetWindAt(v.x, v.z, windDir);
+            weather->GetWeatherAt(ov.x, ov.z, rain, storm, coverage);
+            windSpeed = weather->GetWindAt(ov.x, ov.z, windDir);
         }
         else
 #endif
         {
-            windSpeed = wdmObjects->GetWind(v.x, v.z, windDir) * 18.0f;
+            windSpeed = wdmObjects->GetWind(ov.x, ov.z, windDir) * 18.0f;
         }
+
+        const float wLen = std::sqrt(windDir.x * windDir.x + windDir.z * windDir.z);
+        const float dirX = (wLen > 1e-4f) ? (windDir.x / wLen) : -0.85f;
+        const float dirZ = (wLen > 1e-4f) ? (windDir.z / wLen) : 0.52f;
+        const float clampedSpeed = std::clamp(windSpeed, 1.5f, 36.0f);
+        const float targetWX = dirX * clampedSpeed;
+        const float targetWZ = dirZ * clampedSpeed;
 
         rain = std::clamp(rain, 0.0f, 1.0f);
         storm = std::clamp(storm, 0.0f, 1.0f);
         coverage = std::clamp(coverage, 0.0f, 1.0f);
         const float overcast = std::clamp((coverage - 0.24f) / 0.76f, 0.0f, 1.0f);
-        const float windNorm = std::clamp((windSpeed - 3.5f) / 20.0f, 0.0f, 1.0f);
 
-        // Multi-zone Caribbean ocean tint:
-        // - Clear trade-wind zones stay vibrant sunlit turquoise/azure (1.0, 1.0, 1.0)
-        // - Overcast & rain squall cells shift to cool slate-blue
-        // - Deep thunderstorm cores darken to brooding steel-indigo
-        float r = 1.0f - 0.14f * overcast - 0.24f * rain - 0.20f * storm;
-        float g = 1.0f - 0.10f * overcast - 0.19f * rain - 0.17f * storm;
-        float b = 1.0f - 0.05f * overcast - 0.12f * rain - 0.12f * storm;
-        r = std::clamp(r, 0.42f, 1.0f);
-        g = std::clamp(g, 0.50f, 1.0f);
-        b = std::clamp(b, 0.62f, 1.0f);
+        ov.windX += (targetWX - ov.windX) * k;
+        ov.windZ += (targetWZ - ov.windZ) * k;
+        ov.rain += (rain - ov.rain) * k;
+        ov.storm += (storm - ov.storm) * k;
+        ov.overcast += (overcast - ov.overcast) * k;
 
-        // Vertex alpha modulates WdmSeaDraw3 animated ripple energy per weather zone.
-        const float agitation = std::clamp(0.40f + 0.36f * windNorm + 0.16f * rain + 0.28f * storm, 0.34f, 1.0f);
-        const uint32_t ca = static_cast<uint32_t>(agitation * 255.0f + 0.5f);
-        const uint32_t cr = static_cast<uint32_t>(r * 255.0f + 0.5f);
-        const uint32_t cg = static_cast<uint32_t>(g * 255.0f + 0.5f);
-        const uint32_t cb = static_cast<uint32_t>(b * 255.0f + 0.5f);
-        v.color = (ca << 24) | (cr << 16) | (cg << 8) | cb;
+        if (vertex)
+        {
+            const float windNorm = std::clamp((clampedSpeed - 3.5f) / 20.0f, 0.0f, 1.0f);
+            float r = std::clamp(1.0f - 0.14f * ov.overcast - 0.24f * ov.rain - 0.20f * ov.storm, 0.42f, 1.0f);
+            float g = std::clamp(1.0f - 0.10f * ov.overcast - 0.19f * ov.rain - 0.17f * ov.storm, 0.50f, 1.0f);
+            float b = std::clamp(1.0f - 0.05f * ov.overcast - 0.12f * ov.rain - 0.12f * ov.storm, 0.62f, 1.0f);
+            const float agitation = std::clamp(0.40f + 0.36f * windNorm + 0.16f * ov.rain + 0.28f * ov.storm, 0.34f, 1.0f);
+            const uint32_t ca = static_cast<uint32_t>(agitation * 255.0f + 0.5f);
+            const uint32_t cr = static_cast<uint32_t>(r * 255.0f + 0.5f);
+            const uint32_t cg = static_cast<uint32_t>(g * 255.0f + 0.5f);
+            const uint32_t cb = static_cast<uint32_t>(b * 255.0f + 0.5f);
+            vertex[p].color = (ca << 24) | (cr << 16) | (cg << 8) | cb;
+        }
     }
 
-    wdmObjects->rs->UnLockVertexBuffer(vb);
+    if (vertex)
+    {
+        wdmObjects->rs->UnLockVertexBuffer(vb);
+        weatherRefreshAccum = 0.0f;
+    }
     weatherSurfacePrimed = true;
 }
 
@@ -251,6 +387,10 @@ void WdmSea::Update(float dltTime)
 {
     if (!std::isfinite(dltTime) || dltTime < 0.0f)
         return;
+
+    oceanTime = std::fmod(oceanTime + static_cast<double>(std::min(dltTime, 0.1f)), 3600.0);
+    if (oceanTime < 0.0)
+        oceanTime += 3600.0;
 
     auto *weather = FindWorldMapWeather();
     float focusX = 0.0f, focusZ = 0.0f, playerAng = 0.0f;
@@ -262,7 +402,6 @@ void WdmSea::Update(float dltTime)
         focusZ = 0.5f * (focusZ + wdmObjects->camera->pos.z);
     }
 
-    // Regional wind vector drives animated surface UV drift
     CVECTOR focusWind(0.0f, 0.0f, 1.0f);
     float focusWindSpeed = 9.0f;
 #ifdef STORM_METAL_WEATHER_VISUAL_STATE
@@ -282,7 +421,6 @@ void WdmSea::Update(float dltTime)
     waveDriftU = std::fmod(waveDriftU - focusWind.x * driftRate, 1.0f);
     waveDriftV = std::fmod(waveDriftV + focusWind.z * driftRate, 1.0f);
 
-    // Animated ripple frame rate speeds up gently in brisk wind
     const float fpsScale = 0.85f + 0.032f * std::clamp(focusWindSpeed, 0.0f, 30.0f);
     aniFrame += dltTime * WDM_SEA_ANIFPS * fpsScale;
     const float maxAni = static_cast<float>(sizeof(aniTextures) / sizeof(int32_t));
@@ -292,170 +430,59 @@ void WdmSea::Update(float dltTime)
         aniFrame = 0.0f;
     Assert(aniFrame < maxAni);
 
-    // Refresh multi-zone vertex weather tint & agitation at ~8 Hz
+    // Continuous temporal smoothing (eliminates discrete 8-Hz surface jumps)
     weatherRefreshAccum += dltTime;
-    if (!weatherSurfacePrimed || weatherRefreshAccum >= 0.125f)
-    {
-        weatherRefreshAccum = 0.0f;
-        UpdateWeatherSurface();
-    }
+    const float smoothAlpha = 1.0f - std::exp(-std::min(dltTime, 0.1f) * 2.2f);
+    UpdateWeatherSurface(smoothAlpha);
+}
 
-    // Wind-aligned mini-waves & whitecaps in open water
-    const float halfWorldX = wdmObjects->worldSizeX * 0.54f;
-    const float halfWorldZ = wdmObjects->worldSizeZ * 0.54f;
-    const float spawnSpan = 340.0f;
-    const int32_t maxWaves = static_cast<int32_t>(sizeof(wh) / sizeof(WhiteHorses));
-    int32_t spawnBudget = 4;
-    for (int32_t i = 0; i < maxWaves; i++)
-    {
-        if (wh[i].textureIndex >= 0)
-        {
-            wh[i].curTime += wh[i].kTime * dltTime;
-            if (wh[i].curTime >= 1.0f)
-            {
-                wh[i].textureIndex = -1;
-                continue;
-            }
-            wh[i].x += wh[i].speed * dltTime * sinf(wh[i].angle);
-            wh[i].z += wh[i].speed * dltTime * cosf(wh[i].angle);
-            // Break & dissipate promptly if a drifting crest reaches a shoreline
-            if (wdmObjects->islands && wdmObjects->islands->ObstacleTest(wh[i].x, wh[i].z, wh[i].size * 0.35f))
-            {
-                wh[i].curTime = std::min(1.0f, wh[i].curTime + dltTime * 2.2f);
-            }
-        }
-        else if (whiteHorses[0] >= 0 && spawnBudget > 0)
-        {
-            --spawnBudget;
-            const float rx = (rand() * (2.0f / RAND_MAX) - 1.0f) * spawnSpan;
-            const float rz = (rand() * (2.0f / RAND_MAX) - 1.0f) * spawnSpan;
-            const float wx = std::clamp(focusX + rx, -halfWorldX, halfWorldX);
-            const float wz = std::clamp(focusZ + rz, -halfWorldZ, halfWorldZ);
+bool WdmSea::RenderProceduralOcean(VDX9RENDER *rs, uint32_t passMode) const
+{
+#ifdef STORM_METAL_RENDERER_CONSUMERS
+    if (!rs || oceanGrid.size() != WDM_SEA_NV)
+        return false;
 
-            float rain = 0.0f, storm = 0.0f, coverage = 0.25f;
-            CVECTOR wDir(0.0f, 0.0f, 1.0f);
-            float wSpeed = 9.0f;
-#ifdef STORM_METAL_WEATHER_VISUAL_STATE
-            if (weather)
-            {
-                weather->GetWeatherAt(wx, wz, rain, storm, coverage);
-                wSpeed = weather->GetWindAt(wx, wz, wDir);
-            }
-            else
+    static CMatrix identity;
+    rs->SetTransform(storm_render::TransformWorld, identity);
+    rs->SetTransform(storm_render::TransformTexture0, identity);
+    rs->TextureSet(0, baseTexture);
+    rs->TextureSet(1, -1);
+
+    CMatrix view;
+    rs->GetTransform(storm_render::TransformView, view);
+    CVECTOR camPos(0.0f, 120.0f, 0.0f);
+    view.MulToInv(CVECTOR(0.0f), camPos);
+
+    CVECTOR sunDir(0.25f, 0.82f, -0.51f);
+    float dayFactor = 0.85f;
+    ComputeDiurnalSunState(wdmObjects, sunDir, dayFactor);
+
+    const float worldSpan = (wdmObjects && wdmObjects->worldSizeX > 0.0f)
+        ? std::min(wdmObjects->worldSizeX, wdmObjects->worldSizeZ)
+        : 2300.0f;
+    const float baseAlpha = (passMode == 0u) ? 1.0f : 0.885f;
+
+    const WdmMetalOceanParams params{
+        static_cast<float>(oceanTime), camPos.x, camPos.y, camPos.z,
+        sunDir.x, sunDir.y, sunDir.z, dayFactor,
+        baseAlpha, seaSizeX, seaSizeZ, worldSpan,
+        WDM_SEA_SECTIONS_X, WDM_SEA_SECTIONS_Z, passMode, 0u};
+
+    const char *technique = (passMode == 0u) ? "WdmSeaDraw1" : "WdmSeaDraw2";
+    return WdmMetalDrawOcean(rs, oceanGrid.data(), static_cast<uint32_t>(oceanGrid.size()), params, technique);
+#else
+    (void)rs;
+    (void)passMode;
+    return false;
 #endif
-            {
-                wSpeed = wdmObjects->GetWind(wx, wz, wDir) * 18.0f;
-            }
-
-            // Calm doldrums stay smooth; breezy trade-wind lanes and squalls spawn whitecaps
-            if (wSpeed < 6.2f && storm < 0.08f)
-                continue;
-            const float windNorm = std::clamp((wSpeed - 6.0f) / 18.0f, 0.0f, 1.0f);
-            const float spawnProb = std::clamp(0.18f + 0.55f * windNorm + 0.45f * storm, 0.0f, 0.95f);
-            if ((rand() * (1.0f / RAND_MAX)) > spawnProb)
-                continue;
-
-            const float size = 4.2f + (3.6f + 5.8f * windNorm + 5.2f * storm) * (0.65f + 0.70f * rand() * (1.0f / RAND_MAX));
-            if (wdmObjects->islands && wdmObjects->islands->ObstacleTest(wx, wz, size * 0.65f))
-                continue;
-
-            const float baseAngle = atan2f(wDir.x, wDir.z);
-            const float jitter = (rand() * (2.0f / RAND_MAX) - 1.0f) * 0.20f;
-            wh[i].textureIndex = 0;
-            wh[i].x = wx;
-            wh[i].z = wz;
-            wh[i].angle = baseAngle + jitter;
-            wh[i].size = size;
-            wh[i].speed = 1.8f + 4.4f * windNorm + 4.2f * storm;
-            wh[i].curTime = 0.0f;
-            wh[i].kTime = 1.0f / (2.6f + 2.4f * rand() * (1.0f / RAND_MAX));
-            wh[i].peakAlpha = std::clamp(0.20f + 0.38f * windNorm + 0.30f * storm, 0.16f, 0.82f);
-            wh[i].stormTint = std::clamp(0.5f * rain + 0.8f * storm, 0.0f, 1.0f);
-        }
-    }
-
-    // Sun glints (flares) modulated by local clear-sky sun visibility
-    for (int32_t i = 0; i < static_cast<int32_t>(sizeof(flare) / sizeof(flare[0])); i++)
-    {
-        auto &f = flare[i];
-        if (f.index < 0)
-            continue;
-        f.time += dltTime * f.k;
-        if (f.time >= 1.0f)
-        {
-            flareCount--;
-            for (auto j = f.index; j < flareCount; j++)
-            {
-                flare[flareRect[j + 1].dwColor & 0xffff].index--;
-                flareRect[j] = flareRect[j + 1];
-            }
-            f.index = -1;
-            continue;
-        }
-        auto &r = flareRect[f.index];
-        const auto k = 1.0f - (f.time - 0.5f) * (f.time - 0.5f) * 4.0f;
-        r.fSize = k * 0.3f;
-        const float envelope = k * k * k * k * k * k * f.sunScale;
-        r.dwColor = (r.dwColor & 0xffff) | (static_cast<int32_t>(std::clamp(envelope, 0.0f, 1.0f) * 255.0f) << 24);
-        r.fAngle += dltTime * 8.0f * sinf(f.phase + f.time * 6.0f);
-    }
-
-    Assert(wdmObjects->playerShip);
-    float playerX = 0.0f, playerZ = 0.0f;
-    wdmObjects->playerShip->GetPosition(playerX, playerZ, playerAng);
-    const auto flareBurnTime = 0.0005f;
-    for (flareCerateCounter += dltTime; flareCerateCounter > flareBurnTime; flareCerateCounter -= flareBurnTime)
-    {
-        if (rand() & 1)
-        {
-            const auto pang = rand() * (2.0f * PI / RAND_MAX);
-            const auto prad = rand() * (300.0f / RAND_MAX);
-            const float fx = playerX + prad * sinf(pang);
-            const float fz = playerZ + prad * cosf(pang);
-
-            float sunScale = 1.0f;
-#ifdef STORM_METAL_WEATHER_VISUAL_STATE
-            if (weather)
-            {
-                float rain = 0.0f, storm = 0.0f, coverage = 0.0f;
-                weather->GetWeatherAt(fx, fz, rain, storm, coverage);
-                sunScale = std::clamp((1.0f - 0.80f * coverage) * (1.0f - 0.92f * rain) * (1.0f - 0.95f * storm), 0.0f, 1.0f);
-            }
-#endif
-            if (sunScale < 0.08f)
-                continue;
-
-            unsigned int slot;
-            for (slot = 0; slot < sizeof(flare) / sizeof(flare[0]); slot++)
-            {
-                if (flare[slot].index < 0)
-                    break;
-            }
-            if (slot >= sizeof(flare) / sizeof(flare[0]))
-                break;
-            Assert(flareCount < static_cast<int32_t>(sizeof(flareRect) / sizeof(flareRect[0])));
-            auto &f = flare[slot];
-            f.index = flareCount++;
-            f.time = 0.0f;
-            f.k = 1.0f / (0.8f + 0.5f * rand() * (1.0f / RAND_MAX));
-            f.phase = rand() * (2.0f * PI / RAND_MAX);
-            f.sunScale = sunScale;
-            auto &r = flareRect[f.index];
-            r.vPos.x = fx;
-            r.vPos.y = 0.0f;
-            r.vPos.z = fz;
-            r.fSize = 0.0f;
-            r.fAngle = rand() * (6.28f / RAND_MAX);
-            r.dwColor = slot; // Only alpha is used, in color the index of the control structure
-            r.dwSubTexture = 0;
-        }
-    }
 }
 
 void WdmSea::PRender(VDX9RENDER *rs)
 {
-    if (!weatherSurfacePrimed)
-        UpdateWeatherSurface();
+    if (!weatherSurfacePrimed || !shoalBathymetryPrimed)
+        UpdateWeatherSurface(1.0f);
+    if (RenderProceduralOcean(rs, 0u))
+        return;
     rs->TextureSet(0, baseTexture);
     PresetMain(rs);
     Render(rs, "WdmSeaDraw1");
@@ -463,110 +490,25 @@ void WdmSea::PRender(VDX9RENDER *rs)
 
 void WdmSea::RenderWhitecaps(VDX9RENDER *rs) const
 {
-    if (whiteHorses[0] < 0)
-        return;
-
-    CMatrix view;
-    rs->GetTransform(storm_render::TransformView, view);
-    view.Transposition();
-    const CVECTOR camPos = view.Pos();
-    // Fade fine mini-waves smoothly at extreme Tab overview altitude while keeping storm crests visible
-    const float heightFade = std::clamp(1.18f - (camPos.y - 90.0f) / 380.0f, 0.30f, 1.0f);
-
-    CMatrix identity;
-    rs->SetTransform(storm_render::TransformWorld, identity);
-    rs->SetTransform(storm_render::TransformTexture0, identity);
-    rs->TextureSet(0, whiteHorses[0]);
-    rs->TextureSet(1, -1);
-
-    const int32_t maxWaves = static_cast<int32_t>(sizeof(wh) / sizeof(WhiteHorses));
-    for (int32_t i = 0; i < maxWaves; ++i)
-    {
-        const auto &w = wh[i];
-        if (w.textureIndex < 0 || w.curTime <= 0.0f || w.curTime >= 1.0f)
-            continue;
-        const float dx = w.x - camPos.x;
-        const float dz = w.z - camPos.z;
-        if (dx * dx + dz * dz > 520.0f * 520.0f)
-            continue;
-
-        const float lifeEnv = sinf(w.curTime * 3.14159265f);
-        const float alphaF = std::clamp(w.peakAlpha * lifeEnv * heightFade, 0.0f, 1.0f);
-        const uint32_t alpha = static_cast<uint32_t>(alphaF * 255.0f);
-        if (alpha < 3u)
-            continue;
-
-        const uint32_t cr = static_cast<uint32_t>(236.0f - 44.0f * w.stormTint);
-        const uint32_t cg = static_cast<uint32_t>(247.0f - 32.0f * w.stormTint);
-        const uint32_t cb = static_cast<uint32_t>(255.0f - 18.0f * w.stormTint);
-        const uint32_t color = (alpha << 24) | (cr << 16) | (cg << 8) | cb;
-
-        const CVECTOR forward(sinf(w.angle), 0.0f, cosf(w.angle));
-        const CVECTOR crestRight(forward.z, 0.0f, -forward.x);
-        const float halfW = w.size * (0.55f + 0.40f * w.curTime);
-        const float halfH = w.size * (0.22f + 0.10f * lifeEnv);
-        const CVECTOR center(w.x, 0.06f, w.z);
-
-#ifdef STORM_METAL_RENDERER_CONSUMERS
-        const WdmMetalQuad3D quad{center, crestRight, forward, halfW, halfH, color, {0.0f, 0.06f, 1.0f, 0.88f}};
-        if (WdmMetalDrawQuad3D(rs, quad, "WdmWarringShipClouds"))
-            continue;
-#endif
-        Vertex quadVerts[4];
-        const CVECTOR p0 = center - crestRight * halfW - forward * halfH;
-        const CVECTOR p1 = center + crestRight * halfW - forward * halfH;
-        const CVECTOR p2 = center - crestRight * halfW + forward * halfH;
-        const CVECTOR p3 = center + crestRight * halfW + forward * halfH;
-        quadVerts[0] = {p0.x, p0.y, p0.z, color, 0.0f, 0.06f};
-        quadVerts[1] = {p1.x, p1.y, p1.z, color, 1.0f, 0.06f};
-        quadVerts[2] = {p2.x, p2.y, p2.z, color, 0.0f, 0.94f};
-        quadVerts[3] = {p3.x, p3.y, p3.z, color, 1.0f, 0.94f};
-        rs->DrawPrimitiveUP(
-            storm_render::PrimitiveTriangleStrip,
-            storm_render::vertexFormat::xyz | storm_render::vertexFormat::diffuse | storm_render::vertexFormat::tex1,
-            2, quadVerts, sizeof(Vertex), "WdmWarringShipClouds");
-    }
+    (void)rs;
 }
 
 void WdmSea::LRender(VDX9RENDER *rs)
 {
-    if (!weatherSurfacePrimed)
-        UpdateWeatherSurface();
+    if (!weatherSurfacePrimed || !shoalBathymetryPrimed)
+        UpdateWeatherSurface(1.0f);
 
-    // Base weather-tinted water surface over reflections
+    if (RenderProceduralOcean(rs, 1u))
+        return;
+
+    // Fallback fixed-function path if native Metal bridge is inactive
     rs->TextureSet(0, baseTexture);
     PresetMain(rs);
     rs->SetRenderState(storm_render::RenderTextureFactor, WDM_SEA_CLR(0xff - WDM_SEA_MBR, 0xff));
     Render(rs, "WdmSeaDraw2");
 
-    // Wind-drifted animated ripple pass (alpha modulated per-vertex by local agitation)
     PresetAnimated(rs);
     Render(rs, "WdmSeaDraw3");
-
-    // Directional wind-driven mini-wave whitecaps
-    RenderWhitecaps(rs);
-
-    // Sun glints in clear-sky zones
-    if (flareCount > 0)
-    {
-        CMatrix view;
-        rs->GetTransform(storm_render::TransformView, view);
-        view.Transposition();
-        auto y = view.Pos().y;
-        const auto maxy = 135.0f;
-        const auto miny = 80.0f;
-        if (y < maxy)
-        {
-            y = (y - miny) / (maxy - miny);
-            if (y < 0.0f)
-                y = 0.0f;
-            y = (1.0f - y) * (1.0f - y);
-            const auto c = static_cast<int32_t>(y * 255.0f);
-            rs->TextureSet(0, flareTexture);
-            rs->SetRenderState(storm_render::RenderTextureFactor, (c << 24) | (c << 16) | (c << 8) | c);
-            rs->DrawRects(flareRect, flareCount, "WdmSeaDrawFlare");
-        }
-    }
 }
 
 void WdmSea::DrawTsunamiSurface(VDX9RENDER *rs, const void *vertices, uint32_t triangles, uint32_t stride) const

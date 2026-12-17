@@ -530,6 +530,7 @@ class SHIP : public SHIP_BASE
     CVECTOR GetRealBoxsize() const override;
 
     void SetPos(const CVECTOR &vNewPos) override;
+    void ResetForRelocate(const CVECTOR &vNewPos, float fNewAy) override;
 
     bool Mount(ATTRIBUTES *) override;
 

@@ -272,6 +272,7 @@ bool WorldMap::EnterResidentMap()
     transitionPresented = false;
     AttributesPointer->SetAttributeUseDword("transitionReady", 0);
     wdmObjects->isPause = false;
+    static_cast<WdmPlayerShip *>(wdmObjects->playerShip)->ResetMotionState();
     wdmObjects->playerShip->Teleport(AttributesPointer->GetAttributeAsFloat("playerShipX"),
         AttributesPointer->GetAttributeAsFloat("playerShipZ"), AttributesPointer->GetAttributeAsFloat("playerShipAY"));
     if (camera) InitMapCamera();

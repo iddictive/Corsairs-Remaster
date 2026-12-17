@@ -94,6 +94,36 @@ void SetStoreGoods(ref _refStore,int _Goods,int _Quantity)
 	_refStore.Goods.(tmpstr).Quantity = _Quantity;
 }
 
+void Store_RepriceGoodForStock(ref _refStore, int _Goods, int prevQty, int newQty)
+{
+	if (_Goods < 0 || _Goods >= GOODS_QUANTITY || prevQty == newQty) return;
+	if (!CheckAttribute(_refStore, "Colony") || _refStore.Colony == "none" || _refStore.Colony == "") return;
+	string tmpstr = Goods[_Goods].name;
+	if (!CheckAttribute(_refStore, "Goods." + tmpstr)) return;
+	aref refGoods;
+	makearef(refGoods, _refStore.Goods.(tmpstr));
+	if (!CheckAttribute(refGoods, "Norm") || !CheckAttribute(refGoods, "RndPriceModify")) return;
+	float norm = stf(refGoods.Norm);
+	if (norm <= 1.0) return;
+	float deltaRatio = makefloat(prevQty - newQty) / norm;
+	if (deltaRatio > 0.35) deltaRatio = 0.35;
+	if (deltaRatio < -0.35) deltaRatio = -0.35;
+	float curModify = stf(refGoods.RndPriceModify) + deltaRatio * 0.18;
+	int tradeType = TRADE_TYPE_NORMAL;
+	if (CheckAttribute(refGoods, "TradeType")) tradeType = sti(refGoods.TradeType);
+	float fMaxModify = 0.5;
+	float fMinModify = -0.3;
+	if (tradeType == TRADE_TYPE_IMPORT) fMinModify = -0.4;
+	if (tradeType == TRADE_TYPE_CONTRABAND)
+	{
+		fMaxModify = 0.3;
+		fMinModify = -1.5;
+	}
+	if (curModify < fMinModify) curModify = fMinModify;
+	if (curModify > fMaxModify) curModify = fMaxModify;
+	refGoods.RndPriceModify = curModify;
+}
+
 void AddStoreGoods(ref _refStore,int _Goods,int _Quantity)
 {
 	aref refGoods;
@@ -101,7 +131,9 @@ void AddStoreGoods(ref _refStore,int _Goods,int _Quantity)
 	makearef(refGoods,_refStore.Goods.(tmpstr));
 	int q = 0;
 	if( CheckAttribute(refGoods,"Quantity") ) {q = sti(refGoods.Quantity);}
-	refGoods.Quantity = q +_Quantity;
+	int nextQ = q + _Quantity;
+	refGoods.Quantity = nextQ;
+	if (_Quantity > 0) Store_RepriceGoodForStock(_refStore, _Goods, q, nextQ);
 }
 
 void RemoveStoreGoods(ref _refStore,int _Goods,int _Quantity)
@@ -111,8 +143,10 @@ void RemoveStoreGoods(ref _refStore,int _Goods,int _Quantity)
 	makearef(refGoods,_refStore.Goods.(tmpstr));
 	int q = 0;
 	if( CheckAttribute(refGoods,"Quantity") ) q = sti(refGoods.Quantity);
-	if(q<_Quantity) {refGoods.Quantity = 0;}
-	else {refGoods.Quantity = q - _Quantity;}
+	int nextQ = 0;
+	if(q >= _Quantity) {nextQ = q - _Quantity;}
+	refGoods.Quantity = nextQ;
+	if (_Quantity > 0) Store_RepriceGoodForStock(_refStore, _Goods, q, nextQ);
 }
 
 int GetStoreGoodsQuantity(ref _refStore,int _Goods)
@@ -416,6 +450,7 @@ void UpdateStore(ref pStore, int recoveryOffset)
 		}
 	}
 	WdmRecoveryFortDay(recoveryColony, pStore, recoveryOffset);
+	WdmEconomyDailyTick(recoveryColony);
 }
 
 float AddPriceModify(float curModify, int tradeType, float rateInc)

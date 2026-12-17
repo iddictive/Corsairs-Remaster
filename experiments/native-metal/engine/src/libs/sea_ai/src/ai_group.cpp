@@ -418,6 +418,127 @@ bool AIGroup::Relocate(const char *groupName, float x, float z, float heading)
     const storm_sea_atlas::Frame pose{{{c, s, -s, c,
         x - c * origin.x - s * origin.z, z + s * origin.x - c * origin.z}}};
     if (!pose.Rigid()) return false;
+
+    if (group->isMainGroup())
+    {
+        struct CompanionSnapshot
+        {
+            AIShip *ship;
+            CVECTOR prevPos;
+            float prevAy;
+        };
+        std::vector<CompanionSnapshot> escorts;
+        escorts.reserve(group->aGroupShips.size());
+        int parkIdx = 0;
+        for (auto *ship : group->aGroupShips)
+        {
+            if (!ship || ship == leader || ship->isDead())
+                continue;
+            escorts.push_back({ship, ship->GetPos(), ship->GetAng().y});
+            ++parkIdx;
+            ship->SetPos(CVECTOR(x + 60000.0f + static_cast<float>(parkIdx) * 500.0f, 0.0f, z + 60000.0f));
+        }
+
+        // Place the flagship first and guarantee navigable water clearance.
+        leader->SetPos(CVECTOR(x, 0.0f, z));
+        leader->SetAngleY(heading);
+        if (!leader->isCanPlace(leader->GetPos()))
+            leader->CheckStartPosition();
+        const CVECTOR leaderPos = leader->GetPos();
+
+        group->vMovePoint = pose.Point(group->vMovePoint);
+        group->vInitGroupPos = CVECTOR(leaderPos.x, heading, leaderPos.z);
+
+        auto syncActorState = [&](AIShip *ship, const storm_sea_atlas::Frame &shipPose, bool refreshEscortTask) {
+            if (auto *base = ship->GetShipBasePointer())
+                base->ResetForRelocate(ship->GetPos(), ship->GetAng().y);
+            ship->GetMoveController()->Relocate(shipPose);
+            ship->GetTaskController()->Relocate(shipPose);
+            if (refreshEscortTask)
+            {
+                auto *ch = ship->GetACharacter();
+                if (!ch || !ch->GetAttribute("ShipTaskLock"))
+                {
+                    ship->GetTaskController()->SetNewTask(PRIMARY_TASK, AITASK_DEFEND,
+                                                          group->GetCommanderACharacter());
+                }
+            }
+            ship->GetTouchController()->ResetAfterRelocate();
+            core.Send_Message(ship->GetShipEID(), "l", MSG_SHIP_RESET_TRACK);
+            if (auto *character = ship->GetACharacter())
+            {
+                auto *position = character->CreateSubAClass(character, "Ship.Pos");
+                const auto point = ship->GetPos();
+                position->SetAttributeUseFloat("x", point.x);
+                position->SetAttributeUseFloat("y", point.y);
+                position->SetAttributeUseFloat("z", point.z);
+                character->CreateSubAClass(character, "Ship.Ang")->SetAttributeUseFloat("y", ship->GetAng().y);
+            }
+        };
+
+        syncActorState(leader, pose, false);
+
+        // Regroup all live allied companions into a tight, depth-tested escort
+        // echelon astern/abeam of the flagship on WorldMap->Sea transitions.
+        const float sinH = std::sin(heading);
+        const float cosH = std::cos(heading);
+        int escortSlot = 0;
+        for (const auto &entry : escorts)
+        {
+            auto *ship = entry.ship;
+            ++escortSlot;
+            const int rank = (escortSlot + 1) / 2;
+            const float side = (escortSlot % 2 == 1) ? 1.0f : -1.0f;
+            const float boxLen = std::max(60.0f, ship->GetBoxsize().z + leader->GetBoxsize().z);
+            const float aft = std::max(185.0f, boxLen * 1.45f) + static_cast<float>(rank - 1) * 175.0f;
+            const float across = side * (140.0f + static_cast<float>(rank - 1) * 80.0f);
+
+            CVECTOR desired(
+                leaderPos.x + across * cosH - aft * sinH,
+                0.0f,
+                leaderPos.z - across * sinH - aft * cosH);
+
+            const CVECTOR prevPos = entry.prevPos;
+            const double compTurn = std::remainder(double(heading) - entry.prevAy, double(PIm2));
+            const double cc = std::cos(compTurn), cs = std::sin(compTurn);
+
+            ship->SetPos(desired);
+            ship->SetAngleY(heading);
+            if (!ship->isCanPlace(desired))
+            {
+                bool placed = false;
+                for (int ring = 0; ring < 8 && !placed; ++ring)
+                {
+                    const float radius = 200.0f + static_cast<float>(ring) * 110.0f;
+                    for (int step = 0; step < 16; ++step)
+                    {
+                        const float offset = (static_cast<float>((step + 1) / 2) * (PI / 8.0f)) * ((step % 2 == 0) ? 1.0f : -1.0f);
+                        const float ang = heading + PI + offset;
+                        const CVECTOR candidate(
+                            leaderPos.x + radius * std::sin(ang),
+                            0.0f,
+                            leaderPos.z + radius * std::cos(ang));
+                        if (ship->isCanPlace(candidate))
+                        {
+                            ship->SetPos(candidate);
+                            placed = true;
+                            break;
+                        }
+                    }
+                }
+                if (!placed)
+                    ship->CheckStartPosition();
+            }
+
+            const CVECTOR finalPos = ship->GetPos();
+            const storm_sea_atlas::Frame compPose{{{cc, cs, -cs, cc,
+                finalPos.x - cc * prevPos.x - cs * prevPos.z,
+                finalPos.z + cs * prevPos.x - cc * prevPos.z}}};
+            syncActorState(ship, compPose.Rigid() ? compPose : pose, true);
+        }
+        return true;
+    }
+
     for (auto *ship : group->aGroupShips)
     {
         const auto position = pose.Point(ship->GetPos());
@@ -429,6 +550,8 @@ bool AIGroup::Relocate(const char *groupName, float x, float z, float heading)
     {
         ship->SetPos(pose.Point(ship->GetPos()));
         ship->SetAngleY(pose.Heading(ship->GetAng().y));
+        if (auto *base = ship->GetShipBasePointer())
+            base->ResetForRelocate(ship->GetPos(), ship->GetAng().y);
         ship->GetMoveController()->Relocate(pose);
         ship->GetTaskController()->Relocate(pose);
         ship->GetTouchController()->ResetAfterRelocate();

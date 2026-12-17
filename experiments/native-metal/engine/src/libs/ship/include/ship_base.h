@@ -201,6 +201,15 @@ class SHIP_BASE : public VAI_OBJBASE
     virtual float GetCurrentSpeed() = 0;
 
     virtual void ApplyWreckContact(const CVECTOR &displacement) {}
+    virtual void ResetForRelocate(const CVECTOR &newPos, float newAy)
+    {
+        SetPos(newPos);
+        State.vAng = CVECTOR(0.0f, newAy, 0.0f);
+        State.vSpeed = CVECTOR(0.0f);
+        State.vInert = CVECTOR(0.0f);
+        State.vRotate = CVECTOR(0.0f);
+        State.vAngInert = CVECTOR(0.0f);
+    }
     virtual void SetDead() = 0;
     virtual bool isDead() = 0;
 

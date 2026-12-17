@@ -2060,6 +2060,7 @@ bool Ship_CheckSeaSurrender(ref rCharacter)
 		rCharacter.ShipTaskLock = true;
 		Ship_FlagRefresh(rCharacter);
         PostEvent("BI_CallUpdateShip", 1, "l", sti(rCharacter.index));
+		PostEvent(SHIP_CHECK_RELOAD_ENABLE, 1);
 		Log_SetStringToLog("Корабль '" + rCharacter.Ship.Name + "' выбросил белый флаг и лёг в дрейф!");
 	}
 	// A secondary attack/runaway task takes precedence over primary drift.
@@ -4304,7 +4305,7 @@ bool Ship_TravelThreatBlocks()
 		int enemyIndex = Ships[ship];
 		if (enemyIndex < 0 || enemyIndex >= TOTAL_CHARACTERS) continue;
 		ref enemy = &Characters[enemyIndex];
-		if (!IsEntity(enemy) || !WdmFleetSeaAlive(enemy) || CheckAttribute(enemy, "SeaSurrender") ||
+		if (!IsEntity(enemy) || !WdmFleetSeaAlive(enemy) || CheckAttribute(enemy, "SeaSurrender") || CheckAttribute(enemy, "Surrendered") ||
 			!CheckAttribute(enemy, "Ship.Pos.x") || !CheckAttribute(enemy, "Ship.Pos.z")) continue;
 		bool nearby = false;
 		for (int member = 0; member < members; member++)
@@ -4518,7 +4519,7 @@ void Ship_CheckMainCharacter()
 		{ 
 			continue; 
 		}
-		bool isSeaSurrender = CheckAttribute(rShipCharacter, "SeaSurrender");
+		bool isSeaSurrender = CheckAttribute(rShipCharacter, "SeaSurrender") || CheckAttribute(rShipCharacter, "Surrendered");
 		if (iRelation != RELATION_ENEMY && !isSeaSurrender)
 		{
 			continue;

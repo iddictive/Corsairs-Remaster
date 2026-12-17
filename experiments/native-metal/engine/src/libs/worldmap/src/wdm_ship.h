@@ -51,6 +51,7 @@ class WdmShip : public WdmRenderModel
 
     void Teleport(float x, float z, float ay);
     void GetPosition(float &x, float &z, float &ay) const;
+    float GetCurrentSpeed() const { return speed; }
     void SetMaxSpeed(float k);
 
     bool Load(const char *modelName) override;

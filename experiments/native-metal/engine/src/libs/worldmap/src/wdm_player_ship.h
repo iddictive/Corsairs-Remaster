@@ -38,6 +38,7 @@ class WdmPlayerShip : public WdmShip
     int32_t TestInStorm() const;
 
     float GetAy() const;
+    void ResetMotionState();
 
     bool canSkip;
 

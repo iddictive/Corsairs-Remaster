@@ -552,13 +552,75 @@ void WdmMerchantShip::ThinkTraffic()
         if (committed) score *= 0.70f;
         if (score < best) { best = score; target = enemy; playerTarget = false; }
     }
+    auto computeInterceptPoint = [&](const WdmShip *quarry) -> CVECTOR {
+        if (!quarry) return mtx.Pos();
+        float qx = 0.0f, qz = 0.0f, qay = 0.0f;
+        quarry->GetPosition(qx, qz, qay);
+        const CVECTOR qPos(qx, 0.0f, qz);
+        const CVECTOR toQuarry = qPos - mtx.Pos();
+        const float dist = sqrtf(std::max(0.0f, ~toQuarry));
+        if (dist < 10.0f) return qPos;
+        const float ownSpd = std::max(14.0f, speed);
+        const float leadSec = std::clamp(dist / ownSpd, 0.35f, 2.6f);
+        const float qForwardX = sinf(qay);
+        const float qForwardZ = cosf(qay);
+        const float leadDist = std::clamp(std::max(0.0f, quarry->GetCurrentSpeed()) * leadSec * 0.65f,
+                                          0.0f, std::min(30.0f, dist * 0.55f));
+        const float candX = qPos.x + qForwardX * leadDist;
+        const float candZ = qPos.z + qForwardZ * leadDist;
+        if (WdmShip::CheckPosition(candX, candZ, 1.15f * modelRadius))
+            return CVECTOR(candX, 0.0f, candZ);
+        return qPos;
+    };
+
+    auto computeEvasionPoint = [&](const WdmShip *threat) -> CVECTOR {
+        const CVECTOR pos = mtx.Pos();
+        if (!threat) return pos;
+        CVECTOR away = pos - threat->mtx.Pos();
+        away.y = 0.0f;
+        float awayLen = sqrtf(away.x * away.x + away.z * away.z);
+        if (awayLen > 1e-4f) { away.x /= awayLen; away.z /= awayLen; }
+        else { away.x = sinf(ay); away.z = cosf(ay); }
+
+        // Merchants or territorial ships near a safe port/home run for shelter if the threat isn't blocking the harbor mouth.
+        const CVECTOR shelter = (role == 1) ? gotoPos : home;
+        CVECTOR toShelter = shelter - pos;
+        toShelter.y = 0.0f;
+        const float shelterDist = sqrtf(toShelter.x * toShelter.x + toShelter.z * toShelter.z);
+        if (shelterDist > 6.0f && shelterDist < 165.0f)
+        {
+            const float sxDir = toShelter.x / shelterDist;
+            const float szDir = toShelter.z / shelterDist;
+            CVECTOR toThreat = threat->mtx.Pos() - pos;
+            toThreat.y = 0.0f;
+            const float tLen = sqrtf(toThreat.x * toThreat.x + toThreat.z * toThreat.z);
+            const float blockDot = (tLen > 1e-4f) ? ((sxDir * toThreat.x + szDir * toThreat.z) / tLen) : -1.0f;
+            if (blockDot < 0.35f)
+                return shelter;
+        }
+
+        const float angles[5] = {0.0f, 0.52f, -0.52f, 1.02f, -1.02f};
+        for (float ang : angles)
+        {
+            const float c = cosf(ang);
+            const float s = sinf(ang);
+            const float dx = away.x * c - away.z * s;
+            const float dz = away.x * s + away.z * c;
+            const float cx = pos.x + dx * 38.0f;
+            const float cz = pos.z + dz * 38.0f;
+            if (WdmShip::CheckPosition(cx, cz, 1.2f * modelRadius))
+                return CVECTOR(cx, 0.0f, cz);
+        }
+        return pos + away * 32.0f;
+    };
+
     if (danger)
     {
         data->SetAttributeUseDword("trafficTargetPlayer", 0);
         data->SetAttribute("trafficIntent", "escape");
         data->DeleteAttributeClassX(data->FindAClass(data, "trafficTargetID"));
         isEnemy = false;
-        trafficDestination = mtx.Pos() + (mtx.Pos() - danger->mtx.Pos());
+        trafficDestination = computeEvasionPoint(danger);
         trafficSteering = true;
         return;
     }
@@ -573,7 +635,7 @@ void WdmMerchantShip::ThinkTraffic()
         data->SetAttribute("trafficIntent", "chase");
         data->DeleteAttributeClassX(data->FindAClass(data, "trafficTargetID"));
         isEnemy = true;
-        trafficDestination = player->mtx.Pos();
+        trafficDestination = computeInterceptPoint(player);
         trafficSteering = true;
         return;
     }
@@ -598,9 +660,7 @@ void WdmMerchantShip::ThinkTraffic()
             StartTrafficBattle(target);
             return;
         }
-        trafficDestination = target->mtx.Pos();
-        if (role == 1)
-            trafficDestination = mtx.Pos() + (mtx.Pos() - target->mtx.Pos());
+        trafficDestination = (role == 1) ? computeEvasionPoint(target) : computeInterceptPoint(target);
         trafficSteering = true;
         return;
     }

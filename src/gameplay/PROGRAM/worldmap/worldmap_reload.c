@@ -120,6 +120,7 @@ void WdmStartFade()
 	DelEventHandler("FaderEvent_StartFade", "WdmStartFade");
 	//Delete entity
 	worldMap.playerShipUpdate = "";
+	if (IsEntity(&worldMap)) worldMap.deleteUpdate = "";
 	DeleteClass(&worldMap);
 	worldMap.isLoaded = "false";
 	DeleteWmInterface();
@@ -210,7 +211,6 @@ bool WdmTryResidentSea()
     GreatRecipe_MapAdmission(&wdmLoginToSea);
     WdmStormEncounter();
     SendMessage(&worldMap, "l", MSG_WORLDMAP_CREATEENC_RELEASE);
-    worldMap.deleteUpdate = "";
     SetEventHandler("Wdm_SeaTransitionCommit", "WdmSeaTransitionCommit", 0);
     SetEventHandler("Sea_MapTransitionDone", "Sea_MapTransitionDone", 0);
     return true;
@@ -369,10 +369,13 @@ bool WdmEncounterUsesAuthoredAdmission()
 bool WdmEncounterInSeaRange(float playerX, float playerZ)
 {
 	if (MakeInt(worldMap.encounter.select) != 0) return true;
-	if (WdmEncounterUsesAuthoredAdmission()) return false;
+	if (CheckAttribute(pchar, "SkipEshipIndex") && CheckAttribute(&worldMap, "encounter.cur") &&
+		sti(worldMap.encounter.cur) == sti(pchar.SkipEshipIndex)) return false;
 	float dx = MakeFloat(worldMap.encounter.x) - playerX;
 	float dz = MakeFloat(worldMap.encounter.z) - playerZ;
-	return dx * dx + dz * dz <= 25.0 * 25.0;
+	float dist2 = dx * dx + dz * dz;
+	if (WdmEncounterUsesAuthoredAdmission()) return dist2 <= 34.0 * 34.0;
+	return dist2 <= 48.0 * 48.0;
 }
 
 bool WdmTrafficSelectedBattleMember(int current, int count)
@@ -466,14 +469,67 @@ bool WdmAddEncountersData()
 				if (!wdmSetCurrentShipData(i)) continue;
 			}
 			if (!includeEncounter) continue;
-			//Добавляем информацию об морских энкоунтере
-			string encStringID = worldMap.encounter.id;
-			if(encStringID == "") continue;
-			encStringID = "encounters." + encStringID + ".encdata";
+			string rawEncID = worldMap.encounter.id;
+			if(rawEncID == "") continue;
+			string encStringID = "encounters." + rawEncID + ".encdata";
 			if(CheckAttribute(&worldMap, encStringID) == 0) continue;
-			string actorDescriptorPath = "encounters." + worldMap.encounter.id;
+
+			bool engaged = MakeInt(worldMap.encounter.select) != 0;
+			if (!engaged && WdmTrafficSelectedBattleMember(i, numEncounters)) engaged = true;
+			float encX = MakeFloat(worldMap.encounter.x);
+			float encZ = MakeFloat(worldMap.encounter.z);
+			float encAY = stf(worldMap.encounter.ay);
+			float mapDist = sqrt((encX - mpsX) * (encX - mpsX) + (encZ - mpsZ) * (encZ - mpsZ));
+			bool forceAdmit = engaged;
+			if (mapDist <= 38.0) forceAdmit = true;
+
+			string actorDescriptorPath = "encounters." + rawEncID;
 			aref existingDescriptor; makearef(existingDescriptor, worldMap.(actorDescriptorPath));
-			if (SeaTraffic_HasOriginalGroup(existingDescriptor)) continue;
+			if (forceAdmit) existingDescriptor.trafficForceAdmit = 1;
+
+			if (SeaTraffic_HasOriginalGroup(existingDescriptor))
+			{
+				float resScale = GetSeaFrameScale();
+				float resDX = (encX - mpsX) * resScale;
+				float resDZ = (encZ - mpsZ) * resScale;
+				float resAY = encAY;
+				if (WdmResolveTargetAtlasFrame())
+				{
+					aref resFrame; makearef(resFrame, wdmTargetAtlasFrame.atlas_to_sea);
+					float rotResX = stf(resFrame.a)*resDX + stf(resFrame.b)*resDZ;
+					float rotResZ = stf(resFrame.c)*resDX + stf(resFrame.d)*resDZ;
+					resDX = rotResX;
+					resDZ = rotResZ;
+					resAY = encAY + atan2(stf(resFrame.b), stf(resFrame.d));
+				}
+				if (engaged)
+				{
+					float resDist = sqrt(resDX * resDX + resDZ * resDZ);
+					if (resDist < 1.0)
+					{
+						float pAY = stf(wdmLoginToSea.playerGroup.ay);
+						resDX = 1050.0 * sin(pAY);
+						resDZ = 1050.0 * cos(pAY);
+					}
+					else
+					{
+						float clampedRes = resDist;
+						if (clampedRes < 820.0) clampedRes = 820.0;
+						if (clampedRes > 1580.0) clampedRes = 1580.0;
+						resDX = resDX * (clampedRes / resDist);
+						resDZ = resDZ * (clampedRes / resDist);
+					}
+				}
+				wdmLoginToSea.engagedResident.(rawEncID).group = existingDescriptor.trafficActorGroup;
+				wdmLoginToSea.engagedResident.(rawEncID).fleetID = rawEncID;
+				wdmLoginToSea.engagedResident.(rawEncID).x = wpsX + resDX;
+				wdmLoginToSea.engagedResident.(rawEncID).z = wpsZ + resDZ;
+				wdmLoginToSea.engagedResident.(rawEncID).ay = resAY;
+				wdmLoginToSea.engagedResident.(rawEncID).engaged = engaged;
+				isShipEncounter = true;
+				continue;
+			}
+
 			int mapEncSlot = FindFreeMapEncounterSlot();
 			if(mapEncSlot < 0) continue;
 			ref mapEncSlotRef = GetMapEncounterRef(mapEncSlot);
@@ -484,15 +540,16 @@ bool WdmAddEncountersData()
 			// Reserve it before the next encounter asks the same allocator.
 			mapEncSlotRef.bUse = true;
 			aref trafficDescriptor;
-			string trafficDescriptorPath = "encounters." + worldMap.encounter.id;
+			string trafficDescriptorPath = "encounters." + rawEncID;
 			makearef(trafficDescriptor, worldMap.(trafficDescriptorPath));
-			bool fleetSeaImported = WdmFleetSeaImport(mapEncSlotRef, trafficDescriptor, worldMap.encounter.id);
+			if (forceAdmit) trafficDescriptor.trafficForceAdmit = 1;
+			bool fleetSeaImported = WdmFleetSeaImport(mapEncSlotRef, trafficDescriptor, rawEncID);
 			// Map generation reuses temporary slots (egroup__0/1). Give every
 			// ordinary imported fleet its own identity before allocating another slot.
 			if (!CheckAttribute(mapEncSlotRef, "qID") && sti(mapEncSlotRef.RealEncounterType) != ENCOUNTER_TYPE_ALONE)
 			{
-				mapEncSlotRef.GroupName = "egroup__wdm_" + worldMap.encounter.id;
-				string trafficPath = "encounters." + worldMap.encounter.id;
+				mapEncSlotRef.GroupName = "egroup__wdm_" + rawEncID;
+				string trafficPath = "encounters." + rawEncID;
 				if (CheckAttribute(&worldMap, trafficPath + ".trafficCondition") && !CheckAttribute(&worldMap, trafficPath + ".quest"))
 					mapEncSlotRef.trafficCondition = worldMap.(trafficPath).trafficCondition;
 				if (pairedSeaGroup != "" && !CheckAttribute(&worldMap, trafficPath + ".quest"))
@@ -524,7 +581,7 @@ bool WdmAddEncountersData()
 			}
 			if (fleetSeaImported)
 			{
-				float routeHeading = stf(worldMap.encounter.ay);
+				float routeHeading = encAY;
 				if (WdmResolveTargetAtlasFrame())
 				{
 					aref headingFrame; makearef(headingFrame, wdmTargetAtlasFrame.atlas_to_sea);
@@ -547,35 +604,76 @@ bool WdmAddEncountersData()
 					mapEncSlotRef.trafficRouteX = wpsX + routeDX;
 					mapEncSlotRef.trafficRouteZ = wpsZ + routeDZ;
 				}
+				if (engaged && pairedSeaGroup == "" && CheckAttribute(mapEncSlotRef, "Nation") &&
+					GetNationRelation2MainCharacter(sti(mapEncSlotRef.Nation)) == RELATION_ENEMY)
+				{
+					if (sti(mapEncSlotRef.trafficRole) != 1 && mapEncSlotRef.trafficIntent != "escape")
+					{
+						mapEncSlotRef.trafficIntent = "chase";
+						mapEncSlotRef.trafficTargetPlayer = 1;
+						trafficDescriptor.trafficIntent = "chase";
+						trafficDescriptor.trafficTargetPlayer = 1;
+					}
+				}
 				WdmFleetSeaImportTask(mapEncSlotRef, pairedSeaGroup);
 			}
 			//Отмечаем свершение корабельного энкоунтера
 			isShipEncounter = true;
 			//Описываем его параметры
 			string grp; grp = "group" + i;
-			float encX = MakeFloat(worldMap.encounter.x);
-			float encZ = MakeFloat(worldMap.encounter.z);
 			float encounterScale = WDM_MAP_ENCOUNTERS_TO_SEA_SCALE;
 			if (fleetSeaImported) encounterScale = GetSeaFrameScale();
-			wdmLoginToSea.encounters.(grp).x = wpsX + (encX - mpsX) * encounterScale;
-			wdmLoginToSea.encounters.(grp).z = wpsZ + (encZ - mpsZ) * encounterScale;
-			wdmLoginToSea.encounters.(grp).ay = worldMap.encounter.ay;
+			float seaDX = (encX - mpsX) * encounterScale;
+			float seaDZ = (encZ - mpsZ) * encounterScale;
+			float seaAY = encAY;
             if (WdmResolveTargetAtlasFrame())
             {
                 // Preserve authored encounter spacing, rotating its offset
                 // through the target atlas frame rather than changing origins.
                 aref frame; makearef(frame, wdmTargetAtlasFrame.atlas_to_sea);
-                float dx = (encX - mpsX) * encounterScale;
-                float dz = (encZ - mpsZ) * encounterScale;
-                wdmLoginToSea.encounters.(grp).x = wpsX + stf(frame.a)*dx + stf(frame.b)*dz;
-                wdmLoginToSea.encounters.(grp).z = wpsZ + stf(frame.c)*dx + stf(frame.d)*dz;
-                wdmLoginToSea.encounters.(grp).ay = stf(worldMap.encounter.ay) + atan2(stf(frame.b), stf(frame.d));
+                float rotDX = stf(frame.a)*seaDX + stf(frame.b)*seaDZ;
+                float rotDZ = stf(frame.c)*seaDX + stf(frame.d)*seaDZ;
+                seaDX = rotDX;
+                seaDZ = rotDZ;
+                seaAY = encAY + atan2(stf(frame.b), stf(frame.d));
             }
+			if (engaged)
+			{
+				float seaDist = sqrt(seaDX * seaDX + seaDZ * seaDZ);
+				if (seaDist < 1.0)
+				{
+					float playerHeading = stf(wdmLoginToSea.playerGroup.ay);
+					seaDX = 1050.0 * sin(playerHeading);
+					seaDZ = 1050.0 * cos(playerHeading);
+				}
+				else
+				{
+					float minEngage = 820.0;
+					float maxEngage = 1580.0;
+					if (pairedEncounter >= 0 && pairedEncounter != i)
+					{
+						if (i > pairedEncounter)
+						{
+							minEngage = 1280.0;
+							maxEngage = 1980.0;
+						}
+					}
+					float clampedDist = seaDist;
+					if (clampedDist < minEngage) clampedDist = minEngage;
+					if (clampedDist > maxEngage) clampedDist = maxEngage;
+					seaDX = seaDX * (clampedDist / seaDist);
+					seaDZ = seaDZ * (clampedDist / seaDist);
+				}
+			}
+			wdmLoginToSea.encounters.(grp).x = wpsX + seaDX;
+			wdmLoginToSea.encounters.(grp).z = wpsZ + seaDZ;
+			wdmLoginToSea.encounters.(grp).ay = seaAY;
+			wdmLoginToSea.encounters.(grp).engaged = engaged;
+			wdmLoginToSea.encounters.(grp).forceAdmit = forceAdmit;
 			wdmLoginToSea.encounters.(grp).type = mapEncSlot;
-			wdmLoginToSea.encounters.(grp).id = worldMap.encounter.id;
+			wdmLoginToSea.encounters.(grp).id = rawEncID;
 			//Помечаем энкоунтера на удаление
-			encStringID = worldMap.encounter.id;
-			encStringID = "encounters." + encStringID;
+			encStringID = "encounters." + rawEncID;
 			if(!fleetSeaImported && CheckAttribute(&worldMap, encStringID + ".quest") == 0)
 			{			
 				worldMap.(encStringID).needDelete = "Reload delete non quest encounter";

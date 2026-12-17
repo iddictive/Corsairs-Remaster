@@ -11,8 +11,10 @@
 #pragma once
 
 #include "world_map_resources.hpp"
+#include "metal_world_map_bridge.h"
 
 #include "wdm_render_object.h"
+#include <vector>
 
 class WdmSea : public WdmRenderObject
 {
@@ -76,8 +78,10 @@ class WdmSea : public WdmRenderObject
   private:
     // Draw
     void Render(VDX9RENDER *rs, const char *tech = nullptr) const;
+    bool RenderProceduralOcean(VDX9RENDER *rs, uint32_t passMode) const;
     void RenderWhitecaps(VDX9RENDER *rs) const;
-    void UpdateWeatherSurface();
+    void UpdateWeatherSurface(float blendAlpha);
+    void EnsureShoalBathymetry();
     // Adjust texture coordinate transformations
     void PresetMain(VDX9RENDER *rs) const;
     void PresetAnimated(VDX9RENDER *rs) const;
@@ -85,7 +89,12 @@ class WdmSea : public WdmRenderObject
   private:
     // Geometry buffers
     int32_t vb, ib;
-    // Directional wind-driven mini-waves / whitecaps
+    // Continuous native Metal ocean grid
+    std::vector<WdmMetalOceanVertex> oceanGrid;
+    double oceanTime = 0.0;
+    uint32_t cachedShoalLandGen = 0;
+    bool shoalBathymetryPrimed = false;
+    // Directional wind-driven mini-waves / whitecaps (legacy fallback)
     WhiteHorses wh[64];
     // Textures
     int32_t baseTexture;

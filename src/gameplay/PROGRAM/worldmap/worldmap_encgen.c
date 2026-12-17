@@ -839,8 +839,109 @@ float WdmTrafficFleetPower(ref fleet, int rank)
 }
 // Route choice uses authored island centres only as a distance estimate;
 // native navigation still resolves the verified offshore endpoint locators.
+void WdmEconomyEnsureColony(int colony)
+{
+	if (colony < 0 || colony >= MAX_COLONIES) return;
+	aref econ; makearef(econ, Colonies[colony].trafficEconomy);
+	if (!CheckAttribute(econ, "prosperity")) econ.prosperity = 1.0;
+	if (!CheckAttribute(econ, "piracyPressure")) econ.piracyPressure = 0.0;
+	if (!CheckAttribute(econ, "escortDemand")) econ.escortDemand = 0.0;
+	if (!CheckAttribute(econ, "tradeTurnover")) econ.tradeTurnover = 0;
+	if (!CheckAttribute(econ, "customsRevenue")) econ.customsRevenue = 0;
+	if (!CheckAttribute(&Colonies[colony], "money")) Colonies[colony].money = 50000;
+}
+
+void WdmEconomyCreditColonyMoney(int colony, int delta)
+{
+	if (colony < 0 || colony >= MAX_COLONIES || delta == 0) return;
+	WdmEconomyEnsureColony(colony);
+	int current = sti(Colonies[colony].money);
+	if (delta > 0)
+	{
+		int cap = 25000000;
+		if (current > cap - delta) current = cap;
+		else current = current + delta;
+	}
+	else
+	{
+		if (current + delta < 5000) current = 5000;
+		else current = current + delta;
+	}
+	Colonies[colony].money = current;
+}
+
+float WdmEconomyUnitPriceEstimate(ref store, int good, bool isBuyer)
+{
+	string name = Goods[good].name;
+	if (!CheckAttribute(store, "Goods." + name)) return stf(Goods[good].Cost);
+	aref refGoods; makearef(refGoods, store.Goods.(name));
+	int tradeType = sti(refGoods.TradeType);
+	float rndMod = 0.0;
+	if (CheckAttribute(refGoods, "RndPriceModify")) rndMod = stf(refGoods.RndPriceModify);
+	float baseMult = 0.85 + rndMod;
+	if (tradeType == TRADE_TYPE_EXPORT) baseMult = 0.55 + rndMod;
+	if (tradeType == TRADE_TYPE_IMPORT) baseMult = 1.20 + rndMod;
+	if (tradeType == TRADE_TYPE_CONTRABAND) baseMult = 2.40 + rndMod;
+	float sideMult = 1.15;
+	if (isBuyer) sideMult = 0.88;
+	float unitPrice = stf(Goods[good].Cost) * baseMult * sideMult;
+	if (unitPrice < 1.0) unitPrice = 1.0;
+	return unitPrice;
+}
+
+void WdmEconomyDailyTick(int colony)
+{
+	if (colony < 0 || colony >= MAX_COLONIES) return;
+	WdmEconomyEnsureColony(colony);
+	aref econ; makearef(econ, Colonies[colony].trafficEconomy);
+	float pros = stf(econ.prosperity);
+	float piracy = stf(econ.piracyPressure);
+	float escort = stf(econ.escortDemand);
+	// Natural daily relaxation of shock pressures and steady town tax accrual
+	piracy = piracy * 0.90;
+	if (piracy < 0.005) piracy = 0.0;
+	escort = escort * 0.92;
+	if (escort < 0.005) escort = 0.0;
+	pros = pros + (1.0 - pros) * 0.04 - piracy * 0.015;
+	if (pros < 0.55) pros = 0.55;
+	if (pros > 1.45) pros = 1.45;
+	econ.prosperity = pros;
+	econ.piracyPressure = piracy;
+	econ.escortDemand = escort;
+	int turnover = sti(econ.tradeTurnover);
+	econ.tradeTurnover = makeint(turnover * 0.94);
+	int dailyTax = makeint(450.0 * pros);
+	WdmEconomyCreditColonyMoney(colony, dailyTax);
+}
+
+void WdmEconomyRecordPiracyLoss(int colony, int lostUnits)
+{
+	if (colony < 0 || colony >= MAX_COLONIES || lostUnits <= 0) return;
+	WdmEconomyEnsureColony(colony);
+	aref econ; makearef(econ, Colonies[colony].trafficEconomy);
+	float shock = 0.08 + makefloat(lostUnits) / 3500.0;
+	if (shock > 0.35) shock = 0.35;
+	float piracy = stf(econ.piracyPressure) + shock;
+	if (piracy > 1.0) piracy = 1.0;
+	float escort = stf(econ.escortDemand) + shock * 1.15;
+	if (escort > 1.0) escort = 1.0;
+	float pros = stf(econ.prosperity) - shock * 0.18;
+	if (pros < 0.55) pros = 0.55;
+	econ.piracyPressure = piracy;
+	econ.escortDemand = escort;
+	econ.prosperity = pros;
+}
+
 float WdmTrafficRouteWeight(int home, int destination, int role)
 {
+	WdmEconomyEnsureColony(home);
+	WdmEconomyEnsureColony(destination);
+	aref dstEcon; makearef(dstEcon, Colonies[destination].trafficEconomy);
+	float dstPros = stf(dstEcon.prosperity);
+	float dstPiracy = stf(dstEcon.piracyPressure);
+	float dstEscort = stf(dstEcon.escortDemand);
+	int dstTurnover = sti(dstEcon.tradeTurnover);
+
 	string fromPath = "islands." + Colonies[home].island + ".position";
 	string toPath = "islands." + Colonies[destination].island + ".position";
 	float weight = 20.0; // Keep long voyages possible, including distant colonies.
@@ -852,26 +953,46 @@ float WdmTrafficRouteWeight(int home, int destination, int role)
 	float dx = stf(origin.x) - stf(target.x);
 	float dz = stf(origin.z) - stf(target.z);
 	weight = weight + 80.0 / (1.0 + (dx * dx + dz * dz) / 160000.0);
-	if (role == 3 && CheckAttribute(&worldMap, "encounters"))
+	if (role == 1)
 	{
-		// Hunt existing shipping, not the player and not invented hotspot flags.
-		aref traffic;
-		makearef(traffic, worldMap.encounters);
-		for (int i = 0; i < GetAttributesNum(traffic); i++)
+		float safety = 1.0 - 0.38 * dstPiracy;
+		if (safety < 0.45) safety = 0.45;
+		weight = weight * (0.75 + 0.35 * dstPros) * safety;
+	}
+	if (role == 2)
+	{
+		// Naval patrols reinforce threatened commercial corridors.
+		weight = weight * (1.0 + 1.35 * dstPiracy + 0.85 * dstEscort);
+	}
+	if (role == 3)
+	{
+		float richLane = makefloat(dstTurnover) / 25000.0;
+		if (richLane > 1.2) richLane = 1.2;
+		weight = weight * (1.0 + 0.55 * richLane + 0.25 * (dstPros - 1.0));
+		if (CheckAttribute(&worldMap, "encounters"))
 		{
-			aref fleet = GetAttributeN(traffic, i);
-			if (!WdmTrafficIsOrdinary(fleet) || sti(fleet.trafficRole) != 1) continue;
-			if (!CheckAttribute(fleet, "x") || !CheckAttribute(fleet, "z")) continue;
-			dx = stf(fleet.x) - stf(target.x);
-			dz = stf(fleet.z) - stf(target.z);
-			weight = weight + 40.0 / (1.0 + (dx * dx + dz * dz) / 160000.0);
+			// Hunt existing shipping, not the player and not invented hotspot flags.
+			aref traffic;
+			makearef(traffic, worldMap.encounters);
+			for (int i = 0; i < GetAttributesNum(traffic); i++)
+			{
+				aref fleet = GetAttributeN(traffic, i);
+				if (!WdmTrafficIsOrdinary(fleet) || sti(fleet.trafficRole) != 1) continue;
+				if (!CheckAttribute(fleet, "x") || !CheckAttribute(fleet, "z")) continue;
+				dx = stf(fleet.x) - stf(target.x);
+				dz = stf(fleet.z) - stf(target.z);
+				weight = weight + 40.0 / (1.0 + (dx * dx + dz * dz) / 160000.0);
+			}
 		}
 	}
+	if (weight < 1.0) weight = 1.0;
 	return weight;
 }
 
 int WdmTrafficHomeWeight(int home, int role)
 {
+	WdmEconomyEnsureColony(home);
+	aref homeEcon; makearef(homeEcon, Colonies[home].trafficEconomy);
 	// Population ceilings cannot create demand. Idle incumbents and empty
 	// positioning voyages get first use of finite work at this working port.
 	if (role == 1 && (WdmTrafficPortHasIdleTrade(home, "") ||
@@ -896,6 +1017,8 @@ int WdmTrafficHomeWeight(int home, int role)
 	}
 	// Prevent duplicate patrols piling up at one randomly selected home port.
 	int weight = 100 / (1 + resident * resident);
+	if (role == 1) weight = makeint(weight * stf(homeEcon.prosperity));
+	if (role == 2) weight = makeint(weight * (1.0 + 1.25 * stf(homeEcon.piracyPressure) + 0.85 * stf(homeEcon.escortDemand)));
 	int nation = sti(Colonies[home].nation);
 	if (CheckAttribute(&Nations[nation], "trafficStrategy.posture"))
 	{
@@ -1663,6 +1786,17 @@ float WdmTrafficTradeWork(aref encounter, ref seller, int buyer, ref market)
 		makearef(ship, roster.(key));
 		if (!sti(ship.dead) && ship.mode == "Trade") WdmTrafficSyncCargo(ship);
 	}
+	int buyerColony = WdmRecoveryStoreColony(&Stores[buyer]);
+	float hazardMult = 1.0;
+	if (buyerColony >= 0)
+	{
+		WdmEconomyEnsureColony(buyerColony);
+		float piracy = stf(Colonies[buyerColony].trafficEconomy.piracyPressure);
+		if (escorts == 0) hazardMult = 1.0 - 0.45 * piracy;
+		if (escorts == 1) hazardMult = 1.0 - 0.20 * piracy;
+		if (escorts >= 2) hazardMult = 1.0 + 0.15 * piracy;
+		if (hazardMult < 0.35) hazardMult = 0.35;
+	}
 	float demand = 0.0;
 	for (int good = GOOD_FOOD; good <= GOOD_SILVER; good++)
 	{
@@ -1677,10 +1811,21 @@ float WdmTrafficTradeWork(aref encounter, ref seller, int buyer, ref market)
 			if (!sti(ship.dead) && ship.mode == "Trade" && WdmTrafficTradeRoom(ship, good) > 0) fits = true;
 		}
 		if (!fits) continue;
+		float buyEst = WdmEconomyUnitPriceEstimate(seller, good, false);
+		float sellEst = WdmEconomyUnitPriceEstimate(&Stores[buyer], good, true);
+		float marginMult = 1.0;
+		if (buyEst > 0.0)
+		{
+			float marginRatio = (sellEst - buyEst) / buyEst;
+			marginMult = 1.0 + marginRatio * 1.4;
+			if (marginMult < 0.35) marginMult = 0.35;
+			if (marginMult > 2.60) marginMult = 2.60;
+		}
 		// Bound the demand term so one gold stock cannot erase regional travel.
-		demand = demand + 1.0 + quantity * 0.01;
+		demand = demand + (1.0 + quantity * 0.01) * marginMult;
 	}
-	if (demand > 50.0) demand = 50.0;
+	demand = demand * hazardMult;
+	if (demand > 65.0) demand = 65.0;
 	return demand;
 }
 
@@ -1730,6 +1875,7 @@ bool WdmTrafficLoadCargo(aref encounter, int origin, int destination)
 	makearef(roster, encounter.encdata.trafficRoster);
 	int escorts = WdmTrafficCargoEscorts(encounter);
 	int loaded = 0;
+	int exportValue = 0;
 	int firstGood = GOOD_FOOD + rand(GOOD_SILVER - GOOD_FOOD);
 	for (int h = 0; h < sti(roster.count); h++)
 	{
@@ -1771,6 +1917,10 @@ bool WdmTrafficLoadCargo(aref encounter, int origin, int destination)
 			if (quantity > room) quantity = room;
 			if (quantity <= 0) continue;
 			string name = Goods[good].name;
+			int units = sti(Goods[good].Units);
+			if (units < 1) units = 1;
+			float lotCost = WdmEconomyUnitPriceEstimate(&Stores[seller], good, false) * makefloat(quantity) / makefloat(units);
+			exportValue = exportValue + makeint(lotCost);
 			RemoveStoreGoods(&Stores[seller], good, quantity);
 			ship.trafficSupplies.(name) = WdmTrafficEntryGoods(ship, good) + quantity;
 			int freight = 0;
@@ -1781,10 +1931,21 @@ bool WdmTrafficLoadCargo(aref encounter, int origin, int destination)
 		WdmTrafficCargoToSnapshot(ship);
 	}
 	if (loaded == 0) return false;
+	WdmEconomyEnsureColony(origin);
+	aref origEcon; makearef(origEcon, Colonies[origin].trafficEconomy);
+	origEcon.tradeTurnover = sti(origEcon.tradeTurnover) + exportValue;
+	int exportDuty = makeint(exportValue * 0.04);
+	origEcon.customsRevenue = sti(origEcon.customsRevenue) + exportDuty;
+	WdmEconomyCreditColonyMoney(origin, exportDuty);
+	float origPros = stf(origEcon.prosperity) + makefloat(exportValue) / 220000.0;
+	if (origPros > 1.45) origPros = 1.45;
+	origEcon.prosperity = origPros;
+
 	DeleteAttribute(encounter, "trafficCargoJob");
 	encounter.trafficCargoJob.origin = Colonies[origin].id;
 	encounter.trafficCargoJob.destination = Colonies[destination].id;
 	encounter.trafficCargoJob.voyage = sti(encounter.trafficVoyage) + 1;
+	encounter.trafficCargoJob.costBasis = exportValue;
 	return true;
 }
 
@@ -1800,6 +1961,7 @@ void WdmTrafficUnloadCargo(aref encounter, int colony)
 	aref roster, ship;
 	makearef(roster, encounter.encdata.trafficRoster);
 	int delivered = 0;
+	int landedValue = 0;
 	for (int i = 0; i < sti(roster.count); i++)
 	{
 		string key = "ship" + i;
@@ -1814,12 +1976,31 @@ void WdmTrafficUnloadCargo(aref encounter, int colony)
 			int held = WdmTrafficEntryGoods(ship, good);
 			if (quantity > held) quantity = held;
 			if (quantity <= 0) continue;
+			int units = sti(Goods[good].Units);
+			if (units < 1) units = 1;
+			float lotValue = WdmEconomyUnitPriceEstimate(&Stores[store], good, true) * makefloat(quantity) / makefloat(units);
+			landedValue = landedValue + makeint(lotValue);
 			AddStoreGoods(&Stores[store], good, quantity);
 			ship.trafficSupplies.(name) = held - quantity;
 			ship.trafficFreight.(name) = 0;
 			delivered = delivered + quantity;
 		}
 		WdmTrafficCargoToSnapshot(ship);
+	}
+	if (delivered > 0)
+	{
+		WdmEconomyEnsureColony(colony);
+		aref dstEcon; makearef(dstEcon, Colonies[colony].trafficEconomy);
+		dstEcon.tradeTurnover = sti(dstEcon.tradeTurnover) + landedValue;
+		int importDuty = makeint(landedValue * 0.06);
+		dstEcon.customsRevenue = sti(dstEcon.customsRevenue) + importDuty;
+		WdmEconomyCreditColonyMoney(colony, importDuty);
+		float dstPros = stf(dstEcon.prosperity) + makefloat(landedValue) / 180000.0;
+		if (dstPros > 1.45) dstPros = 1.45;
+		dstEcon.prosperity = dstPros;
+		float dstPiracy = stf(dstEcon.piracyPressure) - 0.04;
+		if (dstPiracy < 0.0) dstPiracy = 0.0;
+		dstEcon.piracyPressure = dstPiracy;
 	}
 	if (WdmTrafficCargoPending(encounter))
 	{
@@ -1829,6 +2010,9 @@ void WdmTrafficUnloadCargo(aref encounter, int colony)
 		int credited = 0;
 		if (CheckAttribute(encounter, "trafficCargoJob." + receipt)) credited = sti(encounter.trafficCargoJob.(receipt));
 		encounter.trafficCargoJob.(receipt) = credited + delivered;
+		int prevRevenue = 0;
+		if (CheckAttribute(encounter, "trafficCargoJob.realizedRevenue")) prevRevenue = sti(encounter.trafficCargoJob.realizedRevenue);
+		encounter.trafficCargoJob.realizedRevenue = prevRevenue + landedValue;
 		int remaining = 0;
 		for (int g = 0; g < GOODS_QUANTITY; g++)
 		{
@@ -1846,6 +2030,7 @@ void WdmTrafficUnloadCargo(aref encounter, int colony)
 		int returns = 0;
 		if (CheckAttribute(&Colonies[colony], "trafficPrizeReturns")) returns = sti(Colonies[colony].trafficPrizeReturns);
 		Colonies[colony].trafficPrizeReturns = returns + 1;
+		WdmEconomyCreditColonyMoney(colony, makeint(landedValue * 0.12));
 		if (!CheckAttribute(&Colonies[colony], "trafficBandAssembly"))
 		{
 			aref assembly;
@@ -1926,12 +2111,17 @@ void WdmTrafficSettlePrize(aref winner, aref loser)
 	makearef(sourceRoster, loser.encdata.trafficRoster);
 	makearef(targetRoster, winner.encdata.trafficRoster);
 	int taken = 0;
+	int destroyed = 0;
 	for (int i = 0; i < sti(sourceRoster.count); i++)
 	{
 		string key = "ship" + i;
 		makearef(source, sourceRoster.(key));
 		if (!sti(source.dead) || CheckAttribute(source, "trafficCargoResolved")) continue;
 		WdmTrafficSyncCargo(source);
+		for (int lg = 0; lg < GOODS_QUANTITY; lg++)
+		{
+			destroyed = destroyed + WdmTrafficEntryGoods(source, lg);
+		}
 		if (CheckAttribute(source, "trafficLoss") && source.trafficLoss == "capture")
 		{
 			for (int n = 0; n < sti(targetRoster.count); n++)
@@ -1961,6 +2151,15 @@ void WdmTrafficSettlePrize(aref winner, aref loser)
 		// No second survivor/prize hull is generated from this tombstone.
 		WdmTrafficLoseCargo(source);
 		source.trafficCargoResolved = 1;
+	}
+	if (destroyed > 0 && sti(loser.trafficRole) == 1)
+	{
+		if (CheckAttribute(loser, "trafficCargoJob.origin"))
+			WdmEconomyRecordPiracyLoss(FindColony(loser.trafficCargoJob.origin), destroyed);
+		if (CheckAttribute(loser, "trafficCargoJob.destination"))
+			WdmEconomyRecordPiracyLoss(FindColony(loser.trafficCargoJob.destination), destroyed);
+		else if (CheckAttribute(loser, "trafficOrigin"))
+			WdmEconomyRecordPiracyLoss(FindColony(loser.trafficOrigin), destroyed);
 	}
 	if (taken > 0)
 	{
@@ -10498,12 +10697,24 @@ void WdmRecoveryEndOperation(int colony)
 float WdmRecoveryRefillFactor(int colony, int good, int offset)
 {
 	if (colony < 0) return 1.0;
-	float factor = 1.0;
+	WdmEconomyEnsureColony(colony);
+	float factor = 0.70 + 0.30 * stf(Colonies[colony].trafficEconomy.prosperity);
+	float piracy = stf(Colonies[colony].trafficEconomy.piracyPressure);
+	if (piracy > 0.05 && CheckAttribute(&Colonies[colony], "StoreNum"))
+	{
+		ref pStore = &Stores[sti(Colonies[colony].StoreNum)];
+		string gName = Goods[good].name;
+		if (CheckAttribute(pStore, "Goods." + gName + ".TradeType"))
+		{
+			int pTrade = sti(pStore.Goods.(gName).TradeType);
+			if (pTrade == TRADE_TYPE_IMPORT || pTrade == TRADE_TYPE_AMMUNITION) factor = factor * (1.0 - 0.25 * piracy);
+		}
+	}
 	aref recovery; makearef(recovery, Colonies[colony].trafficRecovery);
 	if (CheckAttribute(recovery, "days") && sti(recovery.days) > 0)
 	{
 		int age = WdmTrafficElapsed(recovery, "day") - offset;
-		if (age >= 0 && age < sti(recovery.days)) factor = 0.25 + 0.75 * makefloat(age) / stf(recovery.days);
+		if (age >= 0 && age < sti(recovery.days)) factor = factor * (0.25 + 0.75 * makefloat(age) / stf(recovery.days));
 	}
 	if (WdmMilitaryActive(colony))
 	{
@@ -10518,6 +10729,7 @@ float WdmRecoveryRefillFactor(int colony, int good, int offset)
 		}
 	}
 	if (factor < 0.25) factor = 0.25;
+	if (factor > 1.25) factor = 1.25;
 	return factor;
 }
 

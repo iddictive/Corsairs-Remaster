@@ -304,32 +304,38 @@ class WdmWeatherRegions final : public WdmRenderObject
         rs->TextureSet(1, -1);
 
         const float t = static_cast<float>(animationSeconds);
-        const float rainVisibility = std::clamp(0.32f + 0.68f * opacity, 0.25f, 1.0f);
+        const float rainVisibility = std::clamp(0.28f + 0.56f * opacity, 0.22f, 0.84f);
+        // Foreshorten vertical rain shafts when looking steeply downward so they
+        // read as soft atmospheric shower veils instead of long white diagonal bars.
+        const float lookDown = std::clamp(std::fabs(cameraView.Vz().y), 0.f, 1.f);
+        const float curtainHalfH = 7.4f - 3.6f * lookDown;
+        const float curtainCenterY = 7.8f - 2.6f * lookDown;
+        const float pitchAlpha = 1.0f - 0.38f * lookDown;
 
         for (unsigned slot = 0; slot < storm_weather::Engine::frontCount; ++slot)
         {
             if (!frontValid[slot])
                 continue;
             const auto &front = fronts[slot];
-            if (front.rain <= 0.12f || front.radius <= 1.f)
+            if (front.rain <= 0.14f || front.radius <= 1.f)
                 continue;
 
             const float windX = std::sin(front.windAngle);
             const float windZ = std::cos(front.windAngle);
-            const float slant = 0.16f + 0.24f * front.storm + 0.10f * front.rain;
+            const float slant = (0.10f + 0.16f * front.storm + 0.08f * front.rain) * (1.0f - 0.45f * lookDown);
             CVECTOR axisY(-windX * slant, -1.0f, -windZ * slant);
             const float ayLen = std::sqrt(~axisY);
             if (ayLen > 1e-5f)
                 axisY *= (1.0f / ayLen);
 
-            const unsigned shaftCount = 6u + static_cast<unsigned>(std::round(8.0f * front.rain));
+            const unsigned shaftCount = 5u + static_cast<unsigned>(std::round(6.0f * front.rain));
             for (unsigned s = 0; s < shaftCount; ++s)
             {
                 const float baseAng = noise(front.id, 600 + s * 4) * 6.2831853f;
-                const float baseRad = std::sqrt(noise(front.id, 601 + s * 4)) * 0.56f;
+                const float baseRad = std::sqrt(noise(front.id, 601 + s * 4)) * 0.52f;
                 const float driftCycle = std::fmod(t * (0.08f + 0.05f * front.storm) + noise(front.id, 602 + s * 4), 1.f) - 0.5f;
-                const float cx = front.x + (std::sin(baseAng) * baseRad + windX * driftCycle * 0.22f) * front.radius;
-                const float cz = front.z + (std::cos(baseAng) * baseRad + windZ * driftCycle * 0.22f) * front.radius;
+                const float cx = front.x + (std::sin(baseAng) * baseRad + windX * driftCycle * 0.20f) * front.radius;
+                const float cz = front.z + (std::cos(baseAng) * baseRad + windZ * driftCycle * 0.20f) * front.radius;
 
                 const float cdx = cx - camera.x;
                 const float cdz = cz - camera.z;
@@ -340,9 +346,9 @@ class WdmWeatherRegions final : public WdmRenderObject
                     ? std::min(wdmObjects->worldSizeX, wdmObjects->worldSizeZ)
                     : 2300.f;
                 const auto oro = storm_weather::evaluateOrography(cx, cz, windX, windZ, worldSpan);
-                const float oroRainGain = std::clamp(1.f + 0.32f * oro.windwardUplift - 0.22f * oro.leeShelter, 0.65f, 1.38f);
+                const float oroRainGain = std::clamp(1.f + 0.30f * oro.windwardUplift - 0.20f * oro.leeShelter, 0.68f, 1.32f);
 
-                const CVECTOR center(cx, 11.5f, cz);
+                const CVECTOR center(cx, curtainCenterY, cz);
                 CVECTOR toCam = camera - center;
                 CVECTOR axisX = toCam ^ axisY;
                 const float axLen2 = ~axisX;
@@ -352,20 +358,20 @@ class WdmWeatherRegions final : public WdmRenderObject
                     axisX = cameraView.Vx();
 
                 const float coreWeight = 1.f - baseRad * baseRad;
-                const float pulse = 0.78f + 0.22f * std::sin(t * 2.1f + noise(front.id, 603 + s * 4) * 6.2831853f);
-                const float alphaF = std::clamp(front.rain * oroRainGain * rainVisibility * coreWeight * pulse * 0.58f, 0.f, 0.72f);
+                const float pulse = 0.84f + 0.16f * std::sin(t * 1.6f + noise(front.id, 603 + s * 4) * 6.2831853f);
+                const float alphaF = std::clamp(front.rain * oroRainGain * rainVisibility * pitchAlpha * coreWeight * pulse * 0.24f, 0.f, 0.26f);
                 const uint32_t alpha = static_cast<uint32_t>(alphaF * 255.f);
-                if (alpha < 5u)
+                if (alpha < 4u)
                     continue;
 
-                const float vScroll = -std::fmod(t * (1.35f + 0.65f * front.rain) + noise(front.id, 700 + s), 1.0f);
-                const float halfW = front.radius * (0.09f + 0.05f * noise(front.id, 740 + s));
-                const uint32_t shadeR = static_cast<uint32_t>(205.f - 28.f * front.storm);
-                const uint32_t shadeG = static_cast<uint32_t>(220.f - 24.f * front.storm);
-                const uint32_t shadeB = static_cast<uint32_t>(236.f - 16.f * front.storm);
+                const float vScroll = -std::fmod(t * (1.20f + 0.55f * front.rain) + noise(front.id, 700 + s), 1.0f);
+                const float halfW = front.radius * (0.14f + 0.06f * noise(front.id, 740 + s));
+                const uint32_t shadeR = static_cast<uint32_t>(156.f - 24.f * front.storm);
+                const uint32_t shadeG = static_cast<uint32_t>(178.f - 20.f * front.storm);
+                const uint32_t shadeB = static_cast<uint32_t>(204.f - 14.f * front.storm);
                 const uint32_t color = (alpha << 24) | (shadeR << 16) | (shadeG << 8) | shadeB;
 
-                const WdmMetalQuad3D curtain{center, axisX, axisY, halfW, 10.5f, color, {0.f, vScroll, 1.f, 1.35f}};
+                const WdmMetalQuad3D curtain{center, axisX, axisY, halfW, curtainHalfH, color, {0.f, vScroll, 1.f, 1.0f}};
                 WdmMetalDrawQuad3D(rs, curtain, "WdmRain");
             }
         }

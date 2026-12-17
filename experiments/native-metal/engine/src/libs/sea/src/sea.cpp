@@ -1633,8 +1633,25 @@ void SEA::Realize(uint32_t dwDeltaTime)
 
     float fDeltaTime = static_cast<float>(dwDeltaTime) * 0.001f;
 
-    // Keep geometry and normal-volume animation on one continuous engine clock.
-    const float waveDeltaTime = core.GetVisualDeltaTime() * 0.001f;
+    // Keep geometry and normal-volume animation on one continuous engine clock,
+    // bounded so returning from WorldMap never causes a rapid ripple catch-up burst.
+    const float rawWaveDt = core.GetVisualDeltaTime() * 0.001f;
+    const float waveDeltaTime = (std::isfinite(rawWaveDt) && rawWaveDt > 0.f) ? std::min(rawWaveDt, 0.05f) : 0.f;
+
+    // Refresh camera position BEFORE wind-angle pivot compensation so returning
+    // from WorldMap never pivots wave phase around the stale pre-transition camera.
+    const CVECTOR prevCamPos = vCamPos;
+    CMatrix mView, mIView;
+    rs->GetTransform(storm_render::TransformView, mView);
+    mIView = mView;
+    mIView.Transposition();
+    vCamPos = mIView.Pos();
+    const bool cameraJumped = waveWindInitialized &&
+        std::isfinite(prevCamPos.x) && std::isfinite(prevCamPos.z) &&
+        std::isfinite(vCamPos.x) && std::isfinite(vCamPos.z) &&
+        ((vCamPos.x - prevCamPos.x) * (vCamPos.x - prevCamPos.x) +
+         (vCamPos.z - prevCamPos.z) * (vCamPos.z - prevCamPos.z) > 1200.0f * 1200.0f);
+
     float wind = 0.f, storm = 0.f, liveWindAngle = waveWindAngle;
     bool hasWeather = false;
     if (const auto id=core.GetEntityId("weather")) {
@@ -1647,8 +1664,8 @@ void SEA::Realize(uint32_t dwDeltaTime)
         }
     }
     {
-        if (!waveWindInitialized) {
-            waveWindAngle = liveWindAngle;
+        if (!waveWindInitialized || cameraJumped) {
+            waveWindAngle = std::isfinite(liveWindAngle) ? liveWindAngle : waveWindAngle;
             waveWindDirX = sinf(waveWindAngle);
             waveWindDirZ = cosf(waveWindAngle);
             swell.turn(waveWindDirX, waveWindDirZ, 0.f, 0.f);
@@ -1659,9 +1676,8 @@ void SEA::Realize(uint32_t dwDeltaTime)
             waveWindAngle = liveWindAngle;
             waveWindDirX = sinf(waveWindAngle);
             waveWindDirZ = cosf(waveWindAngle);
-            // Pivot wind-angle rotation around the active camera position so
-            // visible ripples never sweep sideways at R * dTheta/dt when the
-            // camera flies away from the flagship (e.g. missile cam or fast sail).
+            // Pivot wind-angle rotation around the current active camera position so
+            // visible ripples never sweep sideways at R * dTheta/dt.
             CVECTOR pivot(0.f);
             if (std::isfinite(vCamPos.x) && std::isfinite(vCamPos.z)) {
                 pivot = CVECTOR(vCamPos.x, 0.f, vCamPos.z);
@@ -1713,12 +1729,6 @@ void SEA::Realize(uint32_t dwDeltaTime)
     uint64_t dwTotalRDTSC;
     RDTSC_B(dwTotalRDTSC);
 
-    CMatrix mView, mIView;
-    rs->GetTransform(storm_render::TransformView, mView);
-    mIView = mView;
-    mIView.Transposition();
-
-    vCamPos = mIView.Pos();
 #ifdef OLD_WORLD_POS
     vWorldOffset = 0.0f;
 #else

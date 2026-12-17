@@ -446,12 +446,13 @@ void AIShipCannonController::Execute(float fDeltaTime)
             // update borts parameters for script
             if (updateAiBortsAttr || (dwReadyCannonsBefore != dwReadyCannonsAfter))
             {
-                ATTRIBUTES *pAPlayer = GetAIShip()->GetACharacter();
-                ATTRIBUTES *pABorts = pAPlayer->FindAClass(pAPlayer, "Ship.Cannons.Borts");
-                Assert(pABorts);
-                pABorts->SetAttribute(bort.sName.c_str(), "");
-                ATTRIBUTES *pACurBort = pABorts->FindAClass(pABorts, bort.sName.c_str());
-                Assert(pACurBort);
+                ATTRIBUTES *pAPlayer = GetAIShip() ? GetAIShip()->GetACharacter() : nullptr;
+                ATTRIBUTES *pABorts = pAPlayer ? pAPlayer->CreateSubAClass(pAPlayer, "Ship.Cannons.Borts") : nullptr;
+                if (!pABorts)
+                    continue;
+                ATTRIBUTES *pACurBort = pABorts->CreateSubAClass(pABorts, bort.sName.c_str());
+                if (!pACurBort)
+                    continue;
 
                 pACurBort->SetAttributeUseDword("LoadedCannons", loadedCannons);
                 pACurBort->SetAttributeUseFloat("MaxFireDistance", bort.fMaxFireDistance);
@@ -2560,9 +2561,10 @@ void AIShipCannonController::ResearchCannons()
 {
     char str[512];
 
-    ATTRIBUTES *pACharacter = GetAIShip()->GetACharacter();
-    ATTRIBUTES *pABorts = pACharacter->FindAClass(pACharacter, "Ship.Cannons.Borts");
-    Assert(pABorts);
+    ATTRIBUTES *pACharacter = GetAIShip() ? GetAIShip()->GetACharacter() : nullptr;
+    ATTRIBUTES *pABorts = pACharacter ? pACharacter->FindAClass(pACharacter, "Ship.Cannons.Borts") : nullptr;
+    if (!pABorts)
+        return;
 
     for (auto &aShipBort : aShipBorts)
     {
@@ -2570,9 +2572,9 @@ void AIShipCannonController::ResearchCannons()
 
         sprintf_s(str, "%s.damages", aShipBort.sName.c_str());
         ATTRIBUTES *pADamages = pABorts->FindAClass(pABorts, str);
-        Assert(pADamages);
         ATTRIBUTES *pACurBort = pABorts->FindAClass(pABorts, aShipBort.sName.c_str());
-        Assert(pACurBort);
+        if (!pADamages || !pACurBort)
+            continue;
         aShipBort.dwNumDamagedCannons = 0; // not used anywhere, maybe a rudiment?
 
         for (uint32_t j = 0; j < aShipBort.aCannons.size(); j++)
