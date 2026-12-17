@@ -2,6 +2,7 @@
 
 #ifdef __APPLE__
 #import <Foundation/Foundation.h>
+#include <algorithm>
 #include <array>
 #include <cctype>
 #include <cerrno>
@@ -13,9 +14,10 @@
 #include <memory>
 #include <mutex>
 #include <spawn.h>
+#include <string_view>
 #include <sys/stat.h>
 #include <sys/wait.h>
-#include <string_view>
+#include <sys/xattr.h>
 #include <thread>
 #include <unistd.h>
 #include <vector>
@@ -42,6 +44,14 @@ struct UpdaterState
     std::string result;
 };
 
+struct BuildIdentity
+{
+    std::string commit;
+    std::string base;
+    std::string tree;
+    std::vector<std::string> ancestors;
+};
+
 std::shared_ptr<UpdaterState> SharedState()
 {
     static auto *state = new std::shared_ptr<UpdaterState>(std::make_shared<UpdaterState>());
@@ -58,6 +68,121 @@ bool IsLowerHex40(const std::string &s)
             return false;
     }
     return true;
+}
+
+std::string NormalizeHex40(std::string s)
+{
+    while (!s.empty() && std::isspace(static_cast<unsigned char>(s.back())))
+        s.pop_back();
+    while (!s.empty() && std::isspace(static_cast<unsigned char>(s.front())))
+        s.erase(s.begin());
+    for (char &c : s)
+        c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
+    return IsLowerHex40(s) ? s : std::string{};
+}
+
+std::filesystem::path ExecutablePath()
+{
+    std::array<char, 4096> raw{};
+    auto size = static_cast<uint32_t>(raw.size());
+    if (_NSGetExecutablePath(raw.data(), &size) != 0)
+        return {};
+    std::error_code ec;
+    auto canonical = std::filesystem::weakly_canonical(raw.data(), ec);
+    return ec ? std::filesystem::path(raw.data()) : canonical;
+}
+
+std::filesystem::path FindBuildInfoPath(const std::filesystem::path &exe_path)
+{
+    std::error_code ec;
+    if (!exe_path.empty())
+    {
+        const auto in_bundle = exe_path.parent_path().parent_path() / "Resources/build-info.json";
+        if (std::filesystem::is_regular_file(in_bundle, ec))
+            return in_bundle;
+    }
+    const auto in_cwd = std::filesystem::current_path(ec) / "build-info.json";
+    if (!ec && std::filesystem::is_regular_file(in_cwd, ec))
+        return in_cwd;
+    const auto installed = std::filesystem::path(kDefaultAppPath) / "Contents/Resources/build-info.json";
+    if (std::filesystem::is_regular_file(installed, ec))
+        return installed;
+    return {};
+}
+
+BuildIdentity LoadBuildIdentity()
+{
+    BuildIdentity info;
+    info.commit = CompiledGitCommit();
+    info.base = CompiledGitBase();
+    info.tree = CompiledGitTree();
+
+    const auto info_path = FindBuildInfoPath(ExecutablePath());
+    if (!info_path.empty())
+    {
+        std::ifstream in(info_path, std::ios::binary);
+        if (in)
+        {
+            std::string raw((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
+            if (!raw.empty() && raw.size() <= 256 * 1024)
+            {
+                @autoreleasepool
+                {
+                    NSData *data = [NSData dataWithBytes:raw.data() length:raw.size()];
+                    id parsed = [NSJSONSerialization JSONObjectWithData:data options:0 error:nil];
+                    if ([parsed isKindOfClass:[NSDictionary class]])
+                    {
+                        NSDictionary *dict = parsed;
+                        id c = dict[@"git_commit"];
+                        if ([c isKindOfClass:[NSString class]])
+                        {
+                            auto norm = NormalizeHex40([(NSString *)c UTF8String]);
+                            if (!norm.empty())
+                                info.commit = std::move(norm);
+                        }
+                        id b = dict[@"git_base"];
+                        if ([b isKindOfClass:[NSString class]])
+                        {
+                            auto norm = NormalizeHex40([(NSString *)b UTF8String]);
+                            if (!norm.empty())
+                                info.base = std::move(norm);
+                        }
+                        id t = dict[@"git_tree"];
+                        if ([t isKindOfClass:[NSString class]])
+                        {
+                            auto norm = NormalizeHex40([(NSString *)t UTF8String]);
+                            if (!norm.empty())
+                                info.tree = std::move(norm);
+                        }
+                        id anc = dict[@"ancestors"];
+                        if ([anc isKindOfClass:[NSArray class]])
+                        {
+                            for (id item in (NSArray *)anc)
+                            {
+                                if ([item isKindOfClass:[NSString class]])
+                                {
+                                    auto norm = NormalizeHex40([(NSString *)item UTF8String]);
+                                    if (!norm.empty())
+                                        info.ancestors.push_back(std::move(norm));
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+    if (!info.commit.empty() && std::find(info.ancestors.begin(), info.ancestors.end(), info.commit) == info.ancestors.end())
+        info.ancestors.push_back(info.commit);
+    if (!info.base.empty() && std::find(info.ancestors.begin(), info.ancestors.end(), info.base) == info.ancestors.end())
+        info.ancestors.push_back(info.base);
+    return info;
+}
+
+const BuildIdentity &CachedBuildIdentity()
+{
+    static const BuildIdentity *identity = new BuildIdentity(LoadBuildIdentity());
+    return *identity;
 }
 
 std::string ResolveCheckUrl()
@@ -146,65 +271,102 @@ std::string Fetch(const std::string &url, const char *accept, size_t limit)
 
 std::string FetchRemoteCommitSha(const std::string &url)
 {
-    auto output = Fetch(url, "application/vnd.github.sha", 256);
-    while (!output.empty() && std::isspace(static_cast<unsigned char>(output.back())))
-        output.pop_back();
-    while (!output.empty() && std::isspace(static_cast<unsigned char>(output.front())))
-        output.erase(output.begin());
-    for (char &c : output)
-        c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
-
-    return IsLowerHex40(output) ? output : std::string{};
+    return NormalizeHex40(Fetch(url, "application/vnd.github.sha", 256));
 }
 
-std::string QueryStatus(const std::string &url)
+bool FetchRemoteCommitAndTree(const std::string &url, std::string &out_commit, std::string &out_tree)
 {
-    const std::string installed = InstalledGitCommit();
-    if (installed.empty())
-        return "error";
-    const auto remote = FetchRemoteCommitSha(url);
-    if (remote.empty())
-        return "error";
-    if (remote == installed || remote == InstalledGitBase())
-        return "up_to_date";
+    out_commit.clear();
+    out_tree.clear();
+    const std::string json_url = (url.find('?') == std::string::npos) ? (url + "?per_page=1") : url;
+    const auto body = Fetch(json_url, "application/vnd.github+json", 1024 * 1024);
+    if (!body.empty())
+    {
+        @autoreleasepool
+        {
+            NSData *data = [NSData dataWithBytes:body.data() length:body.size()];
+            id parsed = [NSJSONSerialization JSONObjectWithData:data options:0 error:nil];
+            if ([parsed isKindOfClass:[NSDictionary class]])
+            {
+                NSDictionary *dict = parsed;
+                id sha = dict[@"sha"];
+                if ([sha isKindOfClass:[NSString class]])
+                    out_commit = NormalizeHex40([(NSString *)sha UTF8String]);
+                id commit_obj = dict[@"commit"];
+                if ([commit_obj isKindOfClass:[NSDictionary class]])
+                {
+                    id tree_obj = ((NSDictionary *)commit_obj)[@"tree"];
+                    if ([tree_obj isKindOfClass:[NSDictionary class]])
+                    {
+                        id tsha = ((NSDictionary *)tree_obj)[@"sha"];
+                        if ([tsha isKindOfClass:[NSString class]])
+                            out_tree = NormalizeHex40([(NSString *)tsha UTF8String]);
+                    }
+                }
+            }
+        }
+    }
+    if (!out_commit.empty())
+        return true;
+    out_commit = FetchRemoteCommitSha(url);
+    return !out_commit.empty();
+}
 
-    // Unequal hashes alone do not establish update direction. Pin both
-    // revisions, and skip the potentially large file list on page one.
-    constexpr std::string_view suffix = "/commits/main";
-    if (!url.ends_with(suffix))
-        return "error";
-    const auto compare = url.substr(0, url.size() - suffix.size()) + "/compare/" + installed +
-                         "..." + remote + "?per_page=1&page=2";
-    const auto body = Fetch(compare, "application/vnd.github+json", 1024 * 1024);
+std::string CompareStatus(const std::string &repo_api_prefix, const std::string &base_sha, const std::string &head_sha)
+{
+    if (base_sha.empty() || head_sha.empty())
+        return {};
+    const auto compare_url = repo_api_prefix + "/compare/" + base_sha + "..." + head_sha + "?per_page=1";
+    const auto body = Fetch(compare_url, "application/vnd.github+json", 1024 * 1024);
     if (body.empty())
-        return "error";
+        return {};
 
     @autoreleasepool
     {
         NSData *data = [NSData dataWithBytes:body.data() length:body.size()];
         id result = [NSJSONSerialization JSONObjectWithData:data options:0 error:nil];
         if (![result isKindOfClass:[NSDictionary class]])
-            return "error";
+            return {};
         NSDictionary *comparison = result;
         id status = comparison[@"status"];
-        if ([status isEqual:@"ahead"])
-            return "available:" + remote.substr(0, 7);
-        if ([status isEqual:@"behind"] || [status isEqual:@"identical"])
-            return "up_to_date";
-        // Divergence or an unrecognised response is not a safe update.
-        return "error";
+        if ([status isKindOfClass:[NSString class]])
+            return std::string([(NSString *)status UTF8String]);
     }
+    return {};
 }
 
-std::filesystem::path ExecutablePath()
+std::string QueryStatus(const std::string &url)
 {
-    std::array<char, 4096> raw{};
-    auto size = static_cast<uint32_t>(raw.size());
-    if (_NSGetExecutablePath(raw.data(), &size) != 0)
-        return {};
-    std::error_code ec;
-    auto canonical = std::filesystem::weakly_canonical(raw.data(), ec);
-    return ec ? std::filesystem::path(raw.data()) : canonical;
+    const auto info = LoadBuildIdentity();
+    if (info.commit.empty() && info.tree.empty())
+        return "error";
+
+    std::string remote;
+    std::string remote_tree;
+    if (!FetchRemoteCommitAndTree(url, remote, remote_tree))
+        return "error";
+
+    if ((!info.commit.empty() && remote == info.commit) || (!info.base.empty() && remote == info.base))
+        return "up_to_date";
+    if (!info.tree.empty() && !remote_tree.empty() && remote_tree == info.tree)
+        return "up_to_date";
+    if (std::find(info.ancestors.begin(), info.ancestors.end(), remote) != info.ancestors.end())
+        return "up_to_date";
+
+    constexpr std::string_view suffix = "/commits/main";
+    if (!url.ends_with(suffix))
+        return "error";
+    const auto repo_prefix = url.substr(0, url.size() - suffix.size());
+
+    std::string status = CompareStatus(repo_prefix, info.commit, remote);
+    if (status.empty() && !info.base.empty() && info.base != info.commit)
+        status = CompareStatus(repo_prefix, info.base, remote);
+
+    if (status == "ahead")
+        return "available:" + remote.substr(0, 7);
+    if (status == "behind" || status == "identical")
+        return "up_to_date";
+    return "error";
 }
 
 std::filesystem::path ResolveUserDir()
@@ -298,6 +460,7 @@ bool AtomicWriteExecutable(const std::filesystem::path &dest, const std::string 
         std::filesystem::remove(tmp, ec);
         return false;
     }
+    (void)removexattr(tmp.c_str(), "com.apple.quarantine", 0);
     std::error_code ec;
     std::filesystem::rename(tmp, dest, ec);
     if (ec)
@@ -305,10 +468,21 @@ bool AtomicWriteExecutable(const std::filesystem::path &dest, const std::string 
         std::filesystem::remove(tmp, ec);
         return false;
     }
+    (void)removexattr(dest.c_str(), "com.apple.quarantine", 0);
     return true;
 }
 
 } // namespace
+
+const char *InstalledGitCommit()
+{
+    return CachedBuildIdentity().commit.c_str();
+}
+
+const char *InstalledGitBase()
+{
+    return CachedBuildIdentity().base.c_str();
+}
 
 std::string CheckStatus(bool force_refresh)
 {
@@ -389,6 +563,16 @@ bool LaunchUpdater()
 }
 
 #else
+
+const char *InstalledGitCommit()
+{
+    return CompiledGitCommit();
+}
+
+const char *InstalledGitBase()
+{
+    return CompiledGitBase();
+}
 
 std::string CheckStatus(bool)
 {

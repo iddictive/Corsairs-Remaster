@@ -265,6 +265,39 @@ if [[ "$DRY_RUN" -eq 1 ]]; then
     exit 0
 fi
 
+# Fast preflight check against Contents/Resources/build-info.json before cloning anything
+BUILD_INFO_JSON="$APP_PATH/Contents/Resources/build-info.json"
+if [[ -f "$BUILD_INFO_JSON" ]]; then
+    remote_main_sha=$(git ls-remote "$REPO_URL" refs/heads/main 2>/dev/null | awk 'NR==1 {print tolower($1)}' || true)
+    if [[ "$remote_main_sha" =~ ^[0-9a-f]{40}$ ]]; then
+        up_to_date_sha=$(python3 - "$BUILD_INFO_JSON" "$remote_main_sha" <<'PYCHECK' 2>/dev/null || true
+import json, sys
+
+info = json.loads(open(sys.argv[1], "rb").read())
+remote_sha = sys.argv[2].strip().lower()
+commit = str(info.get("git_commit", "")).strip().lower()
+base = str(info.get("git_base", "")).strip().lower()
+ancestors = {str(x).strip().lower() for x in info.get("ancestors", []) if x}
+if commit:
+    ancestors.add(commit)
+if base:
+    ancestors.add(base)
+if remote_sha in ancestors:
+    print((commit or remote_sha)[:7])
+PYCHECK
+)
+        if [[ -n "$up_to_date_sha" ]]; then
+            cleanup
+            set_title "Корсары — версия актуальна ($up_to_date_sha)"
+            log_msg "  Установлена актуальная версия ($up_to_date_sha) — обновление не требуется."
+            if [[ -n "$WAIT_PID" ]]; then
+                open -a "$APP_PATH"
+            fi
+            exit 0
+        fi
+    fi
+fi
+
 # 3. Clone or fast-forward repository + submodules
 echo ""
 write_state "3/6 Скачивание обновлений с GitHub"
@@ -273,7 +306,7 @@ log_msg "[3/6] Получение свежего кода с GitHub..."
 if [[ ! -d "$REPO_DIR/.git" ]]; then
     mkdir -p "$(dirname "$REPO_DIR")"
     rm -rf "$REPO_DIR"
-    git clone --depth 1 --recurse-submodules --progress "$REPO_URL" "$REPO_DIR" 2>&1 | tee -a "$LOG_FILE"
+    git clone --depth 1 --filter=blob:none --single-branch --recurse-submodules --shallow-submodules --progress "$REPO_URL" "$REPO_DIR" 2>&1 | tee -a "$LOG_FILE"
 else
     cd "$REPO_DIR"
     if [[ -n "$(git status --porcelain)" ]]; then

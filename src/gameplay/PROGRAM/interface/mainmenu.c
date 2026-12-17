@@ -323,12 +323,14 @@ void UpdateGamePress()
 	}
 	if (status == "up_to_date" && bUpdateConfirmedCurrent)
 	{
-		// Second click after confirming up-to-date lets the player force-run the updater.
+		// Re-check GitHub without force-launching Terminal when already current.
 		bUpdateConfirmedCurrent = false;
-		StartGameUpdateInstall();
+		bUpdateCheckPendingClick = false;
+		bUpdateManualCheck = true;
+		ApplyGameUpdateStatus(GameUpdateStatus(1));
 		return;
 	}
-	// Trigger a fresh GitHub check; if a new commit is found, launch the updater immediately.
+	// Trigger a fresh GitHub check; launch the updater only if a newer commit is actually found.
 	bUpdateConfirmedCurrent = false;
 	bUpdateCheckPendingClick = true;
 	bUpdateManualCheck = true;

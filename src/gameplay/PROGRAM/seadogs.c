@@ -1736,7 +1736,8 @@ void GameOverMainMenu()
 		PauseParticles(true); //fix вылета у форта
 		SendMessage(&AIBalls, "l", MSG_MODEL_RELEASE);
 	}
-	PostEvent("LAi_event_GameOver", 100, "s", "MainMenu");
+	pchar.ReturnToMainMenu = 1;
+	GameOver("MainMenu");
 }
 
 void GameOverE()
@@ -1755,7 +1756,7 @@ void GameOverE()
 
 void GameOver(string sName)
 {
-    if (sName != "MainMenu" && GreatRecipe_ClaimDeath(nMainCharacterIndex)) return;
+    if (sName != "MainMenu" && sName != "mainmenu" && GreatRecipe_ClaimDeath(nMainCharacterIndex)) return;
 	ref mc;
 	int nSelect;
 	string sFileName;
@@ -1826,12 +1827,20 @@ void GameOver(string sName)
 			PlayStereoOGG("music_death");
 		break;
 		
+		case "MainMenu":
+			StartPictureAsVideo( "loading\Start_Loading.tga", 0.15 );
+		break;
+		
 		case "mainmenu":
-			StartPictureAsVideo( "loading\Start_Loading.tga", 3.5 );
+			StartPictureAsVideo( "loading\Start_Loading.tga", 0.15 );
 		break;
 	}
 	
 	reload_location_index = -1;
+	bLandInterfaceStart = false;
+	bAbordageStarted = false;
+	bCabinStarted = false;
+	bDeckBoatStarted = false;
 	
     DeleteSeaEnvironment();
 	

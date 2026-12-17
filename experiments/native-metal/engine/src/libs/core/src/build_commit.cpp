@@ -8,6 +8,9 @@
 #ifndef CORSAIRS_GIT_BASE
 #define CORSAIRS_GIT_BASE ""
 #endif
+#ifndef CORSAIRS_GIT_TREE
+#define CORSAIRS_GIT_TREE ""
+#endif
 
 namespace storm::game_updater
 {
@@ -29,15 +32,22 @@ bool IsValidSha40(const char *s)
 }
 } // namespace
 
-const char *InstalledGitCommit()
+const char *CompiledGitCommit()
 {
     static constexpr const char *kCommit = CORSAIRS_GIT_COMMIT;
     return IsValidSha40(kCommit) ? kCommit : "";
 }
 
-const char *InstalledGitBase()
+const char *CompiledGitBase()
 {
-    return IsValidSha40(CORSAIRS_GIT_BASE) ? CORSAIRS_GIT_BASE : "";
+    static constexpr const char *kBase = CORSAIRS_GIT_BASE;
+    return IsValidSha40(kBase) ? kBase : "";
+}
+
+const char *CompiledGitTree()
+{
+    static constexpr const char *kTree = CORSAIRS_GIT_TREE;
+    return IsValidSha40(kTree) ? kTree : "";
 }
 
 } // namespace storm::game_updater

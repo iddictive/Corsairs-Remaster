@@ -233,6 +233,8 @@ for name, known in LEGACY_TECHNIQUES.items():
 # Deliver both through the same transaction, retaining reviewed bootstrap
 # bytes and source snapshots rather than relying on a fresh public export.
 repo = root.parents[1]
+from build_info import FILENAME as BUILD_INFO_NAME, build_info_bytes
+build_info_payload = build_info_bytes(repo)
 launch_helpers = {
     "public_launcher.py": (root / "public_launcher.py", {
         "89aa9a965743798983d0b06e69f585edab0961c9a5fdbff265861b32e94e32f8",
@@ -261,6 +263,23 @@ for relative, (source, known, allow_create) in launch_helpers.items():
     changes[source] = (after, after)
     if before != after:
         changes[target] = (before, after)
+if sys.argv[6] != "1":
+    info_target = app / "Contents/Resources" / BUILD_INFO_NAME
+    if info_target.is_symlink():
+        raise RuntimeError(f"Linked launch helper: {info_target}")
+    info_before = info_target.read_bytes() if info_target.is_file() else None
+    state.admit(BUILD_INFO_NAME, info_before, build_info_payload, set(), create=True)
+    state.track(BUILD_INFO_NAME, build_info_payload)
+    if info_before != build_info_payload:
+        changes[info_target] = (info_before, build_info_payload)
+    if (root / ".cache/runtime").is_dir():
+        rt_info = root / ".cache/runtime" / BUILD_INFO_NAME
+        if not rt_info.is_symlink():
+            rt_before = rt_info.read_bytes() if rt_info.is_file() else None
+            runtime_state.admit(BUILD_INFO_NAME, rt_before, build_info_payload, set(), create=True)
+            runtime_state.track(BUILD_INFO_NAME, build_info_payload)
+            if rt_before != build_info_payload:
+                changes[rt_info] = (rt_before, build_info_payload)
 before, after = engine.read_bytes(), candidate.read_bytes()
 if sys.argv[6] == "1" and digest(before) != sys.argv[7]:
     raise RuntimeError("Installed predecessor changed; no app files changed.")

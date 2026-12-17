@@ -32,6 +32,11 @@ DITHER_PREFIXES = (
     "resource/textures/weather/",
     "resource/textures/lighting/",
 )
+PROTECTED_PREFIXES = (
+    "resource/models/seamlesssea/",
+    "resource/models/seamlessseachart/",
+    "resource/foam/seamlesssea/",
+)
 JUNK_EXTENSIONS = {".rar", ".exe", ".old", ".wrl", ".txx", ".bak", ".psd", ".max", ".pdb"}
 JUNK_FILENAMES = {"thumbs.db", ".ds_store", "desktop.ini"}
 DEDUP_MIN_BYTES = 64 * 1024
@@ -63,6 +68,32 @@ def collect_protected_paths() -> set[str]:
     if gm_manifest.is_file():
         for name in json.loads(gm_manifest.read_text()).get("files", {}):
             add(name)
+
+    gm_layout = ROOT / "src/gameplay/layout-assets.json"
+    if gm_layout.is_file():
+        for name in json.loads(gm_layout.read_text()).get("files", {}):
+            add(name)
+
+    ss_inventory = ROOT / "src/assets/islands/seamless-sea/manifest.json"
+    if ss_inventory.is_file():
+        ss = json.loads(ss_inventory.read_text())
+        map_geom = ss.get("map_geometry", {}).get("path")
+        if map_geom:
+            add(map_geom)
+        for reg_row in ss.get("regions", {}).values():
+            for f_row in reg_row.get("files", {}).values():
+                if isinstance(f_row, dict) and f_row.get("path"):
+                    add(f_row["path"])
+        for tex_name in ss.get("texture_inputs", {}):
+            add(tex_name)
+
+    ss_cached = CACHE / "seamless-sea/manifest.json"
+    if ss_cached.is_file():
+        sc = json.loads(ss_cached.read_text())
+        for tex_name in sc.get("texture_inputs", {}):
+            add(tex_name)
+        for f_name in sc.get("files", {}):
+            add(f_name)
 
     mat_staging = ROOT / "experiments/native-metal/materials/staging.json"
     if mat_staging.is_file():
@@ -99,10 +130,14 @@ def collect_protected_paths() -> set[str]:
             if idx != -1:
                 add(p[idx:])
 
-    # Porto Bello patched models and texture-compat probe fixtures
+    # Porto Bello patched models, worldmap patch, and texture-compat probe fixtures
     for fixed in (
+        "RESOURCE/MODELS/Locations/Town_PortoBello/PortoBello.gm",
+        "RESOURCE/MODELS/Locations/Town_PortoBello/PortoBello_sb.gm",
         "RESOURCE/MODELS/Locations/Town_PortoBello/Town/PortoBello.gm",
         "RESOURCE/MODELS/Locations/Town_PortoBello/Town/PortoBello_sb.gm",
+        "RESOURCE/MODELS/WorldMap/islands/islands_patch.ptc",
+        "RESOURCE/INI/seamless_sea.ini",
         "RESOURCE/Textures/leafPalms.tga.tx",
         "RESOURCE/Textures/sailLSCU1.tga.tx",
         "RESOURCE/Textures/back_plants.tga.tx",
@@ -251,6 +286,9 @@ def optimize_resources(
     protected = collect_protected_paths()
     before_bytes = tree_regular_bytes(resource_root)
 
+    def is_protected(rel_lower: str) -> bool:
+        return rel_lower in protected or rel_lower.startswith(PROTECTED_PREFIXES)
+
     # Phase 1: Remove confirmed junk and redundant WMV originals
     scan_rep = ProgressReporter("Scan junk & textures", step=(1, 3))
     junk_files = 0
@@ -262,7 +300,7 @@ def optimize_resources(
                 continue
             rel = p.relative_to(resources_dir).as_posix()
             rel_lower = rel.lower()
-            if rel_lower in protected:
+            if is_protected(rel_lower):
                 continue
             if is_junk_file(p, rel_lower, resources_dir):
                 sz = p.lstat().st_size
@@ -287,12 +325,12 @@ def optimize_resources(
                     continue
                 rel = p.relative_to(resources_dir).as_posix()
                 rel_lower = rel.lower()
-                if rel_lower in protected:
+                if is_protected(rel_lower):
                     continue
                 info = inspect_compressible_texture(p, rel_lower)
                 if info is not None:
                     kind, dst, dither = info
-                    if dst.relative_to(resources_dir).as_posix().lower() in protected:
+                    if is_protected(dst.relative_to(resources_dir).as_posix().lower()):
                         continue
                     candidates.append((p, dst, kind, dither))
 
@@ -372,7 +410,7 @@ def optimize_resources(
             if p.is_symlink():
                 continue
             rel_lower = p.relative_to(resources_dir).as_posix().lower()
-            if rel_lower in protected:
+            if is_protected(rel_lower):
                 continue
             sz = p.lstat().st_size
             if sz >= DEDUP_MIN_BYTES:

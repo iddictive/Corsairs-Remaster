@@ -1,7 +1,9 @@
+bool bExitToMainMenu = false;
 
 void InitInterface_gm(string iniName)
 {
 	GameInterface.title = "titleGameMenu";
+	bExitToMainMenu = false;
 
 	SetTimeScale(0.0);
 	locCameraSleep(true);
@@ -10,6 +12,7 @@ void InitInterface_gm(string iniName)
 
 	SendMessage(&GameInterface,"ls",MSG_INTERFACE_INIT,iniName);
 	SendMessage(&GameInterface,"lsls",MSG_INTERFACE_MSG_TO_NODE,"MB_DEBUG",0,"#Дебаг-меню");
+	SendMessage(&GameInterface,"lsls",MSG_INTERFACE_MSG_TO_NODE,"MB_MAINMENU",0,"#В главное меню");
 
 	SetEventHandler("InterfaceBreak","ProcessCancelExit",0);
 	SetEventHandler("exitCancel","ProcessCancelExit",0);
@@ -22,6 +25,7 @@ void InitInterface_gm(string iniName)
 	SetEventHandler("ResumeClick","ResumeClick",0);
 	SetEventHandler("OptionsClick","OptionsClick",0);
 	SetEventHandler("QuitClick","QuitClick",0);
+	SetEventHandler("MainMenuClick","MainMenuClick",0);
 	SetEventHandler("QuitProcess","QuitProcess",0);
 
 	SetEventHandler("ConfirmExitClick","ConfirmExitClick",0);
@@ -150,6 +154,7 @@ void IDoExit(int exitCode, bool bClear)
 	DelEventHandler("ResumeClick","ResumeClick");
 	DelEventHandler("OptionsClick","OptionsClick");
 	DelEventHandler("QuitClick","QuitClick");
+	DelEventHandler("MainMenuClick","MainMenuClick");
     DelEventHandler("QuitProcess","QuitProcess");
     
 	DelEventHandler("ConfirmExitClick","ConfirmExitClick");
@@ -284,6 +289,18 @@ void OptionsClick()
 
 void QuitClick()
 {
+	bExitToMainMenu = false;
+	SetFormatedText("CONFIRM_EXIT_TEXT", XI_ConvertString("Confirm_exit_from_menu"));
+	XI_WindowDisable("MAIN_WINDOW",true);
+	XI_WindowDisable("CONFIRM_EXIT_WINDOW",false);
+	XI_WindowShow("CONFIRM_EXIT_WINDOW", true);
+	SetCurrentNode("CONFIRM_EXIT_NO");
+}
+
+void MainMenuClick()
+{
+	bExitToMainMenu = true;
+	SetFormatedText("CONFIRM_EXIT_TEXT", XI_ConvertString("ConfirmExitMainMenu"));
 	XI_WindowDisable("MAIN_WINDOW",true);
 	XI_WindowDisable("CONFIRM_EXIT_WINDOW",false);
 	XI_WindowShow("CONFIRM_EXIT_WINDOW", true);
@@ -292,6 +309,13 @@ void QuitClick()
 
 void ConfirmExitClick()
 {
+	if (bExitToMainMenu)
+	{
+		DeleteEntitiesByType("scrshoter");
+		InterfaceStates.showGameMenuOnExit = false;
+		IDoExit(RC_INTERFACE_MAIN_MENU_EXIT, false);
+		return;
+	}
     PauseParticles(true); //fix вылета у форта
 	EngineLayersOffOn(false);
 	QuitProcess();
@@ -304,7 +328,10 @@ void ConfirmExitCancel()
     XI_WindowDisable("CONFIRM_EXIT_WINDOW",true);
 	XI_WindowShow("CONFIRM_EXIT_WINDOW",false);
 	XI_WindowDisable("MAIN_WINDOW",false);
-	SetCurrentNode("MB_EXITGAME");
+	if (bExitToMainMenu)
+		SetCurrentNode("MB_MAINMENU");
+	else
+		SetCurrentNode("MB_EXITGAME");
 }
 
 void ShowConfirmWindow(bool show)

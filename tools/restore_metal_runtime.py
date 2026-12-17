@@ -105,9 +105,11 @@ def restore(app):
     staging = Path(tempfile.mkdtemp(prefix='.restore-', dir=CACHE))
     for name in ('PROGRAM', 'RESOURCE', 'engine.ini', 'options', 'project.df'):
         clone(resources / name, staging / name)
+    if (resources / 'build-info.json').is_file():
+        clone(resources / 'build-info.json', staging / 'build-info.json')
     (staging / RECEIPT).write_text(json.dumps({'version': 1, 'files': {
         name: row for name, row in delivered.files.items()
-        if name != ENGINE and Path(name).parts[0].upper() in ('PROGRAM', 'RESOURCE')
+        if name != ENGINE and (name == 'build-info.json' or Path(name).parts[0].upper() in ('PROGRAM', 'RESOURCE'))
     }}, indent=2, sort_keys=True) + '\n')
     (staging / 'SAVE').mkdir()
     os.rename(staging, runtime)

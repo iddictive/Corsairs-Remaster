@@ -496,10 +496,12 @@ def package_resources(
     if inputs["shared_headers"].is_dir():
         copy_or_clone(inputs["shared_headers"], resources_dir / "resource/shared")
 
-    # Settings, launcher coordinator, and updater scripts
+    # Settings, launcher coordinator, updater scripts, and Git build metadata
     shutil.copy2(inputs["graphics_script"], resources_dir / "metal_graphics_settings.py")
     shutil.copy2(inputs["launcher_script"], resources_dir / "public_launcher.py")
     shutil.copy2(inputs["updater_script"], resources_dir / "update-corsairs.sh")
+    from build_info import FILENAME as BUILD_INFO_NAME, build_info_bytes
+    (resources_dir / BUILD_INFO_NAME).write_bytes(build_info_bytes(Path(__file__).resolve().parents[1]))
     rep.finish()
 
 

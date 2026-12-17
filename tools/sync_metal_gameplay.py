@@ -318,6 +318,19 @@ def apply_locked(changes, paths=None, source_set=None, assets=None):
     for relative, (previous, incoming) in app_managed.items():
         batch.update(gameplay_sources.backup_change(previous, incoming))
         batch[app_resources / relative] = (previous, incoming)
+    from build_info import FILENAME as BUILD_INFO_NAME, build_info_bytes
+    info_bytes = build_info_bytes(PROJECT)
+    rt_info_path = runtime_state.path(BUILD_INFO_NAME)
+    rt_info_before = rt_info_path.read_bytes() if rt_info_path.is_file() else None
+    runtime_state.admit(BUILD_INFO_NAME, rt_info_before, info_bytes, create=True)
+    runtime_state.track(BUILD_INFO_NAME, info_bytes)
+    batch[rt_info_path] = (rt_info_before, info_bytes)
+    if app_state is not None:
+        app_info_path = app_state.path(BUILD_INFO_NAME)
+        app_info_before = app_info_path.read_bytes() if app_info_path.is_file() else None
+        app_state.admit(BUILD_INFO_NAME, app_info_before, info_bytes, create=True)
+        app_state.track(BUILD_INFO_NAME, info_bytes)
+        batch[app_info_path] = (app_info_before, info_bytes)
     # plan already admitted canonical files against the loaded receipt. Reuse
     # that proposal instead of re-admitting old bytes against future hashes.
     batch[runtime_state.receipt] = runtime_state.change()

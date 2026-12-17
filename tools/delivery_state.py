@@ -100,6 +100,7 @@ NATIVE_RESOURCES = tuple("RESOURCE/techniques/" + name for name in TECHNIQUES) +
     "public_launcher.py",
     "metal_graphics_settings.py",
     "update-corsairs.sh",
+    "build-info.json",
     "RESOURCE/Textures/battle_interface/mast_repair.tga.tx",
     "RESOURCE/Textures/battle_interface/fire_mode.tga.tx",
     "RESOURCE/Textures/INTERFACES/PERKS/raking_fire.tga.tx",
@@ -342,12 +343,13 @@ def transact(changes: dict[Path, tuple[bytes | None, bytes]], app: Path | None =
 
 def record_export(app: Path, content: dict[str, bytes] | None = None, sources=None) -> None:
     """Record fresh produced bytes after nested signing, before the outer seal."""
-    state = DeliveryState(app / "Contents/Resources", app)
+    resources = app / "Contents/Resources"
+    state = DeliveryState(resources, app)
     if state.before is not None:
         raise RuntimeError("Export destination already has delivery state.")
     for name in (*NATIVE_RESOURCES, ENGINE):
         target = state.path(name)
-        if name == CHART_LAND_TEXTURE + ".tx" and not target.exists():
+        if name in (CHART_LAND_TEXTURE + ".tx", "build-info.json") and not target.exists():
             continue
         state.track(name, target.read_bytes())
     for name, incoming in (content or {}).items():
@@ -355,6 +357,22 @@ def record_export(app: Path, content: dict[str, bytes] | None = None, sources=No
         if current != incoming:
             raise RuntimeError(f"Stale exported gameplay source: {name}")
         state.track(name, current, source=(sources or {}).get(name))
+    if (resources / "RESOURCE/INI/seamless_sea.ini").is_file():
+        for fixed_rel in ("RESOURCE/INI/seamless_sea.ini", "RESOURCE/MODELS/WorldMap/islands/islands_patch.ptc"):
+            fp = state.path(fixed_rel)
+            if fp.is_file():
+                state.track(fixed_rel, fp.read_bytes())
+        for folder_rel, exts in (
+            ("RESOURCE/MODELS/SeamlessSea", (".gm",)),
+            ("RESOURCE/MODELS/SeamlessSeaChart", (".gm",)),
+            ("RESOURCE/foam/SeamlessSea", (".ini", ".tga", ".zap", ".aifg")),
+        ):
+            folder = resources / folder_rel
+            if folder.is_dir():
+                for child in sorted(folder.iterdir()):
+                    if child.is_file() and not child.is_symlink() and child.suffix.lower() in exts:
+                        rel = child.relative_to(resources).as_posix()
+                        state.track(rel, child.read_bytes())
     atomic_write(state.receipt, state.change()[1])
 
 

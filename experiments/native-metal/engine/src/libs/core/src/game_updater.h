@@ -5,7 +5,13 @@
 namespace storm::game_updater
 {
 
-// Signed 40-character lowercase Git commit SHA baked into metal-engine at build time,
+// Compile-time fallback Git metadata baked into build_commit.cpp.
+const char *CompiledGitCommit();
+const char *CompiledGitBase();
+const char *CompiledGitTree();
+
+// Effective 40-character lowercase Git commit SHA of the running bundle
+// (prefers Contents/Resources/build-info.json, falls back to CompiledGitCommit()),
 // or empty string when unavailable.
 const char *InstalledGitCommit();
 const char *InstalledGitBase();
@@ -15,7 +21,7 @@ const char *InstalledGitBase();
 // Returns one of:
 //   "checking"
 //   "up_to_date"
-//   "available:<7-char-sha>" only when main is a strict descendant
+//   "available:<7-char-sha>" only when main is strictly ahead of the installed build
 //   "error"
 std::string CheckStatus(bool force_refresh);
 

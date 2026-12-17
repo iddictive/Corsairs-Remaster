@@ -165,6 +165,7 @@ fi
 chmod +x "$bundle/Contents/MacOS/launch"
 /bin/cp "$root/update-corsairs.sh" "$bundle/Contents/Resources/update-corsairs.sh"
 chmod +x "$bundle/Contents/Resources/update-corsairs.sh"
+python3 "$repo/tools/build_info.py" --repo "$repo" -o "$bundle/Contents/Resources/build-info.json"
 /bin/cp -cR "$root/engine/src/libs/shared_headers/include/shared" "$bundle/Contents/Resources/resource/"
 
 use_seamless=0
