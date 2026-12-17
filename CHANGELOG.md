@@ -1,5 +1,25 @@
 # Changelog
 
+## 2026-12-16 · Seamless Sea, Stylized Chart, Multi-Zone Weather, Ordnance & Updater
+
+### Seamless Sea & 1:1 Caribbean Chart
+- Unified 1:1 coordinate frame (`[-1150..+1150]`) across 3D `SeamlessSea` (`Mainland` + 18 island bodies), `WorldMap`, and the `N` paper map (`MapBest.c`, `world_map_resources.cpp`), with an engraved 17th-century parchment `map-seamless.tga.tx` (`2048x2048`) showing every harbor, cape, and heraldic shield without overlap.
+- Eliminated detached harbor apron islands (including off Belize) and reinforced all 19 `SeamlessSeaChart` landmasses with watertight coastal walls and interior floors; scaled `2048x2048` depth-grid padding dynamically for the `Mainland` span and disabled legacy distance immersion under `SeaAtlas`.
+- Transformed `.grs` jungle foliage through full 2D affine region poses across all 7 Mainland cities plus Cuba and Hispaniola, and added procedural inland forest coverage across Mainland hills.
+
+### Synchronized Multi-Zone Weather (`WorldMap` <-> `3D Sea`)
+- `WdmSea` (`48x48` mesh) and `WdmWeatherRegions` project all 12 `storm_weather::Engine` fronts onto the WorldMap with regional water tinting, wind-drifting ripple UVs, `Wave001.tga` open-water whitecaps, wind-slanted `WdmRain` curtains, convective `WdmClouds`, `WdmLightning`, open-sea fog, and coastal harbor mist.
+- Added seasonal **Cape Verde hurricane & tropical-wave corridors** (`June–November`, peaking `August–October`) tracking ESE -> WNW from the Lesser Antilles across the Greater Antilles toward Belize and the Yucatan Channel with cyclonic counter-clockwise tangential wind inflow and hurricane eye/eyewall structure.
+- Added **orographic windward uplift and leeward shelter** across high-relief Caribbean cordilleras (`Cuba`, `Hispaniola`, `Jamaica`, `Puerto Rico`, `Guadeloupe`, `Dominica`, `Martinique`, `Mainland`) and sheltered mist-retaining bays (`Beliz`, `Maracaibo`, `Guadeloupe` Basse-Terre, `Port-au-Prince`/Gonâve, `Santiago`, `PortoBello`).
+
+### Ordnance, Combat Laser (`KEY_9`) & HUD
+- Player-steered missiles feature parabolic gravity droop, 2nd-order `WASD` rotational inertia with physical `maxG` caps (`24G..95G`), retained control across overlays and the `N` map, live compass tracking with `"м/с"` speed and `"Перегрузка: X.XG"`, and a rotated missile marker on the `N` map.
+- Restored and tuned the **Combat Laser** on hotkey **`9`** (`Phonk_Laser`, `Sea.Phonk.Weapon = 6`) with HUD charge icon and live beam/contact telemetry, responsive class-scaled thermal hull/crew/sail cutting, unlimited beam-history compaction (`MaxCutRecords` stall fix), sustained discharge audio, and charred structural hull cleavage on crippled (`<= 25% HP`) and sinking `DEAD` wrecks.
+
+### Menus, Packaging & Auto-Updater
+- Added inline **Debug Menu** and **Return to Main Menu** (with confirmation dialog) directly inside the `Esc` pause menu main button column.
+- Embedded `build-info.json` (`git_commit`, `git_base`, `git_tree`, 64 `ancestors`) across stage/install/sync/export so `game_updater.cpp` accurately recognizes up-to-date local builds, strips `com.apple.quarantine` on `update-corsairs.command`, performs a `< 1s` `git ls-remote` preflight check + blobless `--filter=blob:none` fetch in `update-corsairs.sh`, records `SeamlessSea` receipts in DMG exports, and defaults `package_metal_release.py` to fast multi-threaded `ULFO` (`LZFSE`) compression.
+
 ## 2026-12-07 · local Mac patch
 
 - Hull contact foam stays visible along the waterline across waves and the ship wake remains visible in storms.

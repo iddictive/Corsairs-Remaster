@@ -1558,6 +1558,20 @@ ref GetCurrentCharge()
 			else if (CheckAttribute(&Sea, "Phonk.NuclearReload"))
 				BattleInterface.textinfo.Powder.text = "Перезарядка: " + FloatToString(stf(Sea.Phonk.NuclearReload), 1) + " с";
 		}
+		else if (CheckAttribute(&Sea, "Phonk.Weapon") && sti(Sea.Phonk.Weapon) == 6)
+		{
+			BI_intNRetValue[0] = -6;
+			BattleInterface.textinfo.Ammo.text = "9: Боевой лазер";
+			int laserRange = 3000;
+			if (CheckAttribute(&Sea, "Phonk.MissileRange") && sti(Sea.Phonk.MissileRange) > 0)
+				laserRange = sti(Sea.Phonk.MissileRange);
+			if (CheckAttribute(&Sea, "Phonk.LaserContact") && sti(Sea.Phonk.LaserContact) != 0)
+				BattleInterface.textinfo.Powder.text = "Излучение: распил цели";
+			else if (CheckAttribute(&Sea, "Phonk.LaserActive") && sti(Sea.Phonk.LaserActive) != 0)
+				BattleInterface.textinfo.Powder.text = "Излучение (" + laserRange + " м)";
+			else
+				BattleInterface.textinfo.Powder.text = "Дальность: " + laserRange + " м  [ЛКМ: луч]";
+		}
 		else if (CheckAttribute(&Sea, "Phonk.Weapon") && sti(Sea.Phonk.Weapon) == 8)
 		{
 			BI_intNRetValue[0] = -8;

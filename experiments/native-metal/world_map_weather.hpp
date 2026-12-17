@@ -185,18 +185,28 @@ class WdmWeatherRegions final : public WdmRenderObject
             weather->GetWeatherAt(anchor.x, anchor.z, rain, storm, coverage);
             windSpeed = weather->GetWindAt(anchor.x, anchor.z, windDir);
 #endif
+            const float wLen = std::sqrt(windDir.x * windDir.x + windDir.z * windDir.z);
+            const float wx = wLen > 1e-4f ? windDir.x / wLen : -0.85f;
+            const float wz = wLen > 1e-4f ? windDir.z / wLen : 0.52f;
+            const float worldSpan = (wdmObjects && wdmObjects->worldSizeX > 0.f)
+                ? std::min(wdmObjects->worldSizeX, wdmObjects->worldSizeZ)
+                : 2300.f;
+            const auto oro = storm_weather::evaluateOrography(anchor.x, anchor.z, wx, wz, worldSpan);
             const float frontMist = sampleMistFronts(anchor.x, anchor.z);
-            // High gale winds disperse fair-weather morning mist, whereas rain & mist fronts thicken it
-            const float windCalm = 1.f - 0.55f * std::clamp((windSpeed - 12.f) / 16.f, 0.f, 1.f);
+            // Sheltered leeward bays (Beliz, Maracaibo, Guadeloupe, Gonave) retain thicker coastal mist,
+            // while exposed windward capes disperse fair-weather mist faster under brisk trade winds.
+            const float windCalm = std::clamp(
+                1.f - 0.55f * std::clamp((windSpeed - 12.f) / 16.f, 0.f, 1.f) +
+                0.28f * oro.leeShelter - 0.16f * oro.windwardUplift,
+                0.20f, 1.25f);
+            const float shelteredMist = (0.22f * oro.bayMistRetention + 0.10f * oro.leeShelter) *
+                (1.f - 0.65f * std::clamp(storm, 0.f, 1.f));
             const float intensity = std::clamp(
-                baseDiurnal * windCalm + 0.62f * frontMist + 0.34f * rain + 0.16f * std::max(0.f, coverage - 0.42f),
-                0.f, 0.82f);
+                baseDiurnal * windCalm + shelteredMist + 0.62f * frontMist + 0.34f * rain +
+                0.16f * std::max(0.f, coverage - 0.42f),
+                0.f, 0.86f);
             if (intensity < 0.07f)
                 continue;
-
-            const float wLen = std::sqrt(windDir.x * windDir.x + windDir.z * windDir.z);
-            const float wx = wLen > 1e-4f ? windDir.x / wLen : 0.f;
-            const float wz = wLen > 1e-4f ? windDir.z / wLen : 1.f;
 
             for (unsigned layer = 0; layer < 3; ++layer)
             {
@@ -326,6 +336,12 @@ class WdmWeatherRegions final : public WdmRenderObject
                 if (cdx * cdx + cdz * cdz > 1350.f * 1350.f)
                     continue;
 
+                const float worldSpan = (wdmObjects && wdmObjects->worldSizeX > 0.f)
+                    ? std::min(wdmObjects->worldSizeX, wdmObjects->worldSizeZ)
+                    : 2300.f;
+                const auto oro = storm_weather::evaluateOrography(cx, cz, windX, windZ, worldSpan);
+                const float oroRainGain = std::clamp(1.f + 0.32f * oro.windwardUplift - 0.22f * oro.leeShelter, 0.65f, 1.38f);
+
                 const CVECTOR center(cx, 11.5f, cz);
                 CVECTOR toCam = camera - center;
                 CVECTOR axisX = toCam ^ axisY;
@@ -337,7 +353,7 @@ class WdmWeatherRegions final : public WdmRenderObject
 
                 const float coreWeight = 1.f - baseRad * baseRad;
                 const float pulse = 0.78f + 0.22f * std::sin(t * 2.1f + noise(front.id, 603 + s * 4) * 6.2831853f);
-                const float alphaF = std::clamp(front.rain * rainVisibility * coreWeight * pulse * 0.58f, 0.f, 0.68f);
+                const float alphaF = std::clamp(front.rain * oroRainGain * rainVisibility * coreWeight * pulse * 0.58f, 0.f, 0.72f);
                 const uint32_t alpha = static_cast<uint32_t>(alphaF * 255.f);
                 if (alpha < 5u)
                     continue;
@@ -453,27 +469,43 @@ class WdmWeatherRegions final : public WdmRenderObject
         // Multi-zone cloud decks (y = 22.8..25.4)
         unsigned cloudCount = 0;
         const float t = static_cast<float>(animationSeconds);
+        const float worldSpan = (wdmObjects && wdmObjects->worldSizeX > 0.f)
+            ? std::min(wdmObjects->worldSizeX, wdmObjects->worldSizeZ)
+            : 2300.f;
         for (unsigned slot = 0; slot < storm_weather::Engine::frontCount; ++slot)
         {
             if (!frontValid[slot])
                 continue;
             const auto &front = fronts[slot];
+            const float fwx = std::sin(front.windAngle);
+            const float fwz = std::cos(front.windAngle);
+            // Cyclonic storms spin counter-clockwise in the Northern Hemisphere.
+            const float swirlDir = (front.storm >= 0.35f) ? -1.f : ((slot & 1u) ? 1.f : -1.f);
+            const float swirlRate = (front.storm >= 0.35f) ? (0.024f + 0.045f * front.storm) : 0.012f;
             for (unsigned puff = 0; puff < puffs; ++puff)
             {
+                const float baseNoise = noise(front.id, puff * 4 + 1);
+                const float radial = (front.storm >= 0.65f)
+                    ? (0.14f + std::sqrt(baseNoise) * 0.58f)
+                    : (std::sqrt(baseNoise) * 0.70f);
                 const float angle = noise(front.id, puff * 4) * 6.2831853f +
-                                    0.012f * t * (0.4f + front.storm) * ((puff & 1u) ? 1.f : -1.f);
-                const float radial = std::sqrt(noise(front.id, puff * 4 + 1)) * .70f;
+                                    swirlRate * t * (0.4f + front.storm) * ((front.storm >= 0.35f) ? swirlDir : ((puff & 1u) ? 1.f : -1.f));
                 auto &r = cloudRects[cloudCount++];
-                const float layerY = 23.0f + 2.2f * noise(front.id, puff * 4 + 2);
-                r.vPos = CVECTOR(front.x + std::sin(angle) * radial * front.radius, layerY,
-                                 front.z + std::cos(angle) * radial * front.radius);
+                const float px = front.x + std::sin(angle) * radial * front.radius;
+                const float pz = front.z + std::cos(angle) * radial * front.radius;
+                const auto oro = storm_weather::evaluateOrography(px, pz, fwx, fwz, worldSpan);
+                const float oroCoverGain = std::clamp(1.f + 0.20f * oro.windwardUplift - 0.12f * oro.leeShelter, 0.78f, 1.24f);
+                const float layerY = 23.0f + 2.2f * noise(front.id, puff * 4 + 2) + 0.9f * oro.windwardUplift;
+                r.vPos = CVECTOR(px, layerY, pz);
                 r.fSize = front.radius * (.26f + .10f * noise(front.id, puff * 4 + 2));
                 r.fAngle = noise(front.id, puff * 4 + 3) * 6.2831853f +
-                           t * (0.018f + 0.025f * front.storm) * ((puff & 1u) ? 1.f : -1.f);
+                           t * (0.018f + 0.032f * front.storm) * ((front.storm >= 0.35f) ? swirlDir : ((puff & 1u) ? 1.f : -1.f));
                 r.dwSubTexture = puff % 4;
-                const uint32_t alpha = uint32_t(255.f * opacity * front.coverage * (1.f - radial * radial));
+                const float puffCover = std::clamp(front.coverage * oroCoverGain, 0.f, 1.f);
+                const uint32_t alpha = uint32_t(255.f * opacity * puffCover * (1.f - radial * radial));
                 const float core = 1.f - radial * radial;
-                const uint32_t shade = uint32_t(245.f - (95.f * front.rain + 34.f * front.storm) * core);
+                const float effectiveRain = std::clamp(front.rain * (1.f + 0.25f * oro.windwardUplift), 0.f, 1.f);
+                const uint32_t shade = uint32_t(245.f - (95.f * effectiveRain + 34.f * front.storm) * core);
                 const uint32_t size = uint32_t(255.f * std::clamp((r.fSize - 40.f) / 200.f, 0.f, 1.f));
                 r.dwColor = (alpha << 24) | (shade << 16) | size;
             }

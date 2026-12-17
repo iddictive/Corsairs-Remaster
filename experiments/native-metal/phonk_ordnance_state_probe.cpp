@@ -12,6 +12,7 @@
 using entid_t = uint64_t;
 #include "phonk_ordnance.hpp"
 #include "ship_hull_cleave_policy.hpp"
+#include "ship_hull_damage_bridge.hpp"
 
 int main()
 {
@@ -175,6 +176,32 @@ int main()
         const float yawAfterCoast = std::atan2(vel.x, vel.z);
         assert(yawAfterCoast > yawAtRelease + 0.02f);
         assert(yawVel > 0.01f && yawVel < heldYawVel * 0.55f);
+    }
+
+    // 8. Laser MaxCutRecords (512 samples) beam-history compaction invariant:
+    //    - Saturating 512 finite beam samples alongside permanent planar hull cleavage splits
+    //      must evict oldest finite beam records while preserving planar cleavage splits intact.
+    {
+        struct DummyCut { std::vector<storm_hull_damage::BeamSample> beams; };
+        std::vector<DummyCut> cuts;
+        cuts.push_back(DummyCut{{}});
+        cuts.push_back(DummyCut{{}});
+        for (int i = 0; i < 60; ++i) {
+            cuts.push_back(DummyCut{std::vector<storm_hull_damage::BeamSample>(8)});
+        }
+        assert(storm_hull_damage::cutHistoryCost(cuts) == storm_hull_damage::MaxCutRecords);
+        assert(!storm_hull_damage::canAppendCut(cuts, 8));
+
+        const unsigned incomingCost = storm_hull_damage::cutRecordCost(8);
+        const unsigned targetBudget = storm_hull_damage::MaxCutRecords - incomingCost - 64u;
+        while (!storm_hull_damage::canAppendCut(cuts, 8) ||
+               storm_hull_damage::cutHistoryCost(cuts) > targetBudget) {
+            const auto it = std::find_if(cuts.begin(), cuts.end(), [](const auto &c) { return !c.beams.empty(); });
+            assert(it != cuts.end());
+            cuts.erase(it);
+        }
+        assert(storm_hull_damage::canAppendCut(cuts, 8));
+        assert(cuts.size() >= 2 && cuts[0].beams.empty() && cuts[1].beams.empty());
     }
 
     std::printf("All phonk_ordnance state invariants passed.\n");

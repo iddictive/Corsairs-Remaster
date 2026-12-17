@@ -5573,7 +5573,7 @@ void SHIP::ExecutePhonkOrdnance(uint32_t deltaTime)
         // an off/on toggle entirely inside paused menus, with no Execute between.
         const auto *mode = pSea->AttributesPointer->GetAttributeClass("Phonk");
         state.weapon = mode ? mode->GetAttributeAsDword("Weapon", 7) : 7;
-        if (state.weapon != 0 && state.weapon != 7 && state.weapon != 8) state.weapon = 7;
+        if (state.weapon != 0 && state.weapon != 6 && state.weapon != 7 && state.weapon != 8) state.weapon = 7;
     }
     // No whole simulation millisecond: neither launch nor flight/damage advances.
     if (!deltaTime) {
@@ -5589,6 +5589,7 @@ void SHIP::ExecutePhonkOrdnance(uint32_t deltaTime)
     }
     if (active)
     {
+        if (activated("Phonk_Laser")) state.weapon = 6;
         if (activated("Phonk_Nuclear")) state.weapon = 7;
         if (activated("Phonk_Harpoon")) state.weapon = 8;
     }

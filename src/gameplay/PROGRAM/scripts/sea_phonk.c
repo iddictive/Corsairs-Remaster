@@ -209,6 +209,12 @@ void SeaPhonk_InitControls()
         MapControlToGroup("Phonk_Harpoon", "Sailing1Pers");
         MapControlToGroup("Phonk_Harpoon", "BattleInterfaceControls");
     }
+    if (!CheckAttribute(&objControlsState, "keygroups.Sailing3Pers.Phonk_Laser"))
+    {
+        CI_CreateAndSetControls("Sailing3Pers", "Phonk_Laser", CI_GetKeyCode("KEY_9"), 0, true);
+        MapControlToGroup("Phonk_Laser", "Sailing1Pers");
+        MapControlToGroup("Phonk_Laser", "BattleInterfaceControls");
+    }
     if (!CheckAttribute(&objControlsState, "keygroups.Sailing3Pers.Phonk_HarpoonRelease"))
     {
         CI_CreateAndSetControls("Sailing3Pers", "Phonk_HarpoonRelease", CI_GetKeyCode("KEY_C"), 0, true);
@@ -591,9 +597,16 @@ int SeaPhonk_ApplyHullCut(ref target, int owner, float fraction, int fatal, int 
     if (applyPartialDamage <= 0 || (sti(target.index) == owner && !allowOwner)) return 1;
     float multiplier = Ship_HullDamageMultiplier(target, owner);
     if (multiplier <= 0.0) return 1;
-    float damage = GetCharacterShipHP(target) * Clampf(fraction);
+    float maxHP = GetCharacterShipHP(target);
+    float damage = maxHP * Clampf(fraction);
     float limit = stf(target.Ship.HP) * 0.5 / multiplier;
+    float minFinish = maxHP * 0.06 / multiplier;
+    if (limit < minFinish) limit = minFinish;
     if (damage > limit) damage = limit;
+    if (!nuclear)
+    {
+        Ship_ApplyCrewHitpoints(target, Ship_AmmoCrewLoss(target, 16.0 * Clampf(fraction)));
+    }
     if (nuclear) Ship_ApplyProjectileHullHitpoints(target, damage, damageOwner, betrayal);
     else Ship_ApplyHullHitpoints(target, damage, KILL_BY_BALL, owner);
     return 1;

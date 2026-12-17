@@ -24,9 +24,72 @@ extern "C" bool StormMetalSceneLight(void *, uint64_t, const storm_render::Light
 
 namespace
 {
-constexpr float beamCutRadius = .24f;
-constexpr float beamDepthPerSecond = 48.f;
-constexpr float beamClothDose = 2.f;
+constexpr float beamCutRadius = .32f;
+constexpr float beamDepthPerSecond = 56.f;
+constexpr float beamClothDose = 2.6f;
+
+template <class LaserStateT, class QueueT>
+bool compactLegacyBeamHistory(LaserStateT &state, const QueueT &queue, std::size_t incomingSamples,
+                              ATTRIBUTES *character, const char *modelName)
+{
+    if (state.materialReady || storm_hull_damage::canAppendCut(state.cuts, incomingSamples)) return true;
+    if (queue.active.has_value() || !queue.requests.empty()) return false;
+    const unsigned incomingCost = storm_hull_damage::cutRecordCost(incomingSamples);
+    if (incomingCost > storm_hull_damage::MaxCutRecords) return false;
+    const unsigned targetBudget = storm_hull_damage::MaxCutRecords > incomingCost + 64u
+        ? (storm_hull_damage::MaxCutRecords - incomingCost - 64u)
+        : (storm_hull_damage::MaxCutRecords - incomingCost);
+    const std::size_t oldSize = state.cuts.size();
+    bool removedAny = false;
+    while (!storm_hull_damage::canAppendCut(state.cuts, incomingSamples) ||
+           storm_hull_damage::cutHistoryCost(state.cuts) > targetBudget)
+    {
+        const auto it = std::find_if(state.cuts.begin(), state.cuts.end(),
+                                     [](const auto &c) { return !c.beams.empty(); });
+        if (it == state.cuts.end()) break;
+        state.cuts.erase(it);
+        removedAny = true;
+    }
+    if (removedAny)
+    {
+        const auto newSize = unsigned(state.cuts.size());
+        for (auto &binding : state.bindings)
+        {
+            if (binding.planes == unsigned(oldSize)) binding.planes = newSize;
+            if (binding.restoreCount == unsigned(oldSize)) binding.restoreCount = newSize;
+        }
+        if (character)
+        {
+            if (auto *shipAttr = character->GetAttributeClass("Ship"))
+            {
+                if (auto *oldSaved = shipAttr->GetAttributeClass("PhonkLaserCuts"))
+                    shipAttr->DeleteAttributeClassX(oldSaved);
+                auto *saved = shipAttr->VerifyAttributeClass("PhonkLaserCuts");
+                if (modelName) saved->SetAttribute("model", modelName);
+                saved->SetAttributeUseFloat("remaining", state.remaining);
+                for (std::size_t idx = 0; idx < state.cuts.size(); ++idx)
+                {
+                    const auto &c = state.cuts[idx];
+                    auto *entry = saved->VerifyAttributeClass("c" + std::to_string(idx));
+                    entry->SetAttributeUseFloat("x", c.normal.x);
+                    entry->SetAttributeUseFloat("y", c.normal.y);
+                    entry->SetAttributeUseFloat("z", c.normal.z);
+                    entry->SetAttributeUseFloat("d", c.distance);
+                    entry->SetAttributeUseDword("charred", c.charred);
+                    entry->SetAttributeUseFloat("gx", c.grain.x);
+                    entry->SetAttributeUseFloat("gy", c.grain.y);
+                    entry->SetAttributeUseFloat("gz", c.grain.z);
+                    entry->SetAttributeUseFloat("roughness", c.roughness);
+                    entry->SetAttributeUseFloat("spacing", c.spacing);
+                    entry->SetAttributeUseFloat("phase", c.phase);
+                    entry->SetAttributeUseDword("kind", c.beams.empty() ? 0 : 1);
+                    storm_hull_damage::writeBeamSamples(entry, c.beams);
+                }
+            }
+        }
+    }
+    return storm_hull_damage::canAppendCut(state.cuts, incomingSamples);
+}
 
 // One receiver snapshot is shared by every fragment/event in this frame. It is
 // captured through the ordinary Clip owner, so released nodes, collision flags
@@ -674,7 +737,8 @@ bool SHIP::ApplyPhonkLaserCut(const storm::ship::phonk::LaserPlane &plane, bool 
     if (!bMounted || !GetACharacter() || !GetModel() ||
         !storm_ship_laser::valid(cutField(plane)) || !finite(plane.normal) ||
         std::abs((~plane.normal) - 1.f) > .002f || !finite(fragmentImpulse) ||
-        (!phonkLaser.materialReady&&!storm_hull_damage::canAppendCut(phonkLaser.cuts, plane.beams.size())) || !EnsureCutFragments()) return false;
+        (!phonkLaser.materialReady && !compactLegacyBeamHistory(phonkLaser, phonkLaserWork, plane.beams.size(), GetACharacter(), cShipIniName)) ||
+        !EnsureCutFragments()) return false;
     unsigned reserved = (phonkLaser.materialReady?0:storm_hull_damage::cutHistoryCost(phonkLaser.cuts)) +
         storm_hull_damage::cutRecordCost(plane.beams.size());
     for (const auto &pending : phonkLaserWork.requests)
@@ -1143,6 +1207,8 @@ bool SHIP::ApplyPhonkLaserCutNow(const storm::ship::phonk::LaserPlane &plane, bo
     using namespace storm::ship::phonk;
     for (const auto &beam : plane.beams)
         if (!storm_hull_damage::validPhysicalBeam(beam)) return false;
+    if (!restoring && !phonkLaser.materialReady)
+        compactLegacyBeamHistory(phonkLaser, phonkLaserWork, plane.beams.size(), GetACharacter(), cShipIniName);
     if (!storm_ship_laser::valid(cutField(plane)) || !finite(plane.normal) || !std::isfinite(plane.distance) ||
         std::abs((~plane.normal) - 1.f) > .002f ||
         (!phonkLaser.materialReady&&!storm_hull_damage::canAppendCut(phonkLaser.cuts, plane.beams.size())))
@@ -1443,13 +1509,34 @@ bool SHIP::ApplyPhonkLaserCutNow(const storm::ship::phonk::LaserPlane &plane, bo
             core.Send_Message(sailors, "laffffl", MSG_PEOPLES_ON_SHIP_HULLCUT,
                 GetACharacter(), plane.normal.x, plane.normal.y, plane.normal.z,
                 plane.beams.empty() ? plane.distance : float(phonkLaser.cuts.size() - 1), int32_t(plane.beams.empty() ? plane.charred : phonkLaser.materialReady?3:2));
+        float effectiveDamageFraction = removed;
+        CVECTOR thermalHitWorld = modelWorld.Pos();
+        float deliveredThermalSeconds = 0.f;
+        const bool isLaserBeamCut = plane.charred && plane.laserGlow && !plane.beams.empty();
         if(plane.charred&&!plane.beams.empty()){
             const auto deepest=std::max_element(plane.beams.begin(),plane.beams.end(),[](const auto&a,const auto&b){return a.depth<b.depth;});
             float depth=0.f;for(const auto&beam:plane.beams)depth+=beam.depth;
             const auto&start=deepest->start;
-            IgniteShipFire(modelWorld*CVECTOR(start[0],start[1],start[2]),std::min(1.f,depth*.2f),sourceOwner,false);
+            thermalHitWorld = modelWorld*CVECTOR(start[0],start[1],start[2]);
+            IgniteShipFire(thermalHitWorld,std::min(1.f,depth*.24f),sourceOwner,false);
+            if (isLaserBeamCut)
+            {
+                deliveredThermalSeconds = std::clamp(depth / beamDepthPerSecond, 0.f, 0.5f);
+                const float maxHP = std::max(400.f, GetAShip() ? GetAShip()->GetAttributeAsFloat("HP", 1200.f) : 1200.f);
+                const float thermalDamage = (620.f + 0.045f * maxHP) * deliveredThermalSeconds;
+                effectiveDamageFraction = std::max(removed, std::clamp(thermalDamage / maxHP, 0.f, 0.45f));
+            }
         }
-        PublishHullCut(payPartialDamage ? removed : 0.f, plane.charred);
+        saved->SetAttributeUseFloat("lastFraction", effectiveDamageFraction);
+        PublishHullCut(payPartialDamage ? effectiveDamageFraction : 0.f, plane.charred);
+        if (isLaserBeamCut && bMounted && GetACharacter() && GetModel())
+        {
+            const float maxHP = std::max(400.f, GetAShip() ? GetAShip()->GetAttributeAsFloat("HP", 1200.f) : 1200.f);
+            const float nominalThermal = maxHP * effectiveDamageFraction;
+            const float wreckThermalKe = isDead() ? (nominalThermal / 0.0018f) : 0.f;
+            AccumulateHullZoneStress(thermalHitWorld, nominalThermal, wreckThermalKe,
+                sourceOwner, attacker, true, std::min(0.42f, deliveredThermalSeconds * 1.5f), true);
+        }
     }
     return true;
 #else
@@ -2153,10 +2240,14 @@ void SHIP::ExecutePhonkLaser(uint32_t deltaTime)
             field.normal = CVECTOR(direction[0], direction[1], direction[2]);
             field.charred = true;
             field.laserGlow = true;
-            // A permanently full receiver must not retain this shooter's dose
-            // forever and disable every later target. Temporary queue/fragment
-            // pressure still retains the pending dose for its original owner.
-            if (!receiver->phonkLaser.materialReady&&!storm_hull_damage::canAppendCut(receiver->phonkLaser.cuts, field.beams.size()))
+            // A permanently full receiver (all planar cleavage slots occupied)
+            // must not retain this shooter's dose forever. Finite beam history
+            // compacts once the receiver's async worker is idle.
+            if (!receiver->phonkLaser.materialReady &&
+                !compactLegacyBeamHistory(receiver->phonkLaser, receiver->phonkLaserWork, field.beams.size(),
+                                          receiver->GetACharacter(), receiver->cShipIniName) &&
+                std::none_of(receiver->phonkLaser.cuts.begin(), receiver->phonkLaser.cuts.end(),
+                             [](const auto &c) { return !c.beams.empty(); }))
                 return true;
             return receiver->ApplyPhonkLaserCut(field, false, owner, GetACharacter());
         }
@@ -2251,6 +2342,8 @@ void SHIP::ExecutePhonkLaser(uint32_t deltaTime)
     phonkLaser.charge = 1.f;
     auto *mode = pSea->AttributesPointer->VerifyAttributeClass("Phonk");
     mode->SetAttributeUseFloat("LaserCharge", phonkLaser.charge);
+    mode->SetAttributeUseDword("LaserActive", 0);
+    mode->SetAttributeUseDword("LaserContact", 0);
     if (shipSubmerged)
     {
         phonkLaser.stroke.reset();
@@ -2260,17 +2353,17 @@ void SHIP::ExecutePhonkLaser(uint32_t deltaTime)
         phonkLaser.beamAge = 1.f;
         phonkLaser.contact = 0; phonkLaser.burn = 0.f;
         phonkLaser.fragment = {};
-        phonkLaser.triggerAge = phonkLaser.sampleClock = 0.f;
+        phonkLaser.triggerAge = phonkLaser.sampleClock = phonkLaser.soundAge = 0.f;
         return;
     }
-    if (!held) phonkLaser.triggerAge = 0.f;
+    if (!held) { phonkLaser.triggerAge = 0.f; phonkLaser.soundAge = 0.f; }
     if (!held&&!phonkLaser.stroke)
     {
         commitBeam();
         phonkLaser.sampledRay.reset();
         phonkLaser.contact = 0; phonkLaser.burn = 0.f;
         phonkLaser.fragment = {};
-        phonkLaser.triggerAge = phonkLaser.sampleClock = 0.f;
+        phonkLaser.triggerAge = phonkLaser.sampleClock = phonkLaser.soundAge = 0.f;
         return;
     }
     if (!phonkLaser.rays.empty()) phonkLaser.beamAge = 0.f;
@@ -2471,17 +2564,25 @@ void SHIP::ExecutePhonkLaser(uint32_t deltaTime)
     phonkLaser.rays.clear();
     if (!aimed)
     { if(phonkLaser.stroke)drainStroke();commitBeam(); phonkLaser.sampledRay.reset();phonkLaser.beamAge = 1.f; phonkLaser.contact = 0; phonkLaser.fragment = {}; phonkLaser.burn = 0.f; phonkLaser.sampleClock = 0.f; return; }
+    const bool hasSolidContact = (target != nullptr) || (worldTarget != 0) || bool(ray.fragment) || bool(ray.cloth);
+    mode->SetAttributeUseDword("LaserActive", held ? 1 : 0);
+    mode->SetAttributeUseDword("LaserContact", (held && hasSolidContact) ? 1 : 0);
     phonkLaser.beamAge = 0.f;
     phonkLaser.muzzle = GetModel()->mtx * ray.muzzle;
-    if (phonkLaser.triggerAge == 0.f) {
+    const bool changedContact=phonkLaser.contact!=ray.target||phonkLaser.contactWorld!=ray.worldTarget;
+    const bool pulseDischargeSound = (phonkLaser.triggerAge == 0.f) ||
+        (held && hasSolidContact && (phonkLaser.soundAge >= 1.15f || (changedContact && phonkLaser.soundAge >= 0.38f)));
+    if (pulseDischargeSound) {
+        phonkLaser.soundAge = 0.f;
         if (const auto sound = core.GetEntityId("sound"))
             core.Send_Message(sound, "lsllllllfff", MSG_SOUND_PLAY, "phonk_laser_fire", SOUND_WAV_3D,
                 VOLUME_FX, false, false, false, 0, phonkLaser.muzzle.x, phonkLaser.muzzle.y, phonkLaser.muzzle.z);
+    } else {
+        phonkLaser.soundAge += seconds;
     }
     phonkLaser.triggerAge += seconds;
     phonkLaser.endpoint = ray.endpoint;
     phonkLaser.rays.push_back(ray);
-    const bool changedContact=phonkLaser.contact!=ray.target||phonkLaser.contactWorld!=ray.worldTarget;
     if(changedContact||ray.fragment||ray.cloth){previousRay.reset();phonkLaser.sampledRay.reset();}
     const auto previousFragment = phonkLaser.fragment;
     phonkLaser.fragment=ray.fragment;

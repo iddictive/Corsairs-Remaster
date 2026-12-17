@@ -18,7 +18,7 @@ Do **not** dump completed logs or long historical readbacks here.
 | `DEVX-01` | DevX / Tooling | `done` | Clean SHA-256 fingerprinted `run.sh` (`launch`/`stage`/`build`/`install`/`run`/`dev`/`hmr`, `--seamless`, `-v`, `--force`) with zero backup spam | [DEVX-01](active/DEVX-01-clean-fast-run-sh.md) |
 | `EX-01` | Ordnance Submodule | `done` | `third_party/shockwave` standalone explosion/shock/smoke library + `MissileTrailVfx` spatial coalescence (`test_explosions` PASS) | [EX-01](active/EX-01-explosions-smoke-submodule.md) |
 | `HARPOON-01` | Ordnance Physics | `implemented` | Tight inextensible rope stretch cap (`<= 6%`), taut velocity damping, and horizontal lever-arm towing yaw torque | [HARPOON-01](active/HARPOON-01-tow-rope-physics.md) |
-| `LASER-01` | Weapon / Ship | `implemented` | Continuous hull/mast cutting with clean shutoff when submerged, out of `laserRange`, or blocked on friendly ships | [LASER-01](active/LASER-01-weapon-damage-and-mechanics.md) |
+| `LASER-01` | Weapon / Ship | `implemented` | Restored on `KEY_9` (`Weapon == 6`) with HUD `-6` icon/status, `MaxCutRecords` beam-history compaction, class-scaled thermal DPS, and `WRECK-01` charred hull cleavage | [LASER-01](active/LASER-01-weapon-damage-and-mechanics.md) |
 | `PERF-01` (`CQ-01`) | Perf / Profiling | `implemented` | Batched single-event `SeaPhonk_NuclearBatch` eliminating per-ship `ATTRIBUTES::Copy` spikes + AABB/strip fast paths | [PERF-01](active/PERF-01-combat-fps-and-profiling.md) |
 | `CV-01..04` | VFX Continuity | `implemented` | Cold-smoke flash decay, bounded 3D plasma cylinder (`r < 0.80`), and monotonic exhaust `motorAge` + hit/burnout sputter | [CV-01..04](active/CV-01-04-combat-vfx-continuity.md) |
 | `CA-01..02` | Audio / Mix | `implemented` | Extended `Oreshnik` hypersonic boom weight/reach (`4200 m`) + `nuclearPressureFront` listener arrival boom sync | [CA-01..02](active/CA-01-02-combat-audio-mix.md) |
@@ -28,7 +28,7 @@ Do **not** dump completed logs or long historical readbacks here.
 | `MSL-DENT-01` | Ordnance / Apogee | `implemented` | Longitudinal hydrodynamic belly troughs & brushed-alloy wear in `apogee::applyWaterRicochetWear` (`test_missiles` PASS) | [MSL-DENT-01](active/MSL-DENT-01-missile-hull-dents-and-scratches.md) |
 | `CREW-VFX-01` | Sailors / VFX | `implemented` | Sailor 3D tumble, sea-entry splashes, `"flying"` swim action, storm wave-wash overboard, and Oreshnik Stage-1 `75s` fall + dual splash | [CREW-VFX-01](active/CREW-VFX-01-sailor-falls-and-water-splashes.md) |
 | `ORD-HUD-01` | Ordnance / Battle UI | `implemented` | Parabolic manual gravity droop, 2nd-order WASD turn inertia & G-limits, menu/`N`-map flight persistence + `missile_marker.tga`, and live missile speed/G/radar HUD | [ORD-HUD-01](active/ORD-HUD-01-ballistic-inertia-and-missile-hud.md) |
-| `WDM-WEATHER-01` | Weather / WorldMap | `implemented` | Synchronized multi-zone `WorldMap` <-> `3D Sea` weather: `48x48` tinted sea mesh, wind-drifted ripples & `Wave001` whitecaps, slanted rain curtains, and coastal/island mist banks | [WDM-WEATHER-01](active/WDM-WEATHER-01-multizone-map-sea-weather.md) |
+| `WDM-WEATHER-01` | Weather / WorldMap | `implemented` | Synchronized multi-zone `WorldMap` <-> `3D Sea` weather: `48x48` tinted sea mesh, whitecaps, rain curtains, orographic uplift/bay mist, and seasonal Cape Verde hurricane corridors | [WDM-WEATHER-01](active/WDM-WEATHER-01-multizone-map-sea-weather.md) |
 
 ## Maintenance Rules
 - Completed same-chat bugfixes need no backlog file here; record durable cross-chat items only.

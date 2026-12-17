@@ -169,7 +169,7 @@ struct LaserState
     uint64_t contactToken=uint64_t(1)<<63;
     double time = 0.; // native Execute clock; transient, never saved
     float reload = 0.f, beamAge = 1.f;
-    float burn = 0.f, triggerAge = 0.f, sampleClock = 0.f;
+    float burn = 0.f, triggerAge = 0.f, sampleClock = 0.f, soundAge = 0.f;
     uint64_t contact = 0;
     bool contactWorld = false;
     storm::ship::debris::Hit fragment;
