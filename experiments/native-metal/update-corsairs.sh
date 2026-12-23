@@ -5,7 +5,7 @@
 # blocks accidental manual game launches via .updater-state.json while updating,
 # syncs the latest main branch + submodules from GitHub, builds & signs /Applications,
 # and automatically relaunches the game on completion.
-set -euo pipefail
+set -Eeuo pipefail
 
 REPO_URL="https://github.com/iddictive/Corsairs-Remaster.git"
 INPUTS_URL="https://github.com/iddictive/Corsairs-Remaster/releases/download/experimental-metal/Corsairs-Metal-build-inputs.tar.gz"
@@ -15,7 +15,8 @@ BUNDLE_ID="us.iddictive.corsairs"
 MIN_FREE_KB=$((12 * 1024 * 1024))
 
 WAIT_PID=""
-APP_PATH="$DEFAULT_APP"
+APP_PATH="${CORSAIRS_INSTALLED_APP:-$DEFAULT_APP}"
+EXPLICIT_APP=0
 DRY_RUN=0
 
 while [[ $# -gt 0 ]]; do
@@ -26,6 +27,7 @@ while [[ $# -gt 0 ]]; do
             ;;
         --app)
             APP_PATH="${2:-}"
+            EXPLICIT_APP=1
             shift 2
             ;;
         --dry-run)
@@ -43,7 +45,7 @@ while [[ $# -gt 0 ]]; do
     esac
 done
 
-USER_DIR="$HOME/Library/Application Support/Iddictive Corsairs"
+USER_DIR="${CORSAIRS_USER_DIR:-$HOME/Library/Application Support/Iddictive Corsairs}"
 LOG_DIR="$USER_DIR/logs"
 LOG_FILE="$LOG_DIR/updater.log"
 STATE_FILE="$USER_DIR/.updater-state.json"
@@ -73,11 +75,25 @@ write_state() {
 }
 
 MONITOR_PID=""
+TMP_TAR=""
+TMP_EXTRACT_DIR=""
+ERROR_HANDLED=0
+INSTALLED_SUMMARY="unknown"
+TARGET_REV=""
+
 cleanup() {
     if [[ -n "$MONITOR_PID" ]]; then
         kill "$MONITOR_PID" 2>/dev/null || true
         wait "$MONITOR_PID" 2>/dev/null || true
         MONITOR_PID=""
+    fi
+    if [[ -n "$TMP_TAR" ]]; then
+        rm -f "$TMP_TAR" 2>/dev/null || true
+        TMP_TAR=""
+    fi
+    if [[ -n "$TMP_EXTRACT_DIR" ]]; then
+        rm -rf "$TMP_EXTRACT_DIR" 2>/dev/null || true
+        TMP_EXTRACT_DIR=""
     fi
     if [[ "$DRY_RUN" -eq 0 ]]; then
         rm -f "$STATE_FILE" "$STATE_FILE.tmp.$$" 2>/dev/null || true
@@ -99,30 +115,6 @@ pause_if_interactive() {
     fi
 }
 
-on_error() {
-    local code=$?
-    local line=${1:-?}
-    cleanup
-    set_title "Корсары — ошибка обновления"
-    echo ""
-    echo "================================================================"
-    echo "  ОШИБКА обновления (код $code, строка $line)."
-    echo "  Ваши сохранения не затронуты."
-    echo "  Подробный лог: $LOG_FILE"
-    echo "================================================================"
-    if [[ -f "$LOG_FILE" ]]; then
-        echo ""
-        echo "Последние строки лога:"
-        tail -n 20 "$LOG_FILE" | sed 's/^/  | /'
-    fi
-    notify_macos "Корсары: ошибка обновления" "Подробности в окне Терминала и в updater.log"
-    pause_if_interactive
-    exit "$code"
-}
-
-trap cleanup EXIT
-trap 'on_error $LINENO' ERR
-
 log_msg() {
     echo "$*"
     if [[ "$DRY_RUN" -eq 0 ]]; then
@@ -130,10 +122,57 @@ log_msg() {
     fi
 }
 
+fail_update() {
+    local code="${1:-1}"
+    local line="${2:-?}"
+    local msg="${3:-Непредвиденная ошибка выполнения команды}"
+    if [[ "$ERROR_HANDLED" -eq 1 ]]; then
+        exit "$code"
+    fi
+    ERROR_HANDLED=1
+    trap - ERR
+    cleanup
+    if [[ "$DRY_RUN" -eq 0 ]]; then
+        printf '[%s] ERROR (code=%s, line=%s): %s\n' "$(date '+%H:%M:%S')" "$code" "$line" "$msg" >> "$LOG_FILE"
+    fi
+    set_title "Корсары — ошибка обновления"
+    echo "" >&2
+    echo "================================================================" >&2
+    echo "  ОШИБКА обновления (код $code, строка $line):" >&2
+    echo "  $msg" >&2
+    if [[ -n "$INSTALLED_SUMMARY" && "$INSTALLED_SUMMARY" != "unknown" ]]; then
+        if [[ -n "$TARGET_REV" ]]; then
+            echo "  Версия: $INSTALLED_SUMMARY -> $TARGET_REV" >&2
+        else
+            echo "  Установленная версия: $INSTALLED_SUMMARY" >&2
+        fi
+    fi
+    echo "  Ваши сохранения не затронуты." >&2
+    echo "  Подробный лог: $LOG_FILE" >&2
+    echo "================================================================" >&2
+    if [[ "$DRY_RUN" -eq 0 && -f "$LOG_FILE" ]]; then
+        echo "" >&2
+        echo "Последние строки лога:" >&2
+        tail -n 30 "$LOG_FILE" | sed 's/^/  | /' >&2
+    fi
+    notify_macos "Корсары: ошибка обновления" "Подробности в окне Терминала и в updater.log"
+    pause_if_interactive
+    exit "$code"
+}
+
+on_error() {
+    local code=$?
+    local line=${1:-?}
+    fail_update "$code" "$line" "Команда завершилась с ненулевым кодом ($code)"
+}
+
+trap cleanup EXIT
+trap 'on_error $LINENO' ERR
+
 if [[ "$DRY_RUN" -eq 0 ]]; then
     {
         echo ""
-        echo "=== Updater started $(date '+%Y-%m-%d %H:%M:%S') (pid=$$) ==="
+        echo "=== Updater started $(date '+%Y-%m-%d %H:%M:%S') (pid=$$, macOS=$(sw_vers -productVersion 2>/dev/null || echo '?'), arch=$(uname -m)) ==="
     } >> "$LOG_FILE"
 fi
 
@@ -155,14 +194,12 @@ write_state "1/6 Проверка системы"
 log_msg "[1/6] Проверка системы и закрытия игры..."
 
 if [[ "$(uname -m)" != "arm64" ]]; then
-    echo "Поддерживается только Apple Silicon (arm64)." >&2
-    exit 1
+    fail_update 1 "$LINENO" "Поддерживается только Apple Silicon (arm64)."
 fi
 
 macos_major=$(sw_vers -productVersion | awk -F. '{print $1}')
 if [[ -z "$macos_major" || "$macos_major" -lt 15 ]]; then
-    echo "Требуется macOS 15 или новее (обнаружена $(sw_vers -productVersion))." >&2
-    exit 1
+    fail_update 1 "$LINENO" "Требуется macOS 15 или новее (обнаружена $(sw_vers -productVersion))."
 fi
 
 if [[ "$DRY_RUN" -eq 0 ]]; then
@@ -184,8 +221,7 @@ if [[ "$DRY_RUN" -eq 0 ]]; then
                 read -r _ || true
                 wait_deadline=$(( $(date +%s) + 30 ))
             else
-                echo "Не удалось дождаться закрытия metal-engine." >&2
-                exit 1
+                fail_update 1 "$LINENO" "Не удалось дождаться закрытия metal-engine."
             fi
         else
             sleep 0.5
@@ -193,34 +229,73 @@ if [[ "$DRY_RUN" -eq 0 ]]; then
     done
 fi
 
-if [[ "$APP_PATH" != "$DEFAULT_APP" ]]; then
-    log_msg "  Установщик обновляет стандартный путь: $DEFAULT_APP"
-    if [[ ! -d "$DEFAULT_APP" ]]; then
-        echo "Переместите «Corsairs Iddictive Remaster.app» в папку /Applications и повторите обновление." >&2
-        exit 1
+if [[ "$APP_PATH" == /Volumes/* ]]; then
+    if [[ -d "$DEFAULT_APP" ]]; then
+        log_msg "  Игра была открыта с подключённого DMG ($APP_PATH); обновляю установленную копию в $DEFAULT_APP."
+        APP_PATH="$DEFAULT_APP"
+    else
+        fail_update 1 "$LINENO" "Игра запущена прямо из подключённого образа DMG ($APP_PATH). Перетащите «Corsairs Iddictive Remaster.app» в /Applications и запустите обновление оттуда."
     fi
+elif [[ "$EXPLICIT_APP" -eq 0 && -z "${CORSAIRS_INSTALLED_APP:-}" && "$APP_PATH" != "$DEFAULT_APP" ]]; then
     APP_PATH="$DEFAULT_APP"
 fi
 
 if [[ ! -f "$APP_PATH/Contents/Info.plist" ]]; then
-    echo "Не найдено установленное приложение: $APP_PATH" >&2
-    echo "Сначала распакуйте базовую сборку и перенесите её в /Applications." >&2
-    exit 1
+    fail_update 1 "$LINENO" "Не найдено установленное приложение: $APP_PATH. Перенесите «Corsairs Iddictive Remaster.app» в /Applications."
 fi
 
 found_bid=$(/usr/libexec/PlistBuddy -c "Print :CFBundleIdentifier" "$APP_PATH/Contents/Info.plist" 2>/dev/null || echo "")
 if [[ "$found_bid" != "$BUNDLE_ID" ]]; then
-    echo "Неожиданный CFBundleIdentifier ($found_bid) в $APP_PATH (ожидался $BUNDLE_ID)." >&2
-    exit 1
+    fail_update 1 "$LINENO" "Неожиданный CFBundleIdentifier ($found_bid) в $APP_PATH (ожидался $BUNDLE_ID)."
 fi
+
+if [[ ! -w "$APP_PATH/Contents/MacOS" || ! -w "$APP_PATH/Contents/Resources" ]]; then
+    fail_update 1 "$LINENO" "Нет прав на запись в $APP_PATH. Проверьте права доступа или перенесите игру в /Applications."
+fi
+
+export CORSAIRS_INSTALLED_APP="$APP_PATH"
 
 free_kb=$(df -Pk "$HOME" | awk 'NR==2 {print $4}')
 if [[ -z "$free_kb" || "$free_kb" -lt "$MIN_FREE_KB" ]]; then
     free_gb=$(( ${free_kb:-0} / 1024 / 1024 ))
-    echo "Недостаточно свободного места на диске: доступно ~${free_gb} ГБ, нужно минимум 12 ГБ." >&2
-    exit 1
+    fail_update 1 "$LINENO" "Недостаточно свободного места на диске: доступно ~${free_gb} ГБ, нужно минимум 12 ГБ."
 fi
-log_msg "  OK: Apple Silicon, macOS $(sw_vers -productVersion), приложение найдено."
+
+BUILD_INFO_JSON="$APP_PATH/Contents/Resources/build-info.json"
+DELIVERY_RECEIPT="$APP_PATH/Contents/Resources/.delivery-state.json"
+INSTALLED_SUMMARY=$(python3 - "$BUILD_INFO_JSON" "$DELIVERY_RECEIPT" <<'PYINFO' 2>/dev/null || echo "unreadable-build-info"
+import json, os, sys
+
+bi_path, rc_path = sys.argv[1], sys.argv[2]
+has_receipt = os.path.isfile(rc_path)
+if not os.path.isfile(bi_path):
+    print(f"pre-build-info (receipt={'yes' if has_receipt else 'no'})")
+    raise SystemExit(0)
+try:
+    info = json.loads(open(bi_path, "rb").read())
+except Exception as exc:
+    print(f"corrupt-build-info ({type(exc).__name__}, receipt={'yes' if has_receipt else 'no'})")
+    raise SystemExit(0)
+commit = str(info.get("git_commit", "")).strip().lower()[:7] or "unknown"
+base = str(info.get("git_base", "")).strip().lower()[:7]
+tree = str(info.get("git_tree", "")).strip().lower()[:7]
+cdate = str(info.get("git_commit_date", "")).strip()
+dirty = info.get("git_dirty", False)
+parts = [f"commit={commit}"]
+if base and base != commit:
+    parts.append(f"base={base}")
+if tree:
+    parts.append(f"tree={tree}")
+if dirty:
+    parts.append("dirty=true")
+if cdate:
+    parts.append(f"date={cdate}")
+print(" ".join(parts))
+PYINFO
+)
+
+log_msg "  OK: Apple Silicon, macOS $(sw_vers -productVersion), приложение: $APP_PATH"
+log_msg "  Установленная сборка: $INSTALLED_SUMMARY"
 
 # 2. Xcode Command Line Tools check
 echo ""
@@ -230,29 +305,29 @@ log_msg "[2/6] Проверка инструментов сборки (Xcode Com
 has_clt() {
     xcode-select -p >/dev/null 2>&1 \
         && xcrun --find clang++ >/dev/null 2>&1 \
+        && xcrun clang++ --version >/dev/null 2>&1 \
         && xcrun --find git >/dev/null 2>&1 \
         && xcrun --find python3 >/dev/null 2>&1
 }
 
 if ! has_clt; then
     if [[ "$DRY_RUN" -eq 1 ]]; then
-        echo "MISSING: Xcode Command Line Tools (запустите: xcode-select --install)" >&2
-        exit 1
+        fail_update 1 "$LINENO" "MISSING: Xcode Command Line Tools (запустите: xcode-select --install)"
     fi
     echo "  Нужны Xcode Command Line Tools (ставятся один раз; полный Xcode не нужен)."
     echo "  Открываю окно установки Apple — нажмите «Установить» и дождитесь окончания..."
     xcode-select --install 2>/dev/null || true
     while ! has_clt; do
         printf '  После завершения установки Apple Command Line Tools нажмите Enter...'
-        read -r _ || exit 1
+        read -r _ || fail_update 1 "$LINENO" "Ожидание установки Xcode Command Line Tools прервано."
     done
 fi
 log_msg "  OK: $(xcode-select -p)"
 
 # Choose repository workspace (avoid spaces in CMake/Ninja build paths).
-REPO_DIR="$HOME/.cache/corsairs-remaster-updater/repo"
+REPO_DIR="${CORSAIRS_UPDATER_REPO_DIR:-$HOME/.cache/corsairs-remaster-updater/repo}"
 MANAGED_REPO=1
-if [[ -d "$HOME/Corsairs-Remaster/.git" ]]; then
+if [[ -z "${CORSAIRS_UPDATER_REPO_DIR:-}" && -d "$HOME/Corsairs-Remaster/.git" ]]; then
     existing_origin=$(git -C "$HOME/Corsairs-Remaster" remote get-url origin 2>/dev/null || echo "")
     if [[ "$existing_origin" =~ github\.com[:/]iddictive/Corsairs-Remaster(\.git)?$ ]]; then
         REPO_DIR="$HOME/Corsairs-Remaster"
@@ -261,12 +336,11 @@ if [[ -d "$HOME/Corsairs-Remaster/.git" ]]; then
 fi
 
 if [[ "$DRY_RUN" -eq 1 ]]; then
-    echo "DRY RUN OK: app=$APP_PATH repo=$REPO_DIR managed=$MANAGED_REPO"
+    echo "DRY RUN OK: app=$APP_PATH installed=\"$INSTALLED_SUMMARY\" repo=$REPO_DIR managed=$MANAGED_REPO"
     exit 0
 fi
 
 # Fast preflight check against Contents/Resources/build-info.json before cloning anything
-BUILD_INFO_JSON="$APP_PATH/Contents/Resources/build-info.json"
 if [[ -f "$BUILD_INFO_JSON" ]]; then
     remote_main_sha=$(git ls-remote "$REPO_URL" refs/heads/main 2>/dev/null | awk 'NR==1 {print tolower($1)}' || true)
     if [[ "$remote_main_sha" =~ ^[0-9a-f]{40}$ ]]; then
@@ -303,63 +377,89 @@ echo ""
 write_state "3/6 Скачивание обновлений с GitHub"
 log_msg "[3/6] Получение свежего кода с GitHub..."
 
+sync_submodules() {
+    if ! git submodule update --init --recursive --depth 1 2>&1 | tee -a "$LOG_FILE"; then
+        log_msg "  Поверхностное обновление сабмодулей не удалось; догружаю полную историю сабмодулей..."
+        git submodule sync --recursive >> "$LOG_FILE" 2>&1 || true
+        git submodule update --init --recursive 2>&1 | tee -a "$LOG_FILE"
+    fi
+}
+
 if [[ ! -d "$REPO_DIR/.git" ]]; then
     mkdir -p "$(dirname "$REPO_DIR")"
     rm -rf "$REPO_DIR"
     git clone --depth 1 --filter=blob:none --single-branch --recurse-submodules --shallow-submodules --progress "$REPO_URL" "$REPO_DIR" 2>&1 | tee -a "$LOG_FILE"
 else
     cd "$REPO_DIR"
-    if [[ -n "$(git status --porcelain)" ]]; then
-        echo "В репозитории $REPO_DIR есть несохранённые локальные изменения." >&2
-        echo "Сохраните или откатите их вручную, либо удалите $REPO_DIR и запустите обновление снова." >&2
-        exit 1
-    fi
     if [[ "$MANAGED_REPO" -eq 1 ]]; then
+        # Updater-owned cache workspace: self-heal any interrupted build/manifest state while retaining inputs/ and .cache/.
+        git reset --hard -q >> "$LOG_FILE" 2>&1 || true
+        git submodule foreach --recursive 'git reset --hard -q && git clean -fdq' >> "$LOG_FILE" 2>&1 || true
+        git clean -fdq -e experiments/native-metal/inputs -e experiments/native-metal/.cache >> "$LOG_FILE" 2>&1 || true
         git fetch --depth 1 origin main 2>&1 | tee -a "$LOG_FILE"
         git checkout -B main FETCH_HEAD 2>&1 | tee -a "$LOG_FILE"
     else
+        if [[ -n "$(git status --porcelain --ignore-submodules=untracked)" ]]; then
+            fail_update 1 "$LINENO" "В репозитории $REPO_DIR есть несохранённые локальные изменения. Сохраните/откатите их или удалите $REPO_DIR."
+        fi
         git fetch origin main 2>&1 | tee -a "$LOG_FILE"
         if ! git merge-base --is-ancestor HEAD FETCH_HEAD 2>/dev/null; then
-            echo "Локальная ветка в $REPO_DIR разошлась с origin/main; автоматический fast-forward остановлен." >&2
-            exit 1
+            fail_update 1 "$LINENO" "Локальная ветка в $REPO_DIR разошлась с origin/main; автоматический fast-forward остановлен."
         fi
         git merge --ff-only FETCH_HEAD 2>&1 | tee -a "$LOG_FILE"
     fi
-    git submodule update --init --recursive 2>&1 | tee -a "$LOG_FILE"
+    sync_submodules
 fi
 
 cd "$REPO_DIR"
-target_rev=$(git rev-parse --short HEAD)
-log_msg "  OK: код обновлён до коммита $target_rev."
+TARGET_REV=$(git rev-parse --short HEAD)
+target_date=$(git show -s --format=%cI HEAD 2>/dev/null || echo "")
+log_msg "  OK: обновление сборки [$INSTALLED_SUMMARY] -> commit=$TARGET_REV${target_date:+ (date=$target_date)}."
 
 # 4. Ensure pinned build inputs exist and verify integrity
 echo ""
 write_state "4/6 Проверка зависимостей сборки"
 log_msg "[4/6] Проверка зависимостей сборки..."
 
-if [[ ! -f "$REPO_DIR/experiments/native-metal/inputs/manifest.json" ]]; then
-    tmp_tar="$REPO_DIR/.build-inputs.tar.gz.part"
-    rm -f "$tmp_tar"
-    log_msg "  Скачиваю архив зависимостей (~238 МБ, скачивается один раз)..."
-    curl -fL --progress-bar -o "$tmp_tar" "$INPUTS_URL"
-    actual_sha=$(shasum -a 256 "$tmp_tar" | awk '{print $1}')
-    if [[ "$actual_sha" != "$INPUTS_SHA256" ]]; then
-        rm -f "$tmp_tar"
-        echo "Ошибка контрольной суммы build-inputs.tar.gz: получено $actual_sha, ожидалось $INPUTS_SHA256." >&2
-        exit 1
+inputs_ok=0
+if [[ -f "$REPO_DIR/experiments/native-metal/inputs/manifest.json" ]]; then
+    if python3 "$REPO_DIR/tools/prepare_metal_inputs.py" --check >> "$LOG_FILE" 2>&1; then
+        inputs_ok=1
+    else
+        log_msg "  Локальный кэш зависимостей неполный или повреждён; перекачиваю архив..."
+        rm -rf "$REPO_DIR/experiments/native-metal/inputs"
     fi
-    log_msg "  Распаковываю зависимости..."
-    tar -xzf "$tmp_tar" -C "$REPO_DIR/experiments/native-metal"
-    rm -f "$tmp_tar"
 fi
 
-python3 "$REPO_DIR/tools/prepare_metal_inputs.py" --check >> "$LOG_FILE" 2>&1
+if [[ "$inputs_ok" -eq 0 ]]; then
+    TMP_TAR="$REPO_DIR/.build-inputs.tar.gz.part"
+    TMP_EXTRACT_DIR="$REPO_DIR/experiments/native-metal/.inputs-extract.$$"
+    rm -f "$TMP_TAR"
+    rm -rf "$TMP_EXTRACT_DIR"
+    log_msg "  Скачиваю архив зависимостей (~238 МБ, скачивается один раз)..."
+    curl -fL --progress-bar -o "$TMP_TAR" "$INPUTS_URL"
+    actual_sha=$(shasum -a 256 "$TMP_TAR" | awk '{print $1}')
+    if [[ "$actual_sha" != "$INPUTS_SHA256" ]]; then
+        fail_update 1 "$LINENO" "Ошибка контрольной суммы build-inputs.tar.gz: получено $actual_sha, ожидалось $INPUTS_SHA256."
+    fi
+    log_msg "  Распаковываю зависимости..."
+    mkdir -p "$TMP_EXTRACT_DIR"
+    tar -xzf "$TMP_TAR" -C "$TMP_EXTRACT_DIR"
+    rm -f "$TMP_TAR"
+    TMP_TAR=""
+    rm -rf "$REPO_DIR/experiments/native-metal/inputs"
+    mv "$TMP_EXTRACT_DIR/inputs" "$REPO_DIR/experiments/native-metal/inputs"
+    rm -rf "$TMP_EXTRACT_DIR"
+    TMP_EXTRACT_DIR=""
+    python3 "$REPO_DIR/tools/prepare_metal_inputs.py" --check >> "$LOG_FILE" 2>&1
+fi
+
 log_msg "  OK: зависимости проверены."
 
-# 5. Build engine, stage resources, and update /Applications bundle with live progress
+# 5. Build engine, stage resources, and update app bundle with live progress
 echo ""
 write_state "5/6 Сборка движка и установка обновления"
-log_msg "[5/6] Сборка движка и установка обновления в /Applications..."
+log_msg "[5/6] Сборка движка и установка обновления в $APP_PATH..."
 echo "  (При первой сборке обычно 2–5 минут, следующие обновления — 15–30 секунд.)"
 echo "  (Не закрывайте окно и не открывайте игру вручную — она запустится сама.)"
 
@@ -372,6 +472,8 @@ step_start=$(date +%s)
 
 # Live progress monitor: parses Ninja [done/total] from build.log and stage milestones
 (
+    set +e
+    trap - ERR
     render_bar() {
         local pct=$1
         local filled=$(( pct * 20 / 100 ))
@@ -429,7 +531,7 @@ step_start=$(date +%s)
 MONITOR_PID=$!
 
 stage_rc=0
-"$REPO_DIR/experiments/native-metal/run.sh" --stage-only > "$STAGE_OUT" 2>&1 || stage_rc=$?
+bash "$REPO_DIR/experiments/native-metal/run.sh" --stage-only > "$STAGE_OUT" 2>&1 || stage_rc=$?
 
 kill "$MONITOR_PID" 2>/dev/null || true
 wait "$MONITOR_PID" 2>/dev/null || true
@@ -441,27 +543,27 @@ if [[ "$IS_TTY" -eq 1 ]]; then
 fi
 
 if [[ "$stage_rc" -ne 0 ]]; then
-    echo "  Сборка/установка завершилась с ошибкой (код $stage_rc)." >&2
-    exit "$stage_rc"
+    stage_reason=$(grep -E "^FAIL " "$STAGE_OUT" | tail -n 1 || true)
+    fail_update "$stage_rc" "$LINENO" "Сборка/установка завершилась с ошибкой (код $stage_rc)${stage_reason:+: $stage_reason}"
 fi
-log_msg "  OK: движок собран и установлен в /Applications."
+log_msg "  OK: движок собран и установлен в $APP_PATH."
 
-# 6. Verify delivery, signature, clear quarantine, and relaunch
+# 6. Verify delivery, clear quarantine, verify signature, and relaunch
 echo ""
 write_state "6/6 Проверка и запуск игры"
 log_msg "[6/6] Проверка целостности и запуск игры..."
 
 python3 "$REPO_DIR/tools/sync_metal_gameplay.py" check >> "$LOG_FILE" 2>&1
+xattr -dr com.apple.quarantine "$APP_PATH" 2>/dev/null || true
 codesign --verify --deep --strict "$APP_PATH" >> "$LOG_FILE" 2>&1
-xattr -cr "$APP_PATH" 2>/dev/null || true
 
 cleanup
-set_title "Корсары — обновление завершено ($target_rev)"
-notify_macos "Корсары обновлены ($target_rev)" "Запускаю игру..."
+set_title "Корсары — обновление завершено ($TARGET_REV)"
+notify_macos "Корсары обновлены ($TARGET_REV)" "Запускаю игру..."
 
 echo ""
 echo "================================================================"
-echo "  Готово! Установлено обновление (коммит $target_rev)."
+echo "  Готово! Установлено обновление (коммит $TARGET_REV)."
 echo "  Запускаю Corsairs Iddictive Remaster..."
 echo "  Это окно можно закрыть."
 echo "================================================================"

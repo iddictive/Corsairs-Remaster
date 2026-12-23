@@ -78,7 +78,11 @@ def collect_build_info(repo: Path = ROOT) -> dict:
                 base = cand
                 break
 
+    head_tree = _git(repo, ["rev-parse", f"{commit}^{{tree}}"]).lower() if commit else ""
+    if not HEX40.match(head_tree):
+        head_tree = ""
     tree = compute_working_tree_sha(repo, fallback_commit=commit)
+    commit_date = _git(repo, ["show", "-s", "--format=%cI", commit]) if commit else ""
 
     ancestors: list[str] = []
     if commit:
@@ -91,8 +95,10 @@ def collect_build_info(repo: Path = ROOT) -> dict:
     return {
         "version": 1,
         "git_commit": commit,
+        "git_commit_date": commit_date,
         "git_base": base,
         "git_tree": tree,
+        "git_dirty": bool(head_tree and tree and tree != head_tree),
         "ancestors": ancestors,
     }
 
@@ -106,7 +112,7 @@ def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--repo", type=Path, default=ROOT)
     parser.add_argument("-o", "--output", type=Path, default=None)
-    parser.add_argument("--field", choices=("git_commit", "git_base", "git_tree"), default=None)
+    parser.add_argument("--field", choices=("git_commit", "git_commit_date", "git_base", "git_tree"), default=None)
     args = parser.parse_args()
     repo = args.repo.resolve()
     if args.field:

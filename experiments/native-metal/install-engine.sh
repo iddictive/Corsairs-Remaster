@@ -44,7 +44,7 @@ staged="$root/.cache/build/bin/engine-1"
 if [[ "$verified" == 1 ]]; then
     staged=$verified_path
 fi
-dest_app="/Applications/Corsairs Iddictive Remaster.app"
+dest_app="${CORSAIRS_INSTALLED_APP:-/Applications/Corsairs Iddictive Remaster.app}"
 dest="$dest_app/Contents/MacOS/metal-engine"
 python3 "$root/../../tools/delivery_state.py" --wait-for-idle "$wait_seconds"
 if [[ ! -f "$staged" || ( "$verified" == 1 && -L "$staged" ) ]]; then
@@ -87,7 +87,7 @@ fi
 # Compare the installable, signed bytes, not an unsigned temporary with a
 # different hash on every run. The final executable keeps a stable identity.
 if [[ "$verified" == 0 ]]; then
-    codesign --force -s - --identifier metal-engine "$tmp"
+    codesign --force -s - --identifier us.iddictive.corsairs.engine "$tmp"
 fi
 candidate_hash=$(shasum -a 256 "$tmp" | awk '{print $1}')
 installed_hash=$(shasum -a 256 "$dest" | awk '{print $1}')

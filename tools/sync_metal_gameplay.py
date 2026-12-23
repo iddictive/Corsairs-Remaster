@@ -3,6 +3,7 @@
 import argparse
 import hashlib
 import json
+import os
 import subprocess
 from contextlib import nullcontext
 from pathlib import Path
@@ -28,7 +29,7 @@ CLUSTER_VFX_ASSETS = PROJECT / "src/assets/cluster-vfx"
 PHONK_FLAG_ASSETS = PROJECT / "src/assets/phonk-flags"
 METAL = PROJECT / "experiments/native-metal"
 TARGET = METAL / ".cache/runtime"
-INSTALLED_APP = Path("/Applications/Corsairs Iddictive Remaster.app")
+INSTALLED_APP = Path(os.environ.get("CORSAIRS_INSTALLED_APP", "/Applications/Corsairs Iddictive Remaster.app"))
 ENGINE = METAL / ".cache/CorsairsMetal.app/Contents/MacOS/metal-engine"
 
 
